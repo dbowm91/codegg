@@ -386,6 +386,11 @@ impl App {
             self.dialog_state
                 .model_dialog
                 .set_capabilities_without_session();
+            // Naming the connection a row belongs to is not a session fact,
+            // so the connection catalog is asked for directly: without it the
+            // box lists bare provider ids and a kind with two connections
+            // cannot be selected at all.
+            self.enqueue_tui_command(crate::app::TuiCommand::ModelDialogConnectionsLoad);
             return;
         };
         self.dialog_state.model_dialog.set_capabilities_loading();

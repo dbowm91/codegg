@@ -131,6 +131,17 @@ These read your actual configuration and credentials rather than a static
 list, so the output changes with what you have configured. See
 `docs/providers.md`.
 
+When one provider has several connections, each is listed under its name and
+addressed as `provider:name/model`:
+
+```bash
+codegg models                              # every connection, by name
+codegg exec --model openai:work/gpt-4o "..."  # one named connection
+```
+
+`provider/model` keeps working while exactly one connection of that provider
+is active, and is refused as ambiguous once several are.
+
 The encrypted credential store:
 
 ```bash
@@ -383,6 +394,11 @@ HTTP client; it takes a server URL and an optional `--token`. The local socket
 equivalent is `codegg daemon attach`, which is always available.
 
 ## Source verification
+
+Verified 2026-12-09 that `exec` and `models` accept `KIND:NAME/MODEL` against
+`ModelAddress::parse` in `crates/codegg-core/src/session/qualified_model.rs`
+and the model-string lanes recorded under
+`plans/closure/acceptance-usability-corrective/receipts/`.
 
 Checked 2026-11-23 against `crates/codegg-cli/src/main.rs`, `src/mcp/cli.rs`, `src/acp.rs`, and `crates/codegg-core/src/storage/mod.rs`. Confirmed the CLI flags and commands shown here and the project-local legacy store used by CLI session commands.
 

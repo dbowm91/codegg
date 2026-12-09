@@ -1807,6 +1807,10 @@ async fn execute_agent_task(
     let provider_name =
         crate::core::session_selection::runtime_model_provider_segment(&profile.resolved_model)
             .to_string();
+    // The segment names an instance (KIND or KIND:NAME); the builtin behind it
+    // is keyed by the kind.
+    let provider_kind =
+        codegg_core::session::qualified_model::kind_of_segment(&provider_name).to_string();
     let model_name = match profile.resolved_model.split_once('/') {
         Some((_, model_id)) => model_id.to_string(),
         None => profile.resolved_model.clone(),
@@ -1838,6 +1842,7 @@ async fn execute_agent_task(
     let turn_registration = crate::provider::register_builtin_with_config_for_turn(
         &mut turn_registry,
         &config,
+        &provider_kind,
         &provider_name,
         credential_locator.as_ref(),
         None,

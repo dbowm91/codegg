@@ -1,0 +1,285 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first        │LANE_OK_t1          9b4752b1█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                 1s█
+│will confirm it                                                                                                        │CONTEXT            0% 5/128k█
+││ Reply with the marker only. tag=t1                                                                                   │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│LANE_OK_t1                                                                                                             │                            █
+││ Reply with the marker only. tag=t2                                                                                   │SPEED (TURN)         3 tok/s█
+│LANE_OK_t1LANE_OK_t2                                                                                                   │▄▄                          █
+││ Reply with the marker only. tag=t3                                                                                   │avg 3 · peak 3 · out 2      █
+│LANE_OK_t1LANE_OK_t2LANE_OK_t3                                                                                         │                            █
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│CACHE       –% hit · idle 1s█
+│                             │                                                                                        ││────────────────────────────█
+│                             │Endpoint override (optional, blank for default):                                        ││read – · write – · new –    █
+│                             │                                                                                        ││                            █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││[-]  Todos (0)              █
+│                             │                                                                                        ││  No todos                  █
+│                             │Default: https://api.openai.com/v1                                                      ││                            █
+│                             │                                                                                        ││[-]  Subagents (0)          █
+│                             │>                                                             _                         ││  No subagents              █
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││[-]  Jobs (0)               ║
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ❯                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓30 ↑12 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first        │LANE_OK_t1          9b4752b1█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                 1s█
+│will confirm it                                                                                                        │CONTEXT            0% 5/128k█
+││ Reply with the marker only. tag=t1                                                                                   │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│LANE_OK_t1                                                                                                             │                            █
+││ Reply with the marker only. tag=t2                                                                                   │SPEED (TURN)         3 tok/s█
+│LANE_OK_t1LANE_OK_t2                                                                                                   │▄▄                          █
+││ Reply with the marker only. tag=t3                                                                                   │avg 3 · peak 3 · out 2      █
+│LANE_OK_t1LANE_OK_t2LANE_OK_t3                                                                                         │                            █
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│CACHE       –% hit · idle 1s█
+│                             │                                                                                        ││────────────────────────────█
+│                             │API key (masked):                                                                       ││read – · write – · new –    █
+│                             │                                                                                        ││                            █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││[-]  Todos (0)              █
+│                             │                                                                                        ││  No todos                  █
+│                             │>                                                             _                         ││                            █
+│                             │                                                                                        ││[-]  Subagents (0)          █
+│                             │                                                                                        ││  No subagents              █
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││[-]  Jobs (0)               ║
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ❯                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓30 ↑12 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first        │LANE_OK_t1          9b4752b1█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                 1s█
+│will confirm it                                                                                                        │CONTEXT            0% 5/128k█
+││ Reply with the marker only. tag=t1                                                                                   │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│LANE_OK_t1                                                                                                             │                            █
+││ Reply with the marker only. tag=t2                                                                                   │SPEED (TURN)         3 tok/s█
+│LANE_OK_t1LANE_OK_t2                                                                                                   │▄▄                          █
+││ Reply with the marker only. tag=t3                                                                                   │avg 3 · peak 3 · out 2      █
+│LANE_OK_t1LANE_OK_t2LANE_OK_t3                                                                                         │                            █
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│CACHE       –% hit · idle 1s█
+│                             │                                                                                        ││────────────────────────────█
+│                             │Display name (optional):                                                                ││read – · write – · new –    █
+│                             │                                                                                        ││                            █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││[-]  Todos (0)              █
+│                             │                                                                                        ││  No todos                  █
+│                             │>                                                             _                         ││                            █
+│                             │                                                                                        ││[-]  Subagents (0)          █
+│                             │                                                                                        ││  No subagents              █
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││[-]  Jobs (0)               ║
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ❯                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓30 ↑12 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first        │LANE_OK_t1          9b4752b1█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                 1s█
+│will confirm it                                                                                                        │CONTEXT            0% 5/128k█
+││ Reply with the marker only. tag=t1                                                                                   │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│LANE_OK_t1                                                                                                             │                            █
+││ Reply with the marker only. tag=t2                                                                                   │SPEED (TURN)         3 tok/s█
+│LANE_OK_t1LANE_OK_t2                                                                                                   │▄▄                          █
+││ Reply with the marker only. tag=t3                                                                                   │avg 3 · peak 3 · out 2      █
+│LANE_OK_t1LANE_OK_t2LANE_OK_t3                                                                                         │                            █
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│CACHE       –% hit · idle 1s█
+│                             │                                                                                        ││────────────────────────────█
+│                             │Scope: Personal (project scope requires explicit context)                               ││read – · write – · new –    █
+│                             │                                                                                        ││                            █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││[-]  Todos (0)              █
+│                             │                                                                                        ││  No todos                  █
+│                             │> Personal; press Enter                                                                 ││                            █
+│                             │                                                                                        ││[-]  Subagents (0)          █
+│                             │                                                                                        ││  No subagents              █
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││[-]  Jobs (0)               ║
+│                             │                                                                                        ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ❯                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓30 ↑12 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first        │LANE_OK_t1          9b4752b1█
+│request will confirm it                                                                                                │gpt-4o-mini (openai) default█
+│beta connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first request │LAST TURN                 1s█
+│will confirm it                                                                                                        │CONTEXT            0% 5/128k█
+││ Reply with the marker only. tag=t1                                                                                   │░░░░░░░░░░░░░░░░░░░░░░░░░░░░█
+│LANE_OK_t1                                                                                                             │                            █
+││ Reply with the marker only. tag=t2                                                                                   │SPEED (TURN)         3 tok/s█
+│LANE_OK_t1LANE_OK_t2                                                                                                   │▄▄                          █
+││ Reply with the marker only. tag=t3                                                                                   │avg 3 · peak 3 · out 2      █
+│LANE_OK_t1LANE_OK_t2LANE_OK_t3                                                                                         │                            █
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│CACHE       –% hit · idle 1s█
+│                             │                                                                                        ││────────────────────────────█
+│                             │Review and press Enter to connect:                                                      ││read – · write – · new –    █
+│                             │                                                                                        ││                            █
+│                             │Or set OPENAI_API_KEY environment variable                                              ││[-]  Todos (0)              █
+│                             │                                                                                        ││  No todos                  █
+│                             │Provider: OpenAI                                                                        ││                            █
+│                             │Endpoint: http://127.0.0.1:63212/v1                                                     ││[-]  Subagents (0)          █
+│                             │Credential: API key                                                                     ││  No subagents              █
+│                             │Display name: alpha                                                                     ││                            ║
+│                             │                                                                                        ││[-]  Jobs (0)               ║
+│                             │> submit                                                                                ││  No jobs                   ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ MCP Servers (1)            ║
+│                             │                                                                                        ││* eggsearch · connected ·…  ║
+│                             │                                                                                        ││                            ║
+│                             │                                                                                        ││ Skills (12)                ║
+│                             │                                                                                        ││[project] agent             ║
+│                             │                                                                                        ││    Agent loop orchestratio…║
+│                             │                                                                                        ││[project] architecture-re…  ║
+│                             │                                                                                        ││    Guide for reviewing arc…║
+│                             │                                                                                        ││[project] authorization     ║
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│                                                                                                                       │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ❯                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓30 ↑12 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║
+
+
+=== screen ===
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────█
+│alpha connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not y┌ SUCCESS ─────────────────────────────────────────────────┐
+│request will confirm it                                                                  │alpha connected on http://127.0.0.1:63212/v1 — catalog    │
+│beta connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not ye│loaded (1 model); credential not yet verified, the first  │
+│will confirm it                                                                          │request will confirm it                                   │
+││ Reply with the marker only. tag=t1                                                     └──────────────────────────────────────────────────────────┘
+│LANE_OK_t1                                                                                                             │                            █
+││ Reply with the marker only. tag=t2                                                                                   │SPEED (TURN)         3 tok/s█
+│LANE_OK_t1LANE_OK_t2                                                                                                   │▄▄                          █
+││ Reply with the marker only. tag=t3                                                                                   │avg 3 · peak 3 · out 2      █
+│LANE_OK_t1LANE_OK_t2LANE_OK_t3                                                                                         │                            █
+│alpha connected on http://127.0.0.1:63212/v1 — catalog loaded (1 model); credential not yet verified, the first        │CACHE       –% hit · idle 5s█
+│request will confirm it                                                                                                │────────────────────────────█
+│                                                                                                                       │read – · write – · new –    █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Todos (0)              █
+│                                                                                                                       │  No todos                  █
+│                                                                                                                       │                            █
+│                                                                                                                       │[-]  Subagents (0)          █
+│                                                                                                                       │  No subagents              █
+│                                                                                                                       │                            ║
+│                                                                                                                       │[-]  Jobs (0)               ║
+│                                                                                                                       │  No jobs                   ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ MCP Servers (1)            ║
+│                                                                                                                       │* eggsearch · connected ·…  ║
+│                                                                                                                       │                            ║
+│                                                                                                                       │ Skills (12)                ║
+│                                                                                                                       │[project] agent             ║
+│                                                                                                                       │    Agent loop orchestratio…║
+│                                                                                                                       │[project] architecture-re…  ║
+│                                                                                                                       │    Guide for reviewing arc…║
+│                                                                                                                       │[project] authorization     ║
+│                                                                                                                       │    Per-operation authority…║
+│                                                                                                                       │[project] bus-projection    ║
+│                                                                                                                       │    Global event bus, permi…║
+│                                                                                                                       │[project] config            ║
+│                                                                                                                       │    Configuration schema, l…║
+│                                                                                                                       │[project] context           ║
+│ ▌ Esc normal · type                                                                                                   │    Artifact storage, tool-…║
+│[INS] [build][LLM]  ❯                                                                                                  │[project] core              ║
+│Ask anything…                                                                                                          │    Core facade and transpo…║
+│                                                                                                                       │[project] documentation     ║
+│ idle   workspace  build  default  interactive · workspace-write                                            ↓30 ↑12 0% │    Keeping AGENTS.md, READ…║
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────║

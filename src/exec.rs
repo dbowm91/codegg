@@ -5,6 +5,7 @@ use crate::error::{AppError, ProviderError, ToolError};
 use crate::permission::PermissionChecker;
 use crate::provider::inline::{register_inline_provider, InlineProviderDescriptor};
 use crate::provider::{ChatEvent, ChatRequest, ContentPart, Message, ProviderRequestContext};
+use codegg_core::session::qualified_model::ModelAddress;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -166,6 +167,13 @@ impl ExecMode {
             }
         }
 
+        // The key a string names is not always the key it wrote: a kind with one
+        // active connection registers under the bare kind. A descriptor session has one provider, so
+        // it keeps the descriptor's own id.
+        let provider_id = match &self.provider_descriptor {
+            Some(_) => provider_id,
+            None => crate::core::session_selection::user_resolved_provider_key(&model).await,
+        };
         let provider = registry.get(&provider_id).ok_or_else(|| {
             AppError::Other(anyhow::anyhow!("Provider not found: {}", provider_id))
         })?;
@@ -343,13 +351,29 @@ impl ExecMode {
         }
     }
 
-    /// Split `provider/model` selection strings. Shared by `exec` and the
-    /// root one-shot path so both spellings resolve models identically.
+    /// Split a model selection string into the provider registration key and
+    /// the model id. Shared by `exec` and the root one-shot path so both
+    /// spellings resolve models identically.
+    ///
+    /// `KIND:NAME/MODEL` names one connection, `KIND/MODEL` keeps its legacy
+    /// meaning, and a bare model id still defaults to `openai`. The split is
+    /// the shared grammar rather than a second one, so this surface cannot
+    /// drift from what `/models` resolves. Invalid qualified input returns an
+    /// empty key so the existing exact registry lookup refuses it.
     pub fn parse_model(model: &str) -> (String, String) {
-        if let Some(pos) = model.find('/') {
-            (model[..pos].to_string(), model[pos + 1..].to_string())
-        } else {
-            ("openai".to_string(), model.to_string())
+        let parsed = ModelAddress::parse(model);
+        if !model.contains('/') {
+            if parsed.is_err() && model.contains(':') {
+                return (String::new(), String::new());
+            }
+            return ("openai".to_string(), model.to_string());
+        }
+        match parsed {
+            Ok(address) => (
+                address.provider_key().to_string(),
+                address.model().to_string(),
+            ),
+            Err(_) => (String::new(), String::new()),
         }
     }
 
@@ -453,5 +477,46 @@ impl ExecMode {
         } else {
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod model_selection_grammar {
+    use super::ExecMode;
+
+    #[test]
+    fn a_named_connection_is_carried_as_the_provider_key() {
+        assert_eq!(
+            ExecMode::parse_model("openai:alpha/gpt-4o"),
+            ("openai:alpha".to_string(), "gpt-4o".to_string())
+        );
+    }
+
+    #[test]
+    fn a_legacy_pair_and_a_bare_model_keep_their_meaning() {
+        assert_eq!(
+            ExecMode::parse_model("openai/gpt-4o"),
+            ("openai".to_string(), "gpt-4o".to_string())
+        );
+        assert_eq!(
+            ExecMode::parse_model("gpt-4o"),
+            ("openai".to_string(), "gpt-4o".to_string())
+        );
+    }
+
+    #[test]
+    fn the_other_storage_form_loses_only_its_prefix() {
+        assert_eq!(
+            ExecMode::parse_model("other:opencode_go/gpt-5"),
+            ("opencode_go".to_string(), "gpt-5".to_string())
+        );
+    }
+
+    #[test]
+    fn a_named_connection_without_a_model_is_refused() {
+        assert_eq!(
+            ExecMode::parse_model("openai:alpha"),
+            (String::new(), String::new())
+        );
     }
 }

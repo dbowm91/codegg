@@ -62,7 +62,16 @@ def extract_fn_body(path: pathlib.Path, signature: str) -> str:
         sys.exit(1)
     for i in range(start + 1, len(lines)):
         line = lines[i]
-        if line.startswith("    pub fn ") or line.startswith("    pub(crate) fn ") or line.startswith("    fn "):
+        if line.startswith(
+            (
+                "    pub fn ",
+                "    pub(crate) fn ",
+                "    fn ",
+                "    pub async fn ",
+                "    pub(crate) async fn ",
+                "    async fn ",
+            )
+        ):
             return "\n".join(lines[start:i])
     return "\n".join(lines[start:])
 
@@ -84,6 +93,8 @@ _SELF_TEST_SOURCES = (
     "src/core/daemon_sessions.rs",
     "src/core/session_selection.rs",
     "crates/codegg-core/src/approval.rs",
+    "crates/codegg-core/src/session/qualified_model.rs",
+    "crates/codegg-providers/src/provider_core.rs",
     "crates/codegg-tui/src/app/input.rs",
     "crates/codegg-tui/src/app/commands.rs",
     "crates/codegg-tui/src/app/mod.rs",
@@ -198,6 +209,39 @@ def _self_test() -> int:
             tree,
             "crates/codegg-tui/src/app/commands.rs",
             lambda text: text.replace("ModelSelectPersist", "ModelSelectSave"),
+        )
+
+    def resolver_bypassed(tree: Path) -> None:
+        # A002: every surface that accepts a model string resolves through the
+        # one grammar. Falling back to the legacy resolver drops the connection
+        # name and re-opens the ambiguity this guard exists to prevent.
+        edit(
+            tree,
+            "src/core/session_selection.rs",
+            lambda text: text.replace("resolve_qualified_model(", "resolve_legacy_model_string("),
+        )
+
+    def locator_skip_restored(tree: Path) -> None:
+        # The pre-A002 rule emitted no locator for a provider with several
+        # active connections, so the provider vanished from every process-wide
+        # surface once a second connection existed.
+        edit(
+            tree,
+            "src/core/session_selection.rs",
+            lambda text: insert_after_marker(
+                text,
+                "pub async fn connection_credential_locators",
+                "    if candidates.len() != 1 {",
+            ),
+        )
+
+    def registry_key_removed(tree: Path) -> None:
+        # A connection registers under its own key. Without that, a second
+        # connection of one kind silently replaces the first.
+        edit(
+            tree,
+            "crates/codegg-providers/src/provider_core.rs",
+            lambda text: text.replace("fn register_as(", "fn register_under("),
         )
 
     case("clean tree", unchanged, 0, _CLEAN_RESULT)
@@ -353,6 +397,72 @@ def main() -> int:
             "session has no selection of its own (gate on "
             "`if !session_has_own_selection`)"
         )
+
+    # --- A002: one grammar, one resolver ---------------------------------
+    #
+    # A model string names exactly one connection, on every surface that
+    # accepts one. The grammar is total and lives in one module; the two
+    # resolvers that turn a string into a turn or a ModelSelect target call it
+    # rather than splitting the string themselves.
+    qualified_rs = (
+        ROOT / "crates" / "codegg-core" / "src" / "session" / "qualified_model.rs"
+    ).read_text()
+    for required in (
+        "OTHER_PROVIDER_PREFIX",
+        "pub fn is_grammar_safe_name",
+        "pub fn qualify",
+        "pub fn registration_key",
+        "pub fn provider_segment",
+        "pub async fn resolve_qualified_model",
+    ):
+        if required not in qualified_rs:
+            failures.append(f"qualified_model.rs missing {required}")
+
+    key_body = extract_fn_body(
+        ROOT / "crates" / "codegg-core" / "src" / "session" / "qualified_model.rs",
+        "pub fn registration_key",
+    )
+    if "qualify(" not in key_body:
+        failures.append("registration_key must be the one place bare-or-named is decided")
+
+    for signature in (
+        "pub async fn resolve_turn_provider",
+        "pub async fn resolve_model_select_target",
+    ):
+        body = extract_fn_body(
+            ROOT / "src" / "core" / "session_selection.rs", signature
+        )
+        if "resolve_qualified_model" not in body:
+            failures.append(f"session_selection {signature} does not resolve through the grammar")
+
+    locator_body = extract_fn_body(
+        ROOT / "src" / "core" / "session_selection.rs",
+        "pub async fn connection_credential_locators",
+    )
+    if "registration_key(" not in locator_body:
+        failures.append(
+            "connection_credential_locators does not key a locator by connection name"
+        )
+    if "candidates.len() != 1" in locator_body:
+        failures.append(
+            "connection_credential_locators still drops a provider with several active connections"
+        )
+
+    if "pub fn runtime_provider_key" not in selection_rs:
+        failures.append("session_selection.rs missing runtime_provider_key")
+    else:
+        key_body = extract_fn_body(
+            ROOT / "src" / "core" / "session_selection.rs", "pub fn runtime_provider_key"
+        )
+        if "provider_segment" not in key_body:
+            failures.append("runtime_provider_key must delegate to the grammar's provider_segment")
+
+    providers_rs = (
+        ROOT / "crates" / "codegg-providers" / "src" / "provider_core.rs"
+    ).read_text()
+    for required in ("pub fn register_as", "pub fn get_any_of_kind", "registration_key"):
+        if required not in providers_rs:
+            failures.append(f"provider_core.rs missing {required}")
 
     if failures:
         for failure in failures:

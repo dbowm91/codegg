@@ -265,14 +265,18 @@ pub(crate) fn start_selection_update(
                 }),
             });
             match client.request(request).await {
-                Ok(CoreResponse::SessionSelectionUpdated { selection, .. }) => {
-                    Some(TuiCommand::SessionSelectionLoaded {
+                // The response carries the written selection and no
+                // connection catalog. Completing with it as
+                // `SessionSelectionLoaded` replaced the dialog's connection
+                // list with an empty one, and every row of a kind that two
+                // connections serve then fell back to the bare id: the write
+                // landed and the picker stopped being able to address either
+                // connection. The write's receipt is the write; what the
+                // dialog must show next is the authoritative load.
+                Ok(CoreResponse::SessionSelectionUpdated { .. }) => {
+                    Some(TuiCommand::SessionSelectionLoad {
                         session_id,
-                        selection: Some(selection),
-                        connections: Vec::new(),
-                        models: Vec::new(),
-                        focused_connection_id: None,
-                        error: None,
+                        focus_connection_id: None,
                     })
                 }
                 Ok(CoreResponse::Error { code, message }) => {
@@ -370,6 +374,37 @@ pub(crate) fn start_model_select_persist(
     );
 }
 
+/// Load the connection catalog for a model dialog with no session.
+///
+/// ProviderConnectionList is deliberately sessionless, so it answers the one
+/// fact the picker needs before a session exists: which connections are live
+/// and what they are called.
+pub(crate) fn start_model_dialog_connections(app: &mut App) {
+    let core_client = app.core_client.clone();
+    let tx = app.tui_cmd_tx.clone();
+    let Some(core_client) = core_client else {
+        return;
+    };
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "model_dialog_connections",
+        async move {
+            let (connections, error) = match core_client
+                .request(envelope(CoreRequest::ProviderConnectionList))
+                .await
+            {
+                Ok(CoreResponse::ProviderConnections { connections }) => (connections, None),
+                Ok(CoreResponse::Error { message, .. }) => (Vec::new(), Some(message)),
+                Ok(other) => (Vec::new(), Some(format!("unexpected response: {other:?}"))),
+                Err(e) => (Vec::new(), Some(format!("connection list failed: {e}"))),
+            };
+            Some(TuiCommand::ModelDialogConnectionsLoaded { connections, error })
+        },
+    );
+}
+
 pub(crate) fn dispatch_models_refresh(app: &mut App) {
     app.refresh_models();
 }
@@ -420,11 +455,10 @@ mod tests {
     /// `expected_catalog_revision` and `update_selection` refuses the bind
     /// when it disagrees with the store.
     ///
-    /// The TUI used to mint a literal `"0"` here instead, which made every
-    /// Enter a guaranteed `selection_catalog_stale`: the dialog could list a
-    /// connection's models and still never bind one. No refresh and no daemon
-    /// restart could change that, because the wrong value was manufactured
-    /// locally rather than observed as stale.
+    /// A locally minted `"0"` here would make every Enter a guaranteed
+    /// `selection_catalog_stale`: the dialog could list a connection's models
+    /// and still bind none of them, and no refresh could clear it, because the
+    /// disagreement is manufactured rather than observed.
     #[tokio::test]
     async fn fetched_models_carry_the_daemons_catalog_revision() {
         let client: Arc<dyn CoreClient> = Arc::new(CatalogDaemon {
@@ -454,5 +488,79 @@ mod tests {
             .await
             .expect("model fetch");
         assert_eq!(models[0].catalog_revision, "0");
+    }
+
+    /// Answers a selection write and nothing else, so the completion the task
+    /// posts is the only thing a test can observe.
+    struct UpdateDaemon;
+
+    #[async_trait::async_trait]
+    impl CoreClient for UpdateDaemon {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, AppError> {
+            match request.payload {
+                CoreRequest::SessionSelectionUpdate { request } => {
+                    Ok(CoreResponse::SessionSelectionUpdated {
+                        session_id: request.session_id,
+                        selection: codegg_protocol::provider::SessionSelectionDto::Unselected {},
+                    })
+                }
+                other => panic!("unexpected request: {other:?}"),
+            }
+        }
+
+        fn subscribe(&self) -> tokio::sync::mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    /// A successful selection write asks for the catalog; it never hands the
+    /// dialog an empty one.
+    ///
+    /// A write's receipt is the write, not a catalog. `SessionSelectionLoaded`
+    /// applies whatever it carries, so a completion with `connections:
+    /// Vec::new()` would empty the picker connection list: two rows collapse to
+    /// one, both lose their qualified address, and the next turn resolves a
+    /// bare ambiguous id. The dialog's next state has to be the authoritative
+    /// load.
+    #[tokio::test]
+    async fn a_successful_selection_update_reloads_the_connection_catalog() {
+        let mut app = App::new_for_testing("/tmp/a002-selection-update".to_string());
+        app.set_core_client(Arc::new(UpdateDaemon));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+
+        start_selection_update(
+            &mut app,
+            "sess-1".to_string(),
+            "conn-1".to_string(),
+            "model-1".to_string(),
+            None,
+            None,
+        );
+
+        let command = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the write must complete")
+            .expect("the completion is a command");
+        match command {
+            TuiCommand::SessionSelectionLoad {
+                session_id,
+                focus_connection_id,
+            } => {
+                assert_eq!(session_id, "sess-1", "the reload names the written session");
+                assert_eq!(
+                    focus_connection_id, None,
+                    "the reload derives its own focus from the durable selection"
+                );
+            }
+            other => panic!(
+                "a write that listed no connection must ask for the catalog, got {}",
+                std::any::type_name_of_val(&other)
+            ),
+        }
     }
 }

@@ -534,6 +534,18 @@ pub enum TuiCommand {
         preference: Option<codegg::protocol::core::RuntimePreferenceDto>,
         error: Option<String>,
     },
+    /// Load the connection catalog for a model dialog that has no session yet.
+    ///
+    /// The picker has to name the connection each row belongs to before any
+    /// session exists, and the session-scoped selection load cannot answer
+    /// that: it reports "no active session", the box lists bare provider ids,
+    /// and a kind with two connections is addressable by neither of them.
+    ModelDialogConnectionsLoad,
+    /// Completion for ModelDialogConnectionsLoad.
+    ModelDialogConnectionsLoaded {
+        connections: Vec<codegg::protocol::provider::ProviderConnectionSummaryDto>,
+        error: Option<String>,
+    },
     ConnectionLifecycle {
         action: ConnectionLifecycleAction,
         connection_id: String,

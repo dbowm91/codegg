@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19060
+ceiling = 19108
 banked_on = "2026-12-09"
-banked_at = "1a1023fe3a9b13dddeb0f7249cff788c15356f43"
-reason = "M005 collapsed 329 same-shape test functions into labelled case tables across 70 recorded groups (command_intent, eggsentry, codegg-git, adversarial routing/projection, tool-program language and parser, LSP, TUI render); every removed literal survives as a case and every class keeps a named boundary representative"
+banked_at = "88e3a79ba2c82ca1c560ab108477b360be5a53bb"
+reason = "A004 section 6 sentences become one owner: pinned_connection_state_message and pinned_connection_missing_message name the connection the operator chose (the id stays as detail, and a nameless row prints it once), and SelectionUpdateOutcome::StaleRevision carries current_connection_name; four refusal tests stand on those seams and the daemon-level refusals they replace asserted only the UUID"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -10,6 +10,24 @@ surfaces), `plans/001-terminology-and-domain-model.md` (provider connection iden
 Applicable ADRs: none
 Primary class: capability
 
+## Status amendment 2026-12-09
+
+The 2026-12-09 acceptance review of `current_issues.md` re-measured this plan against `88e3a79ba`.
+Work packages B, C and D are landed: the `session` section is `default_on: false` and no `Session`
+header paints above the name, `/connect` filters on `i` and returns on `Esc` (frames
+`proof-connect-ins-filter-150x45.png` and `proof-connect-nor-after-esc-150x45.png`), and the
+provential frames exist. Work package A is not: §3's replacement-key sentence is stale
+(`EggpoolProvisioner::create_connection` now keys the replacement on provider kind and display name,
+not endpoint), while §13 criteria 1 and 2 remain unmet — no model string carries a connection name,
+and the registry still collapses two connections of one kind.
+
+Work package A is carried to **A002** (`002-qualified-model-addressing.md`), which owns the grammar
+and the per-connection registration. The same review found two defects this plan never named, now
+**A003** (a rotation retires the pinned row and prunes its secret, so a session pinned to it cannot
+run until it is re-selected) and **A004** (the `/connect` notice paints OSC-8 debris, so the endpoint
+reads twice — the "incorrect URL" half of the acceptance document's item 3). This plan stays `active`
+until A002 lands; §7 A is carried, not weakened, and §13 criteria 1–2 are discharged there.
+
 ## 1. Objective
 
 Close the production items the acceptance document `current_issues.md` still

@@ -12,18 +12,26 @@ use super::event_log::EventFilter;
 
 /// The locators a turn path registers its provider registry with.
 ///
-/// The pool's locators cover every provider with exactly one active
-/// connection. A pinned session adds its own locator: two connections of one
-/// kind are ambiguous process-wide, but the pin already chose one.
-/// `architecture/provider.md`, "Turn Credential Authority".
+/// The pool's locators already cover every active connection, keyed by the name
+/// it registers under. A pinned session adds its own locator for the kind the
+/// pool could not speak for — a connection whose binding the read skipped — under
+/// the key the pin chose. Two connections of one kind are ambiguous
+/// process-wide, but the pin already chose one, so here it is a key and not a
+/// refusal. `architecture/provider.md`, "Turn Credential Authority".
 fn turn_registry_locators(
     mut locators: Vec<(String, crate::provider::TurnCredentialLocator)>,
     pinned_provider: Option<&str>,
+    pinned_name: Option<&str>,
     pinned_locator: Option<&crate::provider::TurnCredentialLocator>,
 ) -> Vec<(String, crate::provider::TurnCredentialLocator)> {
     if let (Some(provider), Some(locator)) = (pinned_provider, pinned_locator) {
-        if !locators.iter().any(|(name, _)| name == provider) {
-            locators.push((provider.to_owned(), locator.clone()));
+        let key = crate::core::session_selection::pinned_registration_key(
+            &locators,
+            provider,
+            pinned_name.unwrap_or_default(),
+        );
+        if !locators.iter().any(|(existing, _)| existing == &key) {
+            locators.push((key, locator.clone()));
         }
     }
     locators
@@ -428,10 +436,12 @@ impl CoreDaemon {
                         if connection.state != "active" {
                             return Ok(CoreResponse::Error {
                                 code: "connection_state".to_string(),
-                                message: format!(
-                                    "selected provider connection {} is {}",
-                                    connection.id, connection.state
-                                ),
+                                message:
+                                    crate::core::session_selection::pinned_connection_state_message(
+                                        &connection.id,
+                                        &connection.display_name,
+                                        &connection.state,
+                                    ),
                             });
                         }
                         selected_model_info = Some(crate::provider::ModelInfo {
@@ -468,6 +478,10 @@ impl CoreDaemon {
                 // The pinned connection's own account: one connection, one authority.
                 let mut pinned_credential_locator: Option<crate::provider::TurnCredentialLocator> =
                     None;
+                // The pinned connection's own name: the registry keys a kind with
+                // several connections by it, and the bare kind only when a single
+                // connection speaks for the kind.
+                let mut pinned_display_name: Option<String> = None;
                 if let Some(selection_service) = self.selection_service.as_ref() {
                     // A classification that cannot be read is not authority:
                     // it must not change this path's outcome, exactly as the
@@ -519,6 +533,7 @@ impl CoreDaemon {
                                 Ok(Some(connection)) => {
                                     durable_provider =
                                         Some(connection.provider_kind.as_str().to_string());
+                                    pinned_display_name = Some(connection.display_name.clone());
                                     pinned_credential_locator =
                                         connection.secret_binding.map(|binding| {
                                             crate::provider::TurnCredentialLocator {
@@ -530,9 +545,7 @@ impl CoreDaemon {
                                 Ok(None) => {
                                     return Ok(CoreResponse::Error {
                                         code: "connection_missing".to_string(),
-                                        message: format!(
-                                            "selected provider connection {connection_id} is no longer present"
-                                        ),
+                                        message: crate::core::session_selection::pinned_connection_missing_message(&connection_id),
                                     });
                                 }
                                 Err(error) => {
@@ -568,11 +581,32 @@ impl CoreDaemon {
                             connection_id,
                             state,
                         }) => {
+                            // The user selected a connection by name; a refusal
+                            // that answers with a UUID names nothing they can act
+                            // on. The label is read best-effort and the id stays
+                            // as the detail, so an unreadable row still refuses.
+                            let label = match self
+                                .selection_service
+                                .as_ref()
+                                .map(|service| service.connection_store.clone())
+                            {
+                                Some(store) => match codegg_core::identity::ProviderConnectionId::parse(&connection_id) {
+                                    Ok(id) => store
+                                        .get(&id)
+                                        .await
+                                        .ok()
+                                        .flatten()
+                                        .map(|connection| connection.display_name)
+                                        .filter(|name| !name.is_empty())
+                                        .unwrap_or_else(|| connection_id.clone()),
+                                    Err(_) => connection_id.clone(),
+                                },
+                                None => connection_id.clone(),
+                            };
                             return Ok(CoreResponse::Error {
                                 code: "connection_state".to_string(),
                                 message: format!(
-                                    "selected provider connection {} is {}",
-                                    connection_id, state
+                                    "selected provider connection '{label}' ('{connection_id}') is {state}"
                                 ),
                             });
                         }
@@ -672,8 +706,20 @@ impl CoreDaemon {
                 let locators = turn_registry_locators(
                     locators,
                     durable_provider.as_deref(),
+                    pinned_display_name.as_deref(),
                     credential_locator.as_ref(),
                 );
+                // The key the registry holds for this turn's provider, which is
+                // not the implementation id: a kind with several active
+                // connections registers each under `KIND:NAME`. `architecture/provider.md`,
+                // "Turn Credential Authority".
+                let registry_key = durable_provider.as_deref().map(|kind| {
+                    crate::core::session_selection::pinned_registration_key(
+                        &locators,
+                        kind,
+                        pinned_display_name.as_deref().unwrap_or_default(),
+                    )
+                });
                 crate::provider::register_builtin_with_config_connections(
                     &mut registry,
                     &config,
@@ -705,14 +751,38 @@ impl CoreDaemon {
                     // `other:opencode_go`, and neither the storage key nor a
                     // bare string split is a registry id. A session with no
                     // durable authority falls back to the client segment.
-                    let provider_name = match durable_provider.as_deref() {
-                        Some(provider) => provider.to_owned(),
+                    let provider_name = match registry_key.as_deref() {
+                        Some(key) => key.to_owned(),
                         None => {
-                            crate::core::session_selection::runtime_model_provider_segment(&model)
-                                .to_owned()
+                            crate::core::session_selection::runtime_provider_key(&model).to_owned()
                         }
                     };
                     if registry.get(&provider_name).is_none() {
+                        // A bare kind with two active connections is absent by
+                        // design. Ask the grammar which key was meant: it names the
+                        // connection or refuses with the names that exist, instead
+                        // of hiding a connection the user already has.
+                        if let Some(selection_service) = self.selection_service.as_ref() {
+                            if let Err(resolve_error) =
+                                crate::core::session_selection::resolve_turn_provider(
+                                    selection_service.connection_store.as_ref(),
+                                    &model,
+                                )
+                                .await
+                            {
+                                if matches!(
+                                    resolve_error,
+                                    ModelSelectResolveError::AmbiguousProvider { .. }
+                                        | ModelSelectResolveError::UnknownConnectionName { .. }
+                                        | ModelSelectResolveError::NameNotUnique { .. }
+                                ) {
+                                    return Ok(CoreResponse::Error {
+                                        code: resolve_error.code().to_string(),
+                                        message: resolve_error.message(),
+                                    });
+                                }
+                            }
+                        }
                         crate::bus::global::GlobalEventBus::publish(
                             crate::bus::events::AppEvent::Error {
                                 session_id: Some(session_id.clone()),
@@ -4724,30 +4794,49 @@ mod tests {
             account_ref: "pooled-account".to_string(),
         };
 
-        let seeded = turn_registry_locators(Vec::new(), Some("minimax"), Some(&pinned));
+        let seeded = turn_registry_locators(Vec::new(), Some("minimax"), None, Some(&pinned));
         assert_eq!(
             seeded,
             vec![("minimax".to_string(), pinned.clone())],
             "a pinned provider the pool could not resolve must be seeded with its own locator",
         );
 
+        let peer = crate::provider::TurnCredentialLocator {
+            provider_ref: "provider-ref".to_string(),
+            account_ref: "peer-account".to_string(),
+        };
+        let named = turn_registry_locators(
+            vec![("minimax:peer".to_string(), peer)],
+            Some("minimax"),
+            Some("work"),
+            Some(&pinned),
+        );
+        assert_eq!(
+            named.get(1),
+            Some(&("minimax:work".to_string(), pinned.clone())),
+            "a pin whose kind the pool speaks for by name registers under its own name, so a \
+             second connection of that kind cannot collide with it",
+        );
+
         let already_resolved = turn_registry_locators(
             vec![("minimax".to_string(), pooled.clone())],
             Some("minimax"),
+            Some("work"),
             Some(&pinned),
         );
         assert_eq!(
             already_resolved,
             vec![("minimax".to_string(), pooled)],
-            "the pool's own answer must not be displaced by the pin",
+            "the pool's own answer must not be displaced by the pin, and a kind the pool already \
+             registers bare keeps that key",
         );
 
         assert!(
-            turn_registry_locators(Vec::new(), None, Some(&pinned)).is_empty(),
+            turn_registry_locators(Vec::new(), None, None, Some(&pinned)).is_empty(),
             "a locator without a provider names no provider and must seed nothing",
         );
         assert!(
-            turn_registry_locators(Vec::new(), Some("minimax"), None).is_empty(),
+            turn_registry_locators(Vec::new(), Some("minimax"), None, None).is_empty(),
             "a provider without a locator has no account to seed",
         );
     }
@@ -4805,6 +4894,7 @@ mod tests {
             Err(
                 crate::core::session_selection::ModelSelectResolveError::ConnectionNotSelectable {
                     connection_id: disabled_id.as_str().to_string(),
+                    name: String::new(),
                     state: "disabled".to_string(),
                 }
             ),

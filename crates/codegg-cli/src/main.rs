@@ -2693,15 +2693,39 @@ async fn cmd_providers() -> Result<(), AppError> {
     Ok(())
 }
 
+fn model_provider_entries(
+    registry: &ProviderRegistry,
+    connection_keys: impl IntoIterator<Item = String>,
+) -> Vec<(String, &dyn provider::Provider)> {
+    let mut keys = connection_keys.into_iter().collect::<Vec<_>>();
+    keys.extend(registry.list().into_iter().map(|p| p.id().to_string()));
+    keys.sort();
+    keys.dedup();
+    keys.into_iter()
+        .filter_map(|key| registry.get(&key).map(|provider| (key, provider)))
+        .collect()
+}
+
+fn model_provider_heading(registration_key: &str, provider: &dyn provider::Provider) -> String {
+    if registration_key == provider.id() {
+        format!("{}:", provider.name())
+    } else {
+        format!("{} [{}]:", provider.name(), registration_key)
+    }
+}
+
 async fn cmd_models(provider_filter: Option<String>) -> Result<(), AppError> {
     let config = Config::load_or_default();
     let mut registry = ProviderRegistry::new();
     let locators = codegg::core::session_selection::user_connection_credential_locators().await;
     provider::register_builtin_with_config_connections(&mut registry, &config, &locators, None);
 
-    let providers = registry.list();
+    let providers = model_provider_entries(&registry, locators.iter().map(|(key, _)| key.clone()));
     let providers = match &provider_filter {
-        Some(f) => providers.into_iter().filter(|p| p.id() == f).collect(),
+        Some(filter) => providers
+            .into_iter()
+            .filter(|(key, provider)| key == filter || provider.id() == filter)
+            .collect(),
         None => providers,
     };
 
@@ -2716,9 +2740,9 @@ async fn cmd_models(provider_filter: Option<String>) -> Result<(), AppError> {
         return Ok(());
     }
 
-    for p in providers {
-        println!("{}:", p.name());
-        match p.models().await {
+    for (registration_key, provider) in providers {
+        println!("{}", model_provider_heading(&registration_key, provider));
+        match provider.models().await {
             Ok(models) => {
                 for m in models {
                     println!("  {} ({})", m.id, m.name);
@@ -2731,6 +2755,63 @@ async fn cmd_models(provider_filter: Option<String>) -> Result<(), AppError> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod model_listing_tests {
+    use super::*;
+
+    #[derive(Clone)]
+    struct ListingProvider;
+
+    #[async_trait::async_trait]
+    impl provider::Provider for ListingProvider {
+        fn id(&self) -> &str {
+            "k"
+        }
+
+        fn name(&self) -> &str {
+            "Test kind"
+        }
+
+        fn clone_box(&self) -> Box<dyn provider::Provider> {
+            Box::new(self.clone())
+        }
+
+        async fn stream(
+            &self,
+            _request: &provider::ChatRequest,
+        ) -> Result<provider::EventStream, provider::ProviderError> {
+            unreachable!("model listing does not stream")
+        }
+
+        async fn models(&self) -> Result<Vec<provider::ModelInfo>, provider::ProviderError> {
+            unreachable!("the heading formatter does not discover models")
+        }
+    }
+
+    #[test]
+    fn two_same_kind_connections_have_distinguishable_model_labels() {
+        let mut registry = ProviderRegistry::new();
+        registry.register_as("k:a", ListingProvider);
+        registry.register_as("k:b", ListingProvider);
+
+        let labels = ["k:a", "k:b"]
+            .into_iter()
+            .map(|key| {
+                let provider = registry.get(key).expect("registration key is present");
+                model_provider_heading(key, provider)
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            labels,
+            vec![
+                "Test kind [k:a]:".to_string(),
+                "Test kind [k:b]:".to_string()
+            ]
+        );
+    }
 }
 
 async fn cmd_sessions(archived: bool) -> Result<(), AppError> {

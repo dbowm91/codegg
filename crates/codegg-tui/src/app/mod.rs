@@ -10267,6 +10267,37 @@ impl App {
         );
     }
 
+    /// Apply the connection catalog a sessionless model dialog asked for.
+    ///
+    /// Only the connection identity is wanted here, so the selection and the
+    /// per-connection catalog stay empty: a sessionless load supersedes
+    /// nothing, because the session-scoped load that carries a bound
+    /// selection cannot run until a session exists.
+    pub fn apply_model_dialog_connections(
+        &mut self,
+        connections: Vec<codegg::protocol::provider::ProviderConnectionSummaryDto>,
+        error: Option<String>,
+    ) {
+        if let Some(error) = error {
+            tracing::warn!("model dialog connection list failed: {error}");
+            return;
+        }
+        if connections.is_empty() {
+            return;
+        }
+        self.dialog_state
+            .model_dialog
+            .set_connection_context(&connections, None, &[], None);
+        if let Some(dialog) = self
+            .focus_manager
+            .dialog_mut::<crate::components::dialogs::model::ModelDialog>(
+                crate::components::component::DialogType::Model,
+            )
+        {
+            dialog.set_connection_context(&connections, None, &[], None);
+        }
+    }
+
     /// Completion for [`Self::persist_model_selection`].
     ///
     /// The daemon's durable selection is what actually runs, so a refused
@@ -10292,6 +10323,15 @@ impl App {
                 model = %model,
                 "model selection persisted to durable session selection"
             );
+            // The write named a connection, so the dialog's bound connection,
+            // its connection list and the displayed model are all one read
+            // stale. Reload from the durable row instead of keeping the
+            // context the picker held before the write: a bound connection
+            // that did not move is how `/models` came to tick and commit the
+            // connection the operator had just left.
+            if let Some(session_id) = self.active_session_id().map(str::to_owned) {
+                crate::commands::session_selection::start_selection_refresh(self, session_id, None);
+            }
             return;
         };
         // The daemon's durable selection is what actually runs, so a refused

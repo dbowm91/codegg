@@ -606,6 +606,14 @@ selected model, and bounded removed-model list. Disable, tombstone,
 missing credentials, stale health, and removed models are surfaced as
 lifecycle diagnostics and never trigger fallback to another connection.
 
+A credential rotation under an existing name does not strand a pinned session.
+`EggpoolProvisioner::finalize` re-points `provider_connection_id`,
+`provider_connection_revision` and `model_catalog_revision` for every session
+pinned to the retired row, inside the transaction that publishes the
+replacement. An update that changes the endpoint, the TLS policy or the scope
+leaves the pins untouched; such a session is refused by display name rather
+than moved to a sibling connection.
+
 ### Legacy Resolution
 
 `legacy_resolution.rs` resolves a legacy `provider/model` string
@@ -617,6 +625,13 @@ non-fallbacking, and read-only. Outcomes:
 - `AmbiguousLegacyProvider` — multiple matches
 - `DisabledLegacyConnection` — match is disabled/tombstoned/error
 - `MissingCredentialLegacyConnection` — match lacks credential
+
+`qualified_model.rs` adds the `KIND:NAME/MODEL` grammar beside it. An
+unqualified string still resolves through `resolve_legacy_model_string`, so
+`provider/model` keeps exactly the behaviour above; a qualified string
+resolves its name against the same catalog and reports
+`UnknownConnectionName`, `NotSelectable` or `NameNotUnique` without ever
+substituting a connection.
 
 ## Key Types & APIs
 
@@ -984,6 +999,10 @@ re-resolved enforcement.
 - `crates/codegg-core/src/workspace.rs` — Workspace registry
 
 ## Source verification
+
+Verified 2026-12-09 for the rotation re-point against
+`EggpoolProvisioner::finalize` and `display_name_for` in `src/core/eggpool.rs`,
+and `classify_durable_model_selection` in `src/core/session_selection.rs`.
 
 Verified 2026-10-23 against `crates/codegg-core/src/session/*.rs` and
 `crates/codegg-core/src/session/schema.rs`.

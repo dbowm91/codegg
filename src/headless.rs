@@ -174,6 +174,15 @@ impl HeadlessRuntime {
                 .ok_or_else(|| HeadlessError::AgentNotFound("default".to_string()))?
         };
 
+        // The key a string names is not always the key it wrote: a kind with one
+        // active connection registers under the bare kind. A descriptor session has one provider, so
+        // it keeps the descriptor's own id.
+        let provider_id = match &options.descriptor {
+            Some(_) => provider_id,
+            None => {
+                crate::core::session_selection::user_resolved_provider_key(&model_selection).await
+            }
+        };
         let provider = match injected_provider {
             Some(provider) => provider,
             None => registry
@@ -306,15 +315,26 @@ fn take_test_seams(_options: &mut HeadlessOptions) -> (Option<Box<dyn Provider>>
     (None, None)
 }
 
-/// Split `provider/model` selection strings, matching `exec`.
+/// Split a model selection string into the provider registration key and the
+/// model id, matching `exec`.
+///
+/// `KIND:NAME/MODEL` names one connection and `KIND/MODEL` keeps its legacy
+/// meaning; a bare model id still defaults to `openai`. The split is the shared
+/// grammar rather than a second one.
 fn split_model_selection(model: &str) -> (String, String) {
-    if let Some(position) = model.find('/') {
-        (
-            model[..position].to_string(),
-            model[position + 1..].to_string(),
-        )
-    } else {
-        ("openai".to_string(), model.to_string())
+    let parsed = codegg_core::session::qualified_model::ModelAddress::parse(model);
+    if !model.contains('/') {
+        if parsed.is_err() && model.contains(':') {
+            return (String::new(), String::new());
+        }
+        return ("openai".to_string(), model.to_string());
+    }
+    match parsed {
+        Ok(address) => (
+            address.provider_key().to_string(),
+            address.model().to_string(),
+        ),
+        Err(_) => (String::new(), String::new()),
     }
 }
 
@@ -415,5 +435,46 @@ mod tests {
             .err()
             .expect("unknown agent");
         assert!(matches!(error, HeadlessError::AgentNotFound(name) if name == "missing-agent"));
+    }
+}
+
+#[cfg(test)]
+mod model_selection_grammar {
+    use super::split_model_selection;
+
+    #[test]
+    fn a_named_connection_is_carried_as_the_provider_key() {
+        assert_eq!(
+            split_model_selection("openai:alpha/gpt-4o"),
+            ("openai:alpha".to_string(), "gpt-4o".to_string())
+        );
+    }
+
+    #[test]
+    fn a_legacy_pair_and_a_bare_model_keep_their_meaning() {
+        assert_eq!(
+            split_model_selection("openai/gpt-4o"),
+            ("openai".to_string(), "gpt-4o".to_string())
+        );
+        assert_eq!(
+            split_model_selection("gpt-4o"),
+            ("openai".to_string(), "gpt-4o".to_string())
+        );
+    }
+
+    #[test]
+    fn the_other_storage_form_loses_only_its_prefix() {
+        assert_eq!(
+            split_model_selection("other:opencode_go/gpt-5"),
+            ("opencode_go".to_string(), "gpt-5".to_string())
+        );
+    }
+
+    #[test]
+    fn a_named_connection_without_a_model_is_refused() {
+        assert_eq!(
+            split_model_selection("openai:alpha"),
+            (String::new(), String::new())
+        );
     }
 }

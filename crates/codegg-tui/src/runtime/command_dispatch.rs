@@ -1307,7 +1307,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ProviderConnectionFinished {
             operation_id,
             provider_id,
-            display_name,
+            display_name: _,
             result,
         } => {
             // Stale-completion guard: only the in-flight operation may mutate
@@ -1330,7 +1330,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                     // validated, which catalog discovery never establishes for
                     // most providers.
                     let message = crate::components::dialogs::connect::connect_success_message(
-                        &display_name,
+                        &result.connection.display_name,
                         &result.connection.endpoint,
                         result.models.len(),
                         result
@@ -1504,6 +1504,12 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 }
             }
         }
+        TuiCommand::ModelDialogConnectionsLoad => {
+            crate::commands::session_selection::start_model_dialog_connections(app);
+        }
+        TuiCommand::ModelDialogConnectionsLoaded { connections, error } => {
+            app.apply_model_dialog_connections(connections, error);
+        }
         TuiCommand::ModelSelectPersisted {
             model,
             preference,
@@ -1581,6 +1587,26 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         }
                     },
                 );
+            if error.is_none() {
+                app.dialog_state.model_dialog.set_connection_context(
+                    &connections,
+                    selection.as_ref(),
+                    &models,
+                    focused_connection_id.as_deref(),
+                );
+                app.focus_manager
+                    .with_dialog_mut::<crate::components::dialogs::model::ModelDialog, _>(
+                        crate::components::component::DialogType::Model,
+                        |dialog| {
+                            dialog.set_connection_context(
+                                &connections,
+                                selection.as_ref(),
+                                &models,
+                                focused_connection_id.as_deref(),
+                            );
+                        },
+                    );
+            }
 
             let Some(dialog) = app.dialog_state.connection_selection_dialog.as_mut() else {
                 return;
@@ -3704,6 +3730,65 @@ mod stale_completion_tests {
         assert!(
             !text.contains("fallback"),
             "a published level is not a fallback:\n{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_success_notice_uses_returned_connection_name() {
+        use codegg::protocol::provider::{
+            CreateProviderConnectionResult, ProviderConnectionSummaryDto,
+        };
+
+        let mut app = App::new_for_testing("/tmp".into());
+        let mut dialog = crate::components::dialogs::connect::ConnectDialog::new(
+            Vec::new(),
+            app.ui_state.theme.clone(),
+        );
+        dialog.operation_id = Some("operation-1".into());
+        app.dialog_state.connect_dialog = Some(dialog);
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ProviderConnectionFinished {
+                operation_id: "operation-1".into(),
+                provider_id: "opencode_go".into(),
+                display_name: "wizard name".into(),
+                result: Ok(CreateProviderConnectionResult {
+                    operation_id: "operation-1".into(),
+                    connection: ProviderConnectionSummaryDto {
+                        id: "connection-1".into(),
+                        provider_kind: "opencode_go".into(),
+                        display_name: "saved connection name".into(),
+                        endpoint: "https://provider.test".into(),
+                        tls_policy: "required".into(),
+                        scope: "account".into(),
+                        state: "active".into(),
+                        revision: 1,
+                        model_count: 0,
+                        catalog_revision: Some("catalog-1".into()),
+                        health: None,
+                        credential_hint: None,
+                    },
+                    models: Vec::new(),
+                    catalog_revision: "catalog-1".into(),
+                }),
+            },
+        )
+        .await;
+
+        assert!(
+            app.messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("saved connection name")),
+            "the success notice must use the persisted display name"
+        );
+        assert!(
+            !app.messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("wizard name")),
+            "the request's earlier name is not authoritative"
         );
     }
 }

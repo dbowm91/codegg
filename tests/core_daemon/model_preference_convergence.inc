@@ -11,7 +11,8 @@ use super::common;
 use codegg::core::session_selection::{
     apply_last_used_preference, apply_preference_error_code, canonical_runtime_model,
     durable_selected_runtime_model, has_explicit_selection, resolve_model_select_target,
-    update_selection, ModelSelectResolveError, ModelSelectTarget, SelectionUpdateOutcome,
+    resolve_turn_provider, update_selection, ModelSelectResolveError, ModelSelectTarget,
+    SelectionUpdateOutcome,
 };
 use codegg_core::approval::{PreferenceApplicationOutcome, RuntimePreferenceStore};
 use codegg_core::identity::{PrincipalId, ProviderConnectionId};
@@ -378,6 +379,126 @@ async fn model_select_rejects_disabled_connection_without_fallback() {
         err,
         ModelSelectResolveError::ConnectionNotSelectable { .. }
     ));
+}
+
+// ── Named connections (A002) ─────────────────────────────────────────
+
+#[tokio::test(flavor = "current_thread")]
+async fn model_select_resolves_one_of_two_named_connections() {
+    // Before the grammar, the second connection of a kind had no spelling at
+    // all: every string that named the kind answered `AmbiguousProvider`, so
+    // this assertion could not be written.
+    let pool = migrated_pool().await;
+    let conn_store = ProviderConnectionStore::new(pool.clone());
+    let _alpha = seed_connection(&conn_store, ProviderKind::OpenAi, "alpha", "acct-a").await;
+    let beta = seed_connection(&conn_store, ProviderKind::OpenAi, "beta", "acct-b").await;
+    let config = codegg::config::schema::Config::default();
+
+    let resolved = resolve_model_select_target(&conn_store, "openai:beta/gpt-4o", &config)
+        .await
+        .expect("a name selects one of two connections");
+    assert_eq!(
+        resolved,
+        ModelSelectTarget::Connection {
+            connection_id: beta,
+            model_id: "gpt-4o".to_string(),
+        }
+    );
+
+    let ambiguous = resolve_model_select_target(&conn_store, "openai/gpt-4o", &config)
+        .await
+        .expect_err("an unnamed string still refuses to pick");
+    assert!(
+        matches!(
+            ambiguous,
+            ModelSelectResolveError::AmbiguousProvider { count: 2, .. }
+        ),
+        "expected a two-connection ambiguity, got {ambiguous:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn model_select_refusal_lists_the_connection_names_that_exist() {
+    let pool = migrated_pool().await;
+    let conn_store = ProviderConnectionStore::new(pool.clone());
+    let _alpha = seed_connection(&conn_store, ProviderKind::OpenAi, "alpha", "acct-a").await;
+    let config = codegg::config::schema::Config::default();
+
+    let error = resolve_model_select_target(&conn_store, "openai:gamma/gpt-4o", &config)
+        .await
+        .expect_err("an unknown name must refuse rather than fall back");
+    assert_eq!(error.code(), "unknown_connection_name");
+    match &error {
+        ModelSelectResolveError::UnknownConnectionName {
+            provider_kind,
+            name,
+            available,
+        } => {
+            assert_eq!(provider_kind, "openai");
+            assert_eq!(name, "gamma");
+            assert_eq!(available, &vec!["alpha".to_string()]);
+        }
+        other => panic!("expected UnknownConnectionName, got {other:?}"),
+    }
+    assert!(
+        error.message().contains("alpha"),
+        "the refusal must name the connections that exist: {}",
+        error.message()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn model_select_names_the_connection_it_refuses() {
+    let pool = migrated_pool().await;
+    let conn_store = ProviderConnectionStore::new(pool.clone());
+    let alpha = seed_connection(&conn_store, ProviderKind::OpenAi, "alpha", "acct-a").await;
+    let connection = conn_store.get(&alpha).await.unwrap().unwrap();
+    conn_store
+        .disable(&alpha, connection.revision)
+        .await
+        .unwrap();
+    let config = codegg::config::schema::Config::default();
+
+    let error = resolve_model_select_target(&conn_store, "openai:alpha/gpt-4o", &config)
+        .await
+        .expect_err("a disabled connection cannot be selected");
+    assert_eq!(error.code(), "connection_not_selectable");
+    assert!(
+        error.message().contains("alpha"),
+        "the refusal must name the connection, not only its id: {}",
+        error.message()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn turn_provider_key_stays_bare_until_a_second_connection_exists() {
+    let pool = migrated_pool().await;
+    let conn_store = ProviderConnectionStore::new(pool.clone());
+    let _alpha = seed_connection(&conn_store, ProviderKind::OpenAi, "alpha", "acct-a").await;
+
+    assert_eq!(
+        resolve_turn_provider(&conn_store, "openai/gpt-4o")
+            .await
+            .unwrap(),
+        "openai",
+        "one active connection keeps the registry key it had before names existed"
+    );
+    assert_eq!(
+        resolve_turn_provider(&conn_store, "openai:alpha/gpt-4o")
+            .await
+            .unwrap(),
+        "openai",
+        "a name on the only connection of its kind means that same connection"
+    );
+
+    let _beta = seed_connection(&conn_store, ProviderKind::OpenAi, "beta", "acct-b").await;
+    assert_eq!(
+        resolve_turn_provider(&conn_store, "openai:beta/gpt-4o")
+            .await
+            .unwrap(),
+        "openai:beta",
+        "a second connection re-keys the kind by name"
+    );
 }
 
 // ── Runtime projection helpers ───────────────────────────────────────

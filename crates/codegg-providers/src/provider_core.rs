@@ -643,11 +643,51 @@ impl ProviderRegistry {
 
     pub fn register(&mut self, provider: impl Provider + 'static) {
         let id = provider.id().to_string();
-        self.providers.insert(id, Box::new(provider));
+        self.register_as(id, provider);
     }
 
+    /// Register one provider instance under an explicit registration key.
+    ///
+    /// The key is the identity a turn resolves to, not the implementation
+    /// identity: a provider kind with several active connections registers one
+    /// instance per connection, under KIND:NAME, and the bare KIND only when a
+    /// single connection speaks for the kind. [Provider::id] is unchanged on
+    /// every instance, so capability, environment-variable and configuration
+    /// lookups still see the implementation.
+    pub fn register_as(&mut self, key: impl Into<String>, provider: impl Provider + 'static) {
+        self.providers.insert(key.into(), Box::new(provider));
+    }
+
+    /// Look a provider up by registration key.
+    ///
+    /// An exact key wins. Otherwise the instances registered under one
+    /// implementation id are scanned: exactly one answers, and several refuse
+    /// rather than pick, because a credential is baked into the instance and
+    /// choosing the wrong one would silently rotate a user's key.
     pub fn get(&self, id: &str) -> Option<&dyn Provider> {
-        self.providers.get(id).map(|p| p.as_ref())
+        if let Some(provider) = self.providers.get(id) {
+            return Some(provider.as_ref());
+        }
+        let mut matches = self.providers.values().filter(|p| p.id() == id);
+        let first = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(first.as_ref())
+    }
+
+    /// Any instance of an implementation id, for a capability question only.
+    ///
+    /// Every instance of one kind is the same implementation and differs only
+    /// by the credential it holds, so whether a kind supports tools, vision or
+    /// a wire surface is answerable by any of them. This must never choose the
+    /// credential for a request: a turn resolves its provider through
+    /// registration key and [get].
+    pub fn get_any_of_kind(&self, kind: &str) -> Option<&dyn Provider> {
+        self.providers
+            .values()
+            .map(|p| p.as_ref())
+            .find(|p| p.id() == kind)
     }
 
     pub fn list(&self) -> Vec<&dyn Provider> {
@@ -784,6 +824,7 @@ pub fn builtin_registration_order() -> &'static [&'static str] {
 /// bearer selection is centralized rather than branched per factory.
 pub(crate) fn resolve_provider_credential(
     provider_id: &str,
+    registration_key: &str,
     cfg: Option<&codegg_config::schema::ProviderConfig>,
     env_var: Option<&str>,
     store: Option<&std::sync::Arc<CredentialStore>>,
@@ -794,7 +835,10 @@ pub(crate) fn resolve_provider_credential(
     // precisely so a connection's key changes while the rest of the machine
     // (config, env, other stored records) still holds the old one, and any
     // later source could silently undo the rotation the user just performed.
-    if let Some(pin) = pins.iter().find(|pin| pin.provider_id == provider_id) {
+    if let Some(pin) = pins
+        .iter()
+        .find(|pin| pin.registration_key == registration_key)
+    {
         if pin.credential.secret.is_empty() {
             return Ok(None);
         }
@@ -962,7 +1006,48 @@ fn ensure_api_key_credential(name: &str, resolved: &ResolvedAuth) -> Option<Cred
     }
 }
 
-/// Register a provider that accepts a full [`Credential`] envelope.
+/// Resolve each distinct pinned registration key for this provider. Without a pin,
+/// retain the ordinary config, environment, and store resolution branch.
+fn resolve_provider_registrations(
+    provider_id: &str,
+    cfg: Option<&codegg_config::schema::ProviderConfig>,
+    env_var: Option<&str>,
+    scope: &RegistrationScope<'_>,
+) -> Vec<(
+    String,
+    Result<Option<ResolvedAuth>, crate::auth_types::AuthError>,
+)> {
+    let mut registration_keys = Vec::new();
+    for pin in scope
+        .pins
+        .iter()
+        .filter(|pin| pin.provider_id == provider_id)
+    {
+        if !registration_keys.contains(&pin.registration_key) {
+            registration_keys.push(pin.registration_key.clone());
+        }
+    }
+    if registration_keys.is_empty() {
+        registration_keys.push(provider_id.to_string());
+    }
+
+    registration_keys
+        .into_iter()
+        .map(|registration_key| {
+            let resolved = resolve_provider_credential(
+                provider_id,
+                &registration_key,
+                cfg,
+                env_var,
+                scope.store,
+                scope.pins,
+            );
+            (registration_key, resolved)
+        })
+        .collect()
+}
+
+/// Register a provider that accepts a full credential envelope.
 fn register_credential_provider<F>(
     registry: &mut ProviderRegistry,
     providers: Option<&std::collections::HashMap<String, codegg_config::schema::ProviderConfig>>,
@@ -972,47 +1057,51 @@ fn register_credential_provider<F>(
     scope: &RegistrationScope<'_>,
     factory: F,
 ) where
-    F: FnOnce(Credential) -> Box<dyn Provider>,
+    F: Fn(Credential) -> Box<dyn Provider>,
 {
     if disabled
         .map(|d| !d.contains(&name.to_string()))
         .unwrap_or(true)
     {
         let cfg_opt = providers.and_then(|p| p.get(name));
-        match resolve_provider_credential(name, cfg_opt, Some(env_var), scope.store, scope.pins) {
-            Ok(Some(resolved)) => {
-                if !resolved.credential.secret.is_empty() {
-                    tracing::debug!(
-                        "register_credential_provider: registering provider '{}' via {}",
-                        name,
-                        resolved.source.as_str()
-                    );
-                    registry.register(factory(resolved.credential));
-                } else {
+        for (registration_key, resolved) in
+            resolve_provider_registrations(name, cfg_opt, Some(env_var), scope)
+        {
+            match resolved {
+                Ok(Some(resolved)) => {
+                    if !resolved.credential.secret.is_empty() {
+                        tracing::debug!(
+                            "register_credential_provider: registering provider '{}' via {}",
+                            name,
+                            resolved.source.as_str()
+                        );
+                        registry.register_as(registration_key, factory(resolved.credential));
+                    } else {
+                        tracing::warn!(
+                            "register_credential_provider: NO KEY for provider '{}', env_var='{}' (empty resolved key)",
+                            name,
+                            env_var
+                        );
+                    }
+                }
+                Ok(None) => {
                     tracing::warn!(
-                        "register_credential_provider: NO KEY for provider '{}', env_var='{}' (empty resolved key)",
+                        "register_credential_provider: NO KEY for provider '{}', env_var='{}' (no credential configured)",
                         name,
                         env_var
                     );
                 }
-            }
-            Ok(None) => {
-                tracing::warn!(
-                    "register_credential_provider: NO KEY for provider '{}', env_var='{}' (no credential configured)",
-                    name,
-                    env_var
-                );
-            }
-            Err(e) => {
-                // Recognize-but-unimplemented auth modes (e.g. OAuthDevice,
-                // ExternalCommand) should not prevent other providers from
-                // loading. Log and skip.
-                tracing::warn!(
-                    "register_credential_provider: provider '{}' could not be resolved: {}",
-                    name,
-                    e
-                );
-                scope.failures.borrow_mut().push((name.to_string(), e));
+                Err(e) => {
+                    // Recognize-but-unimplemented auth modes (e.g. OAuthDevice,
+                    // ExternalCommand) should not prevent other providers from
+                    // loading. Log and skip.
+                    tracing::warn!(
+                        "register_credential_provider: provider '{}' could not be resolved: {}",
+                        name,
+                        e
+                    );
+                    scope.failures.borrow_mut().push((name.to_string(), e));
+                }
             }
         }
     }
@@ -1028,38 +1117,42 @@ fn register_api_key_provider<F>(
     scope: &RegistrationScope<'_>,
     factory: F,
 ) where
-    F: FnOnce(String) -> Box<dyn Provider>,
+    F: Fn(String) -> Box<dyn Provider>,
 {
     if disabled
         .map(|d| !d.contains(&name.to_string()))
         .unwrap_or(true)
     {
         let cfg_opt = providers.and_then(|p| p.get(name));
-        match resolve_provider_credential(name, cfg_opt, Some(env_var), scope.store, scope.pins) {
-            Ok(Some(resolved)) => {
-                if let Some(cred) = ensure_api_key_credential(name, &resolved) {
-                    tracing::debug!(
-                        "register_api_key_provider: registering provider '{}' via {}",
-                        name,
-                        resolved.source.as_str()
-                    );
-                    registry.register(factory(cred.secret));
+        for (registration_key, resolved) in
+            resolve_provider_registrations(name, cfg_opt, Some(env_var), scope)
+        {
+            match resolved {
+                Ok(Some(resolved)) => {
+                    if let Some(cred) = ensure_api_key_credential(name, &resolved) {
+                        tracing::debug!(
+                            "register_api_key_provider: registering provider '{}' via {}",
+                            name,
+                            resolved.source.as_str()
+                        );
+                        registry.register_as(registration_key, factory(cred.secret));
+                    }
                 }
-            }
-            Ok(None) => {
-                tracing::warn!(
-                    "register_api_key_provider: NO KEY for provider '{}', env_var='{}' (no credential configured)",
-                    name,
-                    env_var
-                );
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "register_api_key_provider: provider '{}' could not be resolved: {}",
-                    name,
-                    e
-                );
-                scope.failures.borrow_mut().push((name.to_string(), e));
+                Ok(None) => {
+                    tracing::warn!(
+                        "register_api_key_provider: NO KEY for provider '{}', env_var='{}' (no credential configured)",
+                        name,
+                        env_var
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "register_api_key_provider: provider '{}' could not be resolved: {}",
+                        name,
+                        e
+                    );
+                    scope.failures.borrow_mut().push((name.to_string(), e));
+                }
             }
         }
     }
@@ -1078,38 +1171,42 @@ fn register_config_provider<F>(
     scope: &RegistrationScope<'_>,
     factory: F,
 ) where
-    F: FnOnce(String, Option<String>) -> Box<dyn Provider>,
+    F: Fn(String, Option<String>) -> Box<dyn Provider>,
 {
     if disabled
         .map(|d| !d.contains(&name.to_string()))
         .unwrap_or(true)
     {
         let cfg_opt = providers.and_then(|p| p.get(name));
-        match resolve_provider_credential(name, cfg_opt, None, scope.store, scope.pins) {
-            Ok(Some(resolved)) => {
-                if let Some(cred) = ensure_api_key_credential(name, &resolved) {
-                    tracing::debug!(
-                        "register_config_provider: provider '{}' resolved via {}",
-                        name,
-                        resolved.source.as_str()
-                    );
-                    let base_url = cfg_opt.and_then(|c| c.base_url.clone());
-                    registry.register(factory(cred.secret, base_url));
+        for (registration_key, resolved) in
+            resolve_provider_registrations(name, cfg_opt, None, scope)
+        {
+            match resolved {
+                Ok(Some(resolved)) => {
+                    if let Some(cred) = ensure_api_key_credential(name, &resolved) {
+                        tracing::debug!(
+                            "register_config_provider: provider '{}' resolved via {}",
+                            name,
+                            resolved.source.as_str()
+                        );
+                        let base_url = cfg_opt.and_then(|c| c.base_url.clone());
+                        registry.register_as(registration_key, factory(cred.secret, base_url));
+                    }
                 }
-            }
-            Ok(None) => {
-                tracing::debug!(
-                    "register_config_provider: provider '{}' had no credential configured",
-                    name
-                );
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "register_config_provider: provider '{}' could not be resolved: {}",
-                    name,
-                    e
-                );
-                scope.failures.borrow_mut().push((name.to_string(), e));
+                Ok(None) => {
+                    tracing::debug!(
+                        "register_config_provider: provider '{}' had no credential configured",
+                        name
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "register_config_provider: provider '{}' could not be resolved: {}",
+                        name,
+                        e
+                    );
+                    scope.failures.borrow_mut().push((name.to_string(), e));
+                }
             }
         }
     }
@@ -1168,7 +1265,7 @@ pub fn register_builtin_with_config_connections(
         return register_builtin_with_config_failures(registry, config, None);
     };
     let mut pins: Vec<TurnCredentialPin> = Vec::with_capacity(locators.len());
-    for (provider_id, locator) in locators {
+    for (registration_key, locator) in locators {
         let Ok(Some(credential)) =
             resolved.get_credential(&locator.provider_ref, Some(&locator.account_ref))
         else {
@@ -1184,7 +1281,8 @@ pub fn register_builtin_with_config_connections(
             continue;
         }
         pins.push(TurnCredentialPin {
-            provider_id: provider_id.clone(),
+            provider_id: locator.provider_ref.clone(),
+            registration_key: registration_key.clone(),
             credential,
         });
     }
@@ -1429,8 +1527,10 @@ pub(crate) fn register_builtins_with_store(
 /// every registration helper so that a resolved connection wins for its own
 /// provider regardless of what config, env, or record ordering say.
 pub(crate) struct TurnCredentialPin {
-    /// Registry provider id this credential is authoritative for.
+    /// Implementation id used for config, environment, and capability lookups.
     pub provider_id: String,
+    /// Registry key under which this connection's provider instance is registered.
+    pub registration_key: String,
     pub credential: Credential,
 }
 
@@ -1495,8 +1595,13 @@ impl TurnCredentialError {
 
 /// Register the built-ins for one turn, under that turn's credential authority.
 ///
-/// `provider_id` is the registry id this turn will actually call. `locator`
-/// is the account the session's resolved connection is bound to:
+/// `provider_id` is the builtin this turn calls, and `registration_key` is the
+/// name its one instance registers under: the bare kind when a kind has a
+/// single active connection, `KIND:NAME` when it has several. They differ
+/// exactly then, and passing the key as the provider id selected no builtin
+/// at all — the turn failed as unresolved while the key it asked for was
+/// right. `locator` is the account the session's resolved connection is
+/// bound to:
 ///
 /// - `Some` — the bound record is the only admissible credential. It is read
 ///   by exact `(provider_ref, account_ref)`, pinned for the pass, and a
@@ -1512,6 +1617,7 @@ pub fn register_builtin_with_config_for_turn(
     registry: &mut ProviderRegistry,
     config: &codegg_config::schema::Config,
     provider_id: &str,
+    registration_key: &str,
     locator: Option<&TurnCredentialLocator>,
     store: Option<&std::sync::Arc<CredentialStore>>,
 ) -> Result<(), TurnCredentialError> {
@@ -1552,6 +1658,7 @@ pub fn register_builtin_with_config_for_turn(
             }
             Some(TurnCredentialPin {
                 provider_id: provider_id.to_string(),
+                registration_key: registration_key.to_string(),
                 credential,
             })
         }
@@ -1559,7 +1666,10 @@ pub fn register_builtin_with_config_for_turn(
     };
     let pins = pin.as_slice();
     let failures = register_builtins_with_store(registry, config, store, pins);
-    if let Some((_, error)) = failures.into_iter().find(|(name, _)| name == provider_id) {
+    if let Some((_, error)) = failures
+        .into_iter()
+        .find(|(name, _)| name == registration_key)
+    {
         return Err(match error {
             crate::auth_types::AuthError::AmbiguousCredential { candidates, .. } => {
                 TurnCredentialError::Ambiguous {
@@ -1577,7 +1687,7 @@ pub fn register_builtin_with_config_for_turn(
         .disabled_providers
         .as_ref()
         .is_some_and(|disabled| disabled.iter().any(|entry| entry == provider_id));
-    if pin.is_some() && !explicitly_disabled && registry.get(provider_id).is_none() {
+    if pin.is_some() && !explicitly_disabled && registry.get(registration_key).is_none() {
         // A bound credential that cannot build a provider (wrong credential
         // kind for this transport, empty secret) must not degrade into "no
         // provider configured", which would send the turn to another key.
@@ -2337,10 +2447,16 @@ mod tests {
         let prev = std::env::var("RESOLVE_TEST_PROVIDER_API_KEY").ok();
         std::env::remove_var("RESOLVE_TEST_PROVIDER_API_KEY");
         let cfg = make_provider_config();
-        let resolved =
-            resolve_provider_credential("resolve_test_provider", Some(&cfg), None, None, &[])
-                .expect("ok")
-                .expect("some");
+        let resolved = resolve_provider_credential(
+            "resolve_test_provider",
+            "resolve_test_provider",
+            Some(&cfg),
+            None,
+            None,
+            &[],
+        )
+        .expect("ok")
+        .expect("some");
         assert_eq!(resolved.credential.secret, "inline-key");
         assert_eq!(resolved.credential.kind, CredentialKind::ApiKey);
         if let Some(v) = prev {
@@ -2378,6 +2494,7 @@ mod tests {
             ..Default::default()
         };
         let resolved = resolve_provider_credential(
+            "resolve_test_provider",
             "resolve_test_provider",
             Some(&cfg),
             None,
@@ -2435,10 +2552,16 @@ mod tests {
             .expect("put");
 
         // No config entry at all — exactly what `/connect` leaves behind.
-        let resolved =
-            resolve_provider_credential("connect_fallback_test", None, None, Some(&store), &[])
-                .expect("ok")
-                .expect("the stored credential must be found without config or env");
+        let resolved = resolve_provider_credential(
+            "connect_fallback_test",
+            "connect_fallback_test",
+            None,
+            None,
+            Some(&store),
+            &[],
+        )
+        .expect("ok")
+        .expect("the stored credential must be found without config or env");
         assert_eq!(resolved.credential.secret, "connect-added-key");
         assert_eq!(resolved.source, ResolvedAuthSource::UserStore);
 
@@ -2474,6 +2597,7 @@ mod tests {
             .expect("put");
 
         let resolved = resolve_provider_credential(
+            "connect_precedence_test",
             "connect_precedence_test",
             None,
             Some("CONNECT_PRECEDENCE_TEST_API_KEY"),
@@ -2773,9 +2897,16 @@ mod tests {
             encrypted_api_key: Some(encrypted),
             ..Default::default()
         };
-        let resolved = resolve_provider_credential("legacy_enc_test", Some(&cfg), None, None, &[])
-            .expect("ok")
-            .expect("some");
+        let resolved = resolve_provider_credential(
+            "legacy_enc_test",
+            "legacy_enc_test",
+            Some(&cfg),
+            None,
+            None,
+            &[],
+        )
+        .expect("ok")
+        .expect("some");
         assert_eq!(resolved.credential.secret, "decrypted-legacy-key");
         assert_eq!(resolved.source, ResolvedAuthSource::LegacyDecrypted);
 
@@ -2804,8 +2935,15 @@ mod tests {
             ..Default::default()
         };
         // No master key, no env override -> no credential resolved.
-        let resolved =
-            resolve_provider_credential("no_master_test", Some(&cfg), None, None, &[]).expect("ok");
+        let resolved = resolve_provider_credential(
+            "no_master_test",
+            "no_master_test",
+            Some(&cfg),
+            None,
+            None,
+            &[],
+        )
+        .expect("ok");
         assert!(resolved.is_none());
 
         if let Some(v) = prev_master {
@@ -2931,10 +3069,16 @@ mod tests {
             }),
             ..Default::default()
         };
-        let resolved =
-            resolve_provider_credential("xai", Some(&cfg), Some("XAI_API_KEY"), Some(&store), &[])
-                .expect("ok")
-                .expect("some");
+        let resolved = resolve_provider_credential(
+            "xai",
+            "xai",
+            Some(&cfg),
+            Some("XAI_API_KEY"),
+            Some(&store),
+            &[],
+        )
+        .expect("ok")
+        .expect("some");
         assert_eq!(resolved.credential.kind, CredentialKind::BearerToken);
         assert_eq!(resolved.credential.secret, "bearer-sentinel-xai");
         assert_eq!(resolved.source, ResolvedAuthSource::UserStore);
@@ -2980,6 +3124,7 @@ mod tests {
             };
             let err = match resolve_provider_credential(
                 provider,
+                provider,
                 Some(&cfg),
                 Some(env_var),
                 Some(&store),
@@ -3024,6 +3169,7 @@ mod tests {
         };
         let err = match resolve_provider_credential(
             "groq",
+            "groq",
             Some(&cfg),
             Some("GROQ_API_KEY"),
             Some(&store),
@@ -3061,6 +3207,7 @@ mod tests {
             ..Default::default()
         };
         let resolved = resolve_provider_credential(
+            "minimax",
             "minimax",
             Some(&cfg),
             Some("MINIMAX_API_KEY"),
@@ -3128,6 +3275,7 @@ mod tests {
             &mut registry,
             config,
             provider_id,
+            provider_id,
             locator,
             Some(&store),
         );
@@ -3154,39 +3302,166 @@ mod tests {
         }
     }
 
-    /// One model-listing server that reports the Authorization header it
-    /// received, so a test can prove *which key* the registered provider sends.
+    /// One model-listing server that reports each Authorization header it receives.
     fn capture_models_server() -> (String, std::sync::mpsc::Receiver<String>) {
+        capture_models_server_for_requests(1)
+    }
+
+    fn capture_models_server_for_requests(
+        request_count: usize,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("addr"));
         let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut buffer = [0u8; 4096];
-            let read = stream.read(&mut buffer).unwrap_or(0);
-            let request = String::from_utf8_lossy(&buffer[..read]).to_string();
-            let authorization = request
-                .lines()
-                .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
-                .map(|line| {
-                    line[line.find(':').expect("colon") + 1..]
-                        .trim()
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let _ = tx.send(authorization);
-            let body = "{\"data\":[{\"id\":\"probe-model\"}]}";
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+            for _ in 0..request_count {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).to_string();
+                let authorization = request
+                    .lines()
+                    .find(|line| line.to_ascii_lowercase().starts_with("authorization:"))
+                    .map(|line| {
+                        line[line.find(':').expect("colon") + 1..]
+                            .trim()
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let _ = tx.send(authorization);
+                let body = "{\"data\":[{\"id\":\"probe-model\"}]}";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
         });
         (base, rx)
+    }
+
+    #[tokio::test]
+    async fn register_connections_keeps_each_same_kind_pin_under_its_key() {
+        let (base_url, authorization) = capture_models_server_for_requests(2);
+        let config = openai_pointed_at(&base_url);
+        let (registry, failures) = {
+            let _guard = crate::auth_types::test_support::lock_env();
+            let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+            std::env::set_var("CODEGG_MASTER_KEY", "multi-connection-provider-test-master");
+            let saved = m010_clear_env(&["OPENAI_API_KEY"]);
+            let (_dir, store) = turn_store(&[
+                ("openai", "primary-account", "primary-key"),
+                ("openai", "secondary-account", "secondary-key"),
+            ]);
+            let locators = [
+                (
+                    "openai:primary".to_string(),
+                    TurnCredentialLocator {
+                        provider_ref: "openai".to_string(),
+                        account_ref: "primary-account".to_string(),
+                    },
+                ),
+                (
+                    "openai:secondary".to_string(),
+                    TurnCredentialLocator {
+                        provider_ref: "openai".to_string(),
+                        account_ref: "secondary-account".to_string(),
+                    },
+                ),
+            ];
+            let mut registry = ProviderRegistry::new();
+            let failures = register_builtin_with_config_connections(
+                &mut registry,
+                &config,
+                &locators,
+                Some(Arc::clone(&store)),
+            );
+            m010_restore_env(saved);
+            if let Some(value) = prev_master {
+                std::env::set_var("CODEGG_MASTER_KEY", value);
+            } else {
+                std::env::remove_var("CODEGG_MASTER_KEY");
+            }
+            (registry, failures)
+        };
+
+        assert!(failures.is_empty(), "registration errors: {failures:?}");
+        let primary = registry
+            .get("openai:primary")
+            .expect("primary key registered");
+        let secondary = registry
+            .get("openai:secondary")
+            .expect("secondary key registered");
+        assert_eq!(primary.id(), "openai");
+        assert_eq!(secondary.id(), "openai");
+        assert!(registry.get("openai").is_none());
+        assert_eq!(
+            registry
+                .get_any_of_kind("openai")
+                .map(|provider| provider.id()),
+            Some("openai")
+        );
+
+        primary.models().await.expect("primary models request");
+        secondary.models().await.expect("secondary models request");
+        let (primary_auth, secondary_auth) = tokio::task::spawn_blocking(move || {
+            (
+                authorization.recv_timeout(Duration::from_secs(5)),
+                authorization.recv_timeout(Duration::from_secs(5)),
+            )
+        })
+        .await
+        .expect("join");
+        assert_eq!(
+            primary_auth.expect("primary auth captured"),
+            "Bearer primary-key"
+        );
+        assert_eq!(
+            secondary_auth.expect("secondary auth captured"),
+            "Bearer secondary-key"
+        );
+    }
+
+    #[test]
+    fn register_connections_keeps_single_pin_under_bare_kind() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var(
+            "CODEGG_MASTER_KEY",
+            "single-connection-provider-test-master",
+        );
+        let saved = m010_clear_env(&["OPENAI_API_KEY"]);
+        let (_dir, store) = turn_store(&[("openai", "only-account", "only-key")]);
+        let locators = [(
+            "openai".to_string(),
+            TurnCredentialLocator {
+                provider_ref: "openai".to_string(),
+                account_ref: "only-account".to_string(),
+            },
+        )];
+        let mut registry = ProviderRegistry::new();
+        let failures = register_builtin_with_config_connections(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            &locators,
+            Some(Arc::clone(&store)),
+        );
+        m010_restore_env(saved);
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        assert!(failures.is_empty(), "registration errors: {failures:?}");
+        assert_eq!(
+            registry.get("openai").map(|provider| provider.id()),
+            Some("openai")
+        );
     }
 
     /// The regression guard: a turn bound to one connection must authenticate
@@ -3342,6 +3617,7 @@ mod tests {
         let outcome = register_builtin_with_config_for_turn(
             &mut registry,
             &codegg_config::schema::Config::default(),
+            "opencode_go",
             "opencode_go",
             None,
             Some(&store),

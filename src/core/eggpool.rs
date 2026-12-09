@@ -632,6 +632,7 @@ impl ProviderConnectionProvisioner {
     ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
         let mut tx = self.pool.begin().await.map_err(|_| EggpoolError::Storage)?;
         let (scope_kind, scope_ref) = storage_scope(&spec.scope);
+        let mut retired_connection_id: Option<&str> = None;
 
         // Retire the connection this one replaces, inside the same transaction
         // that publishes the replacement. Doing it here (rather than before the
@@ -650,6 +651,7 @@ impl ProviderConnectionProvisioner {
             .await
             .map_err(|_| EggpoolError::Storage)?;
             if retired.rows_affected() == 1 {
+                retired_connection_id = Some(existing_id.as_str());
                 let revision: i64 =
                     sqlx::query_scalar("SELECT revision FROM provider_connections WHERE id = ?")
                         .bind(existing_id)
@@ -725,6 +727,24 @@ impl ProviderConnectionProvisioner {
             .execute(&mut *tx)
             .await
             .map_err(|_| EggpoolError::Storage)?;
+        if let Some(retired_connection_id) = retired_connection_id {
+            let repointed = sqlx::query(
+                "UPDATE session SET provider_connection_id = ?, provider_connection_revision = 1, model_catalog_revision = ? WHERE provider_connection_id = ?",
+            )
+            .bind(connection_id.as_str())
+            .bind(&probe.catalog_revision)
+            .bind(retired_connection_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| EggpoolError::Storage)?;
+            tracing::info!(
+                retired_connection_id = %retired_connection_id,
+                new_connection_id = %connection_id,
+                display_name = %spec.display_name,
+                sessions_repointed = repointed.rows_affected(),
+                "repointed session pins after connection rotation"
+            );
+        }
         for model in &probe.models {
             sqlx::query("INSERT INTO provider_connection_models (connection_id, revision, model_id, model_name, context_window, max_output_tokens, supports_tools, supports_vision) VALUES (?, 1, ?, ?, ?, ?, ?, ?)")
                 .bind(connection_id.as_str())
@@ -2113,16 +2133,44 @@ fn storage_provider_kind(provider_id: &str) -> Result<String, EggpoolError> {
 }
 
 fn display_name_for(requested: Option<&str>, default: &str) -> Result<String, EggpoolError> {
-    let display_name = requested.unwrap_or(default).trim();
-    if display_name.is_empty()
-        || display_name.len() > 200
-        || display_name.chars().any(char::is_control)
-    {
-        return Err(EggpoolError::InvalidEndpoint(
-            "display name is invalid".into(),
-        ));
+    if let Some(requested) = requested {
+        let display_name = requested.trim();
+        if display_name.is_empty()
+            || display_name.len() > 200
+            || display_name.chars().any(char::is_control)
+        {
+            return Err(EggpoolError::InvalidEndpoint(
+                "display name is invalid".into(),
+            ));
+        }
+        if !codegg_core::session::qualified_model::is_grammar_safe_name(display_name) {
+            return Err(EggpoolError::InvalidEndpoint(
+                "display name must contain only letters, digits, '.', '_' or '-'".into(),
+            ));
+        }
+        return Ok(display_name.to_owned());
     }
-    Ok(display_name.to_owned())
+
+    // Defaults are generated metadata, not caller input: replace unsafe runs
+    // with separators, bound the label, and keep even an empty default usable.
+    let mut display_name = String::new();
+    let mut separator_pending = false;
+    for character in default.trim().chars() {
+        if display_name.len() == 200 {
+            break;
+        }
+        if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
+            display_name.push(character);
+            separator_pending = false;
+        } else if !display_name.is_empty() && !separator_pending {
+            display_name.push('-');
+            separator_pending = true;
+        }
+    }
+    if display_name.is_empty() {
+        display_name.push_str("connection");
+    }
+    Ok(display_name)
 }
 
 fn scope_from_generic(scope: &ProviderConnectionScope) -> Result<ProviderScope, EggpoolError> {
@@ -3557,6 +3605,177 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn connection_replacement_repoints_only_sessions_pinned_to_the_retired_id() {
+        let _master = MasterKeyGuard::new("eggpool-session-repoint-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let catalog_reads = std::sync::atomic::AtomicUsize::new(0);
+        let (host, server) = spawn_fake_endpoint(
+            "eggpool-session-repoint",
+            PROBE_REQUEST_COUNT * 3,
+            Duration::ZERO,
+            move |request_line| {
+                let body = if request_line.starts_with("GET ")
+                    && catalog_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2
+                {
+                    r#"{"data":[{"id":"eggpool-model-next","name":"Next model"}]}"#
+                } else {
+                    FAKE_CATALOG_BODY
+                };
+                http_response(200, body)
+            },
+        );
+
+        let mut first_request = request(&host);
+        first_request.display_name = Some("work".to_owned());
+        first_request.operation_id = Some("session-repoint-first".to_owned());
+        let first = provisioner
+            .create(first_request)
+            .await
+            .expect("first connection provisions");
+        let mut sibling_request = request(&host);
+        sibling_request.display_name = Some("other".to_owned());
+        sibling_request.operation_id = Some("session-repoint-sibling".to_owned());
+        let sibling = provisioner
+            .create(sibling_request)
+            .await
+            .expect("same-kind sibling provisions");
+
+        sqlx::query(
+            "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES ('eggpool-session-project', '/eggpool-session-project', 0, 0, '[]')",
+        )
+        .execute(&pool)
+        .await
+        .expect("project fixture");
+        for (session_id, connection_id, revision, catalog_revision) in [
+            (
+                "session-retired-a",
+                Some(first.connection.id.as_str()),
+                Some(7_i64),
+                Some(first.catalog_revision.as_str()),
+            ),
+            (
+                "session-retired-b",
+                Some(first.connection.id.as_str()),
+                Some(8_i64),
+                Some(first.catalog_revision.as_str()),
+            ),
+            (
+                "session-sibling",
+                Some(sibling.connection.id.as_str()),
+                Some(9_i64),
+                Some("sibling-catalog"),
+            ),
+            ("session-unpinned", None, None, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated, provider_connection_id, provider_connection_revision, model_catalog_revision) VALUES (?, 'eggpool-session-project', ?, '/', 'test', '1', 0, 0, ?, ?, ?)",
+            )
+            .bind(session_id)
+            .bind(session_id)
+            .bind(connection_id)
+            .bind(revision)
+            .bind(catalog_revision)
+            .execute(&pool)
+            .await
+            .expect("session fixture");
+        }
+
+        let mut replacement_request = request(&host);
+        replacement_request.display_name = Some("work".to_owned());
+        replacement_request.operation_id = Some("session-repoint-replacement".to_owned());
+        let replacement = provisioner
+            .create(replacement_request)
+            .await
+            .expect("replacement provisions");
+        server.join().expect("fake server joins");
+
+        assert_ne!(first.catalog_revision, replacement.catalog_revision);
+        // id, pinned connection, its revision, the catalog the pin was made against.
+        type SessionPinRow = (String, Option<String>, Option<i64>, Option<String>);
+        let sessions: Vec<SessionPinRow> = sqlx::query_as(
+            "SELECT id, provider_connection_id, provider_connection_revision, model_catalog_revision FROM session ORDER BY id",
+        )
+            .fetch_all(&pool)
+            .await
+            .expect("sessions after replacement");
+        assert_eq!(
+            sessions,
+            vec![
+                (
+                    "session-retired-a".to_owned(),
+                    Some(replacement.connection.id.clone()),
+                    Some(1),
+                    Some(replacement.catalog_revision.clone()),
+                ),
+                (
+                    "session-retired-b".to_owned(),
+                    Some(replacement.connection.id.clone()),
+                    Some(1),
+                    Some(replacement.catalog_revision.clone()),
+                ),
+                (
+                    "session-sibling".to_owned(),
+                    Some(sibling.connection.id),
+                    Some(9),
+                    Some("sibling-catalog".to_owned()),
+                ),
+                ("session-unpinned".to_owned(), None, None, None),
+            ],
+            "only pins on the retired connection move, and they take the new revision and catalog"
+        );
+    }
+
+    #[test]
+    fn unsafe_explicit_display_name_is_refused_with_the_allowed_character_set() {
+        let error = display_name_for(Some("unsafe name"), "default")
+            .expect_err("an explicit unaddressable name must be rejected");
+        match error {
+            EggpoolError::InvalidEndpoint(message) => assert!(
+                message.contains("letters, digits, '.', '_' or '-'"),
+                "the refusal names the permitted set: {message}"
+            ),
+            other => panic!("unexpected error for unsafe display name: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn safe_explicit_display_name_is_accepted() {
+        assert_eq!(
+            display_name_for(Some("a.b_c-1"), "unused-default").expect("safe name"),
+            "a.b_c-1"
+        );
+    }
+
+    #[test]
+    fn default_display_name_is_sanitized_and_always_usable() {
+        let sanitized = display_name_for(None, "Provider name/legacy").expect("default name");
+        assert_eq!(sanitized, "Provider-name-legacy");
+        assert!(codegg_core::session::qualified_model::is_grammar_safe_name(
+            &sanitized
+        ));
+
+        let empty = display_name_for(None, "").expect("empty defaults use a fallback");
+        assert_eq!(empty, "connection");
+        assert!(codegg_core::session::qualified_model::is_grammar_safe_name(
+            &empty
+        ));
+
+        let long_default = "x".repeat(201);
+        let bounded = display_name_for(None, &long_default).expect("long defaults are bounded");
+        assert_eq!(bounded.len(), 200);
+        assert!(codegg_core::session::qualified_model::is_grammar_safe_name(
+            &bounded
+        ));
+    }
+
     /// The display name is the connection's identity within its provider: a
     /// second name is a second connection, and the first stays live.
     #[tokio::test(flavor = "current_thread")]
@@ -4256,9 +4475,10 @@ mod tests {
                 .expect("provisioned connection has an account")
         );
 
-        // A second *active* connection for the same provider is a real
-        // ambiguity. Picking one would be a coin flip, so the rule yields
-        // nothing and the existing refusal stands.
+        // Two active connections of one kind are two real choices, so the rule
+        // yields one entry per connection, keyed by name: picking one would be a
+        // coin flip, and emitting nothing removes the provider from every surface
+        // that resolves one.
         let second_id = ProviderConnectionId::new();
         sqlx::query(
             "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) SELECT ?, provider_kind, 'Second', endpoint, tls_policy, 'personal', 'second-scope', 'second-secret', secret_provider_ref, secret_account_ref, 'active', 1, ?, ? FROM provider_connections WHERE id = ?",
@@ -4270,11 +4490,26 @@ mod tests {
         .execute(&pool)
         .await
         .expect("second-connection row inserts");
+        let two = crate::core::session_selection::connection_credential_locators(&store).await;
+        assert_eq!(
+            two.len(),
+            2,
+            "two active connections are two answers: not one, and not none"
+        );
+        let mut keys = two.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
+        keys.sort();
         assert!(
-            crate::core::session_selection::connection_credential_locators(&store)
-                .await
-                .is_empty(),
-            "two active connections for one provider must not be guessed between"
+            keys.iter()
+                .all(|key| key.starts_with(&format!("{provider_kind}:"))),
+            "each of two active connections registers under its own name: {keys:?}"
+        );
+        assert_ne!(
+            keys[0], keys[1],
+            "one key may never answer for two different connections"
+        );
+        assert!(
+            !keys.iter().any(|key| key == &provider_kind),
+            "the bare kind must not stay registered for a kind with two connections"
         );
 
         // Only `active` speaks. Disabling one restores a single answer, which
@@ -4284,12 +4519,11 @@ mod tests {
             .execute(&pool)
             .await
             .expect("disable second connection");
+        let restored = crate::core::session_selection::connection_credential_locators(&store).await;
+        assert_eq!(restored.len(), 1, "a disabled connection is not authority");
         assert_eq!(
-            crate::core::session_selection::connection_credential_locators(&store)
-                .await
-                .len(),
-            1,
-            "a disabled connection is not authority"
+            restored[0].0, provider_kind,
+            "the surviving connection keeps the bare key it had before the sibling existed"
         );
 
         // And with none active there is nothing to say.

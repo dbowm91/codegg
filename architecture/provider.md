@@ -519,6 +519,93 @@ after rejection, and live-duplicate rejection) and by
   session affinity, MiniMax/OpenRouter/Zen native transports) keep their
   own builders instead of being coerced to generic transport.
 
+### Model Addressing: KIND:NAME/MODEL
+
+A model string names exactly one connection. One grammar owns it —
+`ModelAddress::parse` in `crates/codegg-core/src/session/qualified_model.rs` —
+and one store-backed resolver, `resolve_qualified_model`, turns it into a
+connection. Every surface that accepts a model string resolves through them:
+`/models`, config `model`, `codegg exec --model`, `codegg models` and
+headless.
+
+Precedence, highest first:
+
+| spelling | meaning |
+|---|---|
+| `other:ID/MODEL` | the `ProviderKind::Other` storage key; `ID` is the kind |
+| `KIND:NAME/MODEL` | one named connection of `KIND` |
+| `KIND/MODEL` | the one active connection of `KIND` (legacy) |
+| `MODEL` | provider-only legacy form; resolution reports it unresolved |
+
+The `other:` rule wins outright: a provider segment beginning with `other:` is
+consumed as a storage key before the name separator is considered, so
+`other:opencode_go/gpt-5` addresses kind `opencode_go` and reports the bare
+`opencode_go` key.
+
+A name is written between the first colon and the first slash. A name
+containing a slash, or beginning or ending with whitespace, cannot round-trip
+through a model string; a name containing a colon does round-trip today,
+because the split takes the first colon. New names are restricted at creation
+by `is_grammar_safe_name` (ASCII letters, digits, `.`, `_`, `-`), so the
+grammar never depends on that. Rows created before the restriction stay
+usable through the session pin and `/connections`; a string that tries to name
+one is refused as unknown with the names that do exist, never split on a
+guess.
+
+Refusals are typed and distinct. `UnknownConnectionName` carries the name
+tried and the names available; `NotSelectable` carries the name and the
+state; `ModelRequired` names the key to complete. A name that matches no
+active connection of its kind is never retried against another kind and never
+substituted.
+
+#### The registration key
+
+`ProviderRegistry` is keyed by a **registration key**, which is the identity a
+turn resolves to and is distinct from `Provider::id()`:
+
+- a kind with exactly one active connection registers under the bare kind
+  (`openai`), identical to the pre-grammar behaviour;
+- a kind with several registers one instance per connection under
+  `openai:alpha` and `openai:beta`, and no bare entry;
+- `get` answers an exact key, otherwise scans by `id()` and **refuses when
+  that scan is ambiguous** — a credential is baked into each instance, so
+  picking one would silently rotate a user's key;
+- `get_any_of_kind` answers a capability question from any instance of a kind.
+  Capability is identical across instances of one implementation, and it must
+  never choose the credential for a request.
+
+`connection_credential_locators` emits one locator per active connection under
+its registration key. A disabled or credential-missing connection contributes
+none. The siblings that make a key named are the ones that can actually become
+pins — a connection whose `secret_provider_ref` is not the provider kind never
+registers that kind, so it contributes the bare key instead of forcing a name
+onto a registration that does not happen. `turn_registry_locators` adds the
+pinned connection's own locator for a kind the locator read could not speak for.
+
+The key is the answer every surface resolves *to*, so no surface re-decides it:
+`resolve_turn_provider` returns it, and `resolved_provider_key` /
+`pool_resolved_provider_key` carry it to `codegg exec`, a headless run and
+inline edit. A string the catalog cannot place keeps the key as written, and the
+exact registry lookup then refuses rather than guessing.
+
+#### Rotation keeps the sessions that pinned it
+
+A `/connect` under an existing name at the same endpoint, TLS policy and scope
+is a rotation: `create_connection` publishes a new row and retires the
+superseded one, and `EggpoolProvisioner::finalize` re-points every session
+pinned to the retired id in the same transaction that publishes the
+replacement. The move is identity-only by construction — a name that would
+move the endpoint, the TLS policy or the scope is refused as `NameTaken`
+before provisioning runs.
+
+A session pinned to a connection that was not re-pointed is refused with the
+connection's **display name** and its state, the UUID kept as a detail. A
+selection write that loses the revision race answers the same way: the
+`selection_revision_conflict` refusal carries the display name and the revision
+the store holds, so a reload-and-retry names the row it is about.
+`classify_durable_model_selection` stays read-only: it classifies, it never
+mutates the session row, and it never substitutes another model.
+
 ### Connection Qualification Semantics (M010)
 
 Catalog reachability and credential verification are **separate** facts about
@@ -924,6 +1011,13 @@ when they have no explicit selection. A `HashMap` iterates in `RandomState`
 order, which is reseeded per process, so "the first provider" changed on
 every launch, silently routing turns to whichever backend hashed first.
 Sorted keys make the catalog stable.
+
+`register_as(key, provider)` stores under an explicit **registration key**
+(see Model Addressing; the key is `KIND` or `KIND:NAME`), while `register`
+stores under `Provider::id()`. `get(key)` answers an exact key and otherwise
+scans by `id()`, refusing when several instances share one because the
+credential lives inside the instance. `get_any_of_kind(kind)` is the
+capability-only accessor and must never select a credential for a request.
 
 ### ProviderCapabilities::for_provider (`provider_core.rs:217`)
 
@@ -2180,6 +2274,19 @@ OpenAI Chat and Responses audio use the `input_audio` member with base64 `data` 
 - [model-adapters.md](model-adapters.md) — resolved model adapter and wire policy
 
 ## Source verification
+
+Verified 2026-12-09 for model addressing against `ModelAddress::parse`,
+`provider_segment` and `resolve_qualified_model` in
+`crates/codegg-core/src/session/qualified_model.rs`;
+`resolve_turn_provider`, `resolve_model_select_target` and
+`connection_credential_locators` in `src/core/session_selection.rs`;
+`ProviderRegistry::register_as`, `ProviderRegistry::get` and
+`ProviderRegistry::get_any_of_kind` in
+`crates/codegg-providers/src/provider_core.rs`; `EggpoolProvisioner::finalize`
+in `src/core/eggpool.rs`; and the refusal sentences against
+`pinned_connection_state_message`, `pinned_connection_missing_message` and
+`selection_outcome_message` in `src/core/session_selection.rs` with the
+`connection_state` and `connection_missing` arms in `src/core/daemon_turns.rs`.
 
 Verified 2026-12-07 for the pinned turn's provider authority against `turn_registry_locators` and `resolve_turn_provider` in `src/core/daemon_turns.rs`, `classify_durable_model_selection` and `connection_credential_locators` in `src/core/session_selection.rs`, and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`.
 

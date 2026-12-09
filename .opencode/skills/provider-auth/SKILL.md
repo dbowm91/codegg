@@ -227,6 +227,29 @@ to violate.
     Unsupported kinds return typed errors, never silent drops. The matrix and limits
     live in `architecture/provider.md` under *Provider media encoding*.
 
+## Model addressing and the registration key
+
+- A model string names exactly one connection. `KIND:NAME/MODEL` is the named
+  form; `KIND/MODEL` and `other:ID/MODEL` keep their legacy meaning. The
+  grammar and its store-backed resolver live in
+  `crates/codegg-core/src/session/qualified_model.rs` (`ModelAddress::parse`,
+  `resolve_qualified_model`). A surface that accepts a model string calls that
+  resolver; do not add a second split of your own.
+- `ProviderRegistry` keys on a **registration key**, not `Provider::id()`: the
+  bare kind for a single active connection, `KIND:NAME` when a kind has
+  several. `get` refuses an ambiguous `id()` scan on purpose, because the
+  credential lives inside each instance. Use `get_any_of_kind` only where the
+  provider is not used to build a request.
+- `connection_credential_locators` emits one locator per active connection.
+  Dropping a kind because it has more than one connection is the defect this
+  line repaired; never restore it.
+- A rotation under an existing name re-points the pinned sessions inside
+  `EggpoolProvisioner::finalize`, in the transaction that publishes the
+  replacement. Never re-point a pin outside it, and never substitute a
+  sibling connection for a refused pin.
+
+Full contract: `architecture/provider.md`.
+
 ## Static Guards
 
 ```bash
@@ -276,4 +299,4 @@ endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-07 against `turn_registry_locators`, `resolve_turn_provider` and the durable-selection arm in `src/core/daemon_turns.rs`, `classify_durable_model_selection` in `src/core/session_selection.rs`, and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`.
+Verified 2026-12-09 against `crates/codegg-core/src/session/qualified_model.rs`, `registration_key`, `resolve_turn_provider` and `connection_credential_locators` in `src/core/session_selection.rs`, `turn_registry_locators` in `src/core/daemon_turns.rs`, `register_as` and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`, and `create_connection` in `src/core/eggpool.rs`.

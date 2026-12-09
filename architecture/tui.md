@@ -1849,10 +1849,12 @@ it. Its contract:
   into the concatenation of the input spans' contents.
 - **A terminal control sequence is one atomic, zero-width token.** It never
   ends a word, never consumes row width, and is never split across two rows.
-  The OSC-8 hyperlink form therefore keeps its opener and its closer whole
-  across a wrap, and the URL duplicated in the sequence's parameters consumes
-  **no** row width — a hyperlink's target is a parameter of the sequence, not
-  text.
+  An OSC-8 hyperlink would keep its opener and its closer whole across a wrap,
+  and the URL in the sequence's parameters would consume **no** row width — a
+  hyperlink's target is a parameter of the sequence, not text. Nothing the TUI
+  produces carries such a sequence today (see "The prose path carries no
+  OSC-8"), so this is the engine's contract for an out-of-band writer, not a
+  path the cell buffer takes.
 
 A `width` of zero returns the source as one unwrapped row, and an empty source
 returns one empty row, so the row count is never zero for a non-empty buffer.
@@ -1861,6 +1863,14 @@ The contract above is **unchanged by M006**, which changed only the wrap's
 internal cost: the rows, the byte offsets, the styles and the escape handling
 are the same, and an OSC-8 opener and closer still travel whole. What became
 linear is recorded under "The render path's caches (C006)".
+
+**The prose path carries no OSC-8.** A ratatui cell buffer holds one symbol
+per cell, so the zero-width `ESC` of an OSC-8 sequence cannot reach the
+terminal: its parameters are painted as literal text and the visible URL is
+duplicated. The assistant-prose link builder therefore emits the visible text
+under the theme's link style and no terminal hyperlink at all. The wrap
+engine still treats a control sequence atomically for any out-of-band writer
+that carries one; the cell-buffer path must not produce one.
 
 **Which paths use it.** The model-authored text — the assistant prose, the
 reasoning body and the streaming tail — reaches the renderer through the
@@ -9174,6 +9184,10 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Verified 2026-12-09 that the assistant-prose link builder emits no OSC-8
+against `crates/codegg-tui/src/components/messages.rs` and the buffer
+assertion in its test module.
 
 Verified the toast box height against the painted rows on 2026-12-07 against `crates/codegg-tui/src/components/toast.rs::toast_height`, `crates/codegg-tui/src/components/toast.rs::wrapped_line_count` and `crates/codegg-tui/src/wrap.rs::wrap_to_strings`.
 Verified the editor locator's refusal set on 2026-12-08 against `crates/codegg-tui/src/app/state/manifest.rs::is_safe_relative_path` and `crates/codegg-tui/src/app/state/manifest.rs::has_windows_drive_or_unc_prefix`, and re-measured `cargo test -p codegg-tui --lib manifest` (23 passed).

@@ -17,8 +17,12 @@ use super::super::section::Section;
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
 use crate::input::InputMode;
+use codegg_core::session::qualified_model::{is_grammar_safe_name, model_address};
 use codegg_protocol::core::ReasoningMode;
-use codegg_protocol::provider::{reasoning_options, ReasoningCapabilityDto, ReasoningOptionSet};
+use codegg_protocol::provider::{
+    reasoning_options, ProviderConnectionSummaryDto, ReasoningCapabilityDto, ReasoningOptionSet,
+    SelectedModelDto, SessionSelectionDto,
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The filter line's prompt, shown while the query is empty.
@@ -61,6 +65,14 @@ enum CapabilityCatalogState {
     Failed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelRow {
+    provider: String,
+    name: String,
+    id: String,
+    connection_id: Option<String>,
+}
+
 pub struct ModelDialog {
     pub theme: Arc<Theme>,
     pub models: Vec<String>,
@@ -82,13 +94,18 @@ pub struct ModelDialog {
     pub mode: InputMode,
     capabilities: HashMap<String, ReasoningCapabilityDto>,
     capability_models_loaded: HashSet<String>,
+    provider_connections: Vec<ProviderConnectionSummaryDto>,
+    connection_models: Vec<SelectedModelDto>,
+    bound_connection_id: Option<String>,
+    bound_model_id: Option<String>,
+    focused_connection_id: Option<String>,
     capability_state: CapabilityCatalogState,
     current_level: ReasoningMode,
     /// A level picked for a model that is not running yet.
     pending_levels: HashMap<String, ReasoningMode>,
     pub target: ModelTarget,
     #[allow(clippy::type_complexity)]
-    flat_cache: RefCell<Option<(String, Vec<(String, String, String)>)>>,
+    flat_cache: RefCell<Option<(String, Vec<ModelRow>)>>,
 }
 
 impl Clone for ModelDialog {
@@ -113,6 +130,11 @@ impl Clone for ModelDialog {
             mode: self.mode,
             capabilities: self.capabilities.clone(),
             capability_models_loaded: self.capability_models_loaded.clone(),
+            provider_connections: self.provider_connections.clone(),
+            connection_models: self.connection_models.clone(),
+            bound_connection_id: self.bound_connection_id.clone(),
+            bound_model_id: self.bound_model_id.clone(),
+            focused_connection_id: self.focused_connection_id.clone(),
             capability_state: self.capability_state,
             current_level: self.current_level.clone(),
             pending_levels: self.pending_levels.clone(),
@@ -153,6 +175,11 @@ impl ModelDialog {
             mode: InputMode::Normal,
             capabilities: HashMap::new(),
             capability_models_loaded: HashSet::new(),
+            provider_connections: Vec::new(),
+            connection_models: Vec::new(),
+            bound_connection_id: None,
+            bound_model_id: None,
+            focused_connection_id: None,
             capability_state: CapabilityCatalogState::Unrequested,
             current_level: ReasoningMode::Inherit,
             pending_levels: HashMap::new(),
@@ -170,6 +197,44 @@ impl ModelDialog {
             self.models = models;
             self.flat_cache.borrow_mut().take();
         }
+    }
+
+    /// Apply the loaded connection selection/catalog context that identifies
+    /// model headers. A selected model uses its bound connection; otherwise
+    /// catalog rows use their own connection IDs and legacy rows fall back to
+    /// the focused connection.
+    pub fn set_connection_context(
+        &mut self,
+        connections: &[ProviderConnectionSummaryDto],
+        selection: Option<&SessionSelectionDto>,
+        models: &[SelectedModelDto],
+        focused_connection_id: Option<&str>,
+    ) {
+        self.provider_connections = connections.to_vec();
+        self.connection_models = models.to_vec();
+        self.bound_connection_id = None;
+        self.bound_model_id = None;
+        if let Some(SessionSelectionDto::Selected {
+            connection, model, ..
+        }) = selection
+        {
+            self.bound_connection_id = Some(connection.id.clone());
+            self.bound_model_id = Some(model.model_id.clone());
+            if !self
+                .provider_connections
+                .iter()
+                .any(|item| item.id == connection.id)
+            {
+                self.provider_connections.push(connection.as_ref().clone());
+            }
+            if !self.connection_models.iter().any(|item| {
+                item.connection_id == model.connection_id && item.model_id == model.model_id
+            }) {
+                self.connection_models.push(model.as_ref().clone());
+            }
+        }
+        self.focused_connection_id = focused_connection_id.map(str::to_owned);
+        self.flat_cache.borrow_mut().take();
     }
 
     pub fn set_visible_height(&mut self, height: usize) {
@@ -498,14 +563,27 @@ impl ModelDialog {
 
     pub fn initialize_selection(&mut self) {
         self.mode = InputMode::Normal;
-        let flat = self.flat_filtered_full();
+        let flat = self.filtered_rows();
         if !flat.is_empty() {
             if !self.current.is_empty() {
-                // Match on the original model string, not a re-joined
-                // `provider/name` reconstruction, so a selection that
+                // Match on the string each row commits first, then on the
+                // original model id, and never on a re-joined
+                // `provider/name` reconstruction: a selection that
                 // round-trips through this dialog always lands on the
-                // same model it started from.
-                if let Some(idx) = flat.iter().position(|(_, _, id)| *id == self.current) {
+                // same model it started from. A model that two connections
+                // both serve has one row per connection, so an id match
+                // alone is ambiguous: the bound connection claims the
+                // cursor, then the focused one, and position decides only
+                // what neither of them answered.
+                if let Some(idx) = flat
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| {
+                        self.selection_value(row) == self.current || row.id == self.current
+                    })
+                    .min_by_key(|(position, row)| (self.row_rank(row), *position))
+                    .map(|(position, _)| position)
+                {
                     self.selected = idx;
                     let visible_models = self.count_visible_models(0);
                     self.scroll.clamp(self.selected, flat.len(), visible_models);
@@ -525,12 +603,95 @@ impl ModelDialog {
         }
     }
 
-    /// The model the operator is selecting, as the exact id string that
-    /// was discovered or configured.
+    /// The model the operator is selecting, as the string this row commits.
+    ///
+    /// It is the catalog id for a kind's only connection, and the connection's
+    /// own address when the kind carries several: the daemon cannot tell two
+    /// same-kind connections apart by the bare id, so a row painting
+    /// `openai · alpha` that committed `openai/gpt-4o-mini` would name neither.
     pub fn selected(&self) -> Option<String> {
-        self.flat_filtered_full()
+        self.filtered_rows()
             .get(self.selected)
-            .map(|(_, _, id)| id.clone())
+            .map(|row| self.selection_value(row))
+    }
+
+    /// The address this row commits, naming its connection when one is needed.
+    fn selection_value(&self, model: &ModelRow) -> String {
+        let Some(connection_id) = model.connection_id.as_deref() else {
+            return model.id.clone();
+        };
+        let Some(connection) = self
+            .provider_connections
+            .iter()
+            .find(|connection| connection.id == connection_id)
+        else {
+            return model.id.clone();
+        };
+        let active = self.active_connection_count(&connection.provider_kind);
+        // A name that cannot round-trip through the grammar addresses nothing,
+        // so the row keeps the bare key rather than an unparseable string.
+        if active < 2 || !is_grammar_safe_name(&connection.display_name) {
+            return model.id.clone();
+        }
+        model_address(
+            &connection.provider_kind,
+            &connection.display_name,
+            active,
+            &model.id,
+        )
+    }
+
+    /// Whether this row is the one the session runs.
+    ///
+    /// A model that two connections both serve has one row per connection, so
+    /// the id alone cannot answer this: an id match marks every connection of
+    /// the kind, which ticks a connection the session is not bound to and lets
+    /// `initialize_selection` start the cursor on whichever one sorts first.
+    /// The committed address is the answer when it is set, and the id together
+    /// with the bound connection is the answer when it is not.
+    fn row_is_current(&self, model: &ModelRow) -> bool {
+        if self.selection_value(model) == self.current {
+            return true;
+        }
+        if model.id != self.current {
+            return false;
+        }
+        match model.connection_id.as_deref() {
+            Some(connection_id) => self.bound_connection_id.as_deref() == Some(connection_id),
+            // No connection is named, so the id is the whole answer.
+            None => true,
+        }
+    }
+
+    /// How strongly a row claims the selection cursor; lower wins.
+    ///
+    /// Ranks 1 and 2 exist only while nothing is bound: an unqualified id
+    /// matches every connection of its kind, and the connection the session is
+    /// focused on is the one whose catalog the list came from.
+    fn row_rank(&self, model: &ModelRow) -> u8 {
+        if self.row_is_current(model) {
+            return 0;
+        }
+        let names =
+            |wanted: Option<&str>| wanted.is_some() && wanted == model.connection_id.as_deref();
+        if self.bound_model_id.as_deref() == Some(model.id.as_str())
+            && names(self.bound_connection_id.as_deref())
+        {
+            return 1;
+        }
+        if names(self.focused_connection_id.as_deref()) {
+            return 2;
+        }
+        3
+    }
+
+    /// Active connections of one provider kind, which is what decides whether
+    /// the bare kind still addresses one connection.
+    fn active_connection_count(&self, provider_kind: &str) -> usize {
+        self.provider_connections
+            .iter()
+            .filter(|item| item.provider_kind == provider_kind && item.state == "active")
+            .count()
     }
 
     /// Map a rendered row (relative to dialog area, EXCLUDING borders) to a model index in flat_filtered().
@@ -572,32 +733,33 @@ impl ModelDialog {
         row -= 1;
 
         // Now row is the rendered item index in the model area.
-        let flat = self.flat_filtered();
+        let flat = self.filtered_rows();
         let scroll = self.scroll.get();
 
         // Build list of rendered items: (flat_idx, is_header)
         let mut rendered_items: Vec<(usize, bool)> = Vec::new();
-        let mut last_provider: Option<&str> = None;
+        let mut last_group: Option<(&str, Option<&str>)> = None;
 
-        // Set last_provider from the last skipped item
+        // Seed the group from the last skipped model so a scrolled list does
+        // not repeat its header unless the connection identity changed.
         if scroll > 0 {
-            for (i, (provider, _)) in flat.iter().enumerate() {
+            for (i, model) in flat.iter().enumerate() {
                 if i >= scroll {
                     break;
                 }
-                last_provider = Some(provider);
+                last_group = Some((model.provider.as_str(), model.connection_id.as_deref()));
             }
         }
 
-        for (flat_idx, (provider, _)) in flat.iter().enumerate() {
+        for (flat_idx, model) in flat.iter().enumerate() {
             if flat_idx < scroll {
                 continue;
             }
 
-            let provider_changed = last_provider != Some(provider.as_str());
-            if provider_changed {
+            let group = (model.provider.as_str(), model.connection_id.as_deref());
+            if last_group != Some(group) {
                 rendered_items.push((flat_idx, true)); // header
-                last_provider = Some(provider);
+                last_group = Some(group);
             }
             rendered_items.push((flat_idx, false)); // model entry
         }
@@ -618,34 +780,35 @@ impl ModelDialog {
         let budget = self.model_row_budget();
         let mut lines_used = 0;
         let mut models_shown = 0;
-        let flat = self.flat_filtered();
+        let flat = self.filtered_rows();
         let scroll = self.scroll.get();
-        let mut last_provider: Option<&str> = None;
+        let mut last_group: Option<(&str, Option<&str>)> = None;
 
-        for (flat_idx, (provider, _)) in flat.iter().enumerate().skip(start_idx) {
+        for (flat_idx, model) in flat.iter().enumerate().skip(start_idx) {
             if flat_idx < scroll {
-                last_provider = Some(provider.as_str());
+                last_group = Some((model.provider.as_str(), model.connection_id.as_deref()));
                 continue;
             }
 
-            let is_new_provider = last_provider != Some(provider.as_str());
+            let group = (model.provider.as_str(), model.connection_id.as_deref());
+            let is_new_group = last_group != Some(group);
 
             // Calculate lines for this entry
             let mut entry_lines = 1; // model line
-            if is_new_provider {
-                entry_lines += 1; // provider header
+            if is_new_group {
+                entry_lines += 1; // provider/connection header
             }
 
             // Check if we can fit this entry (with header if any)
             if lines_used + entry_lines > budget {
                 // Can't fit with header. If this is the selected model, try without header
-                if flat_idx == self.selected && is_new_provider {
+                if flat_idx == self.selected && is_new_group {
                     // Try just the model without header
                     if lines_used < budget {
                         // Show model without header
                         lines_used += 1;
                         models_shown += 1;
-                        last_provider = Some(provider.as_str());
+                        last_group = Some(group);
                         continue;
                     }
                 }
@@ -654,7 +817,7 @@ impl ModelDialog {
 
             lines_used += entry_lines;
             models_shown += 1;
-            last_provider = Some(provider.as_str());
+            last_group = Some(group);
         }
 
         models_shown
@@ -721,20 +884,7 @@ impl ModelDialog {
             self.flat_cache.borrow_mut().take();
             return;
         }
-        let groups = self.get_grouped_models();
-        let filter_lower = self.filter.to_lowercase();
-        let mut result = Vec::new();
-        for (provider, models) in groups {
-            for model in models {
-                if model.to_lowercase().contains(&filter_lower) {
-                    let name = model.split('/').next_back().unwrap_or(model).to_string();
-                    result.push((provider.clone(), name, model.clone()));
-                }
-            }
-        }
-        self.flat_cache
-            .borrow_mut()
-            .replace((self.filter.clone(), result));
+        let _ = self.filtered_rows();
     }
 
     fn clamp_selection(&mut self) {
@@ -879,27 +1029,182 @@ impl ModelDialog {
     /// reconstructing it from the first and last segments silently
     /// rewrites the id (`a/b/c` would be sent as `a/c`), producing a
     /// request for a model the operator never picked.
-    pub fn flat_filtered_full(&self) -> Vec<(String, String, String)> {
+    fn matching_connection(&self, connection_id: &str, provider: &str) -> bool {
+        self.provider_connections.iter().any(|connection| {
+            connection.id == connection_id && connection.provider_kind == provider
+        })
+    }
+
+    /// The active connections of one provider kind, by id.
+    ///
+    /// A sessionless picker has the connection catalog and no per-connection
+    /// model pairing, so the only truthful owner of a row is a connection of
+    /// the row's own provider kind: one means the row belongs to it, several
+    /// mean the row is to be offered once per connection.
+    fn connections_of_kind(&self, provider: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .provider_connections
+            .iter()
+            .filter(|connection| {
+                connection.provider_kind == provider && connection.state == "active"
+            })
+            .map(|connection| connection.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    fn fallback_connection_id(&self, provider: &str) -> Option<String> {
+        if let Some(connection_id) = self.bound_connection_id.as_deref() {
+            if self.matching_connection(connection_id, provider) {
+                return Some(connection_id.to_string());
+            }
+        }
+        if let Some(connection_id) = self.focused_connection_id.as_deref() {
+            if self.matching_connection(connection_id, provider) {
+                return Some(connection_id.to_string());
+            }
+        }
+        let mut matching = self
+            .provider_connections
+            .iter()
+            .filter(|connection| connection.provider_kind == provider);
+        let only = matching.next()?;
+        matching.next().is_none().then(|| only.id.clone())
+    }
+
+    fn model_header(&self, model: &ModelRow) -> String {
+        let Some(connection_id) = model.connection_id.as_deref() else {
+            return model.provider.clone();
+        };
+        let Some(connection) = self
+            .provider_connections
+            .iter()
+            .find(|connection| connection.id == connection_id)
+        else {
+            return model.provider.clone();
+        };
+        let connection_count = self
+            .provider_connections
+            .iter()
+            .filter(|item| item.provider_kind == model.provider)
+            .count();
+        if connection.provider_kind != model.provider
+            || (connection_count == 1 && connection.display_name == model.provider)
+        {
+            model.provider.clone()
+        } else {
+            format!("{} · {}", model.provider, connection.display_name)
+        }
+    }
+
+    fn build_model_rows(&self) -> Vec<ModelRow> {
+        let mut model_ids = self.models.clone();
+        for model in &self.connection_models {
+            if !model_ids.contains(&model.model_id) {
+                model_ids.push(model.model_id.clone());
+            }
+        }
+
+        let mut rows = Vec::new();
+        for id in model_ids {
+            let provider = id.split('/').next().unwrap_or("").to_string();
+            let mut connection_ids = Vec::new();
+            if self.bound_model_id.as_deref() == Some(id.as_str()) {
+                if let Some(connection_id) = self.bound_connection_id.as_deref() {
+                    if self.matching_connection(connection_id, &provider) {
+                        connection_ids.push(connection_id.to_string());
+                    }
+                }
+            } else {
+                for model in self
+                    .connection_models
+                    .iter()
+                    .filter(|model| model.model_id == id)
+                {
+                    if self.matching_connection(&model.connection_id, &provider)
+                        && !connection_ids.contains(&model.connection_id)
+                    {
+                        connection_ids.push(model.connection_id.clone());
+                    }
+                }
+            }
+            // Two active connections of one kind cannot be told apart by the
+            // bare id, so every model of that kind is offered once per
+            // connection: the row that names the other connection is the only
+            // way to point the picker at it, and a bound session that listed
+            // only its own connection could not reach the second one at all.
+            // The pairing itself stays the daemon's call: a model a connection
+            // does not publish is refused by name at the write.
+            let owners = self.connections_of_kind(&provider);
+            if owners.len() > 1 {
+                connection_ids = owners;
+            } else if connection_ids.is_empty() {
+                // At most one active owner: the bound or focused connection
+                // when it owns this provider, else the kind's only one.
+                if let Some(connection_id) = self.fallback_connection_id(&provider) {
+                    connection_ids.push(connection_id);
+                }
+            }
+
+            let name = id.split('/').next_back().unwrap_or(&id).to_string();
+            if connection_ids.is_empty() {
+                rows.push(ModelRow {
+                    provider,
+                    name,
+                    id,
+                    connection_id: None,
+                });
+            } else {
+                for connection_id in connection_ids {
+                    rows.push(ModelRow {
+                        provider: provider.clone(),
+                        name: name.clone(),
+                        id: id.clone(),
+                        connection_id: Some(connection_id),
+                    });
+                }
+            }
+        }
+        rows.sort_by(|left, right| {
+            left.provider
+                .to_lowercase()
+                .cmp(&right.provider.to_lowercase())
+                .then_with(|| {
+                    self.model_header(left)
+                        .to_lowercase()
+                        .cmp(&self.model_header(right).to_lowercase())
+                })
+                .then_with(|| left.connection_id.cmp(&right.connection_id))
+        });
+        rows
+    }
+
+    fn filtered_rows(&self) -> Vec<ModelRow> {
         if let Some((ref cache_filter, ref cache_result)) = self.flat_cache.borrow().as_ref() {
             if cache_filter == &self.filter {
                 return cache_result.clone();
             }
         }
-        let groups = self.get_grouped_models();
         let filter_lower = self.filter.to_lowercase();
-        let mut result = Vec::new();
-        for (provider, models) in groups {
-            for model in models {
-                if filter_lower.is_empty() || model.to_lowercase().contains(&filter_lower) {
-                    let name = model.split('/').next_back().unwrap_or(model).to_string();
-                    result.push((provider.clone(), name, model.clone()));
-                }
-            }
-        }
+        let result = self
+            .build_model_rows()
+            .into_iter()
+            .filter(|model| {
+                filter_lower.is_empty() || model.id.to_lowercase().contains(&filter_lower)
+            })
+            .collect::<Vec<_>>();
         self.flat_cache
             .borrow_mut()
             .replace((self.filter.clone(), result.clone()));
         result
+    }
+
+    pub fn flat_filtered_full(&self) -> Vec<(String, String, String)> {
+        self.filtered_rows()
+            .into_iter()
+            .map(|model| (model.provider, model.name, model.id))
+            .collect()
     }
 }
 
@@ -1635,16 +1940,16 @@ impl Component for ModelDialog {
                 lines.push(self.filter_line(theme, inner.width));
                 lines.push(Line::from(""));
 
-                let flat = self.flat_filtered();
+                let flat = self.filtered_rows();
                 let is_empty = flat.is_empty();
                 let scroll = self.scroll.get();
                 let budget = self.model_row_budget();
                 let visible_models = self.count_visible_models(scroll);
-                let mut last_provider: Option<String> = None;
+                let mut last_group: Option<(&str, Option<&str>)> = None;
                 let mut lines_rendered = 0;
                 let mut models_rendered = 0;
 
-                for (flat_idx, item) in flat.iter().enumerate() {
+                for (flat_idx, model) in flat.iter().enumerate() {
                     if flat_idx < scroll {
                         continue;
                     }
@@ -1652,33 +1957,31 @@ impl Component for ModelDialog {
                         break;
                     }
 
-                    let (provider, name) = item.clone();
-
-                    let provider_changed = last_provider.as_ref() != Some(&provider);
-                    if provider_changed {
-                        // Only render provider header if there's room for at least one model row after it
+                    let group = (model.provider.as_str(), model.connection_id.as_deref());
+                    if last_group != Some(group) {
+                        // Keep a header only when a model row can follow it.
                         if lines_rendered + 1 < budget {
                             lines.push(Line::from(vec![Span::styled(
-                                provider.clone(),
+                                self.model_header(model),
                                 Style::default()
                                     .fg(theme.primary)
                                     .add_modifier(Modifier::BOLD),
                             )]));
-                            last_provider = Some(provider.clone());
+                            last_group = Some(group);
                             lines_rendered += 1;
                             if lines_rendered >= budget {
                                 break;
                             }
                         } else {
-                            // Skip header, keep last_provider as previous to avoid re-adding header
-                            last_provider = Some(provider.clone());
+                            // Skip the header but avoid retrying it for the same group.
+                            last_group = Some(group);
                         }
                     }
 
                     let is_selected = flat_idx == self.selected;
-                    let full_model = format!("{}/{}", provider, name);
-                    let display_name = name.clone();
-                    let is_current = full_model == self.current;
+                    let full_model = model.id.clone();
+                    let display_name = model.name.clone();
+                    let is_current = self.row_is_current(model);
                     let style = if is_selected {
                         Style::default()
                             .fg(theme.primary)
@@ -2661,6 +2964,355 @@ mod mode_and_level_tests {
         assert!(
             !text.contains('—'),
             "the snapshot fails if a row reverts to an em-dash:\n{text}"
+        );
+    }
+
+    fn provider_connection(
+        id: &str,
+        provider_kind: &str,
+        display_name: &str,
+    ) -> ProviderConnectionSummaryDto {
+        ProviderConnectionSummaryDto {
+            id: id.to_string(),
+            provider_kind: provider_kind.to_string(),
+            display_name: display_name.to_string(),
+            endpoint: "https://provider.test".to_string(),
+            tls_policy: "required".to_string(),
+            scope: "account".to_string(),
+            state: "active".to_string(),
+            revision: 1,
+            model_count: 1,
+            catalog_revision: Some("catalog-1".to_string()),
+            health: None,
+            credential_hint: None,
+        }
+    }
+
+    fn connection_model(connection_id: &str, model_id: &str) -> SelectedModelDto {
+        SelectedModelDto {
+            connection_id: connection_id.to_string(),
+            model_id: model_id.to_string(),
+            model_name: model_id
+                .split('/')
+                .next_back()
+                .unwrap_or(model_id)
+                .to_string(),
+            context_window: 16_000,
+            max_output_tokens: None,
+            supports_tools: true,
+            supports_vision: false,
+            catalog_revision: "catalog-1".to_string(),
+            reasoning_capability: None,
+        }
+    }
+
+    #[test]
+    fn same_kind_connections_render_distinct_headers() {
+        let connections = vec![
+            provider_connection("conn-alpha", "opencode_go", "alpha"),
+            provider_connection("conn-beta", "opencode_go", "beta"),
+        ];
+        let models = vec![
+            connection_model("conn-alpha", "opencode_go/model-a"),
+            connection_model("conn-beta", "opencode_go/model-b"),
+        ];
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec![
+            "opencode_go/model-a".to_string(),
+            "opencode_go/model-b".to_string(),
+        ]);
+        dialog.set_connection_context(&connections, None, &models, None);
+
+        let text = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            text.contains("opencode_go · alpha"),
+            "first connection header:\n{text}"
+        );
+        assert!(
+            text.contains("opencode_go · beta"),
+            "second connection header:\n{text}"
+        );
+    }
+
+    /// Each row under a kind of two connections commits its own address.
+    ///
+    /// A row is drawn under one connection and must commit that connection.
+    /// The bare catalog id names neither of two connections of the same kind,
+    /// so a write carrying it pins nothing and the next turn is refused.
+    #[test]
+    fn same_kind_connection_rows_commit_their_own_address() {
+        let connections = vec![
+            provider_connection("conn-alpha", "opencode_go", "alpha"),
+            provider_connection("conn-beta", "opencode_go", "beta"),
+        ];
+        let models = vec![
+            connection_model("conn-alpha", "opencode_go/model"),
+            connection_model("conn-beta", "opencode_go/model"),
+        ];
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["opencode_go/model".to_string()]);
+        dialog.set_connection_context(&connections, None, &models, None);
+
+        dialog.selected = 0;
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("opencode_go:alpha/model"),
+            "the first row must name the connection drawn above it"
+        );
+        dialog.selected = 1;
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("opencode_go:beta/model"),
+            "the second row must not collapse onto the first connection"
+        );
+
+        // A qualified current selection lands back on the row it names.
+        dialog.set_current("opencode_go:beta/model");
+        dialog.initialize_selection();
+        assert_eq!(dialog.selected().as_deref(), Some("opencode_go:beta/model"));
+    }
+
+    /// One connection of a kind keeps the bare key it always had, so a stored
+    /// kind/model string is not renamed by a connection that gained a name.
+    #[test]
+    fn a_kinds_only_connection_keeps_the_bare_address() {
+        let connections = vec![provider_connection("conn-alpha", "opencode_go", "alpha")];
+        let models = vec![connection_model("conn-alpha", "opencode_go/model")];
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["opencode_go/model".to_string()]);
+        dialog.set_connection_context(&connections, None, &models, None);
+
+        assert_eq!(dialog.selected().as_deref(), Some("opencode_go/model"));
+    }
+
+    /// A name the grammar cannot carry addresses nothing, so the row keeps
+    /// the bare key rather than a string the resolver would refuse.
+    #[test]
+    fn a_name_outside_the_grammar_keeps_the_bare_address() {
+        let connections = vec![
+            provider_connection("conn-alpha", "opencode_go", "alpha beta"),
+            provider_connection("conn-beta", "opencode_go", "beta"),
+        ];
+        let models = vec![
+            connection_model("conn-alpha", "opencode_go/model"),
+            connection_model("conn-beta", "opencode_go/model"),
+        ];
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["opencode_go/model".to_string()]);
+        dialog.set_connection_context(&connections, None, &models, None);
+
+        dialog.selected = 0;
+        assert_eq!(dialog.selected().as_deref(), Some("opencode_go/model"));
+        dialog.selected = 1;
+        assert_eq!(dialog.selected().as_deref(), Some("opencode_go:beta/model"));
+    }
+
+    /// A picker with the connection catalog and no session pairing still
+    /// addresses each connection: one row per active connection of the kind.
+    #[test]
+    fn a_sessionless_picker_still_addresses_each_connection() {
+        let connections = vec![
+            provider_connection("conn-alpha", "openai", "alpha"),
+            provider_connection("conn-beta", "openai", "beta"),
+        ];
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["openai/gpt-4o-mini".to_string()]);
+        // No session exists, so there is no per-connection pairing to give.
+        dialog.set_connection_context(&connections, None, &[], None);
+
+        let text = render_to_text(&mut dialog, 100, 20);
+        assert!(text.contains("openai · alpha"), "first connection:\n{text}");
+        assert!(text.contains("openai · beta"), "second connection:\n{text}");
+
+        dialog.selected = 0;
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("openai:alpha/gpt-4o-mini"),
+            "the row under alpha must commit alpha"
+        );
+        dialog.selected = 1;
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("openai:beta/gpt-4o-mini")
+        );
+    }
+    /// A model a kind has two connections for is offered once per connection,
+    /// even when the session is already bound to one of them.
+    ///
+    /// A bound picker that answered with the bound connection alone would hold
+    /// a single row, and `Down` could not leave it. The second connection needs
+    /// a row of its own or a qualified address to it is unreachable by hand.
+    #[test]
+    fn a_bound_model_offers_every_active_connection_of_its_kind() {
+        let alpha = provider_connection("conn-alpha", "opencode_go", "alpha");
+        let beta = provider_connection("conn-beta", "opencode_go", "beta");
+        let bound_model = connection_model("conn-alpha", "opencode_go/model");
+        let selection = SessionSelectionDto::Selected {
+            connection: Box::new(alpha.clone()),
+            model: Box::new(bound_model.clone()),
+            connection_revision: 1,
+            catalog_revision: "catalog-1".to_string(),
+        };
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["opencode_go/model".to_string()]);
+        dialog.set_current("opencode_go/model");
+        dialog.set_connection_context(&[alpha, beta], Some(&selection), &[bound_model], None);
+
+        let addresses: Vec<String> = dialog
+            .filtered_rows()
+            .iter()
+            .map(|row| dialog.selection_value(row))
+            .collect();
+        assert_eq!(
+            addresses,
+            vec![
+                "opencode_go:alpha/model".to_string(),
+                "opencode_go:beta/model".to_string()
+            ],
+            "a bound session must still be able to name its second connection"
+        );
+
+        // The cursor starts on the connection the session runs, and only that
+        // row carries the tick: an id match alone marked both of them.
+        dialog.initialize_selection();
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("opencode_go:alpha/model")
+        );
+        let marked = dialog
+            .filtered_rows()
+            .iter()
+            .filter(|row| dialog.row_is_current(row))
+            .count();
+        assert_eq!(marked, 1, "exactly one row is the running selection");
+
+        let text = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            text.contains("opencode_go · alpha"),
+            "first connection header:\n{text}"
+        );
+        assert!(
+            text.contains("opencode_go · beta"),
+            "second connection header:\n{text}"
+        );
+        assert_eq!(
+            text.matches('✓').count(),
+            1,
+            "the tick must not claim the connection the session is not bound to:\n{text}"
+        );
+    }
+
+    /// With nothing bound, a kind of two connections lists both and starts the
+    /// cursor on the focused one.
+    ///
+    /// Showing the focused connection alone would leave the second connection
+    /// with no row at all, so an unbound session could only ever be bound to the
+    /// connection it already leaned toward. Every row names its connection, and
+    /// the daemon still refuses a model the chosen connection does not publish.
+    #[test]
+    fn unbound_model_rows_list_every_connection_and_start_on_the_focused_one() {
+        let connections = vec![
+            provider_connection("conn-alpha", "opencode_go", "alpha"),
+            provider_connection("conn-beta", "opencode_go", "beta"),
+        ];
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["opencode_go/model".to_string()]);
+        dialog.set_current("opencode_go/model");
+        dialog.set_connection_context(&connections, None, &[], Some("conn-beta"));
+
+        let text = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            text.contains("opencode_go · beta"),
+            "focused connection header:\n{text}"
+        );
+        assert!(
+            text.contains("opencode_go · alpha"),
+            "the other connection needs a row of its own or it cannot be chosen:\n{text}"
+        );
+        assert_eq!(
+            text.matches('✓').count(),
+            0,
+            "nothing is bound, so no row is the running selection:\n{text}"
+        );
+
+        dialog.initialize_selection();
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("opencode_go:beta/model"),
+            "the cursor starts on the connection whose catalog was loaded"
+        );
+    }
+
+    /// The durable binding decides the tick and the cursor; the focus does not.
+    ///
+    /// The focus records where the last highlight went and is not a session
+    /// fact, so it cannot suppress the other connection of the kind: the picker
+    /// has to be able to point at either connection, and a row it does not list
+    /// is a connection it cannot select.
+    #[test]
+    fn bound_model_uses_its_selected_connection_over_the_focus() {
+        let alpha = provider_connection("conn-alpha", "opencode_go", "alpha");
+        let selected_model = connection_model("conn-alpha", "opencode_go/model");
+        let selection = SessionSelectionDto::Selected {
+            connection: Box::new(alpha),
+            model: Box::new(selected_model),
+            connection_revision: 1,
+            catalog_revision: "catalog-1".to_string(),
+        };
+        let beta = provider_connection("conn-beta", "opencode_go", "beta");
+        let connections = vec![beta];
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["opencode_go/model".to_string()]);
+        dialog.set_current("opencode_go/model");
+        dialog.set_connection_context(&connections, Some(&selection), &[], Some("conn-beta"));
+
+        let marked: Vec<Option<String>> = dialog
+            .filtered_rows()
+            .iter()
+            .filter(|row| dialog.row_is_current(row))
+            .map(|row| row.connection_id.clone())
+            .collect();
+        assert_eq!(
+            marked,
+            vec![Some("conn-alpha".to_string())],
+            "the focused connection must not be mistaken for the bound one"
+        );
+
+        dialog.initialize_selection();
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("opencode_go:alpha/model"),
+            "the cursor starts on the bound connection, not the focused one"
+        );
+
+        let text = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            text.contains("opencode_go · alpha"),
+            "bound connection header:\n{text}"
+        );
+        assert_eq!(
+            text.matches('✓').count(),
+            1,
+            "one binding, one tick:\n{text}"
+        );
+    }
+
+    #[test]
+    fn one_connection_name_is_appended_only_when_it_differs_from_provider() {
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["opencode_go/model".to_string()]);
+        let same_label = vec![provider_connection("conn", "opencode_go", "opencode_go")];
+        dialog.set_connection_context(&same_label, None, &[], None);
+        let plain = render_to_text(&mut dialog, 100, 20);
+        assert!(plain.contains("opencode_go"));
+        assert!(!plain.contains("opencode_go · opencode_go"));
+
+        let named = vec![provider_connection("conn", "opencode_go", "alpha")];
+        dialog.set_connection_context(&named, None, &[], None);
+        let labeled = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            labeled.contains("opencode_go · alpha"),
+            "single named connection:\n{labeled}"
         );
     }
 }

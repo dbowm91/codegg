@@ -163,8 +163,14 @@ fn tool_spinner_frame() -> &'static str {
     TOOL_SPINNER_FRAMES[idx]
 }
 
-fn wrap_osc8(url: &str, text: &str) -> String {
-    format!("\x1b]8;;{}\x07{}\x1b]8;;\x07", url, text)
+/// Build a styled link span containing only its visible label.
+fn link_span(text: &str, theme: &Theme) -> Span<'static> {
+    Span::styled(
+        text.to_string(),
+        Style::default()
+            .fg(theme.link)
+            .add_modifier(Modifier::UNDERLINED),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -3748,12 +3754,7 @@ fn collect_markdown_inline<'a>(
             } else {
                 text.as_str()
             };
-            spans.push(Span::styled(
-                wrap_osc8(&link.url, label),
-                Style::default()
-                    .fg(theme.link)
-                    .add_modifier(Modifier::UNDERLINED),
-            ));
+            spans.push(link_span(label, theme));
         }
         NodeValue::SoftBreak | NodeValue::LineBreak => spans.push(Span::raw(" ")),
         NodeValue::HtmlInline(text) | NodeValue::Raw(text) => {
@@ -3802,7 +3803,6 @@ fn parse_line_with_urls(
         start: usize,
         end: usize,
         text: String,
-        is_url: bool,
     }
 
     let mut matches: Vec<Match> = Vec::new();
@@ -3812,7 +3812,6 @@ fn parse_line_with_urls(
             start: mat.start(),
             end: mat.end(),
             text: mat.as_str().to_string(),
-            is_url: true,
         });
     }
 
@@ -3822,7 +3821,6 @@ fn parse_line_with_urls(
             start: mat.start() + (mat.as_str().len() - mat.as_str().trim_start().len()),
             end: mat.start() + (mat.as_str().len() - mat.as_str().trim_end().len()),
             text: path.to_string(),
-            is_url: false,
         });
     }
 
@@ -3834,32 +3832,7 @@ fn parse_line_with_urls(
             spans.extend(parse_plain_text(before, theme, default_color));
         }
 
-        let link_text = if m.is_url {
-            wrap_osc8(&m.text, &m.text)
-        } else {
-            let abs_path = if m.text.starts_with("~/") {
-                if let Ok(home) = std::env::var("HOME") {
-                    m.text.replace("~", &home)
-                } else {
-                    m.text.clone()
-                }
-            } else if m.text.starts_with("./") || m.text.starts_with("../") {
-                std::path::Path::new(&m.text)
-                    .canonicalize()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| m.text.clone())
-            } else {
-                m.text.clone()
-            };
-            wrap_osc8(&abs_path, &m.text)
-        };
-
-        spans.push(Span::styled(
-            link_text,
-            Style::default()
-                .fg(theme.link)
-                .add_modifier(Modifier::UNDERLINED),
-        ));
+        spans.push(link_span(&m.text, theme));
         last_end = m.end;
     }
 
@@ -3880,7 +3853,6 @@ fn parse_text_links(text: &str, theme: &Arc<Theme>, style: Style) -> Vec<Span<'s
         start: usize,
         end: usize,
         text: String,
-        is_url: bool,
     }
 
     let mut matches: Vec<Match> = Vec::new();
@@ -3889,7 +3861,6 @@ fn parse_text_links(text: &str, theme: &Arc<Theme>, style: Style) -> Vec<Span<'s
             start: mat.start(),
             end: mat.end(),
             text: mat.as_str().to_string(),
-            is_url: true,
         });
     }
     for mat in FILE_PATH_REGEX.find_iter(text) {
@@ -3899,7 +3870,6 @@ fn parse_text_links(text: &str, theme: &Arc<Theme>, style: Style) -> Vec<Span<'s
             start: mat.start() + (matched.len() - matched.trim_start().len()),
             end: mat.start() + (matched.len() - matched.trim_end().len()),
             text: path.to_string(),
-            is_url: false,
         });
     }
 
@@ -3911,31 +3881,7 @@ fn parse_text_links(text: &str, theme: &Arc<Theme>, style: Style) -> Vec<Span<'s
         if m.start > last_end {
             spans.push(Span::styled(text[last_end..m.start].to_string(), style));
         }
-        let link_text = if m.is_url {
-            wrap_osc8(&m.text, &m.text)
-        } else {
-            let abs_path = if m.text.starts_with("~/") {
-                if let Ok(home) = std::env::var("HOME") {
-                    m.text.replacen('~', &home, 1)
-                } else {
-                    m.text.clone()
-                }
-            } else if m.text.starts_with("./") || m.text.starts_with("../") {
-                std::path::Path::new(&m.text)
-                    .canonicalize()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| m.text.clone())
-            } else {
-                m.text.clone()
-            };
-            wrap_osc8(&abs_path, &m.text)
-        };
-        spans.push(Span::styled(
-            link_text,
-            Style::default()
-                .fg(theme.link)
-                .add_modifier(Modifier::UNDERLINED),
-        ));
+        spans.push(link_span(&m.text, theme));
         last_end = m.end;
     }
 
@@ -3947,12 +3893,9 @@ fn parse_text_links(text: &str, theme: &Arc<Theme>, style: Style) -> Vec<Span<'s
 
 /// Wrap a markdown paragraph's inline spans by word.
 ///
-/// The wrap is the shared styled, word-aware primitive
-/// ([`crate::wrap::wrap_styled_spans_by_word`]): it breaks at word
-/// boundaries instead of at arbitrary characters, it keeps each word's style,
-/// and it excludes terminal escape sequences from the segmentation and from
-/// the width measurement — so an OSC-8 hyperlink is never cut in half and a
-/// URL is measured by the columns it actually occupies.
+/// The shared styled, word-aware wrapper breaks at word boundaries and keeps each word's style.
+/// Link spans contain only their visible labels, so a URL is measured exactly once by the
+/// columns it actually occupies.
 fn wrap_markdown_spans(
     spans: Vec<Span<'static>>,
     width: u16,
@@ -6426,45 +6369,26 @@ mod tests {
 
         let (lines, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
 
-        // A URL is auto-linked into an OSC-8 hyperlink, so the rendered spans
-        // carry `ESC ]8;;<target>` markers and a `BEL` terminator. The
-        // sequence is one atomic, zero-width token: its printable parts are
-        // parameters of the sequence, not text the terminal shows, so they
-        // are excluded from the width measurement. Measuring the raw bytes
-        // instead would count the hyperlink target as visible text — the URL
-        // would measure roughly `2n + 8` columns and break at half the
-        // available width.
+        // Links are style-only spans containing their visible labels. An
+        // overlong URL may hard-break across rows, but it must not introduce
+        // terminal control bytes or lose any of its visible text.
         for line in &lines {
-            let w = crate::wrap::visible_width(line.to_string().as_str());
+            let text = line.to_string();
+            let w = crate::wrap::visible_width(&text);
             assert!(
                 w <= width as usize,
                 "overlong token was not broken (display width {w}): {line:?}"
             );
-        }
-
-        let rejoined: String = lines
-            .iter()
-            .map(|line| strip_escape_sequences(&line.to_string()))
-            .collect();
-        // Hard-breaking may drop separators, but the payload must survive.
-        for segment in url.split('/').filter(|s| !s.is_empty()) {
             assert!(
-                rejoined.contains(segment),
-                "lost content while hard-breaking an overlong token"
+                !text.contains('\u{1b}') && !text.contains("]8;;"),
+                "a link span must contain no terminal control markup: {text:?}"
             );
         }
 
-        // The hyperlink's opener and closer must each survive whole. A wrap
-        // that cuts an escape sequence in half is a terminal injection, so
-        // the sequence is one atomic token that no row boundary may split.
-        let joined: String = lines.iter().map(|line| line.to_string()).collect();
-        assert!(
-            joined.contains(&format!("\x1b]8;;{url}\x07")),
-            "the OSC-8 opener must survive whole: {joined:?}"
-        );
-        assert!(
-            joined.contains("\x1b]8;;\x07"),
-            "the OSC-8 closer must survive whole: {joined:?}"
+        let rejoined: String = lines.iter().map(|line| line.to_string()).collect();
+        assert_eq!(
+            rejoined, url,
+            "the complete visible URL must survive hard-breaking across rows"
         );
     }
 
@@ -6743,25 +6667,6 @@ mod tests {
         }
     }
 
-    /// The printable text of `text`, with every terminal control sequence
-    /// removed.
-    ///
-    /// The transcript's OSC-8 hyperlink is `ESC ... BEL`, so the sequence is
-    /// everything between an escape and its bell terminator.
-    fn strip_escape_sequences(text: &str) -> String {
-        let mut out = String::new();
-        let mut in_escape = false;
-        for ch in text.chars() {
-            match ch {
-                '\u{1b}' => in_escape = true,
-                '\u{07}' => in_escape = false,
-                _ if !in_escape => out.push(ch),
-                _ => {}
-            }
-        }
-        out
-    }
-
     #[test]
     fn assistant_prose_breaks_at_word_boundaries() {
         let width = 40u16;
@@ -6782,91 +6687,75 @@ mod tests {
         assert_rows_break_at_word_boundaries(&lines, body);
     }
 
-    /// The complete terminal control sequences in `text`.
-    ///
-    /// The transcript's OSC-8 hyperlink is `ESC ]8;;<url> BEL`, so a sequence
-    /// runs from an escape to its bell terminator. A sequence that was cut in
-    /// half still starts with ESC, so it shows up here as a *different*
-    /// sequence than the one that was written — which is exactly what the
-    /// integrity check looks for.
-    fn escape_sequences(text: &str) -> Vec<String> {
-        let mut sequences = Vec::new();
-        let mut rest = text;
-        while let Some(esc) = rest.find('\u{1b}') {
-            let after = &rest[esc + 1..];
-            let end = match after.find('\u{07}') {
-                Some(bel) => esc + 1 + bel + 1,
-                None => rest.len(),
-            };
-            sequences.push(rest[esc..end].to_string());
-            rest = &rest[end..];
-        }
-        sequences
-    }
-
     #[test]
-    fn assistant_prose_keeps_an_osc8_auto_link_whole_across_a_wrap() {
-        // The transcript's auto-linked URL is an OSC-8 hyperlink: an opener
-        // `ESC ]8;;<url> BEL`, the visible text, and a closer `ESC ]8;; BEL`.
-        // A wrap that split the sequence would leave a truncated escape in
-        // the buffer — a terminal injection — and a wrap that measured the
-        // sequence's printable parts would give the URL roughly twice its
-        // width and break it in the wrong place. Both are properties of the
-        // wrap primitive, so the consumer inherits them.
+    fn assistant_prose_link_uses_visible_text_in_the_rendered_buffer() {
         let width = 40u16;
         let mut widget = MessagesWidget::default();
         widget.set_width(width);
-        let url = "https://example.invalid/a/very/long/path/that/exceeds/the/row/width";
-        let body = format!("See {url} for the detail.");
-        let msg = UIMessage {
+        let url = "https://example.invalid/link";
+        let body =
+            format!("See {url} for the details; then continue with more text beyond this line.");
+        widget.messages.push(UIMessage {
             role: MessageRole::Assistant,
             parts: vec![MsgPart::Text {
                 content: body.clone(),
             }],
             timestamp: None,
             is_plan_mode: None,
-        };
+        });
 
-        let (lines, _, _) = widget.build_assistant_parts_lines(&msg, 0, None, None);
-        let opener = format!("\u{1b}]8;;{url}\u{07}");
-        let closer = "\u{1b}]8;;\u{07}";
-        let mut seen: Vec<String> = Vec::new();
-        for line in &lines {
-            let text = line.to_string();
-            for sequence in escape_sequences(&text) {
-                assert!(
-                    sequence == opener || sequence == closer,
-                    "a row carries a truncated escape sequence: {sequence:?}"
-                );
-                seen.push(sequence);
-            }
-            // The sequence's printable parts are parameters of the sequence,
-            // not text the terminal shows: the row's width is the width of
-            // the text that is actually displayed.
-            let visible = crate::wrap::visible_width(&text);
-            assert!(
-                visible <= width as usize,
-                "a row of visible width {visible} exceeded the width {width}: {text:?}"
-            );
-        }
-        assert_eq!(
-            seen,
-            vec![opener, closer.to_string()],
-            "the hyperlink must survive the wrap whole"
+        let area = Rect::new(0, 0, width, 8);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        (&widget).render(area, &mut buffer);
+        let rows: Vec<String> = buffer
+            .content
+            .chunks(width as usize)
+            .map(|cells| {
+                let mut row = String::new();
+                for cell in cells {
+                    row.push_str(cell.symbol());
+                }
+                row.trim_end().to_string()
+            })
+            .collect();
+
+        assert!(
+            rows.iter().all(|row| !row.contains('\u{1b}')),
+            "ratatui's cell buffer should drop zero-width ESC bytes: {rows:?}"
         );
-        // The visible rows are the plain engine's rows: the escape sequences
-        // cost no width and lose no text. A separator space that falls at a
-        // row boundary is dropped — the wrap's documented rule, and the
-        // plain engine's too — so the rows are compared, not the raw
-        // string.
-        let visible_rows: Vec<String> = lines
+        assert!(
+            rows.iter().all(|row| !row.contains("]8;;")),
+            "rendered rows must not contain OSC-8 parameters: {rows:?}"
+        );
+
+        let visible_rows: Vec<&str> = rows
             .iter()
-            .map(|line| strip_escape_sequences(&line.to_string()))
+            .map(String::as_str)
+            .filter(|row| !row.is_empty())
+            .collect();
+        assert!(
+            visible_rows.len() > 1,
+            "the assistant prose must wrap across rows: {visible_rows:?}"
+        );
+        let url_rows: Vec<&str> = visible_rows
+            .iter()
+            .copied()
+            .filter(|row| row.contains(url))
             .collect();
         assert_eq!(
-            visible_rows,
-            crate::wrap::wrap_to_strings(&body, width),
-            "the hyperlink's visible rows must be the plain engine's rows"
+            url_rows.len(),
+            1,
+            "the complete visible URL must appear in one row: {visible_rows:?}"
+        );
+        assert_eq!(
+            url_rows[0].matches(url).count(),
+            1,
+            "the URL must appear exactly once in its rendered row: {url_rows:?}"
+        );
+        assert_eq!(
+            visible_rows.join(" "),
+            body,
+            "the visible link text and surrounding prose must survive wrapping"
         );
     }
 

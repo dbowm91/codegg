@@ -673,6 +673,10 @@ impl TurnRuntime for DefaultTurnRuntime {
         let provider_name =
             crate::core::session_selection::runtime_model_provider_segment(&execution_model)
                 .to_string();
+        // The segment names an instance (KIND or KIND:NAME); the builtin, its
+        // config entry and its model profile are keyed by the kind.
+        let provider_kind =
+            codegg_core::session::qualified_model::kind_of_segment(&provider_name).to_string();
         let model_name = match execution_model.split_once('/') {
             Some((_, model_id)) => model_id.to_string(),
             None => execution_model.clone(),
@@ -685,6 +689,7 @@ impl TurnRuntime for DefaultTurnRuntime {
         crate::provider::register_builtin_with_config_for_turn(
             &mut registry,
             &config,
+            &provider_kind,
             &provider_name,
             credential_locator.as_ref(),
             None,
@@ -712,7 +717,7 @@ impl TurnRuntime for DefaultTurnRuntime {
 
         // ── Model profile / task-state policy ────────────────────────
         let resolved_adapter = crate::model_profile::ModelProfileResolver::new(&config)
-            .resolve_adapter(Some(&provider_name), &model_name);
+            .resolve_adapter(Some(&provider_kind), &model_name);
         let mut wire_policy = crate::provider::ProviderWirePolicy {
             tool_aliases: resolved_adapter.tool_aliases.clone(),
             argument_aliases: resolved_adapter.argument_aliases.clone(),
@@ -724,7 +729,7 @@ impl TurnRuntime for DefaultTurnRuntime {
         assign_turn_media_capabilities(
             &mut wire_policy,
             &config,
-            &provider_name,
+            &provider_kind,
             &model_name,
             selected_model_info.as_ref(),
         );

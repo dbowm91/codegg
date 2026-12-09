@@ -284,6 +284,25 @@ A bare model id is also accepted, but on the one-shot and `exec` paths the
 provider portion defaults to `openai` when no `/` is present, so a bare id is
 not portable. Spell out the provider.
 
+### Naming connections
+
+The first time you `/connect` a provider you may give the connection a display
+name. That name is the connection's identity within the provider:
+
+- connecting the **same name** at the same endpoint again re-keys it in place.
+  Sessions already using it keep working, and the next turn spends the new
+  credential.
+- a **new name** adds a second connection beside the first; both stay usable at
+  once.
+- one name never points at two endpoints. That is refused rather than silently
+  re-pointed.
+- `/models` groups by provider and shows the connection name beside it, so two
+  connections of one provider are told apart.
+- a string addresses one connection: `provider:name/model`. `provider/model`
+  still works while exactly one connection of that provider is active.
+
+Names may contain letters, digits, `.`, `_` and `-`, so they can always be
+written in a model string.
 Semantic routing is opt-in and separate. It activates only through an exact
 `virtual:<name>` alias you configure under `model_routers`; concrete model ids
 bypass it entirely.
@@ -302,6 +321,11 @@ codegg -m anthropic/<model-id>
 - `architecture/config.md`: the full configuration schema.
 
 ## Source verification
+
+Verified 2026-12-09 for connection naming and rotation against
+`EggpoolProvisioner::create_connection` and `display_name_for` in
+`src/core/eggpool.rs`, and the `/connect` and `/models` lane in
+`plans/closure/acceptance-usability-corrective/receipts/`.
 
 Checked 2026-12-04 against `ModelCapabilitiesConfig` and `ModelConfig` in
 `crates/codegg-config/src/schema.rs`, `resolve` and `CATALOG` in

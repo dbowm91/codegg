@@ -6,6 +6,7 @@ pub mod events;
 pub mod human_shell_promotion;
 pub mod legacy_resolution;
 pub mod message;
+pub mod qualified_model;
 pub mod request_ledger;
 pub mod schema;
 pub mod selection_catalog;

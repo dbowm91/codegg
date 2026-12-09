@@ -32,6 +32,9 @@ use codegg_core::provider_connections::{
     ProviderConnection, ProviderConnectionReferenceKind, ProviderConnectionState,
     ProviderConnectionStore, ProviderKind, ProviderScope,
 };
+use codegg_core::session::qualified_model::{
+    self, ModelAddress, QualifiedModelError, QualifiedResolution,
+};
 use codegg_core::session::{
     legacy_resolution, LegacyResolution, Session, SessionStore, UpdateSession,
 };
@@ -54,6 +57,10 @@ pub enum SelectionUpdateOutcome {
     /// stored value. The stored selection is unchanged.
     StaleRevision {
         current_connection_id: String,
+        /// The connection own name, empty when the row published none. The
+        /// operator picked a row they could read, so a refusal that answers with
+        /// a UUID names nothing they can act on.
+        current_connection_name: String,
         current_revision: u64,
         current_selected_model_id: Option<String>,
     },
@@ -634,6 +641,7 @@ pub async fn update_selection(
         if connection.revision != expected {
             return Ok(SelectionUpdateOutcome::StaleRevision {
                 current_connection_id: connection_id.as_str().to_string(),
+                current_connection_name: connection.display_name.clone(),
                 current_revision: connection.revision,
                 current_selected_model_id: session.selected_model_id.clone(),
             });
@@ -966,18 +974,40 @@ pub fn durable_selected_runtime_model(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelSelectResolveError {
     EmptyModel,
+    /// `KIND:/MODEL` — a colon was written with no name after it.
+    EmptyConnectionName {
+        provider_kind: String,
+    },
     ModelRequired {
         provider_kind: String,
     },
     UnknownProvider {
         provider_kind: String,
     },
+    /// `KIND:NAME/MODEL` where no row of KIND carries that name.
+    UnknownConnectionName {
+        provider_kind: String,
+        name: String,
+        /// The names of KIND that do exist, sorted. Empty when the kind itself
+        /// has no rows, because then the provider is the missing piece.
+        available: Vec<String>,
+    },
     AmbiguousProvider {
         provider_kind: String,
         count: usize,
     },
+    /// `KIND:NAME/MODEL` where two active rows carry one name. Provisioning
+    /// refuses this, so it can only be legacy data — and it still never picks.
+    NameNotUnique {
+        provider_kind: String,
+        name: String,
+        count: usize,
+    },
     ConnectionNotSelectable {
         connection_id: String,
+        /// The connection's own name, empty when the address carried none. The
+        /// refusal names it because a UUID is not something a user selected.
+        name: String,
         state: String,
     },
     Store(String),
@@ -1013,9 +1043,12 @@ impl ModelSelectResolveError {
     pub const fn code(&self) -> &'static str {
         match self {
             Self::EmptyModel => "model_not_specified",
+            Self::EmptyConnectionName { .. } => "connection_name_required",
             Self::ModelRequired { .. } => "model_required",
             Self::UnknownProvider { .. } => "unknown_provider",
+            Self::UnknownConnectionName { .. } => "unknown_connection_name",
             Self::AmbiguousProvider { .. } => "ambiguous_provider",
+            Self::NameNotUnique { .. } => "ambiguous_connection_name",
             Self::ConnectionNotSelectable { .. } => "connection_not_selectable",
             Self::Store(_) => "connection_store_error",
         }
@@ -1024,24 +1057,59 @@ impl ModelSelectResolveError {
     pub fn message(&self) -> String {
         match self {
             Self::EmptyModel => "Model must be specified as 'provider/model'.".to_string(),
+            Self::EmptyConnectionName { provider_kind } => format!(
+                "Connection name is empty: write '{provider_kind}:name/model' or '{provider_kind}/model'."
+            ),
             Self::ModelRequired { provider_kind } => format!(
-                "Model is required: '{provider_kind}' names a provider but no model. Use 'provider/model'."
+                "Model is required: '{provider_kind}' names a provider but no model. Use 'provider/model' or 'provider:name/model'."
             ),
             Self::UnknownProvider { provider_kind } => format!(
                 "Provider '{provider_kind}' is neither registered from configuration nor available through an active connection. Configure it or open /connect."
             ),
+            Self::UnknownConnectionName {
+                provider_kind,
+                name,
+                available,
+            } => {
+                if available.is_empty() {
+                    format!(
+                        "Provider '{provider_kind}' has no connection named '{name}' and no connection at all. Open /connect to add one."
+                    )
+                } else {
+                    format!(
+                        "Provider '{provider_kind}' has no connection named '{name}'. Named connections: {}.",
+                        available.join(", ")
+                    )
+                }
+            }
             Self::AmbiguousProvider {
                 provider_kind,
                 count,
             } => format!(
-                "Multiple connections match provider '{provider_kind}' ({count}). Choose one explicitly via SessionSelectionUpdate."
+                "Multiple connections match provider '{provider_kind}' ({count}). Name one: 'provider:name/model', or choose one in /connections."
+            ),
+            Self::NameNotUnique {
+                provider_kind,
+                name,
+                count,
+            } => format!(
+                "Provider '{provider_kind}' has {count} active connections named '{name}'. Rename one in /connections before selecting it by name."
             ),
             Self::ConnectionNotSelectable {
                 connection_id,
+                name,
                 state,
-            } => format!(
-                "Connection '{connection_id}' is in state '{state}' and cannot be selected."
-            ),
+            } => {
+                if name.is_empty() {
+                    format!(
+                        "Connection '{connection_id}' is in state '{state}' and cannot be selected."
+                    )
+                } else {
+                    format!(
+                        "Connection '{name}' ('{connection_id}') is in state '{state}' and cannot be selected."
+                    )
+                }
+            }
             Self::Store(detail) => format!("connection store error: {detail}"),
         }
     }
@@ -1083,71 +1151,114 @@ fn config_backed_target(
     }))
 }
 
-pub async fn resolve_model_select_target(
-    connection_store: &ProviderConnectionStore,
-    model: &str,
+/// The target one [`QualifiedResolution`] names, with the config-backed fallback
+/// the legacy `provider/model` form has always had. A qualified address is never
+/// answered by configuration: it asked for a connection by name.
+async fn target_from_resolution(
+    resolution: QualifiedResolution,
+    address: &ModelAddress,
+    raw: &str,
     config: &crate::config::schema::Config,
 ) -> Result<ModelSelectTarget, ModelSelectResolveError> {
-    let trimmed = model.trim();
-    if trimmed.is_empty() {
-        return Err(ModelSelectResolveError::EmptyModel);
-    }
-    let normalized = match trimmed.split_once('/') {
-        Some((_, model_id)) => format!("{}/{}", runtime_model_provider_segment(trimmed), model_id),
-        None => trimmed.to_string(),
-    };
-    let resolution =
-        legacy_resolution::resolve_legacy_model_string(connection_store, Some(&normalized))
-            .await
-            .map_err(|e| ModelSelectResolveError::Store(e.to_string()))?;
     match resolution {
-        LegacyResolution::Unset => Err(ModelSelectResolveError::EmptyModel),
-        LegacyResolution::Resolved {
+        QualifiedResolution::Unset => Err(ModelSelectResolveError::EmptyModel),
+        QualifiedResolution::Resolved {
             connection_id,
-            model_id: Some(model_id),
+            model,
             ..
         } => {
-            let connection_id = ProviderConnectionId::parse(&connection_id)
-                .map_err(|_| ModelSelectResolveError::Store("invalid connection id".to_string()))?;
-            if model_id.trim().is_empty() {
+            let model_id = model.trim().to_string();
+            if model_id.is_empty() {
                 return Err(ModelSelectResolveError::ModelRequired {
-                    provider_kind: runtime_model_provider_segment(&normalized).to_string(),
+                    provider_kind: address.provider_key().to_string(),
                 });
             }
+            let connection_id = ProviderConnectionId::parse(&connection_id)
+                .map_err(|_| ModelSelectResolveError::Store("invalid connection id".to_string()))?;
             Ok(ModelSelectTarget::Connection {
                 connection_id,
                 model_id,
             })
         }
-        LegacyResolution::Resolved { model_id: None, .. } => {
-            Err(ModelSelectResolveError::ModelRequired {
-                provider_kind: runtime_model_provider_segment(&normalized).to_string(),
-            })
-        }
-        LegacyResolution::UnresolvedLegacyProvider { provider_kind } => {
-            config_backed_target(config, &provider_kind, &normalized)?
-                .ok_or(ModelSelectResolveError::UnknownProvider { provider_kind })
-        }
-        LegacyResolution::AmbiguousLegacyProvider {
+        QualifiedResolution::Ambiguous {
             provider_kind,
-            candidates,
+            count,
         } => Err(ModelSelectResolveError::AmbiguousProvider {
             provider_kind,
-            count: candidates.len(),
+            count,
         }),
-        LegacyResolution::DisabledLegacyConnection { connection_id, .. } => {
-            Err(ModelSelectResolveError::ConnectionNotSelectable {
-                connection_id,
-                state: "disabled".to_string(),
-            })
+        QualifiedResolution::UnknownProvider { provider_kind } => {
+            if let Some(name) = address.connection_name() {
+                // The kind itself has no rows, so there is no name list to
+                // offer: the provider is the missing piece, not the name.
+                return Err(ModelSelectResolveError::UnknownConnectionName {
+                    provider_kind,
+                    name: name.to_string(),
+                    available: Vec::new(),
+                });
+            }
+            config_backed_target(config, &provider_kind, raw)?
+                .ok_or(ModelSelectResolveError::UnknownProvider { provider_kind })
         }
-        LegacyResolution::MissingCredentialLegacyConnection { connection_id, .. } => {
-            Err(ModelSelectResolveError::ConnectionNotSelectable {
-                connection_id,
-                state: "credential_missing".to_string(),
-            })
-        }
+        QualifiedResolution::UnknownConnectionName {
+            provider_kind,
+            name,
+            available,
+        } => Err(ModelSelectResolveError::UnknownConnectionName {
+            provider_kind,
+            name,
+            available,
+        }),
+        QualifiedResolution::NotSelectable {
+            connection_id,
+            name,
+            state,
+            ..
+        } => Err(ModelSelectResolveError::ConnectionNotSelectable {
+            connection_id,
+            name,
+            state: state.storage_key().to_string(),
+        }),
+        QualifiedResolution::NameNotUnique {
+            provider_kind,
+            name,
+            count,
+        } => Err(ModelSelectResolveError::NameNotUnique {
+            provider_kind,
+            name,
+            count,
+        }),
     }
+}
+
+/// Map a grammar refusal onto the resolver's wire-shaped error.
+fn qualified_model_error(error: QualifiedModelError) -> ModelSelectResolveError {
+    match error {
+        QualifiedModelError::EmptyModel | QualifiedModelError::EmptyProvider => {
+            ModelSelectResolveError::EmptyModel
+        }
+        QualifiedModelError::EmptyConnectionName { provider_kind } => {
+            ModelSelectResolveError::EmptyConnectionName { provider_kind }
+        }
+        QualifiedModelError::ModelRequired { provider_key } => {
+            ModelSelectResolveError::ModelRequired {
+                provider_kind: provider_key,
+            }
+        }
+        QualifiedModelError::Store(detail) => ModelSelectResolveError::Store(detail),
+    }
+}
+
+pub async fn resolve_model_select_target(
+    connection_store: &ProviderConnectionStore,
+    model: &str,
+    config: &crate::config::schema::Config,
+) -> Result<ModelSelectTarget, ModelSelectResolveError> {
+    let address = ModelAddress::parse(model).map_err(qualified_model_error)?;
+    let resolution = qualified_model::resolve_qualified_model(connection_store, model)
+        .await
+        .map_err(qualified_model_error)?;
+    target_from_resolution(resolution, &address, model, config).await
 }
 
 /// Storage-key prefix [`codegg_core::provider_connections::ProviderKind`]
@@ -1179,43 +1290,120 @@ pub fn runtime_model_provider_segment(model: &str) -> &str {
         .unwrap_or(segment)
 }
 
-/// Resolve the registry provider id for one concrete turn model.
+/// The registry key a model string names, without consulting any store.
 ///
-/// The typed legacy resolver owns the `provider/model` grammar, so a
-/// caller cannot "resolve" a provider by splitting a string: every
-/// [`ModelSelectResolveError`] variant carries its own wire code
-/// ([`ModelSelectResolveError::code`]) because *provider not installed*,
-/// *provider name ambiguous across connections* and *no model given* are
-/// three different user-facing failures. An unresolvable provider must
-/// never be reported as a generic `provider_not_found`, and never silently
-/// substituted with another provider.
+/// The sibling of [runtime_model_provider_segment] a registry lookup needs: it
+/// asks the grammar where a provider segment ends instead of splitting at the
+/// slash, so `openai:work/gpt-4o` and `other:opencode_go/x` answer the segment
+/// the grammar wrote.
+pub fn runtime_provider_key(model: &str) -> &str {
+    qualified_model::provider_segment(model)
+}
+
+/// The key one **pinned** connection registers under, given the locators the
+/// process already produces.
+///
+/// The locator set has decided bare-versus-named for every connection it could
+/// see; the pin answers only for a kind it speaks for by name, so a second
+/// connection of that kind cannot collide with it.
+pub fn pinned_registration_key(
+    locators: &[(String, crate::provider::TurnCredentialLocator)],
+    provider_kind: &str,
+    display_name: &str,
+) -> String {
+    let bare = locators.iter().any(|(key, _)| key == provider_kind);
+    let named_prefix = format!("{provider_kind}:");
+    let speaks_by_name = locators
+        .iter()
+        .any(|(key, _)| key.starts_with(&named_prefix));
+    if !display_name.is_empty() && speaks_by_name && !bare {
+        return qualified_model::qualify(provider_kind, display_name);
+    }
+    // The bare kind is the answer in every other case, including an empty locator
+    // set: nothing registered from a connection means configuration, the
+    // environment or the store registered the bare kind, and a name the registry
+    // never heard of would make the pin unreachable.
+    provider_kind.to_string()
+}
+
+/// The registry key a model string names, resolved through a pool the caller
+/// already holds.
+///
+/// The two keys for one connection are not interchangeable — a kind with a single
+/// active connection registers under the bare kind, so `openai:work/gpt-4o` must
+/// look up `openai`. A string the catalog cannot place keeps the key as written,
+/// and the exact lookup that follows refuses rather than guessing.
+pub async fn pool_resolved_provider_key(pool: &sqlx::SqlitePool, model: &str) -> String {
+    let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+    resolve_turn_provider(&store, model)
+        .await
+        .unwrap_or_else(|_| runtime_provider_key(model).to_string())
+}
+
+/// The same answer for a surface with no pool, read from the user-scoped
+/// catalog, **read-only**: a write lock would contend with the daemon.
+pub async fn user_resolved_provider_key(model: &str) -> String {
+    let db_path = codegg_core::storage::DaemonPaths::default().catalog_db_path();
+    if !db_path.exists() {
+        return runtime_provider_key(model).to_string();
+    }
+    let url = format!("sqlite:file:{}?mode=ro", db_path.display());
+    let Ok(pool) = sqlx::SqlitePool::connect(&url).await else {
+        return runtime_provider_key(model).to_string();
+    };
+    let key = pool_resolved_provider_key(&pool, model).await;
+    pool.close().await;
+    key
+}
+
+/// The registry **key** one concrete turn model resolves to.
+///
+/// The grammar owns both forms, so a caller cannot "resolve" a provider by
+/// splitting a string: each [`ModelSelectResolveError`] variant carries its own
+/// wire code, and an unresolvable provider is never reported as a generic
+/// `provider_not_found` nor substituted with another provider.
+///
+/// The answer is the key the registry holds, not the implementation id: a kind
+/// with several connections registers each under `KIND:NAME`, so the
+/// implementation id would look up the wrong instance.
 pub async fn resolve_turn_provider(
     connection_store: &ProviderConnectionStore,
     model: &str,
 ) -> Result<String, ModelSelectResolveError> {
-    let trimmed = model.trim();
-    if trimmed.is_empty() {
-        return Err(ModelSelectResolveError::EmptyModel);
-    }
-    let normalized = match trimmed.split_once('/') {
-        Some((_, model_id)) => format!("{}/{}", runtime_model_provider_segment(trimmed), model_id),
-        None => trimmed.to_string(),
-    };
+    let address = ModelAddress::parse(model).map_err(qualified_model_error)?;
+    let resolution = qualified_model::resolve_qualified_model(connection_store, model)
+        .await
+        .map_err(qualified_model_error)?;
     let config = super::load_config_or_default();
-    match resolve_model_select_target(connection_store, &normalized, &config).await? {
+    match target_from_resolution(resolution, &address, model, &config).await? {
         ModelSelectTarget::Config { provider_kind, .. } => Ok(provider_kind),
         ModelSelectTarget::Connection { connection_id, .. } => {
-            let connection = connection_store
-                .get(&connection_id)
+            let connections = connection_store
+                .list()
                 .await
-                .map_err(|error| ModelSelectResolveError::Store(error.to_string()))?
+                .map_err(|error| ModelSelectResolveError::Store(error.to_string()))?;
+            let connection = connections
+                .iter()
+                .find(|connection| connection.id == connection_id)
                 .ok_or_else(|| {
                     ModelSelectResolveError::Store(format!(
                         "resolved connection {} is no longer present",
                         connection_id.as_str()
                     ))
                 })?;
-            Ok(connection.provider_kind.as_str().to_string())
+            let kind = connection.provider_kind.as_str();
+            let active_siblings = connections
+                .iter()
+                .filter(|sibling| {
+                    sibling.provider_kind.as_str() == kind
+                        && sibling.state == ProviderConnectionState::Active
+                })
+                .count();
+            Ok(qualified_model::registration_key(
+                kind,
+                &connection.display_name,
+                active_siblings,
+            ))
         }
     }
 }
@@ -1274,37 +1462,45 @@ pub async fn connection_credential_locators(
     let Ok(connections) = connection_store.list().await else {
         return Vec::new();
     };
-    let mut by_provider: std::collections::BTreeMap<
-        String,
-        Vec<crate::provider::TurnCredentialLocator>,
-    > = std::collections::BTreeMap::new();
-    for connection in connections {
-        if connection.state != ProviderConnectionState::Active {
-            continue;
-        }
-        let Some(binding) = connection.secret_binding else {
+    let active = connections
+        .into_iter()
+        .filter(|connection| {
+            connection.state == ProviderConnectionState::Active
+                && connection.secret_binding.is_some()
+        })
+        .collect::<Vec<ProviderConnection>>();
+    let mut locators = Vec::with_capacity(active.len());
+    for connection in &active {
+        let Some(binding) = connection.secret_binding.as_ref() else {
             continue;
         };
-        by_provider
-            .entry(connection.provider_kind.as_str().to_string())
-            .or_default()
-            .push(crate::provider::TurnCredentialLocator {
-                provider_ref: binding.provider_ref,
-                account_ref: binding.account_ref,
-            });
-    }
-    let mut locators = Vec::new();
-    for (provider, mut candidates) in by_provider {
-        if candidates.len() != 1 {
-            tracing::debug!(
-                target: "codegg::core::session_selection",
-                provider = %provider,
-                count = candidates.len(),
-                "several active connections speak for this provider; its credential resolves without connection authority"
-            );
-            continue;
-        }
-        locators.push((provider, candidates.remove(0)));
+        let kind = connection.provider_kind.as_str().to_string();
+        // Only a connection whose store ref *is* the provider kind becomes a pin
+        // for that kind — `resolve_provider_credential` matches a pin on its
+        // provider id. A binding naming a different store provider never
+        // registers this one, so it must not decide this kind's key either, or
+        // the key would name a registration that never happens.
+        let active_siblings = if binding.provider_ref == kind {
+            active
+                .iter()
+                .filter(|sibling| {
+                    sibling.provider_kind.as_str() == kind
+                        && sibling
+                            .secret_binding
+                            .as_ref()
+                            .is_some_and(|binding| binding.provider_ref == kind)
+                })
+                .count()
+        } else {
+            1
+        };
+        locators.push((
+            qualified_model::registration_key(&kind, &connection.display_name, active_siblings),
+            crate::provider::TurnCredentialLocator {
+                provider_ref: binding.provider_ref.clone(),
+                account_ref: binding.account_ref.clone(),
+            },
+        ));
     }
     locators
 }
@@ -1710,6 +1906,33 @@ pub fn selection_error_message(error: &SelectionError) -> String {
     error.to_string()
 }
 
+/// The refusal for a session pinned to a connection that left the active state.
+///
+/// The session was bound to a connection the operator named, so the sentence
+/// names it too and keeps the id as the detail: a UUID is not something anyone
+/// selected. An empty name falls back to the id alone rather than printing the
+/// same UUID twice.
+pub fn pinned_connection_state_message(
+    connection_id: &str,
+    display_name: &str,
+    state: &str,
+) -> String {
+    if display_name.is_empty() {
+        format!("selected provider connection {connection_id} is {state}")
+    } else {
+        format!("selected provider connection '{display_name}' ('{connection_id}') is {state}")
+    }
+}
+
+/// The refusal for a session pinned to a connection row that is gone.
+///
+/// There is no row left to read a name from, so the id is the only identity the
+/// sentence can carry. It says the row is absent rather than implying the
+/// connection is broken, because nothing about it can be read.
+pub fn pinned_connection_missing_message(connection_id: &str) -> String {
+    format!("selected provider connection {connection_id} is no longer present")
+}
+
 /// Stable outcome code for [`SelectionUpdateOutcome`]. Returned in the
 /// `code` field of `CoreResponse::Error` when the variant is not `Updated`.
 pub fn selection_outcome_code(outcome: &SelectionUpdateOutcome) -> &'static str {
@@ -1728,12 +1951,20 @@ pub fn selection_outcome_message(outcome: &SelectionUpdateOutcome) -> String {
         SelectionUpdateOutcome::Updated(_) => "Selection updated".to_string(),
         SelectionUpdateOutcome::StaleRevision {
             current_connection_id,
+            current_connection_name,
             current_revision,
             current_selected_model_id,
-        } => format!(
-            "Connection '{current_connection_id}' is at revision {current_revision} with selected model {:?}; reload and retry.",
-            current_selected_model_id
-        ),
+        } => {
+            let subject = if current_connection_name.is_empty() {
+                format!("'{current_connection_id}'")
+            } else {
+                format!("'{current_connection_name}' ('{current_connection_id}')")
+            };
+            format!(
+                "Connection {subject} is at revision {current_revision} with selected model {:?}; reload and retry.",
+                current_selected_model_id
+            )
+        }
         SelectionUpdateOutcome::StaleCatalog {
             current_revision,
             current_catalog_revision,
@@ -1824,9 +2055,26 @@ mod tests {
             (
                 ModelSelectResolveError::ConnectionNotSelectable {
                     connection_id: "conn-a".to_string(),
+                    name: "work".to_string(),
                     state: "disabled".to_string(),
                 },
                 "connection_not_selectable",
+            ),
+            (
+                ModelSelectResolveError::UnknownConnectionName {
+                    provider_kind: "openai".to_string(),
+                    name: "gone".to_string(),
+                    available: vec!["work".to_string()],
+                },
+                "unknown_connection_name",
+            ),
+            (
+                ModelSelectResolveError::NameNotUnique {
+                    provider_kind: "openai".to_string(),
+                    name: "work".to_string(),
+                    count: 2,
+                },
+                "ambiguous_connection_name",
             ),
         ];
         let mut codes: Vec<&str> = cases.iter().map(|(error, _)| error.code()).collect();
@@ -1961,6 +2209,87 @@ mod tests {
             pro.accepted_effort_labels,
             vec!["high", "max"],
             "a model that published nothing keeps its compiled ladder",
+        );
+    }
+
+    /// A disabled pin is refused by the name the operator chose.
+    ///
+    /// The session was bound to a connection they named, so a refusal that
+    /// answers with a UUID names nothing they can act on. The id stays as the
+    /// detail. (The helper is new: before it the sentence was built inline with
+    /// the id alone, so this assertion had no seam to stand on.)
+    #[test]
+    fn a_disabled_pin_is_refused_by_the_connection_name() {
+        let message = super::pinned_connection_state_message(
+            "05d23444-f8ca-40b6-8a4c-9990966bef8f",
+            "alpha",
+            "disabled",
+        );
+        assert!(
+            message.contains("'alpha'"),
+            "the sentence must name the connection: {message}"
+        );
+        assert!(
+            message.contains("05d23444-f8ca-40b6-8a4c-9990966bef8f"),
+            "the id stays as the detail: {message}"
+        );
+        assert!(
+            message.contains("disabled"),
+            "the state is what says whether it can come back: {message}"
+        );
+    }
+
+    /// A name-less row is refused by the id alone, printed once.
+    #[test]
+    fn a_pin_with_no_name_is_refused_by_the_id_once() {
+        let message = super::pinned_connection_state_message(
+            "05d23444-f8ca-40b6-8a4c-9990966bef8f",
+            "",
+            "disabled",
+        );
+        assert_eq!(
+            message,
+            "selected provider connection 05d23444-f8ca-40b6-8a4c-9990966bef8f is disabled",
+            "an empty name must not print the id twice"
+        );
+    }
+
+    /// A pinned row that is gone can only be named by its id, and the sentence
+    /// says the row is absent rather than implying the connection is broken.
+    #[test]
+    fn a_missing_pin_says_the_row_is_absent() {
+        let message = super::pinned_connection_missing_message("conn-7");
+        assert_eq!(
+            message, "selected provider connection conn-7 is no longer present",
+            "no row means no name to read"
+        );
+    }
+
+    /// A moved revision names the connection the operator picked.
+    ///
+    /// The variant gained the name field with this sentence; before it the
+    /// message could only print the UUID, so the assertion had nothing to
+    /// stand on.
+    #[test]
+    fn a_moved_revision_is_refused_by_the_connection_name() {
+        let outcome = super::SelectionUpdateOutcome::StaleRevision {
+            current_connection_id: "05d23444-f8ca-40b6-8a4c-9990966bef8f".to_string(),
+            current_connection_name: "alpha".to_string(),
+            current_revision: 3,
+            current_selected_model_id: Some("gpt-4o-mini".to_string()),
+        };
+        let message = super::selection_outcome_message(&outcome);
+        assert!(
+            message.contains("'alpha'"),
+            "the sentence must name the connection: {message}"
+        );
+        assert!(
+            message.contains("05d23444-f8ca-40b6-8a4c-9990966bef8f"),
+            "the id stays as the detail: {message}"
+        );
+        assert!(
+            message.contains("revision 3"),
+            "the revision the store holds is part of the answer: {message}"
         );
     }
 }

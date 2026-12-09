@@ -19,6 +19,7 @@
 //! another model or widens approval/sandbox policy.
 
 use codegg_core::jobs::ExecutionTarget;
+use codegg_core::session::qualified_model::ModelAddress;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -480,7 +481,9 @@ impl super::daemon::CoreDaemon {
         // providers (provider-kind check; full catalog-ID resolution stays
         // on the existing TurnSubmit selection path). No silent fallback.
         if let Some(requested) = work_order.requested_model.as_deref() {
-            let provider_kind = requested.split('/').next().unwrap_or(requested);
+            let provider_kind = ModelAddress::parse(requested)
+                .map(|address| address.provider_kind().to_string())
+                .unwrap_or_else(|_| requested.split('/').next().unwrap_or(requested).to_string());
             let mut registry = crate::provider::ProviderRegistry::new();
             let config = super::load_config_or_default();
             // Same authority the turn path uses. Without it a provider whose
@@ -496,7 +499,7 @@ impl super::daemon::CoreDaemon {
                 &locators,
                 None,
             );
-            if registry.get(provider_kind).is_none() {
+            if registry.get_any_of_kind(&provider_kind).is_none() {
                 let attention = self
                     .work_orders
                     .transition_occurrence(
