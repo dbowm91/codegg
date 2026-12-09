@@ -64,14 +64,26 @@ compatibility.
 ### Declared provider connections
 
 `Config.connections` is a map of file-declared `ConnectionDeclaration` values.
-Each declaration is validated under its connection id; `provider_kind`,
-`display_name`, `endpoint`, `tls_policy`, and `scope` are required. The local
-`ConnectionTlsPolicy` accepts `required`, `optional`, or `disabled`;
-`ConnectionScope` accepts `personal`, `project`, or `deployment`. `auth` uses
-the existing tagged `AuthConfig` shape. A project-layer literal `auth.value`
-produces a warning naming the id and file without printing the credential; an
-`auth.env` or `${VAR}` reference does not. Unknown fields inside a declaration
-are rejected, while unknown top-level keys remain tolerated.
+Each declaration is resolved under its connection id by
+`ConnectionDeclaration::resolve`. `provider_kind` and `endpoint` are required;
+`display_name` defaults to the connection id and an explicit name must satisfy
+`is_grammar_safe_name`. `tls_policy` defaults to `required` for `https` and
+`disabled` for `http`; other endpoint schemes are rejected at `tls_policy`.
+`auth` defaults to `stored` with `account_id` equal to the connection id, and
+`enabled` defaults to `true`. The legacy top-level `account_id` remains
+accepted as a fallback; when it and `auth.stored.account_id` are both set,
+differing values are rejected.
+
+`scope` may be absent during merged-document validation because
+`Config::validate` cannot identify a declaration's layer. A layer-aware caller
+defaults a missing scope to `personal` only for `ConfigLayerKind::Global`,
+using the owner supplied by that caller; other layers require an explicit
+scope. `ConnectionTlsPolicy` accepts `required`, `optional`, or `disabled`;
+`ConnectionScope` accepts `personal`, `project`, or `deployment`. A
+project-layer literal `auth.value` produces a warning naming the id and file
+without printing the credential; an `auth.env` or `${VAR}` reference does
+not. Unknown fields inside a declaration are rejected, while unknown
+top-level keys remain tolerated.
 
 The section merges by connection id and then by declaration field. The Rust
 field remains `provider_connections`, but its canonical serialized key is
@@ -857,6 +869,8 @@ cargo test -p codegg-config -- validation   # validation tests
 - `docs/browser.md` — browser review settings and the review loop
 
 ## Source verification
+
+Verified 2026-12-09 against `ConnectionDeclaration::resolve`, `ConnectionDeclaration::validation_errors`, `Config::validate`, and `is_grammar_safe_name` in `crates/codegg-config/src/schema.rs`; `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `qualified_model::is_grammar_safe_name` and `model_address` in `crates/codegg-core/src/session/qualified_model.rs`; and the `connections.work-anthropic` block in `codegg.example.jsonc`.
 
 Verified 2026-12-09 against `PROJECT_CONFIG_FILE_NAMES`, `LAYER_CONFIG_FILE_NAMES`, `parse_config_document`, and `merge_configs` in `crates/codegg-config/src/paths.rs`; `ConnectionDeclaration`, `ConnectionTlsPolicy`, `ConnectionScope`, `Config::validate`, and the `provider_refresh` serde rename/alias in `crates/codegg-config/src/schema.rs`; `ConfigWatcher::reload_config` in `crates/codegg-config/src/watcher.rs`; and `plaintext_connection_warnings` / `STRATEGY_TABLE` in `crates/codegg-config/src/provenance.rs`. Confirmed the YAML bounds are applied by the shared `parse_yaml` boundary in `crates/codegg-config/src/document.rs`.
 

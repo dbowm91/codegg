@@ -58,10 +58,7 @@ pub const OTHER_PROVIDER_PREFIX: &str = "other:";
 /// is excluded because a model string round-trips through argument parsing and
 /// file-backed config, where surrounding whitespace is trimmed.
 pub fn is_grammar_safe_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    codegg_config::schema::is_grammar_safe_name(name)
 }
 
 /// The registry key one connection registers under: the bare provider kind for
@@ -622,6 +619,25 @@ mod tests {
         assert_eq!(
             model_address("openai", "alpha", 2, "gpt-4o"),
             "openai:alpha/gpt-4o"
+        );
+    }
+
+    #[test]
+    fn a_defaulted_connection_id_builds_a_model_address() {
+        let declaration: codegg_config::schema::ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"openai","endpoint":"https://example.invalid"}"#,
+        )
+        .expect("minimal declaration parses");
+        let resolved = declaration
+            .resolve("work-id", None, None)
+            .expect("connection id supplies the display name");
+        let name = resolved
+            .display_name
+            .as_deref()
+            .expect("resolved display name");
+        assert_eq!(
+            model_address("openai", name, 2, "openai/gpt-4o"),
+            "openai:work-id/gpt-4o"
         );
     }
 

@@ -699,6 +699,17 @@ pub struct ConnectionDeclaration {
     pub enabled: Option<bool>,
 }
 
+pub fn is_grammar_safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
+}
+
+fn connection_endpoint_scheme(endpoint: &str) -> Option<&str> {
+    endpoint.split_once("://").map(|(scheme, _)| scheme)
+}
+
 impl ConnectionDeclaration {
     fn validation_errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
@@ -709,28 +720,106 @@ impl ConnectionDeclaration {
         {
             errors.push("provider_kind is required".to_string());
         }
-        if self
-            .display_name
-            .as_deref()
-            .is_none_or(|value| value.trim().is_empty())
-        {
-            errors.push("display_name is required".to_string());
-        }
-        if self
+        let endpoint = self
             .endpoint
             .as_deref()
-            .is_none_or(|value| value.trim().is_empty())
-        {
+            .filter(|value| !value.trim().is_empty());
+        if endpoint.is_none() {
             errors.push("endpoint is required".to_string());
+        } else if !connection_endpoint_scheme(endpoint.unwrap()).is_some_and(|scheme| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        }) {
+            errors.push("tls_policy requires an http or https endpoint".to_string());
         }
-        if self.tls_policy.is_none() {
-            errors.push("tls_policy is required".to_string());
+        if let Some(scope) = &self.scope {
+            errors.extend(scope.validation_errors());
         }
-        match &self.scope {
-            Some(scope) => errors.extend(scope.validation_errors()),
-            None => errors.push("scope is required".to_string()),
+        if let (
+            Some(AuthConfig::Stored {
+                account_id: Some(auth_account),
+            }),
+            Some(legacy_account),
+        ) = (self.auth.as_ref(), self.account_id.as_deref())
+        {
+            if auth_account != legacy_account {
+                errors.push("account_id conflicts with auth.stored.account_id".to_string());
+            }
         }
         errors
+    }
+
+    pub fn resolve(
+        &self,
+        id: &str,
+        layer: Option<crate::ConfigLayerKind>,
+        global_scope_owner: Option<&str>,
+    ) -> Result<Self, Vec<String>> {
+        let mut errors = self.validation_errors();
+        let mut resolved = self.clone();
+        let display_name = self.display_name.clone().unwrap_or_else(|| id.to_string());
+        if !is_grammar_safe_name(&display_name) {
+            errors.push("display_name must satisfy the model-name grammar".to_string());
+        }
+        resolved.display_name = Some(display_name);
+
+        resolved.tls_policy = self.tls_policy.or_else(|| {
+            self.endpoint
+                .as_deref()
+                .and_then(connection_endpoint_scheme)
+                .and_then(|scheme| {
+                    if scheme.eq_ignore_ascii_case("https") {
+                        Some(ConnectionTlsPolicy::Required)
+                    } else if scheme.eq_ignore_ascii_case("http") {
+                        Some(ConnectionTlsPolicy::Disabled)
+                    } else {
+                        None
+                    }
+                })
+        });
+
+        resolved.scope = match (&self.scope, layer) {
+            (Some(scope), _) => Some(scope.clone()),
+            (None, None) => None,
+            (None, Some(crate::ConfigLayerKind::Global)) => match global_scope_owner {
+                Some(owner) => Some(ConnectionScope {
+                    kind: ConnectionScopeKind::Personal,
+                    owner: Some(owner.to_string()),
+                    project_id: None,
+                    deployment_id: None,
+                }),
+                None => {
+                    errors.push("scope.owner is required to resolve global scope".to_string());
+                    None
+                }
+            },
+            (None, Some(_)) => {
+                errors.push("scope is required".to_string());
+                None
+            }
+        };
+        if self.scope.is_none() {
+            if let Some(scope) = &resolved.scope {
+                errors.extend(scope.validation_errors());
+            }
+        }
+
+        let mut auth = self
+            .auth
+            .clone()
+            .unwrap_or(AuthConfig::Stored { account_id: None });
+        if let AuthConfig::Stored { account_id } = &mut auth {
+            if account_id.is_none() {
+                *account_id = self.account_id.clone().or_else(|| Some(id.to_string()));
+            }
+        }
+        resolved.auth = Some(auth);
+        resolved.enabled = Some(self.enabled.unwrap_or(true));
+
+        if errors.is_empty() {
+            Ok(resolved)
+        } else {
+            Err(errors)
+        }
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -3644,8 +3733,10 @@ impl Config {
                         "connections.{id}: connection id `{id}` must not contain a dot"
                     ));
                 }
-                for problem in declaration.validation_errors() {
-                    errors.push(format!("connections.{id}: {problem}"));
+                if let Err(problems) = declaration.resolve(id, None, None) {
+                    for problem in problems {
+                        errors.push(format!("connections.{id}: {problem}"));
+                    }
                 }
             }
         }
@@ -5286,6 +5377,154 @@ mod tests {
     }
 
     #[test]
+    fn connection_declaration_minimum_fields_validate() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","endpoint":"https://api.anthropic.com","auth":{"type":"stored"}}}}"#,
+        )
+        .expect("minimal declaration parses");
+        config
+            .validate()
+            .unwrap_or_else(|errors| panic!("minimal declaration should validate: {errors:?}"));
+        let resolved = config.connections.as_ref().unwrap()["work-anthropic"]
+            .resolve("work-anthropic", None, None)
+            .expect("minimal declaration resolves");
+        assert_eq!(resolved.display_name.as_deref(), Some("work-anthropic"));
+        assert_eq!(resolved.tls_policy, Some(ConnectionTlsPolicy::Required));
+        assert_eq!(resolved.enabled, Some(true));
+        assert_eq!(
+            resolved.auth,
+            Some(AuthConfig::Stored {
+                account_id: Some("work-anthropic".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn connection_declaration_scope_can_be_layer_aware() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","display_name":"work-anthropic","endpoint":"https://api.anthropic.com","tls_policy":"required"}}}"#,
+        )
+        .expect("scope-free declaration parses");
+        config
+            .validate()
+            .unwrap_or_else(|errors| panic!("merged validation cannot require scope: {errors:?}"));
+        let declaration = &config.connections.as_ref().unwrap()["work-anthropic"];
+        let global = declaration
+            .resolve(
+                "work-anthropic",
+                Some(crate::ConfigLayerKind::Global),
+                Some("owner-global"),
+            )
+            .expect("global layer provides its owner");
+        assert_eq!(
+            global.scope,
+            Some(ConnectionScope {
+                kind: ConnectionScopeKind::Personal,
+                owner: Some("owner-global".to_string()),
+                project_id: None,
+                deployment_id: None,
+            })
+        );
+        let project_errors = declaration
+            .resolve(
+                "work-anthropic",
+                Some(crate::ConfigLayerKind::Project),
+                None,
+            )
+            .expect_err("project layer still requires a scope");
+        assert!(project_errors
+            .iter()
+            .any(|error| error.contains("scope is required")));
+    }
+
+    #[test]
+    fn connection_declaration_rejects_unsafe_display_names() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","display_name":"Work Anthropic","endpoint":"https://api.anthropic.com","tls_policy":"required","scope":{"kind":"personal","owner":"owner-1"}}}}"#,
+        )
+        .expect("declaration parses");
+        let errors = config
+            .validate()
+            .expect_err("grammar-unsafe display name must be refused");
+        assert!(
+            errors.iter().any(|error| error.contains("display_name")),
+            "field is named: {errors:?}"
+        );
+        let defaulted: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"anthropic","endpoint":"https://api.anthropic.com"}"#,
+        )
+        .expect("defaulted declaration parses");
+        let resolved = defaulted
+            .resolve("work-anthropic", None, None)
+            .expect("safe connection id supplies a safe display name");
+        assert_eq!(resolved.display_name.as_deref(), Some("work-anthropic"));
+        assert!(is_grammar_safe_name(
+            resolved.display_name.as_deref().unwrap()
+        ));
+        assert_eq!(
+            resolved.auth,
+            Some(AuthConfig::Stored {
+                account_id: Some("work-anthropic".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn connection_declaration_rejects_conflicting_account_ids() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","display_name":"work-anthropic","endpoint":"https://api.anthropic.com","tls_policy":"required","scope":{"kind":"personal","owner":"owner-1"},"auth":{"type":"stored","account_id":"auth-account"},"account_id":"legacy-account"}}}"#,
+        )
+        .expect("declaration parses");
+        let errors = config
+            .validate()
+            .expect_err("conflicting account ids must be refused");
+        assert!(
+            errors.iter().any(|error| error.contains("account_id")),
+            "field is named: {errors:?}"
+        );
+    }
+
+    #[test]
+    fn connection_declaration_keeps_legacy_account_id_as_stored_auth_fallback() {
+        let declaration: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"openai","endpoint":"https://example.invalid","auth":{"type":"stored"},"account_id":"legacy-account"}"#,
+        )
+        .expect("legacy declaration parses");
+        let resolved = declaration
+            .resolve("work-id", None, None)
+            .expect("legacy account fallback resolves");
+        assert_eq!(
+            resolved.auth,
+            Some(AuthConfig::Stored {
+                account_id: Some("legacy-account".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn connection_declaration_defaults_http_tls_policy_and_refuses_other_schemes() {
+        let http: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"openai","endpoint":"http://localhost:1234"}"#,
+        )
+        .expect("http declaration parses");
+        assert_eq!(
+            http.resolve("local", None, None)
+                .expect("http defaults")
+                .tls_policy,
+            Some(ConnectionTlsPolicy::Disabled)
+        );
+        let unsupported: ConnectionDeclaration = serde_json::from_str(
+            r#"{"provider_kind":"openai","endpoint":"ftp://localhost/model"}"#,
+        )
+        .expect("unsupported scheme declaration parses");
+        assert!(unsupported
+            .resolve("local", None, None)
+            .expect_err("unsupported scheme must not resolve")
+            .iter()
+            .any(|error| error.contains("tls_policy")));
+    }
+
+    #[test]
     fn connection_scope_requires_exactly_the_matching_reference() {
         let valid = |scope: serde_json::Value| {
             let config: Config = serde_json::from_value(scope).expect("scope config parses");
@@ -5301,7 +5540,7 @@ mod tests {
             valid(serde_json::json!({
                 "connections": { "work": {
                     "provider_kind": "openai",
-                    "display_name": "Work",
+                    "display_name": "work",
                     "endpoint": "https://example.invalid",
                     "tls_policy": "required",
                     "scope": { "kind": kind, reference: value }
@@ -5323,7 +5562,7 @@ mod tests {
             let raw = serde_json::json!({
                 "connections": { "bad-id": {
                     "provider_kind": "openai",
-                    "display_name": "Work",
+                    "display_name": "work",
                     "endpoint": "https://example.invalid",
                     "tls_policy": "required",
                     "scope": scope
@@ -5342,7 +5581,7 @@ mod tests {
         let config: Config = serde_json::from_value(serde_json::json!({
             "connections": { "bad.id": {
                 "provider_kind": "openai",
-                "display_name": "Work",
+                "display_name": "work",
                 "endpoint": "https://example.invalid",
                 "tls_policy": "required",
                 "scope": { "kind": "personal", "owner": "owner-1" }
@@ -5370,7 +5609,7 @@ mod tests {
             .iter()
             .any(|error| error.contains("discovery.max_concurrent_scans")));
         {
-            let config: Config = serde_json::from_str(r#"{"connections":{"work-id":{"provider_kind":"anthropic","display_name":"Work","tls_policy":"required","scope":{"kind":"personal","owner":"local-user"}}}}"#)
+            let config: Config = serde_json::from_str(r#"{"connections":{"work-id":{"provider_kind":"anthropic","display_name":"work","tls_policy":"required","scope":{"kind":"personal","owner":"local-user"}}}}"#)
             .expect("partial declaration remains inspectable");
             let errors = config
                 .validate()

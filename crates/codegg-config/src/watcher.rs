@@ -301,7 +301,7 @@ mod tests {
 connections:
   watcher-local:
     provider_kind: local
-    display_name: Watcher local
+    display_name: watcher-local
     endpoint: http://127.0.0.1:11434/v1
     tls_policy: optional
     scope: { kind: personal, owner: local-user }

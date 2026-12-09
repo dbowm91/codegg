@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19131
+ceiling = 19138
 banked_on = "2026-12-09"
-banked_at = "5b8c238963dfc93952293515cf0fe102154a2f5e"
-reason = "C002 declaration-schema and C003 materialization/reconciliation tests add eight focused test functions above the existing 19123 ceiling."
+banked_at = "bef9759c45a36ed1e2a3c36bdadc77bb71217532"
+reason = "WP-A adds seven focused connection-declaration tests over the existing 19131-function ceiling."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

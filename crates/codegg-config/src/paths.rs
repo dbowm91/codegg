@@ -980,7 +980,7 @@ provider_refresh:
 connections:
   work-anthropic:
     provider_kind: anthropic
-    display_name: Work Anthropic
+    display_name: work-anthropic
     endpoint: https://api.anthropic.com
     tls_policy: required
     scope: { kind: personal, owner: local-user }
@@ -995,7 +995,7 @@ connections:
             "provider_connections": { "background_refresh": true },
             "connections": { "work-anthropic": {
                 "provider_kind": "anthropic",
-                "display_name": "Work Anthropic",
+                "display_name": "work-anthropic",
                 "endpoint": "https://api.anthropic.com",
                 "tls_policy": "required",
                 "scope": { "kind": "personal", "owner": "local-user" },

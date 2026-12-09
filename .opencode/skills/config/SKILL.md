@@ -48,6 +48,7 @@ Project search uses `std::env::current_dir()`. Workspace-bound daemon code must 
 - Keep `CONFIG_VERSION` at `"1"`; `Config::migrate()` handles `"0"` → `"1"`. A bump needs a migration branch and test.
 - New `Config` fields need an arm in `merge_configs` (`crates/codegg-config/src/paths.rs`), the sole parsed-file path to `Config`, plus a precedence test. `scripts/check_config_merge_coverage.py` checks fields/strategies. Keep `session_panel` whole-value with `test_merge_configs_replaces_session_panel_sections_whole`.
 - `ConnectionDeclaration::merge` combines `connections` by id and field; `STRATEGY_TABLE` records depth 2. Rust field `provider_connections` serializes as `provider_refresh` and accepts the legacy alias, so keep version 1. Project literal `auth.value` warnings inspect raw documents, skip `${VAR}`, and never print values; see `architecture/config.md`.
+- Route declaration validation and defaults through `ConnectionDeclaration::resolve`; layer context and defaults are defined in `architecture/config.md`.
 - Preserve inert `[autoupdate]` for existing files; only explicit `codegg upgrade` runs an upgrade (`architecture/upgrade.md`).
 - `shell.windows_shell` accepts `powershell`, `cmd`, `git-bash`, or `wsl`; only the raw model-shell path uses it on Windows. `None` selects native PowerShell; structured argv ignores it.
 - `encrypt_provider_keys` / `decrypt_provider_keys` are no-ops (`encryption.rs`). The config crate resolves the master key; providers and MCP own encryption/decryption. `Config::load()` does not decrypt.
@@ -82,4 +83,4 @@ Storage-adjacent config tests belong with storage; see
 
 ## Source verification
 
-Verified 2026-12-09 against `Config::connections`, `Config::validate`, `ConnectionDeclaration::merge`, and the `provider_refresh` rename in `crates/codegg-config/src/schema.rs`; YAML parsing and merge in `crates/codegg-config/src/paths.rs`; `ConfigWatcher::reload_config` in `crates/codegg-config/src/watcher.rs`; and `plaintext_connection_warnings` / `STRATEGY_TABLE` in `crates/codegg-config/src/provenance.rs`; see `architecture/config.md`.
+Verified 2026-12-09 against `Config::connections`, `Config::validate`, `ConnectionDeclaration::merge`, `ConnectionDeclaration::resolve`, and the `provider_refresh` rename in `crates/codegg-config/src/schema.rs`; `ConfigLayerKind` and YAML parsing/merge in `crates/codegg-config/src/paths.rs`; `ConfigWatcher::reload_config` in `crates/codegg-config/src/watcher.rs`; and `plaintext_connection_warnings` / `STRATEGY_TABLE` in `crates/codegg-config/src/provenance.rs`; see `architecture/config.md`.

@@ -85,24 +85,30 @@ subdirectory beneath it.
 
 ## File-declared connections
 
-A top-level `connections` map declares provider connections. Each entry needs
-`provider_kind`, `display_name`, `endpoint`, `tls_policy`, and a referenced
-`scope`; `auth` and `enabled` are optional. For example:
+A top-level `connections` map declares provider connections. Each entry requires
+`provider_kind` and `endpoint`. `display_name`, `tls_policy`, `scope`, `auth`,
+and `enabled` can be omitted: the display name defaults to the connection id,
+TLS defaults to `required` for `https` and `disabled` for `http`, auth defaults
+to `stored` with the connection id as its account id, and `enabled` defaults
+to `true`. Explicit display names must be nonempty and use only ASCII letters,
+digits, `.`, `_`, or `-`. A missing scope defaults to `personal` only for a
+global-layer declaration; other layers must specify it. Endpoint schemes other
+than `http` and `https` are invalid when resolving `tls_policy`. The deprecated
+top-level `account_id` remains accepted as a fallback for stored auth. If the
+legacy field and `auth.stored.account_id` are both set to different values,
+validation refuses the declaration. For example:
 
 ```yaml
 connections:
   work-anthropic:
     provider_kind: anthropic
-    display_name: Work Anthropic
     endpoint: https://api.anthropic.com
-    tls_policy: required
     scope:
       kind: personal
       owner: local-user
     auth:
       type: api_key
       env: ANTHROPIC_API_KEY
-    enabled: true
 ```
 
 `scope.kind` is `personal`, `project`, or `deployment` and requires exactly
@@ -289,6 +295,8 @@ network policy, and resource limits, see `architecture/jobs.md` and
 `architecture/config.md`.
 
 ## Source verification
+
+Verified 2026-12-09 against `ConnectionDeclaration::resolve`, `Config::validate`, and `is_grammar_safe_name` in `crates/codegg-config/src/schema.rs`; `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `qualified_model::is_grammar_safe_name` and `model_address` in `crates/codegg-core/src/session/qualified_model.rs`; and the file-declared connection example above.
 
 Verified 2026-12-09 against `resolve_config_layer_paths`, `find_project_config_from`, YAML candidate arrays, `parse_config_document`, and `merge_configs` in `crates/codegg-config/src/paths.rs`; `ConnectionDeclaration`, `Config::validate`, and the `provider_refresh` serde rename/alias in `crates/codegg-config/src/schema.rs`; and `plaintext_connection_warnings` in `crates/codegg-config/src/provenance.rs`. Confirmed that project plaintext warnings name the id/path and redact the value, while global-layer declarations are not warned.
 
