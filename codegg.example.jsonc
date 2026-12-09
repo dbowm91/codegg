@@ -1,10 +1,10 @@
 {
-  // Full annotated example of a CodeGG configuration file.
+  // Annotated starting point for common CodeGG configuration options; not exhaustive.
   //
   // Every block below parses against the current schema and is checked by
   // `codegg validate --config codegg.example.jsonc`. Several keys are
   // untagged enums whose accepted shapes are easy to get wrong, so the
-  // exact types are noted inline.
+  // exact types are noted inline; see architecture/config.md for the full schema.
   //
   // Discovery order (crates/codegg-config/src/paths.rs):
   //   CODEGG_TUI_CONFIG -> system -> global -> project (upward walk).
@@ -182,6 +182,21 @@
     },
     "xai": {
       "auth": { "type": "api_key", "env": "XAI_API_KEY" }
+    }
+  },
+
+  // File-declared connections are read and validated from this section.
+  // Prefer env references or the credential store; a literal project-layer
+  // auth.value produces a warning because it lives in the checkout.
+  "connections": {
+    "work-anthropic": {
+      "provider_kind": "anthropic",
+      "display_name": "Work Anthropic",
+      "endpoint": "https://api.anthropic.com",
+      "tls_policy": "required",
+      "scope": "personal",
+      "auth": { "type": "api_key", "env": "ANTHROPIC_API_KEY" },
+      "enabled": true
     }
   },
 

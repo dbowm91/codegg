@@ -1,12 +1,13 @@
 ---
 name: config
-description: Configuration schema, layered discovery order, JSON/JSONC parsing, and YAML frontmatter compatibility in codegg
+description: Configuration schema, layered discovery, JSONC and YAML configuration parsing, and backward compatibility in codegg
 version: 1.0.0
 tags:
   - config
   - schema
   - paths
   - jsonc
+  - yaml
 ---
 
 # Configuration Module Guide
@@ -18,70 +19,40 @@ config files working.
 
 ## Layout
 
+Sources below are in `crates/codegg-config/src/`.
+
 | Path | Purpose |
 |------|---------|
-| `crates/codegg-config/src/schema.rs` | The `Config` tree — the single source of truth for every accepted key |
-| `crates/codegg-config/src/paths.rs` | Layered config discovery and platform paths |
-| `crates/codegg-config/src/document.rs` | `DocumentFormat`, `DocumentErrorClass`, `parse_yaml` — the markdown-frontmatter codec |
-| `crates/codegg-config/src/encryption.rs` | Master-key resolution for the credential store |
-| `crates/codegg-config/src/watcher.rs` | `ConfigWatcher` / config reload plumbing (`WatcherConfig` itself lives in `crates/codegg-config/src/schema.rs`) |
-| `crates/codegg-config/src/error.rs` | Aggregated config error type (`ConfigError` + `AppError`) |
+| `schema.rs` | `Config` tree and accepted keys |
+| `paths.rs` | Layered discovery, parsing and merge |
+| `document.rs` | `DocumentFormat`, `DocumentErrorClass`, bounded `parse_yaml` |
+| `encryption.rs` | Credential-store master-key resolution |
+| `watcher.rs` | `ConfigWatcher` (its `WatcherConfig` is in `schema.rs`) |
+| `error.rs` | `ConfigError` and `AppError` |
 
 ## Discovery Order
 
-`resolve_config_paths()` (`crates/codegg-config/src/paths.rs`) returns
-candidate files in this order, later entries layered over earlier ones:
+`resolve_config_paths()` returns low-to-high precedence (`crates/codegg-config/src/paths.rs`):
 
-1. `CODEGG_TUI_CONFIG` — explicit file, only if it exists (`crates/codegg-config/src/paths.rs`).
-2. **System** — `/Library/Application Support/codegg/codegg.json` on macOS,
-   `/etc/codegg/codegg.json` on unix, `%ProgramData%\codegg\codegg.json` on
-   Windows (`crates/codegg-config/src/paths.rs`).
-3. **Global** — `dirs::config_dir()/codegg/`, probing `codegg.jsonc`, then
-   `codegg.json`, then `config.json`, falling back to `codegg.jsonc`
-   (`crates/codegg-config/src/paths.rs`).
-4. **Project** — first match walking *upward* from the cwd, checking
-   `.codegg/codegg.{jsonc,json}` then `codegg/codegg.{jsonc,json}` at each
-   level, stopping at the filesystem root (`crates/codegg-config/src/paths.rs`).
+1. Existing `CODEGG_TUI_CONFIG` explicit file.
+2. System: `/Library/Application Support/codegg`, `/etc/codegg`, or `%ProgramData%\codegg`; probe supported formats, fall back to `codegg.json`.
+3. Global `dirs::config_dir()/codegg/`: `codegg.jsonc`, `.json`, `.yaml`, `.yml`, then `config.json`; empty editor targets use `codegg.yaml`.
+4. Project: walk upward, checking `.codegg` then `codegg` at each level; probe `.jsonc`, `.json`, `.yaml`, `.yml`.
 
-Note the project search calls `std::env::current_dir()`. Daemon code that is
-workspace-bound must NOT do that — thread an `ExecutionContext` instead
-(`scripts/check_daemon_cwd_usage.py`).
+Project search uses `std::env::current_dir()`. Workspace-bound daemon code must instead thread `ExecutionContext` (`scripts/check_daemon_cwd_usage.py`).
 
 ## Invariants
 
-- **`crates/codegg-config/src/schema.rs` is the contract.** A key that is not in `crates/codegg-config/src/schema.rs` does not
-  exist, regardless of what a doc or example file claims. When you add a
-  field, add it to `codegg.example.jsonc` and `architecture/config.md` too.
-- **Every config struct is `#[serde(default)]`.** Existing user files must keep
-  loading when you add a field. Do not make a new field required.
-- **`CONFIG_VERSION` is `"1"`** (`crates/codegg-config/src/schema.rs`) and `Config::migrate()`
-  (`crates/codegg-config/src/schema.rs`) upgrades `"0"` → `"1"`. Do not bump it without a migration
-  branch and a test.
-- **New `Config` fields need a merge arm.** `merge_configs` in
-  `crates/codegg-config/src/paths.rs` is explicit and is the only path from a
-  parsed file to `Config`; a missing arm silently drops the field even for one
-  layer. `Config::load` and `ConfigWatcher::reload_config` use it. Add a test
-  pinning precedence; `scripts/check_config_merge_coverage.py` checks fields
-  and strategies. Follow `architecture/config.md` for merge shapes.
-  `session_panel` is a whole-value exception despite its optional list; retain
-  `test_merge_configs_replaces_session_panel_sections_whole` in `paths.rs`.
-- **Inert-but-retained fields stay.** `[autoupdate]` (`crates/codegg-config/src/schema.rs`) is
-  accepted and preserved but **nothing reads it**; `codegg upgrade` only runs
-  on explicit invocation (see `architecture/upgrade.md`). It is deliberately
-  not removed because existing user config files contain it. Document a
-  retained field rather than deleting it.
-- `shell.windows_shell` is optional and accepts `powershell`, `cmd`, `git-bash`,
-  or `wsl`. It is consumed by the raw model-shell path on Windows only;
-  structured argv does not use a shell. `None` selects native PowerShell.
-- **`encrypt_provider_keys` / `decrypt_provider_keys` are no-ops**
-  (`crates/codegg-config/src/encryption.rs`). The config crate owns master-key *resolution*
-  only; credential encryption/decryption lives in the providers crate and
-  the MCP auth store. `Config::load()` explicitly does not decrypt.
-- **YAML is read-only compatibility.** `parse_yaml` (`crates/codegg-config/src/document.rs`) exists
-  only to read markdown frontmatter in agents, commands, and skills, via
-  `serde_norway` 0.9.42. New config and generated assets use TOML or
-  JSON/JSONC. Existing YAML is never rewritten automatically.
-- **JSONC is the canonical user format.** JSON5 plus comments.
+- `crates/codegg-config/src/schema.rs` owns accepted keys. Add new fields to `codegg.example.jsonc` and `architecture/config.md`.
+- Config structs use `#[serde(default)]`; new fields must not be required.
+- Keep `CONFIG_VERSION` at `"1"`; `Config::migrate()` handles `"0"` → `"1"`. A bump needs a migration branch and test.
+- New `Config` fields need an arm in `merge_configs` (`crates/codegg-config/src/paths.rs`), the sole parsed-file path to `Config`, plus a precedence test. `scripts/check_config_merge_coverage.py` checks fields/strategies. Keep `session_panel` whole-value with `test_merge_configs_replaces_session_panel_sections_whole`.
+- `ConnectionDeclaration::merge` combines `connections` by id and field; `STRATEGY_TABLE` records depth 2. Rust field `provider_connections` serializes as `provider_refresh` and accepts the legacy alias, so keep version 1. Project literal `auth.value` warnings inspect raw documents, skip `${VAR}`, and never print values; see `architecture/config.md`.
+- Preserve inert `[autoupdate]` for existing files; only explicit `codegg upgrade` runs an upgrade (`architecture/upgrade.md`).
+- `shell.windows_shell` accepts `powershell`, `cmd`, `git-bash`, or `wsl`; only the raw model-shell path uses it on Windows. `None` selects native PowerShell; structured argv ignores it.
+- `encrypt_provider_keys` / `decrypt_provider_keys` are no-ops (`encryption.rs`). The config crate resolves the master key; providers and MCP own encryption/decryption. `Config::load()` does not decrypt.
+- `.yaml` / `.yml` use bounded, single-document `parse_yaml` (`paths.rs`; `MAX_YAML_DOCUMENT_BYTES`). Never rewrite YAML automatically; empty `codegg edit` targets use YAML, while explicit JSON/JSONC targets keep their format.
+- JSONC remains supported (JSON5 plus comments); unknown top-level keys remain tolerated.
 
 ## Testing
 
@@ -111,4 +82,4 @@ Storage-adjacent config tests belong with storage; see
 
 ## Source verification
 
-Verified 2026-12-04 against `Config::session_panel` / `SessionPanelConfig` (`crates/codegg-config/src/schema.rs`), `merge_configs` / `test_merge_configs_replaces_session_panel_sections_whole` (`crates/codegg-config/src/paths.rs`), and `STRATEGY_TABLE` (`crates/codegg-config/src/provenance.rs`); see `architecture/config.md`.
+Verified 2026-12-09 against `Config::connections`, `Config::validate`, `ConnectionDeclaration::merge`, and the `provider_refresh` rename in `crates/codegg-config/src/schema.rs`; YAML parsing and merge in `crates/codegg-config/src/paths.rs`; `ConfigWatcher::reload_config` in `crates/codegg-config/src/watcher.rs`; and `plaintext_connection_warnings` / `STRATEGY_TABLE` in `crates/codegg-config/src/provenance.rs`; see `architecture/config.md`.
