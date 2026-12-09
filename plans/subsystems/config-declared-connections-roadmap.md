@@ -274,6 +274,8 @@ definition column outside the materializer, and both existing guards keep their
 | R4 | Retiring the authoring half of `ProviderConnectionCreate` is a protocol change; leaving it in place creates a second author. | C003 stop condition |
 | R5 | The one-time import can shadow or duplicate a row. The shadowing rule and the receipt are C004's first work package. | C004 |
 | R6 | Converting a user's JSONC file to YAML is forbidden (D5). A surface that offers "convert" must refuse rather than silently rewrite. | C002 |
+| R8 | `/connect` has no workspace identity, so a project-layer declaration cannot be written from it. C003 writes the global layer only and refuses a layer it cannot name. | C003 |
+| R7 | A declaration must carry every fact the row needs. `scope` was a bare category while `ProviderScope` carries an owner/project/deployment reference; C003 widens `ConnectionScope` rather than deriving a reference. | C003 |
 
 ## 11. Completion definition
 
@@ -289,7 +291,7 @@ move a connection between checkouts with a file copy.
 |---|---|---|---|---|
 | C001 config write authority | closed 2026-12-09 | `plans/implementation/config-declared-connections/001-config-write-authority.md` | `plans/closure/config-declared-connections/c001-write-authority.md` | — |
 | C002 YAML layer and declaration schema | closed 2026-12-09 | `plans/implementation/config-declared-connections/002-yaml-config-layer.md` | `plans/closure/config-declared-connections/c002-yaml-config-layer.md` | — |
-| C003 `/connect` writes the declaration | blocked | `plans/implementation/config-declared-connections/003-connect-writes-the-config.md` | — | C001, C002 |
+| C003 `/connect` writes the declaration | ready for handoff | `plans/implementation/config-declared-connections/003-connect-writes-the-config.md` | — | — |
 | C004 import, reconciliation, delete | blocked | written when C003 closes | — | C003 |
 | C005 retire the definition authorship | blocked | written when C004 closes | — | C004 |
 

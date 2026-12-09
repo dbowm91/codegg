@@ -651,10 +651,39 @@ pub enum ConnectionTlsPolicy {
 
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ConnectionScope {
+pub enum ConnectionScopeKind {
     Personal,
     Project,
     Deployment,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionScope {
+    pub kind: ConnectionScopeKind,
+    pub owner: Option<String>,
+    pub project_id: Option<String>,
+    pub deployment_id: Option<String>,
+}
+
+impl ConnectionScope {
+    pub fn merge(&mut self, other: &Self) {
+        if self.kind != other.kind {
+            self.owner = None;
+            self.project_id = None;
+            self.deployment_id = None;
+        }
+        self.kind = other.kind;
+        if other.owner.is_some() {
+            self.owner.clone_from(&other.owner);
+        }
+        if other.project_id.is_some() {
+            self.project_id.clone_from(&other.project_id);
+        }
+        if other.deployment_id.is_some() {
+            self.deployment_id.clone_from(&other.deployment_id);
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -671,32 +700,25 @@ pub struct ConnectionDeclaration {
 }
 
 impl ConnectionDeclaration {
-    fn validation_error(&self) -> Option<&'static str> {
-        if self
-            .provider_kind
-            .as_deref()
-            .is_none_or(|value| value.trim().is_empty())
-        {
-            Some("provider_kind is required")
-        } else if self
-            .display_name
-            .as_deref()
-            .is_none_or(|value| value.trim().is_empty())
-        {
-            Some("display_name is required")
-        } else if self
-            .endpoint
-            .as_deref()
-            .is_none_or(|value| value.trim().is_empty())
-        {
-            Some("endpoint is required")
-        } else if self.tls_policy.is_none() {
-            Some("tls_policy is required")
-        } else if self.scope.is_none() {
-            Some("scope is required")
-        } else {
-            None
+    fn validation_errors(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        if self.provider_kind.as_deref().is_none_or(|value| value.trim().is_empty()) {
+            errors.push("provider_kind is required".to_string());
         }
+        if self.display_name.as_deref().is_none_or(|value| value.trim().is_empty()) {
+            errors.push("display_name is required".to_string());
+        }
+        if self.endpoint.as_deref().is_none_or(|value| value.trim().is_empty()) {
+            errors.push("endpoint is required".to_string());
+        }
+        if self.tls_policy.is_none() {
+            errors.push("tls_policy is required".to_string());
+        }
+        match &self.scope {
+            Some(scope) => errors.extend(scope.validation_errors()),
+            None => errors.push("scope is required".to_string()),
+        }
+        errors
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -712,8 +734,11 @@ impl ConnectionDeclaration {
         if other.tls_policy.is_some() {
             self.tls_policy = other.tls_policy;
         }
-        if other.scope.is_some() {
-            self.scope = other.scope;
+        if let Some(scope) = &other.scope {
+            match &mut self.scope {
+                Some(existing) => existing.merge(scope),
+                None => self.scope = Some(scope.clone()),
+            }
         }
         if other.auth.is_some() {
             self.auth.clone_from(&other.auth);
@@ -724,6 +749,58 @@ impl ConnectionDeclaration {
         if other.enabled.is_some() {
             self.enabled = other.enabled;
         }
+    }
+}
+
+impl ConnectionScope {
+    fn validation_errors(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        let fields = [
+            ("owner", self.owner.as_deref()),
+            ("project_id", self.project_id.as_deref()),
+            ("deployment_id", self.deployment_id.as_deref()),
+        ];
+        for (field, value) in fields {
+            if value.is_some_and(|value| value.trim().is_empty()) {
+                errors.push(format!("scope.{field} must not be empty"));
+            }
+        }
+        match self.kind {
+            ConnectionScopeKind::Personal => {
+                if self.owner.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                    errors.push("scope.owner is required for personal scope".to_string());
+                }
+                if self.project_id.is_some() {
+                    errors.push("scope.project_id must be absent for personal scope".to_string());
+                }
+                if self.deployment_id.is_some() {
+                    errors.push("scope.deployment_id must be absent for personal scope".to_string());
+                }
+            }
+            ConnectionScopeKind::Project => {
+                if self.project_id.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                    errors.push("scope.project_id is required for project scope".to_string());
+                }
+                if self.owner.is_some() {
+                    errors.push("scope.owner must be absent for project scope".to_string());
+                }
+                if self.deployment_id.is_some() {
+                    errors.push("scope.deployment_id must be absent for project scope".to_string());
+                }
+            }
+            ConnectionScopeKind::Deployment => {
+                if self.deployment_id.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                    errors.push("scope.deployment_id is required for deployment scope".to_string());
+                }
+                if self.owner.is_some() {
+                    errors.push("scope.owner must be absent for deployment scope".to_string());
+                }
+                if self.project_id.is_some() {
+                    errors.push("scope.project_id must be absent for deployment scope".to_string());
+                }
+            }
+        }
+        errors
     }
 }
 
@@ -3537,7 +3614,10 @@ impl Config {
 
         if let Some(connections) = &self.connections {
             for (id, declaration) in connections {
-                if let Some(problem) = declaration.validation_error() {
+                if id.contains('.') {
+                    errors.push(format!("connections.{id}: connection id `{id}` must not contain a dot"));
+                }
+                for problem in declaration.validation_errors() {
                     errors.push(format!("connections.{id}: {problem}"));
                 }
             }
@@ -5179,6 +5259,62 @@ mod tests {
     }
 
     #[test]
+    fn connection_scope_requires_exactly_the_matching_reference() {
+        let valid = |scope: serde_json::Value| {
+            let config: Config = serde_json::from_value(scope).expect("scope config parses");
+            config.validate().expect("matching scope reference validates");
+        };
+        for (kind, reference, value) in [
+            ("personal", "owner", "owner-1"),
+            ("project", "project_id", "project-1"),
+            ("deployment", "deployment_id", "deployment-1"),
+        ] {
+            valid(serde_json::json!({
+                "connections": { "work": {
+                    "provider_kind": "openai",
+                    "display_name": "Work",
+                    "endpoint": "https://example.invalid",
+                    "tls_policy": "required",
+                    "scope": { "kind": kind, reference: value }
+                }}
+            }));
+        }
+
+        for (scope, field) in [
+            (serde_json::json!({ "kind": "personal" }), "owner"),
+            (serde_json::json!({ "kind": "project", "project_id": "p", "owner": "o" }), "owner"),
+            (serde_json::json!({ "kind": "deployment", "deployment_id": "d", "project_id": "p" }), "project_id"),
+        ] {
+            let raw = serde_json::json!({
+                "connections": { "bad-id": {
+                    "provider_kind": "openai",
+                    "display_name": "Work",
+                    "endpoint": "https://example.invalid",
+                    "tls_policy": "required",
+                    "scope": scope
+                }}
+            });
+            let config: Config = serde_json::from_value(raw).expect("bad references still parse");
+            let errors = config.validate().expect_err("mismatched scope refuses");
+            assert!(errors.iter().any(|error| {
+                error.contains("connections.bad-id") && error.contains(field)
+            }), "connection id and field are named: {errors:?}");
+        }
+
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "connections": { "bad.id": {
+                "provider_kind": "openai",
+                "display_name": "Work",
+                "endpoint": "https://example.invalid",
+                "tls_policy": "required",
+                "scope": { "kind": "personal", "owner": "owner-1" }
+            }}
+        })).expect("dotted id parses as a map key");
+        let errors = config.validate().expect_err("dotted id is refused");
+        assert!(errors.iter().any(|error| error.contains("bad.id") && error.contains("dot")));
+    }
+
+    #[test]
     fn config_validation_includes_discovery_and_connection_errors() {
         let config = Config {
             discovery: Some(DiscoveryConfig {
@@ -5193,7 +5329,7 @@ mod tests {
             .iter()
             .any(|error| error.contains("discovery.max_concurrent_scans")));
         {
-            let config: Config = serde_json::from_str(r#"{"connections":{"work-id":{"provider_kind":"anthropic","display_name":"Work","tls_policy":"required","scope":"personal"}}}"#)
+            let config: Config = serde_json::from_str(r#"{"connections":{"work-id":{"provider_kind":"anthropic","display_name":"Work","tls_policy":"required","scope":{"kind":"personal","owner":"local-user"}}}}"#)
             .expect("partial declaration remains inspectable");
             let errors = config
                 .validate()

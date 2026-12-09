@@ -304,7 +304,7 @@ connections:
     display_name: Watcher local
     endpoint: http://127.0.0.1:11434/v1
     tls_policy: optional
-    scope: personal
+    scope: { kind: personal, owner: local-user }
 "#,
             )
             .expect("write YAML config");

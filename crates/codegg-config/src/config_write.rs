@@ -31,6 +31,10 @@ pub enum ConfigWriteError {
     Conflict { path: PathBuf },
     /// A write that would have changed something the caller did not name.
     Refused { path: PathBuf, reason: String },
+    /// A YAML block could not be located without guessing.
+    YamlRefused { path: PathBuf, line: usize, reason: String },
+    /// A connection ID cannot be represented as one literal key segment.
+    InvalidConnectionId { id: String },
     /// No key was named.
     EmptyDelta,
 }
@@ -58,6 +62,12 @@ impl std::fmt::Display for ConfigWriteError {
             ConfigWriteError::Refused { path, reason } => {
                 write!(f, "{}: {reason}", path.display())
             }
+            ConfigWriteError::YamlRefused { path, line, reason } => {
+                write!(f, "{}:{line}: {reason}", path.display())
+            }
+            ConfigWriteError::InvalidConnectionId { id } => {
+                write!(f, "connection id `{id}` cannot contain a dot")
+            }
             ConfigWriteError::EmptyDelta => {
                 f.write_str("a configuration write names at least one key")
             }
@@ -84,7 +94,7 @@ impl From<ConfigWriteError> for ConfigError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigDelta {
     segments: Vec<String>,
-    value: Value,
+    value: Option<Value>,
 }
 
 impl ConfigDelta {
@@ -92,9 +102,36 @@ impl ConfigDelta {
     ///
     /// A dotted path is the whole vocabulary; no configuration key contains a dot.
     pub fn new(path: &str, value: Value) -> Self {
+        Self::from_segments(path.split('.'), value)
+    }
+
+    /// A delta with literal path segments. Unlike `Self::new`, a segment may
+    /// contain a dot; callers use this for map keys that are not path syntax.
+    pub fn from_segments<I, S>(segments: I, value: Value) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
         Self {
-            segments: path.split('.').map(str::to_string).collect(),
-            value,
+            segments: segments.into_iter().map(Into::into).collect(),
+            value: Some(value),
+        }
+    }
+
+    /// A delta that removes the named key. Missing keys are an idempotent no-op.
+    pub fn remove(path: &str) -> Self {
+        Self::remove_from_segments(path.split('.'))
+    }
+
+    /// A removal whose segments are literal keys rather than dotted syntax.
+    pub fn remove_from_segments<I, S>(segments: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            segments: segments.into_iter().map(Into::into).collect(),
+            value: None,
         }
     }
 
@@ -160,6 +197,13 @@ pub fn apply_deltas(
     layer: ConfigLayerKind,
     deltas: &[ConfigDelta],
 ) -> Result<WriteReceipt, ConfigWriteError> {
+    for delta in deltas {
+        if delta.segments.first().is_some_and(|segment| segment == "connections") {
+            if let Some(id) = delta.segments.get(1).filter(|id| id.contains('.')) {
+                return Err(ConfigWriteError::InvalidConnectionId { id: id.clone() });
+            }
+        }
+    }
     let path = resolve_layer_path(layer)?;
     apply_to_path(path, layer, deltas, &mut |_| {})
 }
@@ -208,15 +252,25 @@ fn apply_to_path(
     let original_document = parse_document(&original, &path)?;
 
     let mut edited = if original.trim().is_empty() {
-        "{}".to_string()
+        if is_yaml_path(&path) { String::new() } else { "{}".to_string() }
     } else {
         original.clone()
     };
     for delta in deltas {
-        edited = splice_delta(&edited, delta).map_err(|reason| ConfigWriteError::Refused {
-            path: path.clone(),
-            reason,
-        })?;
+        edited = if is_yaml_path(&path) {
+            splice_yaml_delta(&edited, delta).map_err(|(line, reason)| {
+                ConfigWriteError::YamlRefused {
+                    path: path.clone(),
+                    line,
+                    reason,
+                }
+            })?
+        } else {
+            splice_delta(&edited, delta).map_err(|reason| ConfigWriteError::Refused {
+                path: path.clone(),
+                reason,
+            })?
+        };
     }
 
     let edited_document = parse_document(&edited, &path)?;
@@ -244,6 +298,14 @@ fn apply_to_path(
         path,
         created: !existed,
     })
+}
+
+fn is_yaml_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml")
+        })
 }
 
 fn parse_document(text: &str, path: &Path) -> Result<Value, ConfigWriteError> {
@@ -278,14 +340,21 @@ fn splice_delta(text: &str, delta: &ConfigDelta) -> Result<String, String> {
             .members(cursor)
             .ok_or_else(|| format!("could not read the object holding '{segment}'"))?;
 
-        if let Some(member) = members.iter().find(|member| member.key == *segment) {
+        if let Some((member_index, member)) = members
+            .iter()
+            .enumerate()
+            .find(|(_, member)| member.key == *segment)
+        {
             if last {
-                return Ok(replace_span(
-                    text,
-                    member.value_start,
-                    member.value_end,
-                    &render_value(&delta.value),
-                ));
+                return match &delta.value {
+                    Some(value) => Ok(replace_span(
+                        text,
+                        member.value_start,
+                        member.value_end,
+                        &render_value(value),
+                    )),
+                    None => remove_json_member(text, &members, member_index),
+                };
             }
             let inner = scanner.skip_trivia(member.value_start);
             if scanner.at(inner) != Some(b'{') {
@@ -298,7 +367,10 @@ fn splice_delta(text: &str, delta: &ConfigDelta) -> Result<String, String> {
             continue;
         }
 
-        let subtree = build_subtree(&delta.segments[depth + 1..], &delta.value);
+        let Some(value) = &delta.value else {
+            return Ok(text.to_string());
+        };
+        let subtree = build_subtree(&delta.segments[depth + 1..], value);
         let separator = if members.is_empty() { "" } else { ", " };
         let insertion = format!("{separator}\"{segment}\": {}", render_value(&subtree));
         let insert_at = match members.last() {
@@ -313,6 +385,217 @@ fn splice_delta(text: &str, delta: &ConfigDelta) -> Result<String, String> {
     }
 
     Err("a configuration delta needs at least one key".to_string())
+}
+
+fn remove_json_member(text: &str, members: &[Member], index: usize) -> Result<String, String> {
+    let member = members.get(index).ok_or_else(|| "the key could not be located".to_string())?;
+    let (start, end) = if members.len() == 1 {
+        (member.key_start, member.value_end)
+    } else if let Some(next) = members.get(index + 1) {
+        let separator = &text[member.value_end..next.key_start];
+        if separator.contains("//") || separator.contains("/*") {
+            return Err("removing this key would discard an adjacent comment".to_string());
+        }
+        (member.key_start, next.key_start)
+    } else {
+        let previous = &members[index - 1];
+        let separator = &text[previous.value_end..member.key_start];
+        if separator.contains("//") || separator.contains("/*") {
+            return Err("removing this key would discard an adjacent comment".to_string());
+        }
+        (previous.value_end, member.value_end)
+    };
+    Ok(replace_span(text, start, end, ""))
+}
+
+#[derive(Clone, Copy)]
+struct YamlLine<'a> {
+    start: usize,
+    end: usize,
+    indent: usize,
+    trimmed: &'a str,
+}
+
+fn yaml_lines(text: &str) -> Vec<YamlLine<'_>> {
+    let mut offset = 0;
+    text.split_inclusive('\n')
+        .map(|raw| {
+            let start = offset;
+            offset += raw.len();
+            let line = raw.trim_end_matches('\n').trim_end_matches('\r');
+            let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+            YamlLine {
+                start,
+                end: offset,
+                indent,
+                trimmed: line[indent..].trim_end(),
+            }
+        })
+        .collect()
+}
+
+fn yaml_key_and_tail(line: &str) -> Option<(String, &str)> {
+    let colon = line.find(':')?;
+    let raw_key = line[..colon].trim();
+    if raw_key.is_empty() {
+        return None;
+    }
+    let key = if raw_key.starts_with('"') || raw_key.starts_with('\'') {
+        serde_norway::from_str::<String>(raw_key).ok()?
+    } else {
+        raw_key.to_string()
+    };
+    Some((key, line[colon + 1..].trim()))
+}
+
+fn yaml_line_is_comment_or_blank(line: YamlLine<'_>) -> bool {
+    line.trimmed.is_empty() || line.trimmed.starts_with('#')
+}
+
+fn yaml_entry_block(id: &str, value: &Value) -> Result<String, String> {
+    let key = serde_json::to_string(id).map_err(|error| error.to_string())?;
+    let serialized = serde_norway::to_string(value).map_err(|error| error.to_string())?;
+    let body = serialized
+        .strip_prefix("---\n")
+        .unwrap_or(&serialized)
+        .trim_end_matches('\n');
+    if body.starts_with('{') || body.starts_with('[') || body.is_empty() {
+        Ok(format!("  {key}: {body}\n"))
+    } else {
+        let indented = body
+            .lines()
+            .map(|line| format!("    {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok(format!("  {key}:\n{indented}\n"))
+    }
+}
+
+/// Splice one declaration block in a block-style YAML connections map.
+/// Unsupported flow, alias, and merge constructs are refused rather than
+/// normalized, preserving the user's hand-formatted document.
+fn splice_yaml_delta(text: &str, delta: &ConfigDelta) -> Result<String, (usize, String)> {
+    let fail = |line, reason: &str| Err((line, reason.to_string()));
+    if delta.segments.len() != 2 || delta.segments[0] != "connections" {
+        return fail(1, "YAML writes are limited to one connections.<id> entry");
+    }
+    let id = &delta.segments[1];
+    let lines = yaml_lines(text);
+    let mut section = None;
+    for (index, line) in lines.iter().enumerate() {
+        if line.indent != 0 || yaml_line_is_comment_or_blank(*line) {
+            continue;
+        }
+        if let Some((key, tail)) = yaml_key_and_tail(line.trimmed) {
+            if key == "connections" {
+                if section.is_some() {
+                    return fail(index + 1, "duplicate connections mapping is ambiguous");
+                }
+                if !tail.is_empty() && !tail.starts_with('#') {
+                    return fail(index + 1, "flow-style connections mapping is not editable");
+                }
+                section = Some(index);
+            }
+        }
+    }
+
+    let Some(section_start) = section else {
+        let Some(value) = &delta.value else {
+            return Ok(text.to_string());
+        };
+        let mut base = if text.trim() == "{}" { String::new() } else { text.to_string() };
+        if !base.is_empty() && !base.ends_with('\n') {
+            base.push('\n');
+        }
+        base.push_str("connections:\n");
+        base.push_str(&yaml_entry_block(id, value).map_err(|reason| (1, reason))?);
+        return Ok(base);
+    };
+
+    let section_end = (section_start + 1..lines.len())
+        .find(|index| {
+            let line = lines[*index];
+            line.indent == 0 && !yaml_line_is_comment_or_blank(line)
+        })
+        .unwrap_or(lines.len());
+    let mut entries = Vec::new();
+    for index in section_start + 1..section_end {
+        let line = lines[index];
+        if line.trimmed.contains('\t') {
+            return fail(index + 1, "tab indentation makes the connections block ambiguous");
+        }
+        if yaml_line_is_comment_or_blank(line) {
+            continue;
+        }
+        if line.trimmed.starts_with("<<:")
+            || line.trimmed.starts_with('&')
+            || line.trimmed.starts_with('*')
+            || line.trimmed.contains(" &")
+        {
+            return fail(index + 1, "anchors and merge keys are not editable by the YAML splicer");
+        }
+        if line.indent == 2 {
+            let Some((key, tail)) = yaml_key_and_tail(line.trimmed) else {
+                return fail(index + 1, "could not locate a block-style connection key");
+            };
+            if (!tail.is_empty() && !tail.starts_with('#'))
+                || tail.starts_with('{')
+                || tail.starts_with('[')
+                || tail.starts_with('&')
+            {
+                return fail(index + 1, "inline, flow-style, or anchored connection block is not editable");
+            }
+            entries.push((index, key));
+        } else if line.indent < 2 {
+            return fail(index + 1, "non-canonical indentation makes the connections block ambiguous");
+        }
+    }
+    let matches: Vec<usize> = entries
+        .iter()
+        .filter_map(|(index, entry_id)| (entry_id == id).then_some(*index))
+        .collect();
+    if matches.len() > 1 {
+        return fail(matches[1] + 1, "duplicate connection ID block is ambiguous");
+    }
+
+    if let Some(&entry_start) = matches.first() {
+        let next_entry = entries
+            .iter()
+            .find_map(|(index, _)| (*index > entry_start).then_some(*index));
+        let mut end_line = next_entry.unwrap_or(section_end);
+        while end_line > entry_start + 1 {
+            let previous = lines[end_line - 1];
+            if !yaml_line_is_comment_or_blank(previous) || previous.indent > 2 {
+                break;
+            }
+            end_line -= 1;
+        }
+        let end = lines.get(end_line).map_or(text.len(), |line| line.start);
+        if let Some(value) = &delta.value {
+            let replacement = yaml_entry_block(id, value).map_err(|reason| (entry_start + 1, reason))?;
+            return Ok(replace_span(text, lines[entry_start].start, end, &replacement));
+        }
+        return Ok(replace_span(text, lines[entry_start].start, end, ""));
+    }
+
+    let Some(value) = &delta.value else {
+        return Ok(text.to_string());
+    };
+    let insert_at = entries
+        .last()
+        .map(|(index, _)| {
+            let mut last_content = *index;
+            for line_index in *index + 1..section_end {
+                if !yaml_line_is_comment_or_blank(lines[line_index]) {
+                    last_content = line_index;
+                }
+            }
+            lines[last_content].end
+        })
+        .unwrap_or(lines[section_start].end);
+    let block = yaml_entry_block(id, value).map_err(|reason| (section_start + 1, reason))?;
+    let prefix = if insert_at > 0 && !text[..insert_at].ends_with('\n') { "\n" } else { "" };
+    Ok(replace_span(text, insert_at, insert_at, &format!("{prefix}{block}")))
 }
 
 fn replace_span(text: &str, start: usize, end: usize, with: &str) -> String {
@@ -349,10 +632,14 @@ fn verify_documents(
     path: &Path,
 ) -> Result<(), ConfigWriteError> {
     for delta in deltas {
-        if lookup(edited, &delta.segments) != Some(&delta.value) {
+        let value_matches = match &delta.value {
+            Some(expected) => lookup(edited, &delta.segments) == Some(expected),
+            None => lookup(edited, &delta.segments).is_none(),
+        };
+        if !value_matches {
             return Err(ConfigWriteError::Refused {
                 path: path.to_path_buf(),
-                reason: format!("'{}' did not read back as the value written", delta.path()),
+                reason: format!("'{}' did not read back as the requested change", delta.path()),
             });
         }
         verify_siblings(original, edited, delta, path)?;
@@ -407,11 +694,23 @@ fn verify_siblings(
         .last()
         .map(String::as_str)
         .unwrap_or_default();
-    let after = lookup(edited, parent).ok_or_else(|| ConfigWriteError::Refused {
-        path: path.to_path_buf(),
-        reason: format!("'{}' lost its parent object", delta.path()),
-    })?;
+    let Some(after) = lookup(edited, parent) else {
+        if delta.value.is_none() && lookup(original, parent).is_none() {
+            return Ok(());
+        }
+        return Err(ConfigWriteError::Refused {
+            path: path.to_path_buf(),
+            reason: format!("'{}' lost its parent object", delta.path()),
+        });
+    };
     let Some(after_map) = after.as_object() else {
+        let only_removed_entry = delta.value.is_none()
+            && lookup(original, parent)
+                .and_then(Value::as_object)
+                .is_some_and(|before| before.len() == 1 && before.contains_key(leaf));
+        if only_removed_entry {
+            return Ok(());
+        }
         return Err(ConfigWriteError::Refused {
             path: path.to_path_buf(),
             reason: format!("'{}' is not an object", parent.join(".")),
@@ -460,6 +759,7 @@ fn lookup<'a>(value: &'a Value, segments: &[String]) -> Option<&'a Value> {
 
 struct Member {
     key: String,
+    key_start: usize,
     value_start: usize,
     value_end: usize,
 }
@@ -614,6 +914,7 @@ impl<'a> Scanner<'a> {
             if index + 1 >= close || self.at(index) == Some(b'}') {
                 break;
             }
+            let key_start = index;
             let (key, after_key) = self.key_end(index)?;
             index = self.skip_trivia(after_key);
             if self.at(index)? != b':' {
@@ -624,6 +925,7 @@ impl<'a> Scanner<'a> {
             let value_end = self.value_end(value_start)?;
             members.push(Member {
                 key,
+                key_start,
                 value_start,
                 value_end,
             });
@@ -677,10 +979,99 @@ mod tests {
             .1
     }
 
+    fn apply_yaml(text: &str, delta: &ConfigDelta) -> String {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("codegg.yaml");
+        std::fs::write(&path, text).expect("seed YAML config");
+        apply_to_path(path.clone(), ConfigLayerKind::Global, std::slice::from_ref(delta), &mut |_| {})
+            .expect("the YAML write applies");
+        std::fs::read_to_string(&path).expect("read YAML back")
+    }
+
+    fn yaml_document(text: &str) -> Value {
+        crate::paths::parse_config_document(text, Path::new("codegg.yaml"))
+            .expect("YAML parses")
+            .1
+    }
+
     #[test]
     fn inserts_an_absent_member() {
         let out = apply_to("{}", &[ConfigDelta::string("theme.name", "solarized")]);
         assert_eq!(document(&out)["theme"]["name"], "solarized");
+    }
+
+    #[test]
+    fn literal_segments_preserve_dotted_map_keys() {
+        let delta = ConfigDelta::from_segments(
+            ["connections", "legacy.id"],
+            serde_json::json!({ "provider_kind": "openai" }),
+        );
+        assert_eq!(delta.segments(), ["connections", "legacy.id"]);
+        let out = apply_to("{}", &[delta]);
+        assert_eq!(document(&out)["connections"]["legacy.id"]["provider_kind"], "openai");
+    }
+
+    #[test]
+    fn connection_yaml_insert_replace_and_remove_preserve_neighbor_text() {
+        let original = "# file note\nconnections:\n  first-id:\n    provider_kind: openai\n    display_name: First\n  # neighbor note\n  second-id:\n    provider_kind: anthropic\n    display_name: Second\nmodel: openai:gpt-4o\n";
+        let updated = apply_yaml(
+            original,
+            &ConfigDelta::from_segments(
+                ["connections", "first-id"],
+                serde_json::json!({ "provider_kind": "google", "display_name": "Updated" }),
+            ),
+        );
+        let parsed = yaml_document(&updated);
+        assert_eq!(parsed["connections"]["first-id"]["provider_kind"], "google");
+        assert_eq!(parsed["connections"]["second-id"]["display_name"], "Second");
+        assert_eq!(parsed["model"], "openai:gpt-4o");
+        assert!(updated.contains("# neighbor note"));
+        assert!(updated.starts_with("# file note\n"));
+
+        let inserted = apply_yaml(
+            &updated,
+            &ConfigDelta::from_segments(
+                ["connections", "third-id"],
+                serde_json::json!({ "provider_kind": "mistral", "display_name": "Third" }),
+            ),
+        );
+        assert_eq!(yaml_document(&inserted)["connections"]["third-id"]["provider_kind"], "mistral");
+        assert!(inserted.contains("# neighbor note"));
+
+        let removed = apply_yaml(
+            &inserted,
+            &ConfigDelta::remove_from_segments(["connections", "first-id"]),
+        );
+        let parsed = yaml_document(&removed);
+        assert!(parsed["connections"]["first-id"].is_null());
+        assert_eq!(parsed["connections"]["second-id"]["display_name"], "Second");
+        assert_eq!(parsed["connections"]["third-id"]["display_name"], "Third");
+        assert!(removed.contains("# neighbor note"));
+        assert!(removed.contains("model: openai:gpt-4o"));
+    }
+
+    #[test]
+    fn yaml_flow_mapping_refuses_with_the_source_line() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("codegg.yaml");
+        std::fs::write(&path, "connections: { one: { provider_kind: openai } }\n").unwrap();
+        let error = apply_to_path(
+            path,
+            ConfigLayerKind::Global,
+            &[ConfigDelta::from_segments(["connections", "one"], serde_json::json!({"provider_kind":"anthropic"}))],
+            &mut |_| {},
+        ).expect_err("flow mapping is refused");
+        assert!(matches!(error, ConfigWriteError::YamlRefused { line: 1, .. }));
+    }
+
+    #[test]
+    fn dotted_connection_id_has_a_typed_write_refusal() {
+        let delta = ConfigDelta::from_segments(
+            ["connections", "bad.id"],
+            serde_json::json!({ "provider_kind": "openai" }),
+        );
+        let error = apply_delta(ConfigLayerKind::Global, &delta).expect_err("dotted IDs refuse");
+        assert!(matches!(error, ConfigWriteError::InvalidConnectionId { id } if id == "bad.id"));
     }
 
     #[test]

@@ -85,9 +85,9 @@ subdirectory beneath it.
 
 ## File-declared connections
 
-A top-level `connections` map can declare a provider connection. Each entry
-needs `provider_kind`, `display_name`, `endpoint`, `tls_policy`, and `scope`;
-`auth` and `enabled` are optional. For example:
+A top-level `connections` map declares provider connections. Each entry needs
+`provider_kind`, `display_name`, `endpoint`, `tls_policy`, and a referenced
+`scope`; `auth` and `enabled` are optional. For example:
 
 ```yaml
 connections:
@@ -96,19 +96,28 @@ connections:
     display_name: Work Anthropic
     endpoint: https://api.anthropic.com
     tls_policy: required
-    scope: personal
+    scope:
+      kind: personal
+      owner: local-user
     auth:
       type: api_key
       env: ANTHROPIC_API_KEY
     enabled: true
 ```
 
+`scope.kind` is `personal`, `project`, or `deployment` and requires exactly
+the corresponding `owner`, `project_id`, or `deployment_id`. Connection IDs are
+map keys and must not contain dots. `/connect` writes the declaration to the
+global config before storing the secret; its `account_id` is declared with
+`auth.type: stored`, while the secret itself stays in the credential store.
+Removing a declared connection removes its entry and uses the provisioner for
+credential cleanup; disabling is represented by `enabled: false`.
+
 `auth.value` accepts an inline credential, but a literal value in a project
 config produces a warning because it is stored in the checkout. Prefer
 `auth.env` or the credential store. A `${VAR}` reference is not treated as a
 literal credential. `codegg validate` reports incomplete declarations by
-connection id and rejects unknown fields within a declaration. The section is
-read and validated; it does not rewrite the config file. The legacy
+connection id and rejects unknown fields within a declaration. The legacy
 `provider_connections` file key remains accepted as an alias for
 `provider_refresh`.
 

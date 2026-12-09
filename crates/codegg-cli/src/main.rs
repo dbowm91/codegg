@@ -3365,7 +3365,7 @@ log_level: info
 #     display_name: Work Anthropic
 #     endpoint: https://api.anthropic.com
 #     tls_policy: required
-#     scope: personal
+#     scope: { kind: personal, owner: local-user }
 #     auth:
 #       type: api_key
 #       value: REPLACE_WITH_YOUR_KEY
@@ -3375,7 +3375,7 @@ log_level: info
 #     display_name: Local provider
 #     endpoint: http://127.0.0.1:11434/v1
 #     tls_policy: optional
-#     scope: personal
+#     scope: { kind: personal, owner: local-user }
 #     auth:
 #       type: api_key
 #       env: LOCAL_PROVIDER_KEY

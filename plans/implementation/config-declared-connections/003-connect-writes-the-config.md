@@ -1,12 +1,34 @@
 # Config-Declared Connections Milestone C003 — `/connect` writes the declaration
 
-Status: blocked — hard dependency on C001 and C002, neither closed
+Status: ready for handoff — hard dependency on C001 and C002, neither closed
 Repository baseline: `1f654c6fc6047cda2bb5a4107ccdaeb12ea036aa` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/config-declared-connections-roadmap.md` §7, C003
 Long-term requirements: `plans/000-long-term-specification.md` §13
 Applicable ADRs: `plans/adrs/ADR-0084-config-declared-provider-connections.md` (D1, D2, D3, D6)
 Primary class: **capability**
+
+Amended 2026-12-09 during handoff, on a verified stop condition. C002 encoded
+`scope` as a bare category (`ConnectionScope`), but `ProviderScope` in
+`crates/codegg-core/src/provider_connections.rs` carries a reference:
+`Personal { owner: PrincipalId }`, `Project { project_id }`,
+`Deployment { deployment_id }`. A durable row cannot be reconstructed from a
+category alone without inventing an identity rule, so the materializer was
+correctly stopped rather than made to guess.
+
+Resolution, authorized here: `ConnectionScope` becomes a struct with a `kind`
+discriminator plus the optional reference fields, validated so the reference
+matching the kind is required and an unknown field is refused. This belongs to
+C003 rather than a separate milestone because ADR-0084 D1 makes the file the
+authority for the definition, and a definition that cannot name its own scope
+is incomplete.
+
+Second amendment, 2026-12-09: `/connect` writes the **global** layer only.
+`CreateProviderConnectionRequest` carries no workspace identity and the daemon's
+process cwd is not one, so a project-layer write would resolve a workspace-
+bound path through cwd — the exact mistake the tool-path rule forbids. A
+project-layer connection stays readable and hand-authored; `/connect` refuses a
+layer it cannot name rather than escalating.
 
 ## 1. Objective
 

@@ -194,7 +194,7 @@
       "display_name": "Work Anthropic",
       "endpoint": "https://api.anthropic.com",
       "tls_policy": "required",
-      "scope": "personal",
+      "scope": { "kind": "personal", "owner": "local-user" },
       "auth": { "type": "api_key", "env": "ANTHROPIC_API_KEY" },
       "enabled": true
     }

@@ -983,7 +983,7 @@ connections:
     display_name: Work Anthropic
     endpoint: https://api.anthropic.com
     tls_policy: required
-    scope: personal
+    scope: { kind: personal, owner: local-user }
     auth:
       type: api_key
       value: secret-that-must-not-be-printed
@@ -998,7 +998,7 @@ connections:
                 "display_name": "Work Anthropic",
                 "endpoint": "https://api.anthropic.com",
                 "tls_policy": "required",
-                "scope": "personal",
+                "scope": { "kind": "personal", "owner": "local-user" },
                 "auth": { "type": "api_key", "value": "secret-that-must-not-be-printed" },
                 "enabled": true
             } }
@@ -1013,7 +1013,7 @@ connections:
                 parse_config_document(YAML, yaml_path).expect("document and config parse");
             assert_eq!(parsed, yaml);
             assert_eq!(
-                document["connections"]["work-anthropic"]["scope"],
+                document["connections"]["work-anthropic"]["scope"]["kind"],
                 "personal"
             );
         }

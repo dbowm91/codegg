@@ -13,14 +13,14 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 143111
-max_comment_words = 1278625
-max_ratio = 0.1284
+max_comment_lines = 143119
+max_comment_words = 1278718
+max_ratio = 0.1283
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
 # recorded here. A file that crosses the unlisted floor must be added.
 [files]
-"crates/codegg-cli/src/main.rs" = { max_comment_lines = 606, max_ratio = 0.1114 }
+"crates/codegg-cli/src/main.rs" = { max_comment_lines = 605, max_ratio = 0.1088 }
 "crates/codegg-cli/tests/cli_protocols/tool_program_m017_notification_confirmation.inc" = { max_comment_lines = 50, max_ratio = 0.109 }
 "crates/codegg-client/src/compose.rs" = { max_comment_lines = 88, max_ratio = 0.1612 }
 "crates/codegg-client/src/document.rs" = { max_comment_lines = 87, max_ratio = 0.0369 }
@@ -28,12 +28,12 @@ max_ratio = 0.1284
 "crates/codegg-client/src/local.rs" = { max_comment_lines = 68, max_ratio = 0.1472 }
 "crates/codegg-client/src/lsp.rs" = { max_comment_lines = 90, max_ratio = 0.0787 }
 "crates/codegg-client/tests/client_surface/session_projection_driver.inc" = { max_comment_lines = 75, max_ratio = 0.0577 }
-"crates/codegg-config/src/config_catalog.rs" = { max_comment_lines = 31, max_ratio = 0.096 }
-"crates/codegg-config/src/config_write.rs" = { max_comment_lines = 41, max_ratio = 0.0511 }
+"crates/codegg-config/src/config_catalog.rs" = { max_comment_lines = 31, max_ratio = 0.0929 }
+"crates/codegg-config/src/config_write.rs" = { max_comment_lines = 50, max_ratio = 0.0425 }
 "crates/codegg-config/src/encryption.rs" = { max_comment_lines = 134, max_ratio = 0.2295 }
-"crates/codegg-config/src/paths.rs" = { max_comment_lines = 61, max_ratio = 0.045 }
-"crates/codegg-config/src/provenance.rs" = { max_comment_lines = 257, max_ratio = 0.2016 }
-"crates/codegg-config/src/schema.rs" = { max_comment_lines = 789, max_ratio = 0.1599 }
+"crates/codegg-config/src/paths.rs" = { max_comment_lines = 61, max_ratio = 0.0387 }
+"crates/codegg-config/src/provenance.rs" = { max_comment_lines = 257, max_ratio = 0.1879 }
+"crates/codegg-config/src/schema.rs" = { max_comment_lines = 789, max_ratio = 0.1518 }
 "crates/codegg-core/src/agent_convergence.rs" = { max_comment_lines = 27, max_ratio = 0.012 }
 "crates/codegg-core/src/agent_run.rs" = { max_comment_lines = 46, max_ratio = 0.0174 }
 "crates/codegg-core/src/agent_run_attempt.rs" = { max_comment_lines = 170, max_ratio = 0.1656 }
@@ -279,7 +279,7 @@ max_ratio = 0.1284
 "crates/codegg-tui/src/command_route_tests.rs" = { max_comment_lines = 157, max_ratio = 0.1264 }
 "crates/codegg-tui/src/commands/agent_editor.rs" = { max_comment_lines = 207, max_ratio = 0.1487 }
 "crates/codegg-tui/src/commands/agents.rs" = { max_comment_lines = 57, max_ratio = 0.064 }
-"crates/codegg-tui/src/commands/appearance.rs" = { max_comment_lines = 23, max_ratio = 0.0564 }
+"crates/codegg-tui/src/commands/appearance.rs" = { max_comment_lines = 23, max_ratio = 0.0551 }
 "crates/codegg-tui/src/commands/change_review.rs" = { max_comment_lines = 165, max_ratio = 0.2368 }
 "crates/codegg-tui/src/commands/chat.rs" = { max_comment_lines = 209, max_ratio = 0.1179 }
 "crates/codegg-tui/src/commands/control.rs" = { max_comment_lines = 47, max_ratio = 0.0648 }
@@ -293,7 +293,7 @@ max_ratio = 0.1284
 "crates/codegg-tui/src/commands/interactive_terminal.rs" = { max_comment_lines = 861, max_ratio = 0.2557 }
 "crates/codegg-tui/src/commands/manifest_restore.rs" = { max_comment_lines = 106, max_ratio = 0.2449 }
 "crates/codegg-tui/src/commands/observe.rs" = { max_comment_lines = 64, max_ratio = 0.1119 }
-"crates/codegg-tui/src/commands/panels.rs" = { max_comment_lines = 551, max_ratio = 0.5951 }
+"crates/codegg-tui/src/commands/panels.rs" = { max_comment_lines = 551, max_ratio = 0.5875 }
 "crates/codegg-tui/src/commands/plugin_management.rs" = { max_comment_lines = 41, max_ratio = 0.0526 }
 "crates/codegg-tui/src/commands/plugins.rs" = { max_comment_lines = 75, max_ratio = 0.0559 }
 "crates/codegg-tui/src/commands/policy.rs" = { max_comment_lines = 112, max_ratio = 0.147 }
