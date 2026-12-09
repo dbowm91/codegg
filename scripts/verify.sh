@@ -241,6 +241,8 @@ plain python3 scripts/check_config_merge_coverage.py
 self-test python3 scripts/check_config_merge_coverage.py --self-test
 self-test python3 scripts/check_config_provenance.py --self-test
 plain python3 scripts/check_config_provenance.py
+self-test python3 scripts/check_config_write_authority.py --self-test
+plain python3 scripts/check_config_write_authority.py
 plain python3 scripts/check_provider_wire_boundary.py  # local-only
 plain python3 scripts/check_provider_wire_cutover.py  # local-only
 self-test python3 scripts/check_reasoning_intent_fidelity.py --self-test

@@ -210,15 +210,14 @@ fn report_hotkey_save_failure(app: &mut App, error: &str) {
 }
 
 fn persist_panel_hotkeys(app: &mut App) {
-    let mut config = match codegg::config::schema::Config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            report_hotkey_save_failure(app, &error.to_string());
-            return;
-        }
-    };
-    config.panel_hotkeys = Some(app.panel_hotkeys.to_map().into_iter().collect());
-    if let Err(error) = config.save_global() {
+    let delta = codegg::config::config_write::ConfigDelta::string_map(
+        "panel_hotkeys",
+        app.panel_hotkeys.to_map(),
+    );
+    if let Err(error) = codegg::config::config_write::apply_delta(
+        codegg::config::paths::ConfigLayerKind::Global,
+        &delta,
+    ) {
         report_hotkey_save_failure(app, &error.to_string());
     }
 }
@@ -1058,16 +1057,17 @@ fn report_layout_save_failure(app: &mut App, error: &str) {
 }
 
 fn persist_panel_placement(app: &mut App, placement: PanelPlacement) {
-    let mut config = match codegg::config::schema::Config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            report_layout_save_failure(app, &error.to_string());
-            return;
-        }
-    };
-    config.panel_placement = Some(placement.as_str().to_string());
-    config.panel_layout = Some(app.panel_host.layout_map().into_iter().collect());
-    if let Err(error) = config.save_global() {
+    let deltas = [
+        codegg::config::config_write::ConfigDelta::string("panel_placement", placement.as_str()),
+        codegg::config::config_write::ConfigDelta::string_map(
+            "panel_layout",
+            app.panel_host.layout_map(),
+        ),
+    ];
+    if let Err(error) = codegg::config::config_write::apply_deltas(
+        codegg::config::paths::ConfigLayerKind::Global,
+        &deltas,
+    ) {
         report_layout_save_failure(app, &error.to_string());
     }
 }

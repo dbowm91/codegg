@@ -318,10 +318,10 @@ messages = ["\"Subagent tab limit reached — close a tab with Shift+X to open a
 path = "crates/codegg-tui/src/app/mod.rs"
 symbol = "persist_theme_selection"
 constructor = "error"
-count = 2
+count = 1
 disposition = "alert"
 rule = "Theme persistence failure needs action even though the selected theme remains active."
-messages = ["&format!(\"Failed to load config: {}\", e)", "&format!(\"Theme applied, but failed to save config: {}\", e)"]
+messages = ["&format!(\"Theme applied, but failed to save config: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -534,19 +534,19 @@ messages = ["\"Asset refresh requires a canonical project/workspace binding\"", 
 path = "crates/codegg-tui/src/commands/appearance.rs"
 symbol = "commit_status_line"
 constructor = "error"
-count = 2
+count = 1
 disposition = "alert"
 rule = "The status line did not survive the write, so the footer the operator is looking at will not come back on the next launch; the theme precedent records the same class."
-messages = ["&format!(\"Failed to load config: {}\", error)", "&format!(\"Status line applied, but failed to save config: {}\", error)"]
+messages = ["&format!(\"Status line applied, but failed to save config: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/appearance.rs"
 symbol = "commit_session_panel_sections"
 constructor = "error"
-count = 2
+count = 1
 disposition = "alert"
 rule = "The panel-section selection did not survive the write, so the next launch restores a different selection; the status-line precedent in this file records the same class."
-messages = ["&format!(\"Failed to load config: {}\", error)", "&format!(\"Session panel sections applied, but failed to save config: {}\", error)"]
+messages = ["&format!(\"Session panel sections applied, but failed to save config: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/change_review.rs"

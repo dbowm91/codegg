@@ -59,6 +59,41 @@ the providers crate (`resolve_provider_credential`) and in the MCP auth store.
 (`encryption.rs:544`/`:549`) are no-ops that exist only for call-site
 compatibility.
 
+### Write authority
+
+Configuration preference writes use `config_write::apply_delta` or
+`config_write::apply_deltas` (`crates/codegg-config/src/config_write.rs`). Each
+call names exactly one `ConfigLayerKind::Global` or `ConfigLayerKind::Project`
+layer and writes only that layer's file. It does not serialize the merged
+`Config` or fall back to another layer: a missing project file or an
+unwritable layer is refused, never escalated.
+
+`Config::save` and `Config::save_global`
+(`crates/codegg-config/src/schema.rs`) remain in the API, but have no production
+callers; the delta writer is the production preference-write path.
+
+A `ConfigDelta` names a dotted key path and value. `apply_deltas` can name
+multiple paths for one layer and replaces the file once. The writer splices
+only the named value span (or inserts the missing member), rather than
+re-serializing the document. Text outside those spans—including comments,
+member order, whitespace, and existing JSONC syntax—remains untouched. The
+read path still interpolates `${VAR}` before parsing; the writer parses raw
+text, so a `${VAR}` reference already in the file stays a reference instead
+of becoming the environment value.
+
+Before replacement, the writer parses both documents, verifies every named
+value reads back as requested, and checks that siblings and unrelated
+top-level keys did not change. An unparseable file, an unpreservable splice,
+an unnamed change, or a file changed between read and replace is refused
+before replacement. The refusal leaves the current file bytes unchanged; on
+conflict, the current bytes are the concurrent version. Replacement uses the
+config crate's `write_atomic`.
+
+The converted preference paths are `theme.name`, `panel_hotkeys`,
+`panel_placement` and `panel_layout` (one `apply_deltas` write),
+`statusline.segments`, and `session_panel.sections`; their TUI callers select
+the global layer.
+
 ### Merge Strategies (`paths.rs:172`, `merge_configs`)
 
 `merge_configs` combines each section with one of five shapes:
@@ -799,6 +834,8 @@ cargo test -p codegg-config -- validation   # validation tests
 - `docs/browser.md` — browser review settings and the review loop
 
 ## Source verification
+
+Verified 2026-12-09 against `ConfigDelta`, `apply_delta`, `apply_deltas`, `apply_to_path`, `parse_document`, and `verify_documents` in `crates/codegg-config/src/config_write.rs`; `load_config_document`, `parse_config_document`, and `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `Config::save`, `Config::save_global`, and `write_atomic` in `crates/codegg-config/src/schema.rs`; and `persist_theme_selection`, `persist_panel_hotkeys`, `persist_panel_placement`, `commit_status_line`, and `commit_session_panel_sections` in the TUI sources. Confirmed the delta/refusal and raw-text behavior, the legacy method definitions, and that the converted TUI call sites use the global layer.
 
 Re-verified 2026-12-04 against `Config::session_panel` and `SessionPanelConfig` in `crates/codegg-config/src/schema.rs`, `merge_configs` and `test_merge_configs_replaces_session_panel_sections_whole` in `crates/codegg-config/src/paths.rs`, and `STRATEGY_TABLE` / `scalar` in `crates/codegg-config/src/provenance.rs`; the generated config catalog and example were also checked.
 

@@ -192,6 +192,23 @@ the config file is read fresh on each load, so this is the supported way to
 keep secrets out of the file itself. Prefer a provider's `auth.env` field,
 which makes the lookup explicit and avoids writing the expanded secret to disk.
 
+## Preference changes
+
+Built-in preference changes update only the config keys they name; they do not
+rewrite the merged configuration or copy values from another layer into the
+global file. The TUI persists the theme name, panel hotkeys, panel placement
+and layout, status-line segments, and Session panel sections as deltas. Panel
+placement and layout are written together. Other keys and the raw text around
+the changed value—including comments, member order, whitespace, and JSONC
+syntax—are left alone.
+
+A preference change never writes an environment variable's expanded value to
+disk. Config reads still expand `${VAR}` before parsing, but the preference
+writer edits raw file text: an existing reference such as `${EXAMPLE_SETTING}`
+remains a reference. If the file cannot be parsed, the edit would change an
+unnamed key, or the file changes before replacement, CodeGG refuses the write
+and leaves the current file bytes untouched. See `architecture/config.md` for
+the write contract.
 
 ## What else configuration controls
 
@@ -224,6 +241,8 @@ network policy, and resource limits, see `architecture/jobs.md` and
 `architecture/config.md`.
 
 ## Source verification
+
+Verified 2026-12-09 against `config_write::apply_delta`, `apply_deltas`, `parse_document`, `verify_documents`, and `apply_to_path` in `crates/codegg-config/src/config_write.rs`; `load_config_document` and `parse_config_document` in `crates/codegg-config/src/paths.rs`; and `persist_theme_selection`, `persist_panel_hotkeys`, `persist_panel_placement`, `commit_status_line`, and `commit_session_panel_sections` in the TUI sources. Confirmed that preference writes are deltas on the global layer and preserve existing raw `${VAR}` references rather than persisting expanded values.
 
 Checked 2026-11-23 against `crates/codegg-config/src/paths.rs`, `crates/codegg-config/src/schema.rs`, `src/agent/semantic_router.rs`, and `src/scheduler/config.rs`. Confirmed config precedence, the documented key shapes, model-router behavior, skill paths, and scheduler quota settings.
 

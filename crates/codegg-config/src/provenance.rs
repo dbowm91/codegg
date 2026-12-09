@@ -1589,6 +1589,7 @@ mod tests {
 
     #[test]
     fn layer_paths_and_layer_kinds_share_one_discovery_order() {
+        let _lock = crate::ENV_LOCK.lock().unwrap();
         let discovered = crate::paths::resolve_config_layer_paths();
         let paths: Vec<PathBuf> = discovered
             .iter()

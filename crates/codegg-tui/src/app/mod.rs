@@ -3222,28 +3222,16 @@ impl App {
         if !self.persist_theme_to_config {
             return;
         }
-        let mut config = match codegg::config::schema::Config::load() {
-            Ok(c) => c,
-            Err(e) => {
-                self.messages_state
-                    .toasts
-                    .error(&format!("Failed to load config: {}", e));
-                return;
-            }
-        };
-
-        let mut theme_cfg = config.theme.clone().unwrap_or_default();
-        theme_cfg.name = Some(theme_id.to_string());
-        config.theme = Some(theme_cfg);
-
-        // Write the user preference to the *global* config. `Config::save()`
-        // prefers the nearest project config, which confined the choice to
-        // one checkout (and could land it in a tracked file); a theme is a
-        // per-user choice and must come back for every project.
-        if let Err(e) = config.save_global() {
-            self.messages_state
-                .toasts
-                .error(&format!("Theme applied, but failed to save config: {}", e));
+        // A theme is per-user, so it belongs in the global layer, and the
+        // delta writer leaves the rest of that file exactly as it was.
+        let delta = codegg::config::config_write::ConfigDelta::string("theme.name", theme_id);
+        if let Err(error) = codegg::config::config_write::apply_delta(
+            codegg::config::paths::ConfigLayerKind::Global,
+            &delta,
+        ) {
+            self.messages_state.toasts.error(&format!(
+                "Theme applied, but failed to save config: {error}"
+            ));
         }
     }
 

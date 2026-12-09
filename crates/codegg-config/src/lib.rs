@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod config_catalog;
+pub mod config_write;
 pub mod document;
 pub mod editor;
 pub mod encryption;

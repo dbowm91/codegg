@@ -8,6 +8,11 @@ Long-term requirements: `plans/000-long-term-specification.md` §4.2 (explicit o
 Applicable ADRs: `plans/adrs/ADR-0084-config-declared-provider-connections.md` (D3a, D6)
 Primary class: **invariant**
 
+Amended 2026-12-09 before handoff, on the handoff investigation's evidence: a
+fifth `save_global` caller exists (`persist_panel_placement`), and the atomic
+replace is private to `schema.rs`. §3, §5, §6, §7 and §10 carry the widened
+scope; §14 records both as resolved rather than open.
+
 ## 1. Objective
 
 A configuration write changes exactly the key the caller names, in exactly the
@@ -38,12 +43,19 @@ The chain, by symbol:
    the returned `Config` holds expanded values.
 2. `crates/codegg-config/src/schema.rs::Config::load` merges every layer and
    returns the merged value.
-3. Four call sites load that merged value, set one key and save:
+3. Five call sites load that merged value, set one key and save:
    - `crates/codegg-tui/src/app/mod.rs::App::persist_theme_selection` sets `theme.name`.
    - `crates/codegg-tui/src/commands/panels.rs::persist_panel_hotkeys` sets `panel_hotkeys`.
+   - `crates/codegg-tui/src/commands/panels.rs::persist_panel_placement` sets
+     `panel_placement` and `panel_layout`. It has no `persist_theme_to_config` gate
+     and is reached from `set_panel_placement` and `cycle_panel_placement`.
    - `crates/codegg-tui/src/commands/appearance.rs::commit_status_line` sets `statusline`.
    - `crates/codegg-tui/src/commands/appearance.rs::commit_session_panel_sections`
      sets `session_panel.sections`.
+
+   `commit_status_line` and `commit_session_panel_sections` also write the same
+   selection into the session-preferences store through `app.preferences` before
+   the config branch. That second store is out of scope and must keep working.
 4. `crates/codegg-config/src/schema.rs::Config::save_global` resolves the **global**
    path and `save_to` writes `serde_json::to_string_pretty(self.clone())` through
    `write_atomic`.
@@ -79,9 +91,14 @@ constructor and `false` only in the test constructor, so every real run takes it
 
 ## 5. Scope
 
-In: a delta writer in `crates/codegg-config`; the four TUI call sites; conflict
+In: a delta writer in `crates/codegg-config`; the five TUI call sites; conflict
 detection; a structural guard; the writer-disposition entry; the documentation of
 the write authority.
+
+Also in, as the single permitted change to `crates/codegg-config/src/schema.rs`:
+`fn write_atomic` becomes `pub(crate) fn write_atomic`, so the writer reuses the
+repository's one crash-safe replace instead of growing a second one. No other
+edit to that file is in scope.
 
 Out: the connection schema (C002); any `/connect` change (C003); a YAML writer
 (C002); changing the reader's interpolation order (it is correct for reads — only
@@ -95,8 +112,11 @@ widened to accept a delta — a new type owns that.
 - `ConfigLayer` — the target layer (`Global`, `Project`), resolved through the same
   functions the reader uses, so a write and a read agree on the path.
 - `ConfigDelta` — one key path plus a typed value. The set this milestone needs is
-  small and closed: `theme.name`, `panel_hotkeys`, `statusline`,
-  `session_panel.sections`.
+  small and closed: `theme.name` (string), `panel_hotkeys` (string map),
+  `panel_placement` (string), `panel_layout` (string map), `statusline` (object),
+  `session_panel.sections` (string array). Keep the map and array forms as real
+  document values, not pre-serialized JSON handed to the splicer, so the
+  verification step compares document values.
 - `apply_delta(path, delta) -> Result<WriteReceipt, ConfigWriteError>`: read the
   file text, splice the value's span (string- and comment-aware), re-parse, verify,
   then `write_atomic`.
@@ -148,7 +168,7 @@ a line comment, and a `}` inside a string.
 the typed conflict error. Tests: a splice that changes a neighbour is refused; a
 file modified between read and write is refused.
 
-**WP-D — Call sites.** The four TUI paths, one commit each or one commit with four
+**WP-D — Call sites.** The five TUI paths, one commit each or one commit with five
 clearly separated hunks, with the theme path's end-to-end test.
 
 **WP-E — Guard and disposition.** `check_config_write_authority.py`, its
@@ -184,8 +204,10 @@ file never changed shape.
 
 - **Focused:** the splicer's six unit cases (§7 WP-B); the verify-then-write
   refusal; the conflict refusal.
-- **Integration:** each of the four call sites writes only its key — asserted by a
-  before/after document comparison, not by a string match.
+- **Integration:** each of the five call sites writes only its key — asserted by a
+  before/after document comparison, not by a string match. `persist_panel_placement`
+  writes two keys in one delta and the comparison must show both changed together
+  and nothing else.
 - **End to end:** one isolated `HOME`, a `codegg.jsonc` containing a comment, a
   project layer and `${VAR}`; a theme change; then assert the comment is present,
   the global file contains no project key, and the file still reads `${VAR}`.
@@ -232,8 +254,10 @@ scripts/verify.sh quick
   Report the construct rather than narrowing the example.
 - Preserving comments appears to require a new dependency. Report it: that is an
   ADR-shaped decision, not a milestone detail.
-- A fifth production caller of `save_global` appears that is not one of the four.
-  Report it before converting four of five.
+- ~~A fifth production caller of `save_global` appears that is not one of the
+  four.~~ **Resolved 2026-12-09:** the fifth is `persist_panel_placement` and §3
+  and §6 now cover it. A *sixth* caller is still a stop condition; report it
+  before converting five of six.
 - The acceptance test for criterion 3 cannot be written without a real secret.
   Use a synthetic variable and report the limitation; never place a real key in a
   test.

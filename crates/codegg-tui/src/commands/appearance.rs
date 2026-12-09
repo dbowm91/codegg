@@ -122,6 +122,7 @@ pub fn restore_session_panel_sections(app: &mut App) {
 }
 
 /// Build the config representation from the selection's ordered ids.
+#[cfg(test)]
 fn statusline_config_from_ids(ids: &[String]) -> codegg::config::schema::StatusLineConfig {
     codegg::config::schema::StatusLineConfig {
         segments: Some(ids.to_vec()),
@@ -154,20 +155,16 @@ pub(crate) fn commit_status_line(app: &mut App, ids: &[String]) {
     if !app.persist_theme_to_config {
         return;
     }
-    let mut config = match codegg::config::schema::Config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Failed to load config: {}", error));
-            return;
-        }
-    };
-    config.statusline = Some(statusline_config_from_ids(&ids));
-    if let Err(error) = config.save_global() {
+    let delta = codegg::config::config_write::ConfigDelta::string_array(
+        "statusline.segments",
+        ids.iter().cloned(),
+    );
+    if let Err(error) = codegg::config::config_write::apply_delta(
+        codegg::config::paths::ConfigLayerKind::Global,
+        &delta,
+    ) {
         app.messages_state.toasts.error(&format!(
-            "Status line applied, but failed to save config: {}",
-            error
+            "Status line applied, but failed to save config: {error}"
         ));
     }
 }
@@ -210,22 +207,14 @@ pub(crate) fn commit_session_panel_sections(app: &mut App, ids: &[String]) {
     if !app.persist_theme_to_config {
         return;
     }
-    let mut config = match codegg::config::schema::Config::load() {
-        Ok(config) => config,
-        Err(error) => {
-            app.messages_state
-                .toasts
-                .error(&format!("Failed to load config: {}", error));
-            return;
-        }
-    };
-    let mut panel = config.session_panel.unwrap_or_default();
-    panel.sections = Some(ids);
-    config.session_panel = Some(panel);
-    if let Err(error) = config.save_global() {
+    let delta =
+        codegg::config::config_write::ConfigDelta::string_array("session_panel.sections", ids);
+    if let Err(error) = codegg::config::config_write::apply_delta(
+        codegg::config::paths::ConfigLayerKind::Global,
+        &delta,
+    ) {
         app.messages_state.toasts.error(&format!(
-            "Session panel sections applied, but failed to save config: {}",
-            error
+            "Session panel sections applied, but failed to save config: {error}"
         ));
     }
 }

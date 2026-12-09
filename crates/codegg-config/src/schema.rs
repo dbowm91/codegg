@@ -4805,7 +4805,7 @@ static STAGING_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 
 /// Replace `path` with `content` in one step: a plain write truncates first,
 /// so two writers leave a document that parses as neither.
-fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     use std::io::Write;
 
     let directory = path.parent().unwrap_or_else(|| std::path::Path::new("."));
