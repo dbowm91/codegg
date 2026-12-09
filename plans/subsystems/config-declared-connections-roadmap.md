@@ -1,7 +1,7 @@
 # Config-Declared Provider Connections Roadmap
 
 Status: **active — commissioned 2026-12-09. C001, C002 and C003 are closed;
-C004 is next and its plan is written when it starts.**
+C004 is ready for handoff and its plan is written.**
 
 Long-term references:
 
@@ -210,8 +210,8 @@ the daemon, and a delete removes the declaration and its credential.
 
 ### C004 — Import, reconciliation and the delete journal
 
-Class: **capability**. Depends on: **C003** (hard). Plan: written when C003
-closes.
+Class: **capability**. Depends on: **C003** (hard). Plan:
+`plans/implementation/config-declared-connections/004-import-reconciliation-and-the-delete-journal.md`.
 
 Objective: import existing rows once with a receipt and a shadowing rule; define
 what a removed declaration does to a session that references it, to the
@@ -291,8 +291,8 @@ move a connection between checkouts with a file copy.
 |---|---|---|---|---|
 | C001 config write authority | closed 2026-12-09 | `plans/implementation/config-declared-connections/001-config-write-authority.md` | `plans/closure/config-declared-connections/c001-write-authority.md` | — |
 | C002 YAML layer and declaration schema | closed 2026-12-09 | `plans/implementation/config-declared-connections/002-yaml-config-layer.md` | `plans/closure/config-declared-connections/c002-yaml-config-layer.md` | — |
-| C003 `/connect` writes the declaration | closed 2026-12-09 | `plans/implementation/config-declared-connections/003-connect-writes-the-config.md` | — | — |
-| C004 import, reconciliation, delete | blocked | written when C003 closes | — | C003 |
+| C003 `/connect` writes the declaration | closed 2026-12-09 | `plans/implementation/config-declared-connections/003-connect-writes-the-config.md` | `plans/closure/config-declared-connections/c003-connect-writes-the-config.md` | — |
+| C004 import, reconciliation, delete | ready for handoff | `plans/implementation/config-declared-connections/004-import-reconciliation-and-the-delete-journal.md` | — | — |
 | C005 retire the definition authorship | blocked | written when C004 closes | — | C004 |
 
 ## Source verification
