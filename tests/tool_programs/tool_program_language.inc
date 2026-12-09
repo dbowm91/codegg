@@ -10,538 +10,140 @@ use codegg_core::tool_program::{
 
 #[test]
 fn accept_simple_emit() {
-    let result = compile_program(r#"emit({"result": "ok"})"#);
-    assert!(result.is_ok(), "simple emit: {:?}", result.err());
+    let source = "emit({\"result\": \"ok\"})";
+    let result = compile_program(source);
+    assert!(
+        result.is_ok(),
+        "boundary accept_simple_emit: input={source:?}; expected=Ok; got={:?}",
+        result.err()
+    );
 }
 
 #[test]
 fn accept_assignment_and_emit() {
-    let result = compile_program(
-        r#"
-x = 42
-y = "hello"
-emit({"x": x, "y": y})
-"#,
-    );
-    assert!(result.is_ok(), "assignment+emit: {:?}", result.err());
-}
-
-#[test]
-fn accept_for_range() {
-    let result = compile_program(
-        r#"
-total = 0
-for i in range(10):
-    total = total + 1
-emit({"total": total})
-"#,
-    );
-    assert!(result.is_ok(), "for range: {:?}", result.err());
-}
-
-#[test]
-fn accept_for_literal_list() {
-    let result = compile_program(
-        r#"
-for name in ["alice", "bob", "charlie"]:
-    emit({"name": name})
-"#,
-    );
-    assert!(result.is_ok(), "for literal list: {:?}", result.err());
-}
-
-#[test]
-fn accept_if_else() {
-    let result = compile_program(
-        r#"
-x = 10
-if x > 5:
-    y = "big"
-else:
-    y = "small"
-emit({"y": y})
-"#,
-    );
-    assert!(result.is_ok(), "if else: {:?}", result.err());
-}
-
-#[test]
-fn accept_elif_chain() {
-    let result = compile_program(
-        r#"
-x = 0
-if x > 0:
-    y = "positive"
-elif x < 0:
-    y = "negative"
-else:
-    y = "zero"
-emit({"y": y})
-"#,
-    );
-    assert!(result.is_ok(), "elif chain: {:?}", result.err());
-}
-
-#[test]
-fn accept_parallel_calls() {
-    let result = compile_program(
-        r#"
-reads = parallel(
-    {"tool": "read_file", "path": "a.py"},
-    {"tool": "read_file", "path": "b.py"},
-)
-emit({"results": reads})
-"#,
-    );
-    assert!(result.is_ok(), "parallel calls: {:?}", result.err());
-}
-
-#[test]
-fn accept_tool_call() {
-    let result = compile_program(
-        r#"
-result = call({"tool": "grep_search", "pattern": "TODO"})
-emit(result)
-"#,
-    );
-    assert!(result.is_ok(), "tool call: {:?}", result.err());
-}
-
-#[test]
-fn accept_tool_call_with_kwargs() {
-    let result = compile_program(
-        r#"
-result = call({"tool": "read_file"}, path="src/main.rs")
-emit(result)
-"#,
-    );
-    assert!(result.is_ok(), "tool call with kwargs: {:?}", result.err());
-}
-
-#[test]
-fn accept_builtin_len() {
-    let result = compile_program(
-        r#"
-items = [1, 2, 3]
-n = len(items)
-emit({"count": n})
-"#,
-    );
-    assert!(result.is_ok(), "builtin len: {:?}", result.err());
-}
-
-#[test]
-fn accept_builtin_str_int_bool() {
-    let result = compile_program(
-        r#"
-x = 42
-s = str(x)
-i = int(s)
-b = bool(i)
-emit({"s": s, "i": i, "b": b})
-"#,
-    );
-    assert!(result.is_ok(), "builtin conversions: {:?}", result.err());
-}
-
-#[test]
-fn accept_subscript_index() {
-    let result = compile_program(
-        r#"
-items = [10, 20, 30]
-first = items[0]
-emit({"first": first})
-"#,
-    );
-    assert!(result.is_ok(), "subscript index: {:?}", result.err());
-}
-
-#[test]
-fn accept_subscript_slice() {
-    let result = compile_program(
-        r#"
-items = [10, 20, 30, 40]
-subset = items[1:3]
-emit({"subset": subset})
-"#,
-    );
-    assert!(result.is_ok(), "subscript slice: {:?}", result.err());
-}
-
-#[test]
-fn accept_dict_literal() {
-    let result = compile_program(
-        r#"
-config = {"timeout": 30, "retries": 3}
-emit(config)
-"#,
-    );
-    assert!(result.is_ok(), "dict literal: {:?}", result.err());
-}
-
-#[test]
-fn accept_tuple_literal() {
-    let result = compile_program(
-        r#"
-pair = (1, "hello")
-emit({"pair": pair})
-"#,
-    );
-    assert!(result.is_ok(), "tuple literal: {:?}", result.err());
-}
-
-#[test]
-fn accept_boolean_ops() {
-    let result = compile_program(
-        r#"
-a = True
-b = False
-c = a and b
-d = a or b
-e = not c
-emit({"c": c, "d": d, "e": e})
-"#,
-    );
-    assert!(result.is_ok(), "boolean ops: {:?}", result.err());
-}
-
-#[test]
-fn accept_comparisons() {
-    let result = compile_program(
-        r#"
-x = 10
-y = 20
-r1 = x == y
-r2 = x != y
-r3 = x < y
-r4 = x > y
-r5 = x <= y
-r6 = x >= y
-emit({"r1": r1, "r2": r2, "r3": r3, "r4": r4, "r5": r5, "r6": r6})
-"#,
-    );
-    assert!(result.is_ok(), "comparisons: {:?}", result.err());
-}
-
-#[test]
-fn accept_arithmetic() {
-    let result = compile_program(
-        r#"
-a = 10 + 3
-b = 10 - 3
-c = 10 * 3
-d = 10 / 3
-e = 10 % 3
-f = 10 ** 2
-g = 10 // 3
-emit({"a": a, "b": b, "c": c, "d": d, "e": e, "f": f, "g": g})
-"#,
-    );
-    assert!(result.is_ok(), "arithmetic: {:?}", result.err());
-}
-
-#[test]
-fn accept_method_calls() {
-    let result = compile_program(
-        r#"
-text = "hello world"
-upper = text.upper()
-stripped = text.strip()
-emit({"upper": upper, "stripped": stripped})
-"#,
-    );
-    assert!(result.is_ok(), "method calls: {:?}", result.err());
-}
-
-#[test]
-fn accept_fail_with_reason() {
-    let result = compile_program(r#"fail("something went wrong")"#);
-    assert!(result.is_ok(), "fail with reason: {:?}", result.err());
-}
-
-#[test]
-fn accept_fail_without_reason() {
-    let result = compile_program(r#"fail()"#);
-    assert!(result.is_ok(), "fail without reason: {:?}", result.err());
-}
-
-#[test]
-fn accept_assert() {
-    let result = compile_program(
-        r#"
-x = 10
-assert x > 0, "x must be positive"
-emit({"ok": True})
-"#,
-    );
-    assert!(result.is_ok(), "assert: {:?}", result.err());
+    let cases = [
+        ("accept_assignment_and_emit", "\nx = 42\ny = \"hello\"\nemit({\"x\": x, \"y\": y})\n"),
+        ("accept_for_range", "\ntotal = 0\nfor i in range(10):\n    total = total + 1\nemit({\"total\": total})\n"),
+        ("accept_for_literal_list", "\nfor name in [\"alice\", \"bob\", \"charlie\"]:\n    emit({\"name\": name})\n"),
+        ("accept_if_else", "\nx = 10\nif x > 5:\n    y = \"big\"\nelse:\n    y = \"small\"\nemit({\"y\": y})\n"),
+        ("accept_elif_chain", "\nx = 0\nif x > 0:\n    y = \"positive\"\nelif x < 0:\n    y = \"negative\"\nelse:\n    y = \"zero\"\nemit({\"y\": y})\n"),
+        ("accept_parallel_calls", "\nreads = parallel(\n    {\"tool\": \"read_file\", \"path\": \"a.py\"},\n    {\"tool\": \"read_file\", \"path\": \"b.py\"},\n)\nemit({\"results\": reads})\n"),
+        ("accept_tool_call", "\nresult = call({\"tool\": \"grep_search\", \"pattern\": \"TODO\"})\nemit(result)\n"),
+        ("accept_tool_call_with_kwargs", "\nresult = call({\"tool\": \"read_file\"}, path=\"src/main.rs\")\nemit(result)\n"),
+        ("accept_builtin_len", "\nitems = [1, 2, 3]\nn = len(items)\nemit({\"count\": n})\n"),
+        ("accept_builtin_str_int_bool", "\nx = 42\ns = str(x)\ni = int(s)\nb = bool(i)\nemit({\"s\": s, \"i\": i, \"b\": b})\n"),
+        ("accept_subscript_index", "\nitems = [10, 20, 30]\nfirst = items[0]\nemit({\"first\": first})\n"),
+        ("accept_subscript_slice", "\nitems = [10, 20, 30, 40]\nsubset = items[1:3]\nemit({\"subset\": subset})\n"),
+        ("accept_dict_literal", "\nconfig = {\"timeout\": 30, \"retries\": 3}\nemit(config)\n"),
+        ("accept_tuple_literal", "\npair = (1, \"hello\")\nemit({\"pair\": pair})\n"),
+        ("accept_boolean_ops", "\na = True\nb = False\nc = a and b\nd = a or b\ne = not c\nemit({\"c\": c, \"d\": d, \"e\": e})\n"),
+        ("accept_comparisons", "\nx = 10\ny = 20\nr1 = x == y\nr2 = x != y\nr3 = x < y\nr4 = x > y\nr5 = x <= y\nr6 = x >= y\nemit({\"r1\": r1, \"r2\": r2, \"r3\": r3, \"r4\": r4, \"r5\": r5, \"r6\": r6})\n"),
+        ("accept_arithmetic", "\na = 10 + 3\nb = 10 - 3\nc = 10 * 3\nd = 10 / 3\ne = 10 % 3\nf = 10 ** 2\ng = 10 // 3\nemit({\"a\": a, \"b\": b, \"c\": c, \"d\": d, \"e\": e, \"f\": f, \"g\": g})\n"),
+        ("accept_method_calls", "\ntext = \"hello world\"\nupper = text.upper()\nstripped = text.strip()\nemit({\"upper\": upper, \"stripped\": stripped})\n"),
+        ("accept_assert", "\nx = 10\nassert x > 0, \"x must be positive\"\nemit({\"ok\": True})\n"),
+        ("accept_nested_loops", "\ntotal = 0\nfor i in range(3):\n    for j in range(3):\n        total = total + 1\nemit({\"total\": total})\n"),
+        ("accept_complex_program", "\nresults = []\nfor file in [\"a.py\", \"b.py\"]:\n    content = call({\"tool\": \"read_file\", \"path\": file})\n    lines = len(content)\n    if lines > 100:\n        results = results + [file]\nemit({\"total\": len(results)})\n"),
+        ("accept_none_and_booleans", "\nx = None\na = True\nb = False\nemit({\"x\": x, \"a\": a, \"b\": b})\n"),
+        ("accept_negative_numbers", "\nx = -42\ny = +10\nemit({\"x\": x, \"y\": y})\n"),
+        ("accept_in_operator", "\nitems = [1, 2, 3]\ncheck = 2 in items\nemit({\"check\": check})\n"),
+    ];
+    for (label, source) in cases {
+        let result = compile_program(source);
+        assert!(
+            result.is_ok(),
+            "{label}: input={source:?}; expected=Ok; got={:?}",
+            result.err()
+        );
+    }
 }
 
 #[test]
 fn accept_pass() {
-    let result = compile_program(
-        r#"
-if True:
-    pass
-emit({"ok": True})
-"#,
+    let source = "\nif True:\n    pass\nemit({\"ok\": True})\n";
+    let result = compile_program(source);
+    assert!(
+        result.is_ok(),
+        "boundary accept_pass: input={source:?}; expected=Ok, got={:?}",
+        result.err()
     );
-    assert!(result.is_ok(), "pass: {:?}", result.err());
 }
 
 #[test]
-fn accept_nested_loops() {
-    let result = compile_program(
-        r#"
-total = 0
-for i in range(3):
-    for j in range(3):
-        total = total + 1
-emit({"total": total})
-"#,
-    );
-    assert!(result.is_ok(), "nested loops: {:?}", result.err());
-}
-
-#[test]
-fn accept_complex_program() {
-    let result = compile_program(
-        r#"
-results = []
-for file in ["a.py", "b.py"]:
-    content = call({"tool": "read_file", "path": file})
-    lines = len(content)
-    if lines > 100:
-        results = results + [file]
-emit({"total": len(results)})
-"#,
-    );
-    assert!(result.is_ok(), "complex program: {:?}", result.err());
-}
-
-#[test]
-fn accept_none_and_booleans() {
-    let result = compile_program(
-        r#"
-x = None
-a = True
-b = False
-emit({"x": x, "a": a, "b": b})
-"#,
-    );
-    assert!(result.is_ok(), "none and booleans: {:?}", result.err());
-}
-
-#[test]
-fn accept_negative_numbers() {
-    let result = compile_program(
-        r#"
-x = -42
-y = +10
-emit({"x": x, "y": y})
-"#,
-    );
-    assert!(result.is_ok(), "negative numbers: {:?}", result.err());
-}
-
-#[test]
-fn accept_in_operator() {
-    let result = compile_program(
-        r#"
-items = [1, 2, 3]
-check = 2 in items
-emit({"check": check})
-"#,
-    );
-    assert!(result.is_ok(), "in operator: {:?}", result.err());
+fn accept_fail_with_reason() {
+    let cases = [
+        ("accept_fail_with_reason", "fail(\"something went wrong\")"),
+        ("accept_fail_without_reason", "fail()"),
+    ];
+    for (label, source) in cases {
+        let result = compile_program(source);
+        assert!(
+            result.is_ok(),
+            "{label}: input={source:?}; expected=Ok; got={:?}",
+            result.err()
+        );
+    }
 }
 
 // ── Rejected source corpus ──────────────────────────────────────
 
 #[test]
 fn reject_import() {
-    let result = compile_program("import os\n");
-    assert!(result.is_err(), "import should be rejected");
+    let source = "import os\n";
+    let result = compile_program(source);
+    assert!(
+        result.is_err(),
+        "boundary reject_import: input={source:?}; expected=Err, got={:?}",
+        result.err()
+    );
 }
 
 #[test]
 fn reject_from_import() {
-    let result = compile_program("from os import path\n");
-    assert!(result.is_err(), "from import should be rejected");
-}
-
-#[test]
-fn reject_while() {
-    let result = compile_program("while True:\n    pass\n");
-    assert!(result.is_err(), "while should be rejected");
-}
-
-#[test]
-fn reject_function_def() {
-    let result = compile_program("def foo():\n    pass\n");
-    assert!(result.is_err(), "function def should be rejected");
-}
-
-#[test]
-fn reject_class_def() {
-    let result = compile_program("class Foo:\n    pass\n");
-    assert!(result.is_err(), "class def should be rejected");
-}
-
-#[test]
-fn reject_try_except() {
-    let result = compile_program("try:\n    pass\nexcept:\n    pass\n");
-    assert!(result.is_err(), "try/except should be rejected");
-}
-
-#[test]
-fn reject_lambda() {
-    let result = compile_program("f = lambda x: x + 1\n");
-    assert!(result.is_err(), "lambda should be rejected");
-}
-
-#[test]
-fn reject_list_comprehension() {
-    let result = compile_program("x = [i for i in range(10)]\n");
-    assert!(result.is_err(), "list comprehension should be rejected");
-}
-
-#[test]
-fn reject_set_comprehension() {
-    let result = compile_program("x = {i for i in range(10)}\n");
-    assert!(result.is_err(), "set comprehension should be rejected");
-}
-
-#[test]
-fn reject_dict_comprehension() {
-    let result = compile_program("x = {i: i for i in range(10)}\n");
-    assert!(result.is_err(), "dict comprehension should be rejected");
-}
-
-#[test]
-fn reject_generator() {
-    let result = compile_program("x = (i for i in range(10))\n");
-    assert!(result.is_err(), "generator should be rejected");
-}
-
-#[test]
-fn reject_augmented_assign() {
-    let result = compile_program("x = 0\nx += 1\n");
-    assert!(result.is_err(), "augmented assign should be rejected");
-}
-
-#[test]
-fn reject_del() {
-    let result = compile_program("x = 1\ndel x\n");
-    assert!(result.is_err(), "del should be rejected");
-}
-
-#[test]
-fn reject_global() {
-    let result = compile_program("global x\n");
-    assert!(result.is_err(), "global should be rejected");
-}
-
-#[test]
-fn reject_return() {
-    let result = compile_program("return 42\n");
-    assert!(result.is_err(), "return should be rejected");
-}
-
-#[test]
-fn reject_yield() {
-    let result = compile_program("yield 42\n");
-    assert!(result.is_err(), "yield should be rejected");
-}
-
-#[test]
-fn reject_with_statement() {
-    let result = compile_program("with open('f') as fh:\n    pass\n");
-    assert!(result.is_err(), "with should be rejected");
-}
-
-#[test]
-fn reject_match_statement() {
-    let result = compile_program("match x:\n    case 1:\n        pass\n");
-    assert!(result.is_err(), "match should be rejected");
-}
-
-#[test]
-fn reject_raise() {
-    let result = compile_program("raise ValueError('bad')\n");
-    assert!(result.is_err(), "raise should be rejected");
-}
-
-#[test]
-fn reject_fstring() {
-    let result = compile_program("x = f\"hello {name}\"\n");
-    assert!(result.is_err(), "f-string should be rejected");
-}
-
-#[test]
-fn reject_walrus_operator() {
-    let result = compile_program("if (n := 10) > 5:\n    pass\n");
-    assert!(result.is_err(), "walrus operator should be rejected");
-}
-
-#[test]
-fn reject_is_comparison() {
-    let result = compile_program("x = a is b\n");
-    assert!(result.is_err(), "is comparison should be rejected");
-}
-
-#[test]
-fn reject_is_not_comparison() {
-    let result = compile_program("x = a is not b\n");
-    assert!(result.is_err(), "is not comparison should be rejected");
-}
-
-#[test]
-fn reject_set_literal() {
-    let result = compile_program("x = {1, 2, 3}\n");
-    assert!(result.is_err(), "set literal should be rejected");
-}
-
-#[test]
-fn reject_await() {
-    let result = compile_program("x = await foo()\n");
-    assert!(result.is_err(), "await should be rejected");
-}
-
-#[test]
-fn reject_annotated_assignment() {
-    let result = compile_program("x: int = 5\n");
-    assert!(result.is_err(), "annotated assignment should be rejected");
-}
-
-#[test]
-fn reject_disallowed_method() {
-    let result = compile_program("x = a.os_system()\n");
-    assert!(result.is_err(), "disallowed method should be rejected");
-}
-
-#[test]
-fn reject_shadow_call() {
-    let result = compile_program("call = 1\n");
-    assert!(result.is_err(), "shadowing call should be rejected");
-}
-
-#[test]
-fn reject_shadow_parallel() {
-    let result = compile_program("parallel = 1\n");
-    assert!(result.is_err(), "shadowing parallel should be rejected");
-}
-
-#[test]
-fn reject_shadow_emit() {
-    let result = compile_program("emit = 1\n");
-    assert!(result.is_err(), "shadowing emit should be rejected");
-}
-
-#[test]
-fn reject_shadow_fail() {
-    let result = compile_program("fail = 1\n");
-    assert!(result.is_err(), "shadowing fail should be rejected");
+    let cases = [
+        ("reject_from_import", "from os import path\n"),
+        ("reject_while", "while True:\n    pass\n"),
+        ("reject_function_def", "def foo():\n    pass\n"),
+        ("reject_class_def", "class Foo:\n    pass\n"),
+        ("reject_try_except", "try:\n    pass\nexcept:\n    pass\n"),
+        ("reject_lambda", "f = lambda x: x + 1\n"),
+        ("reject_list_comprehension", "x = [i for i in range(10)]\n"),
+        ("reject_set_comprehension", "x = {i for i in range(10)}\n"),
+        (
+            "reject_dict_comprehension",
+            "x = {i: i for i in range(10)}\n",
+        ),
+        ("reject_generator", "x = (i for i in range(10))\n"),
+        ("reject_augmented_assign", "x = 0\nx += 1\n"),
+        ("reject_del", "x = 1\ndel x\n"),
+        ("reject_global", "global x\n"),
+        ("reject_return", "return 42\n"),
+        ("reject_yield", "yield 42\n"),
+        ("reject_with_statement", "with open('f') as fh:\n    pass\n"),
+        (
+            "reject_match_statement",
+            "match x:\n    case 1:\n        pass\n",
+        ),
+        ("reject_raise", "raise ValueError('bad')\n"),
+        ("reject_fstring", "x = f\"hello {name}\"\n"),
+        ("reject_walrus_operator", "if (n := 10) > 5:\n    pass\n"),
+        ("reject_is_comparison", "x = a is b\n"),
+        ("reject_is_not_comparison", "x = a is not b\n"),
+        ("reject_set_literal", "x = {1, 2, 3}\n"),
+        ("reject_await", "x = await foo()\n"),
+        ("reject_annotated_assignment", "x: int = 5\n"),
+        ("reject_disallowed_method", "x = a.os_system()\n"),
+        ("reject_shadow_call", "call = 1\n"),
+        ("reject_shadow_parallel", "parallel = 1\n"),
+        ("reject_shadow_emit", "emit = 1\n"),
+        ("reject_shadow_fail", "fail = 1\n"),
+    ];
+    for (label, source) in cases {
+        let result = compile_program(source);
+        assert!(
+            result.is_err(),
+            "{label}: input={source:?}; expected=Err, got=Ok"
+        );
+    }
 }
 
 // ── Determinism tests ───────────────────────────────────────────
@@ -637,26 +239,39 @@ fn bounds_parallel() {
 
 #[test]
 fn error_code_for_import() {
-    let result = compile_program("import os\n");
-    assert!(result.is_err());
-    let code = result.unwrap_err().code();
-    assert_eq!(code.code_str(), "TP001");
+    let source = "import os\n";
+    let result = compile_program(source);
+    assert!(
+        result.is_err(),
+        "boundary error_code_for_import: input={source:?}; expected code=TP001, got=Ok"
+    );
+    let error = result.unwrap_err();
+    let actual_code = error.code().code_str();
+    assert_eq!(
+        actual_code, "TP001",
+        "boundary error_code_for_import: input={source:?}; expected code=TP001; got={actual_code}"
+    );
 }
 
 #[test]
 fn error_code_for_while() {
-    let result = compile_program("while True:\n    pass\n");
-    assert!(result.is_err());
-    let code = result.unwrap_err().code();
-    assert_eq!(code.code_str(), "TP001");
-}
-
-#[test]
-fn error_code_for_shadow() {
-    let result = compile_program("call = 1\n");
-    assert!(result.is_err());
-    let code = result.unwrap_err().code();
-    assert_eq!(code.code_str(), "TP005");
+    let cases = [
+        ("error_code_for_while", "while True:\n    pass\n", "TP001"),
+        ("error_code_for_shadow", "call = 1\n", "TP005"),
+    ];
+    for (label, source, expected_code) in cases {
+        let result = compile_program(source);
+        assert!(
+            result.is_err(),
+            "{label}: input={source:?}; expected=Err with code={expected_code}, got=Ok"
+        );
+        let error = result.unwrap_err();
+        let actual_code = error.code().code_str();
+        assert_eq!(
+            actual_code, expected_code,
+            "{label}: input={source:?}; expected code={expected_code}; got={actual_code}"
+        );
+    }
 }
 
 // ── Source too large ────────────────────────────────────────────

@@ -639,29 +639,8 @@ class = "opt-in-gated"
 condition = "CODEGG_RUN_LINUX_CGROUP_V2_PROBE=1"
 satisfied-by = "manual probe only: no workflow in this repository sets this variable"
 
-[[skip-exceptions]]
-file = "tests/security_permission/sandbox_landlock.inc"
-line = 114
-name = "supported_kernel_enforces_read_only_write_and_outside_root_contract"
-class = "environment-absent"
-condition = "the running kernel does not support Landlock"
-satisfied-by = "a Landlock-capable Linux kernel; the probe is codegg::security::sandbox::probe_landlock"
 
-[[skip-exceptions]]
-file = "tests/security_permission/sandbox_landlock.inc"
-line = 194
-name = "required_rule_failure_stops_before_target_execution"
-class = "environment-absent"
-condition = "the running kernel does not support Landlock"
-satisfied-by = "a Landlock-capable Linux kernel; the probe is codegg::security::sandbox::probe_landlock"
 
-[[skip-exceptions]]
-file = "tests/security_permission/sandbox_landlock.inc"
-line = 219
-name = "target_cannot_write_private_status_endpoint_after_exec"
-class = "environment-absent"
-condition = "the running kernel does not support Landlock"
-satisfied-by = "a Landlock-capable Linux kernel; the probe is codegg::security::sandbox::probe_landlock"
 
 # ---------------------------------------------------------------------------
 # The native qualification probes that arrived with `origin/main`.

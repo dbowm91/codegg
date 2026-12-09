@@ -1501,7 +1501,7 @@ mod tests {
     ///  tool_advisor::retrieval_relevance::tests::print_bm25_frontier --
     ///  --ignored --nocapture`
     #[test]
-    #[ignore]
+    #[ignore = "manual BM25 frontier review; run the command in the doc comment"]
     fn print_bm25_frontier() {
         let cases = builtin_cases().expect("corpus");
         let view = build_derived_view(&cases).expect("view");

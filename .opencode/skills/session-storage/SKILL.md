@@ -107,8 +107,8 @@ into a second source of truth.
    indistinguishable from a real due time in the delivery predicate (`0 <= now`
    is true, so the row is immediately due) while rendering every pre-existing row
    as scheduled — a claim that is *correct in the query* and *wrong to the user*.
-   The v82 column is nullable, which is what gives "no due time" a
-   representation; `crates/codegg-core/tests/user_prompt_queue.rs` (`user_prompt_queue_v80_migration_creates_table_index_and_layout`)
+   The v82 column is nullable, which is what gives "no due time"
+   representation; `crates/codegg-core/tests/core_queue_catalog/user_prompt_queue.inc` (`user_prompt_queue_v80_migration_creates_table_index_and_layout`)
    asserts that nullability directly. Note that the specifically-named
    upgrade test `v81_to_v82_adds_run_at_ms_as_null_not_a_sentinel`, cited by a
    comment in that file and by the M007 closure record, is **not present in

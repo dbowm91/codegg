@@ -1,7 +1,7 @@
 //! Qualification: the session launch service against a real Git
 //! repository.
 //!
-//! `crates/codegg-core/tests/session_launch.rs` covers the **store** —
+//! `crates/codegg-core/tests/core_session/session_launch.inc` covers the **store** —
 //! the idempotency contract, the stage machine, the restart
 //! reconciliation. This file covers the **service**: reserve → create →
 //! register → bind → session, against an actual Git repository with

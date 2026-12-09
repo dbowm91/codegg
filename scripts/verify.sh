@@ -280,6 +280,12 @@ plain python3 scripts/check_test_assertion_quality.py
 self-test python3 scripts/check_test_assertion_quality.py --self-test
 plain python3 scripts/check_test_duplication.py
 self-test python3 scripts/check_test_duplication.py --self-test
+plain python3 scripts/check_test_portfolio.py
+self-test python3 scripts/check_test_portfolio.py --self-test
+plain python3 scripts/check_test_consolidation.py
+self-test python3 scripts/check_test_consolidation.py --self-test
+plain python3 scripts/check_feature_pass_coverage.py
+self-test python3 scripts/check_feature_pass_coverage.py --self-test
 plain python3 scripts/check_tool_program_parse_only.py
 self-test python3 scripts/check_tool_program_parse_only.py --self-test
 plain python3 scripts/check_job_state_terminality_agreement.py
@@ -421,13 +427,13 @@ run_full() {
     # test targets the extra feature set actually unlocks, instead of
     # re-linking every root integration target under the new feature set.
     #
-    # `--lib` is the root package's library test target, and it is NOT
-    # optional: the feature-gated inline tests live there (43 gated on
-    # `server` and 8 on `plugins`, measured on 2c1953347), so a bounded pass
-    # that omits it silently drops 51 test functions.
+    # `--lib` is the root package's library test target, and it is NOT optional:
+    # feature-gated inline tests live there. The source-derived map comes from
+    # `scripts/test_feature_gates.py`, its exact selector from
+    # `scripts/test_feature_pass_filter.py`, and the coverage/wiring contract is
+    # checked by `scripts/check_feature_pass_coverage.py`.
     #
-    # The two `--test` entries are the feature-gated families. Since the M004
-    # consolidation, the nine gated integration targets are two families:
+    # The two feature-gated integration families remain whole and unfiltered:
     # `lsp_test_support` (the four `lsp-test-support` targets) and
     # `server_feature` (the five `server` targets). The
     # `windows-sandbox-test-support` and `linux-git-test-support` families
@@ -444,13 +450,13 @@ run_full() {
     # and cargo fails loudly on an unknown `--test` name. That is the
     # intended behaviour: a silently dropped target is the failure mode this
     # milestone exists to remove.
-    feature_pass_targets=(
-        --lib
-        --test lsp_test_support
-        --test server_feature
-    )
-    echo "==> CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile subset ${feature_pass_targets[*]}"
-    (cd "$REPO_ROOT" && cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile subset "${feature_pass_targets[@]}")
+    feature_pass_selector="$(python3 "$REPO_ROOT/scripts/test_feature_pass_filter.py" --format nextest-expr)"
+    echo "==> Feature-pass library selector: $feature_pass_selector"
+    echo "==> CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile subset --lib --filterset \"$feature_pass_selector\""
+    (cd "$REPO_ROOT" && cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile subset --lib --filterset "$feature_pass_selector")
+
+    echo "==> CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile subset --test lsp_test_support --test server_feature"
+    (cd "$REPO_ROOT" && cargo nextest run -p codegg --locked --features server,plugins,lsp-test-support --profile subset --test lsp_test_support --test server_feature)
 
     echo "==> Full verification passed."
 }

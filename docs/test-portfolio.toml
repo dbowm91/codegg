@@ -1,0 +1,22 @@
+# docs/test-portfolio.toml
+#
+# The test portfolio CEILING: the number of test functions the tree may
+# carry. It is derived from a measurement, never hand-written -- the only
+# writer is the --bank mode of scripts/check_test_portfolio.py, which
+# re-measures the tree and records the date and the baseline commit.
+#
+# The ratchet is two-directional. The tree may not exceed the ceiling, and
+# the ceiling may not sit above the tree: a reduction is re-banked DOWN in
+# the same change that retires the tests, so the freed headroom cannot be
+# spent later. Raising the ceiling is a reviewed act, not a side effect of
+# a passing run.
+
+schema_version = 1
+ceiling = 19060
+banked_on = "2026-12-09"
+banked_at = "1a1023fe3a9b13dddeb0f7249cff788c15356f43"
+reason = "M005 collapsed 329 same-shape test functions into labelled case tables across 70 recorded groups (command_intent, eggsentry, codegg-git, adversarial routing/projection, tool-program language and parser, LSP, TUI render); every removed literal survives as a case and every class keeps a named boundary representative"
+
+# The measurement itself is not recorded here: it lives in
+# architecture/overview.md (the Test functions row) and is reproduced by
+# python3 scripts/measure_test_portfolio.py.

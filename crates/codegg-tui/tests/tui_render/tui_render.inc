@@ -1804,26 +1804,64 @@ fn render_empty_messages_with_sidebar_visible() {
 }
 
 #[test]
-fn render_tool_only_messages_no_user_messages() {
-    let mut app = test_app();
-    app.messages_state.messages.add_tool_call(
-        "tc1".into(),
-        "bash".into(),
-        serde_json::json!({"command": "ls"}),
-    );
-    app.messages_state.messages.update_tool_call(
-        "tc1",
-        "file1.rs\nfile2.rs".into(),
-        ToolStatus::Completed,
-        Some(100),
-        Some(0),
-        Some(1),
-    );
-    let buf = assert_render_ok(&mut app, 80, 24);
-    assert!(
-        !buffer_contains(&buf, "Rendering Error"),
-        "unexpected render error with tool-only messages"
-    );
+fn render_tool_output_cases_do_not_error() {
+    let cases = [
+        (
+            "tool-only `ls` output file1.rs/file2.rs at 80x24; expected no Rendering Error",
+            "tc1",
+            "ls",
+            "file1.rs\nfile2.rs",
+            100,
+            0,
+            1,
+            80,
+            24,
+        ),
+        (
+            "ANSI-colored `cargo test` output at 100x32; expected no Rendering Error",
+            "ansi_tc",
+            "cargo test",
+            "running tests\n\x1b[32m  passed\x1b[0m test_auth\n\x1b[31m  FAILED\x1b[0m test_crypto\n\x1b[1;33mwarning:\x1b[0m unused import",
+            500,
+            1,
+            1,
+            100,
+            32,
+        ),
+    ];
+
+    for (
+        label,
+        call_id,
+        command,
+        output,
+        duration_ms,
+        input_tokens,
+        output_tokens,
+        width,
+        height,
+    ) in cases
+    {
+        let mut app = test_app();
+        app.messages_state.messages.add_tool_call(
+            call_id.into(),
+            "bash".into(),
+            serde_json::json!({"command": command}),
+        );
+        app.messages_state.messages.update_tool_call(
+            call_id,
+            output.into(),
+            ToolStatus::Completed,
+            Some(duration_ms),
+            Some(input_tokens),
+            Some(output_tokens),
+        );
+        let buf = assert_render_ok(&mut app, width, height);
+        assert!(
+            !buffer_contains(&buf, "Rendering Error"),
+            "case {label}: expected no Rendering Error for command {command:?} and output {output:?}"
+        );
+    }
 }
 
 #[test]
@@ -2323,30 +2361,6 @@ fn render_real_combining_marks() {
     assert!(
         !buffer_contains(&buf, "Rendering Error"),
         "unexpected render error with real Unicode combining marks"
-    );
-}
-
-#[test]
-fn render_ansi_escape_in_tool_output() {
-    let mut app = test_app();
-    // Add a tool call whose output contains ANSI escape sequences
-    app.messages_state.messages.add_tool_call(
-        "ansi_tc".into(),
-        "bash".into(),
-        serde_json::json!({"command": "cargo test"}),
-    );
-    app.messages_state.messages.update_tool_call(
-        "ansi_tc",
-        "running tests\n\x1b[32m  passed\x1b[0m test_auth\n\x1b[31m  FAILED\x1b[0m test_crypto\n\x1b[1;33mwarning:\x1b[0m unused import".into(),
-        ToolStatus::Completed,
-        Some(500),
-        Some(1),
-        Some(1),
-    );
-    let buf = assert_render_ok(&mut app, 100, 32);
-    assert!(
-        !buffer_contains(&buf, "Rendering Error"),
-        "unexpected render error with ANSI escape text in tool output"
     );
 }
 

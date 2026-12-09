@@ -1717,23 +1717,36 @@ mod tests {
 
     #[test]
     fn git_git_dir_option_accepted() {
-        let result = parse_git_argv(&argv(&["git", "--git-dir", "/tmp/.git", "status"])).unwrap();
-        assert_eq!(result, GitOperation::Status { short: false });
-    }
-
-    #[test]
-    fn git_work_tree_option_accepted() {
-        let result = parse_git_argv(&argv(&["git", "--work-tree", "/tmp", "status"])).unwrap();
-        assert_eq!(result, GitOperation::Status { short: false });
+        let cases: &[&[&str]] = &[
+            &["git", "--git-dir", "/tmp/.git", "status"],
+            &["git", "--work-tree", "/tmp", "status"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert_eq!(
+                result,
+                GitOperation::Status { short: false },
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
     fn git_c_missing_path_rejected() {
-        let result = parse_git_argv(&argv(&["git", "-C"]));
-        assert!(matches!(
-            result,
-            Err(ParseError::MissingRequiredArgument { .. })
-        ));
+        let cases: &[&[&str]] = &[
+            &["git", "-C"],
+            &["git", "show"],
+            &["git", "blame"],
+            &["git", "switch"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case));
+            assert!(
+                matches!(result, Err(ParseError::MissingRequiredArgument { .. })),
+                "case {case:?}"
+            );
+        }
     }
 
     // ── status ──────────────────────────────────────────────────────
@@ -1746,20 +1759,33 @@ mod tests {
 
     #[test]
     fn status_short() {
-        let result = parse_git_argv(&argv(&["git", "status", "--short"])).unwrap();
-        assert_eq!(result, GitOperation::Status { short: true });
-    }
-
-    #[test]
-    fn status_short_alias_s() {
-        let result = parse_git_argv(&argv(&["git", "status", "-s"])).unwrap();
-        assert_eq!(result, GitOperation::Status { short: true });
+        let cases: &[&[&str]] = &[&["git", "status", "--short"], &["git", "status", "-s"]];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert_eq!(
+                result,
+                GitOperation::Status { short: true },
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
     fn status_porcelain() {
-        let result = parse_git_argv(&argv(&["git", "status", "--porcelain"])).unwrap();
-        assert_eq!(result, GitOperation::Status { short: false });
+        let cases: &[&[&str]] = &[
+            &["git", "status", "--porcelain"],
+            &["git", "status", "src/"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert_eq!(
+                result,
+                GitOperation::Status { short: false },
+                "case {case:?}"
+            );
+        }
     }
 
     // ── diff ────────────────────────────────────────────────────────
@@ -1781,14 +1807,15 @@ mod tests {
 
     #[test]
     fn diff_staged() {
-        let result = parse_git_argv(&argv(&["git", "diff", "--staged"])).unwrap();
-        assert!(matches!(result, GitOperation::DiffStaged { .. }));
-    }
-
-    #[test]
-    fn diff_cached() {
-        let result = parse_git_argv(&argv(&["git", "diff", "--cached"])).unwrap();
-        assert!(matches!(result, GitOperation::DiffStaged { .. }));
+        let cases: &[&[&str]] = &[&["git", "diff", "--staged"], &["git", "diff", "--cached"]];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert!(
+                matches!(result, GitOperation::DiffStaged { .. }),
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
@@ -1860,15 +1887,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn show_missing_rev() {
-        let result = parse_git_argv(&argv(&["git", "show"]));
-        assert!(matches!(
-            result,
-            Err(ParseError::MissingRequiredArgument { .. })
-        ));
-    }
-
     // ── log ─────────────────────────────────────────────────────────
 
     #[test]
@@ -1938,15 +1956,6 @@ mod tests {
                 path: to_repo_path("README.md").unwrap()
             }
         );
-    }
-
-    #[test]
-    fn blame_missing_path() {
-        let result = parse_git_argv(&argv(&["git", "blame"]));
-        assert!(matches!(
-            result,
-            Err(ParseError::MissingRequiredArgument { .. })
-        ));
     }
 
     // ── branch ──────────────────────────────────────────────────────
@@ -2053,9 +2062,20 @@ mod tests {
 
     #[test]
     fn branch_delete_force_risk() {
-        let result = parse_git_argv(&argv(&["git", "branch", "-D", "feature"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveHistory));
+        let cases: &[&[&str]] = &[
+            &["git", "branch", "-D", "feature"],
+            &["git", "push", "--force-with-lease", "origin"],
+            &["git", "rebase", "-i", "main"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            let risk = result.risk_classes();
+            assert!(
+                risk.contains(&GitRiskClass::DestructiveHistory),
+                "case {case:?}"
+            );
+        }
     }
 
     // ── tag ─────────────────────────────────────────────────────────
@@ -2245,8 +2265,18 @@ mod tests {
 
     #[test]
     fn remote_prune_is_managed() {
-        let result = parse_git_argv(&argv(&["git", "remote", "prune", "origin"])).unwrap();
-        assert!(matches!(result, GitOperation::ManagedGitArgv { .. }));
+        let cases: &[&[&str]] = &[
+            &["git", "remote", "prune", "origin"],
+            &["git", "worktree", "add", "../wt"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert!(
+                matches!(result, GitOperation::ManagedGitArgv { .. }),
+                "case {case:?}"
+            );
+        }
     }
 
     // ── stash ───────────────────────────────────────────────────────
@@ -2358,11 +2388,18 @@ mod tests {
 
     #[test]
     fn stash_drop_missing_ref() {
-        let result = parse_git_argv(&argv(&["git", "stash", "drop"]));
-        assert!(matches!(
-            result,
-            Err(ParseError::MissingRequiredArgument { .. })
-        ));
+        let cases: &[&[&str]] = &[
+            &["git", "stash", "drop"],
+            &["git", "commit", "-m"],
+            &["git", "remote", "set-url"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case));
+            assert!(
+                matches!(result, Err(ParseError::MissingRequiredArgument { .. })),
+                "case {case:?}"
+            );
+        }
     }
 
     // ── checkout ────────────────────────────────────────────────────
@@ -2397,30 +2434,24 @@ mod tests {
 
     #[test]
     fn checkout_force() {
-        let result = parse_git_argv(&argv(&["git", "checkout", "--force", "main"])).unwrap();
-        assert_eq!(
-            result,
-            GitOperation::Checkout {
-                target: Some("main".into()),
-                paths: None,
-                create: false,
-                force: true,
-            }
-        );
-    }
-
-    #[test]
-    fn checkout_short_force() {
-        let result = parse_git_argv(&argv(&["git", "checkout", "-f", "main"])).unwrap();
-        assert_eq!(
-            result,
-            GitOperation::Checkout {
-                target: Some("main".into()),
-                paths: None,
-                create: false,
-                force: true,
-            }
-        );
+        let cases: &[&[&str]] = &[
+            &["git", "checkout", "--force", "main"],
+            &["git", "checkout", "-f", "main"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert_eq!(
+                result,
+                GitOperation::Checkout {
+                    target: Some("main".into()),
+                    paths: None,
+                    create: false,
+                    force: true
+                },
+                "case {case:?}"
+            );
+        }
     }
 
     #[test]
@@ -2514,15 +2545,6 @@ mod tests {
                 detach: false,
             }
         );
-    }
-
-    #[test]
-    fn switch_missing_branch() {
-        let result = parse_git_argv(&argv(&["git", "switch"]));
-        assert!(matches!(
-            result,
-            Err(ParseError::MissingRequiredArgument { .. })
-        ));
     }
 
     // ── restore ─────────────────────────────────────────────────────
@@ -2636,15 +2658,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn commit_missing_message() {
-        let result = parse_git_argv(&argv(&["git", "commit", "-m"]));
-        assert!(matches!(
-            result,
-            Err(ParseError::MissingRequiredArgument { .. })
-        ));
-    }
-
     // ── add ─────────────────────────────────────────────────────────
 
     #[test]
@@ -2739,16 +2752,20 @@ mod tests {
 
     #[test]
     fn reset_hard_risk() {
-        let result = parse_git_argv(&argv(&["git", "reset", "--hard"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveWorktree));
-    }
-
-    #[test]
-    fn reset_keep_risk() {
-        let result = parse_git_argv(&argv(&["git", "reset", "--keep"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveWorktree));
+        let cases: &[&[&str]] = &[
+            &["git", "reset", "--hard"],
+            &["git", "reset", "--keep"],
+            &["git", "clean", "-f"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            let risk = result.risk_classes();
+            assert!(
+                risk.contains(&GitRiskClass::DestructiveWorktree),
+                "case {case:?}"
+            );
+        }
     }
 
     // ── clean ───────────────────────────────────────────────────────
@@ -2810,13 +2827,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn clean_force_is_destructive() {
-        let result = parse_git_argv(&argv(&["git", "clean", "-f"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveWorktree));
-    }
-
     // ── merge ───────────────────────────────────────────────────────
 
     #[test]
@@ -2856,14 +2866,32 @@ mod tests {
 
     #[test]
     fn merge_abort() {
-        let result = parse_git_argv(&argv(&["git", "merge", "--abort"])).unwrap();
-        assert_eq!(result, GitOperation::Abort);
+        let cases: &[&[&str]] = &[
+            &["git", "merge", "--abort"],
+            &["git", "rebase", "--abort"],
+            &["git", "cherry-pick", "--abort"],
+            &["git", "revert", "--abort"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert_eq!(result, GitOperation::Abort, "case {case:?}");
+        }
     }
 
     #[test]
     fn merge_continue() {
-        let result = parse_git_argv(&argv(&["git", "merge", "--continue"])).unwrap();
-        assert_eq!(result, GitOperation::Continue);
+        let cases: &[&[&str]] = &[
+            &["git", "merge", "--continue"],
+            &["git", "rebase", "--continue"],
+            &["git", "cherry-pick", "--continue"],
+            &["git", "revert", "--continue"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert_eq!(result, GitOperation::Continue, "case {case:?}");
+        }
     }
 
     // ── rebase ──────────────────────────────────────────────────────
@@ -2918,21 +2946,17 @@ mod tests {
     }
 
     #[test]
-    fn rebase_abort() {
-        let result = parse_git_argv(&argv(&["git", "rebase", "--abort"])).unwrap();
-        assert_eq!(result, GitOperation::Abort);
-    }
-
-    #[test]
-    fn rebase_continue() {
-        let result = parse_git_argv(&argv(&["git", "rebase", "--continue"])).unwrap();
-        assert_eq!(result, GitOperation::Continue);
-    }
-
-    #[test]
     fn rebase_skip() {
-        let result = parse_git_argv(&argv(&["git", "rebase", "--skip"])).unwrap();
-        assert_eq!(result, GitOperation::Skip);
+        let cases: &[&[&str]] = &[
+            &["git", "rebase", "--skip"],
+            &["git", "cherry-pick", "--skip"],
+            &["git", "revert", "--skip"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            assert_eq!(result, GitOperation::Skip, "case {case:?}");
+        }
     }
 
     // ── cherry-pick ─────────────────────────────────────────────────
@@ -2960,24 +2984,6 @@ mod tests {
             }
             _ => panic!("expected CherryPick"),
         }
-    }
-
-    #[test]
-    fn cherry_pick_continue() {
-        let result = parse_git_argv(&argv(&["git", "cherry-pick", "--continue"])).unwrap();
-        assert_eq!(result, GitOperation::Continue);
-    }
-
-    #[test]
-    fn cherry_pick_abort() {
-        let result = parse_git_argv(&argv(&["git", "cherry-pick", "--abort"])).unwrap();
-        assert_eq!(result, GitOperation::Abort);
-    }
-
-    #[test]
-    fn cherry_pick_skip() {
-        let result = parse_git_argv(&argv(&["git", "cherry-pick", "--skip"])).unwrap();
-        assert_eq!(result, GitOperation::Skip);
     }
 
     // ── revert ──────────────────────────────────────────────────────
@@ -3010,24 +3016,6 @@ mod tests {
                 skip: false,
             }
         );
-    }
-
-    #[test]
-    fn revert_continue() {
-        let result = parse_git_argv(&argv(&["git", "revert", "--continue"])).unwrap();
-        assert_eq!(result, GitOperation::Continue);
-    }
-
-    #[test]
-    fn revert_abort() {
-        let result = parse_git_argv(&argv(&["git", "revert", "--abort"])).unwrap();
-        assert_eq!(result, GitOperation::Abort);
-    }
-
-    #[test]
-    fn revert_skip() {
-        let result = parse_git_argv(&argv(&["git", "revert", "--skip"])).unwrap();
-        assert_eq!(result, GitOperation::Skip);
     }
 
     // ── fetch ───────────────────────────────────────────────────────
@@ -3154,28 +3142,35 @@ mod tests {
 
     #[test]
     fn push_force() {
-        let result = parse_git_argv(&argv(&["git", "push", "--force", "origin", "main"])).unwrap();
-        match result {
-            GitOperation::Push { force, .. } => assert!(force),
-            _ => panic!("expected Push"),
+        let cases: &[&[&str]] = &[
+            &["git", "push", "--force", "origin", "main"],
+            &["git", "push", "origin", "main", "--force"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            match result {
+                GitOperation::Push { force, .. } => assert!(force, "case {case:?}"),
+                _ => panic!("expected Push for case {case:?}"),
+            }
         }
     }
 
     #[test]
     fn push_force_with_lease() {
-        let result = parse_git_argv(&argv(&[
-            "git",
-            "push",
-            "--force-with-lease",
-            "origin",
-            "main",
-        ]))
-        .unwrap();
-        match result {
-            GitOperation::Push {
-                force_with_lease, ..
-            } => assert!(force_with_lease),
-            _ => panic!("expected Push"),
+        let cases: &[&[&str]] = &[
+            &["git", "push", "--force-with-lease", "origin", "main"],
+            &["git", "push", "origin", "--force-with-lease", "main"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            match result {
+                GitOperation::Push {
+                    force_with_lease, ..
+                } => assert!(force_with_lease, "case {case:?}"),
+                _ => panic!("expected Push for case {case:?}"),
+            }
         }
     }
 
@@ -3200,25 +3195,19 @@ mod tests {
 
     #[test]
     fn push_force_is_destructive() {
-        let result = parse_git_argv(&argv(&["git", "push", "--force", "origin", "main"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveHistory));
-    }
-
-    #[test]
-    fn push_force_with_lease_is_destructive() {
-        let result =
-            parse_git_argv(&argv(&["git", "push", "--force-with-lease", "origin"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveHistory));
-    }
-
-    #[test]
-    fn push_delete_is_destructive() {
-        let result =
-            parse_git_argv(&argv(&["git", "push", "--delete", "origin", "feature"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveHistory));
+        let cases: &[&[&str]] = &[
+            &["git", "push", "--force", "origin", "main"],
+            &["git", "push", "--delete", "origin", "feature"],
+        ];
+        for case in cases {
+            let result = parse_git_argv(&argv(case))
+                .unwrap_or_else(|error| panic!("case {case:?}: parse failed: {error:?}"));
+            let risk = result.risk_classes();
+            assert!(
+                risk.contains(&GitRiskClass::DestructiveHistory),
+                "case {case:?}"
+            );
+        }
     }
 
     // ── config ──────────────────────────────────────────────────────
@@ -3290,12 +3279,6 @@ mod tests {
     fn worktree_no_subcommand() {
         let result = parse_git_argv(&argv(&["git", "worktree"])).unwrap();
         assert_eq!(result, GitOperation::WorktreeList);
-    }
-
-    #[test]
-    fn worktree_add_is_managed() {
-        let result = parse_git_argv(&argv(&["git", "worktree", "add", "../wt"])).unwrap();
-        assert!(matches!(result, GitOperation::ManagedGitArgv { .. }));
     }
 
     // ── Fallback / unrecognized ─────────────────────────────────────
@@ -3380,13 +3363,6 @@ mod tests {
     }
 
     #[test]
-    fn rebase_interactive_risk() {
-        let result = parse_git_argv(&argv(&["git", "rebase", "-i", "main"])).unwrap();
-        let risk = result.risk_classes();
-        assert!(risk.contains(&GitRiskClass::DestructiveHistory));
-    }
-
-    #[test]
     fn fetch_risk() {
         let result = parse_git_argv(&argv(&["git", "fetch"])).unwrap();
         let risk = result.risk_classes();
@@ -3437,34 +3413,6 @@ mod tests {
     // ── Complex flag combinations ───────────────────────────────────
 
     #[test]
-    fn push_force_independent_of_order() {
-        // --force after remote
-        let result = parse_git_argv(&argv(&["git", "push", "origin", "main", "--force"])).unwrap();
-        match result {
-            GitOperation::Push { force, .. } => assert!(force),
-            _ => panic!("expected Push"),
-        }
-    }
-
-    #[test]
-    fn push_force_with_lease_independent_of_order() {
-        let result = parse_git_argv(&argv(&[
-            "git",
-            "push",
-            "origin",
-            "--force-with-lease",
-            "main",
-        ]))
-        .unwrap();
-        match result {
-            GitOperation::Push {
-                force_with_lease, ..
-            } => assert!(force_with_lease),
-            _ => panic!("expected Push"),
-        }
-    }
-
-    #[test]
     fn checkout_multiple_flags_and_target() {
         // -b consumes next arg as branch name; --force comes before -b
         let result =
@@ -3512,12 +3460,6 @@ mod tests {
     }
 
     // ── Status with various flags ───────────────────────────────────
-
-    #[test]
-    fn status_with_path() {
-        let result = parse_git_argv(&argv(&["git", "status", "src/"])).unwrap();
-        assert_eq!(result, GitOperation::Status { short: false });
-    }
 
     #[test]
     fn diff_name_only() {
@@ -3630,15 +3572,6 @@ mod tests {
     }
 
     // ── Remote set-url missing args ─────────────────────────────────
-
-    #[test]
-    fn remote_set_url_missing_args() {
-        let result = parse_git_argv(&argv(&["git", "remote", "set-url"]));
-        assert!(matches!(
-            result,
-            Err(ParseError::MissingRequiredArgument { .. })
-        ));
-    }
 
     // ── Unrecognized subcommand preserves argv ──────────────────────
 

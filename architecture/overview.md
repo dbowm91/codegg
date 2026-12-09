@@ -729,9 +729,37 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
+| Test functions | 19060 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,039 · `src/` 5,510 · `crates/` 9,511, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 305 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
-| Guard scripts (all) | 134 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 134 |
+| Guard scripts (all) | 137 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 137 |
 | CI guard scripts | 117 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+
+### Count reconciliation — the test portfolio measurement (2026-12-08)
+
+The test-suite portfolio line added one row and moved one. *Test functions* is
+**19389** (`tests/` 4,185 · `src/` 5,600 · `crates/` 9,604), measured by
+`scripts/measure_test_portfolio.py` at
+`1a1023fe3a9b13dddeb0f7249cff788c15356f43`; the allowed maximum and its bank live
+in `docs/test-portfolio.toml` and are enforced by
+`scripts/check_test_portfolio.py`, which fails when the tree exceeds the ceiling
+**and** when the ceiling sits above the tree. *Guard scripts (all)* is **135**
+(the new `scripts/check_test_portfolio.py`); *CI guard scripts* stays **117**,
+because the guard is wired into `scripts/verify.sh`'s `plain` tier only. Every
+other row is unchanged and was re-checked against its own listed `Source`.
+
+That section is superseded on *Guard scripts (all)* by the milestones below it:
+M002 (the feature pass) added `scripts/check_feature_pass_coverage.py` and M005
+(the corpus collapse) added `scripts/check_test_consolidation.py`, so the row is
+**137**, re-measured with `python3 scripts/measure_overview_counts.py` and
+cross-checked against the distinct `scripts/check[-_]*` names in
+`scripts/verify.sh::run_guards`, which is the same 137. *CI guard scripts* stays
+**117**: neither guard is wired into `.github/workflows/ci.yml`, because `full`
+runs both tiers and CI is a strict subset of `full`. *Test functions* moved twice: M005's collapse re-banked it
+from **19389** to **19060** (`tests/` 4,039 · `src/` 5,510 · `crates/` 9,511 —
+329 functions folded into labelled case tables across 70 groups recorded in
+`docs/test-consolidation.toml`), and *Integration test files* is unchanged at
+**305** — the collapse merges functions inside existing files rather than
+adding modules.
 
 ### Count reconciliation — TUI dependency inversion (2026-11-21)
 
@@ -1621,7 +1649,7 @@ python3 scripts/generate_builtin_agents.py --check              # agent asset st
 python3 scripts/check_projection_transport_isolation.py          # projection transport guard
 ```
 
-Full `check[-_]*` inventory lives in `scripts/` (134 guards, including the three hyphen-named shell guards) and additionally covers audit coverage/invariants, authorization matrix, command catalog ownership, discovery invariants, frontend action set, identity path usage, project-catalog invariants, provider-connections coverage/tombstones, sandbox contract, tool-broker boundary, TUI project authority, TUI editor text authority, TUI editor key authority, TUI composer key ownership, and websocket bounds. See `AGENTS.md` for the complete change-triggered guard list.
+Full `check[-_]*` inventory lives in `scripts/` (135 guards, including the three hyphen-named shell guards) and additionally covers audit coverage/invariants, authorization matrix, command catalog ownership, discovery invariants, frontend action set, identity path usage, project-catalog invariants, provider-connections coverage/tombstones, sandbox contract, tool-broker boundary, TUI project authority, TUI editor text authority, TUI editor key authority, TUI composer key ownership, and websocket bounds. See `AGENTS.md` for the complete change-triggered guard list.
 
 ## Source verification
 
@@ -1772,3 +1800,20 @@ audit paragraph above. The correction of the **Built-in slash commands** row
 from 169 to 82 is the notable one: the published value contradicted the
 executable tripwire it cites, and the daemon's command catalog independently
 agrees with the tripwire.
+
+**2026-12-09** — M005 collapsed same-shape corpora into labelled case tables,
+which moved *Test functions* to **19060** and *Guard scripts (all)* to **137**
+(the consolidation guard). The consolidation is recorded in
+`docs/test-consolidation.toml` and enforced by
+`scripts/check_test_consolidation.py`; the count itself was re-measured with
+`python3 scripts/measure_test_portfolio.py`, not decremented by the manifest's
+`removed` total.
+
+**2026-12-08** — the *Test functions* row was added and the *Guard scripts (all)*
+row moved 134 → 135 by the test-suite-portfolio line's M001. The row's value was
+measured with `scripts/measure_test_portfolio.py --format toml` at
+`1a1023fe3a9b13dddeb0f7249cff788c15356f43` (19,389 functions; 4,185 / 5,600 /
+9,604 per tree; 0 unattributed; 0 behind a symlink); the guard row was measured
+with `ls scripts/check[-_]*` (135) and crossed-checked against
+`scripts/verify.sh::run_guards` (135 `plain` commands). No test was executed for
+this note.

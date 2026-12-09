@@ -1,6 +1,6 @@
 //! Qualification: the checkout writer fence at the final native effect.
 //!
-//! The store's own tests live in `crates/codegg-core/tests/writer_permit.rs`;
+//! The store's own tests live in `crates/codegg-core/tests/core_execution/writer_permit.inc`;
 //! The adapter tests live in `tests/core_daemon/writer_permit_service.inc`. These cover
 //! what the fence adds: its *placement* in the writer path, the
 //! containment rule, the fail-closed effect classes, and the mutual

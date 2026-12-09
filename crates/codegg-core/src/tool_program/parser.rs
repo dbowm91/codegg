@@ -1143,72 +1143,40 @@ mod tests {
 
     #[test]
     fn reject_import() {
-        assert!(parse_source("import os\n").is_err());
+        let source = "import os\n";
+        let result = parse_source(source);
+        assert!(
+            result.is_err(),
+            "boundary reject_import: input={source:?}; expected=Err, got=Ok"
+        );
     }
 
     #[test]
     fn reject_while() {
-        assert!(parse_source("while True:\n    pass\n").is_err());
-    }
-
-    #[test]
-    fn reject_function_def() {
-        assert!(parse_source("def foo():\n    pass\n").is_err());
-    }
-
-    #[test]
-    fn reject_class() {
-        assert!(parse_source("class Foo:\n    pass\n").is_err());
-    }
-
-    #[test]
-    fn reject_try() {
-        assert!(parse_source("try:\n    pass\nexcept:\n    pass\n").is_err());
-    }
-
-    #[test]
-    fn reject_lambda() {
-        assert!(parse_source("f = lambda x: x + 1\n").is_err());
-    }
-
-    #[test]
-    fn reject_comprehension() {
-        assert!(parse_source("x = [i for i in range(10)]\n").is_err());
-    }
-
-    #[test]
-    fn reject_fstring() {
-        assert!(parse_source("x = f\"hello {name}\"\n").is_err());
-    }
-
-    #[test]
-    fn reject_augmented_assign() {
-        assert!(parse_source("x += 1\n").is_err());
-    }
-
-    #[test]
-    fn reject_del() {
-        assert!(parse_source("del x\n").is_err());
-    }
-
-    #[test]
-    fn reject_global() {
-        assert!(parse_source("global x\n").is_err());
-    }
-
-    #[test]
-    fn reject_return() {
-        assert!(parse_source("return x\n").is_err());
-    }
-
-    #[test]
-    fn reject_with() {
-        assert!(parse_source("with open('f') as fh:\n    pass\n").is_err());
-    }
-
-    #[test]
-    fn reject_yield() {
-        assert!(parse_source("yield x\n").is_err());
+        let cases = [
+            ("reject_while", "while True:\n    pass\n"),
+            ("reject_function_def", "def foo():\n    pass\n"),
+            ("reject_class", "class Foo:\n    pass\n"),
+            ("reject_try", "try:\n    pass\nexcept:\n    pass\n"),
+            ("reject_lambda", "f = lambda x: x + 1\n"),
+            ("reject_comprehension", "x = [i for i in range(10)]\n"),
+            ("reject_fstring", "x = f\"hello {name}\"\n"),
+            ("reject_augmented_assign", "x += 1\n"),
+            ("reject_del", "del x\n"),
+            ("reject_global", "global x\n"),
+            ("reject_return", "return x\n"),
+            ("reject_with", "with open('f') as fh:\n    pass\n"),
+            ("reject_yield", "yield x\n"),
+            ("reject_set_literal", "x = {1, 2, 3}\n"),
+            ("reject_is_comparison", "x = a is b\n"),
+        ];
+        for (label, source) in cases {
+            let result = parse_source(source);
+            assert!(
+                result.is_err(),
+                "{label}: input={source:?}; expected=Err, got=Ok"
+            );
+        }
     }
 
     #[test]
@@ -1301,17 +1269,38 @@ mod tests {
 
     #[test]
     fn reject_bare_call_mentions_descriptor_shape() {
-        let err = parse_source("result = call()\n").expect_err("bare call() must be rejected");
-        match err {
-            ToolProgramError::Parse(diagnostic) => {
-                assert_eq!(diagnostic.code, DiagnosticCode::InvalidCallDescriptor);
-                assert!(
-                    diagnostic.message.contains("{\"tool\":"),
-                    "TP011 must show the descriptor shape, got: {}",
-                    diagnostic.message
-                );
-            }
-            other => panic!("expected Parse diagnostic, got: {:?}", other),
+        let cases = [
+            (
+                "reject_bare_call_mentions_descriptor_shape",
+                "result = call()\n",
+                "{\"tool\":",
+            ),
+            (
+                "parallel_dict_without_tool_key_is_tp011",
+                "parallel({\"path\": \"x\"})\n",
+                "`tool`",
+            ),
+        ];
+        for (label, source, expected_message) in cases {
+            let error = match parse_source(source) {
+                Ok(_) => panic!(
+                    "{label}: input={source:?}; expected TP011 InvalidCallDescriptor, got Ok"
+                ),
+                Err(error) => error,
+            };
+            let diagnostic = match error {
+                ToolProgramError::Parse(diagnostic) => diagnostic,
+                other => panic!(
+                    "{label}: input={source:?}; expected TP011 Parse diagnostic, got {other:?}"
+                ),
+            };
+            assert_eq!(
+                diagnostic.code,
+                DiagnosticCode::InvalidCallDescriptor,
+                "{label}: input={source:?}; expected TP011 InvalidCallDescriptor; got {:?}",
+                diagnostic.code
+            );
+            assert!(diagnostic.message.contains(expected_message), "{label}: input={source:?}; expected TP011 message containing {expected_message:?}; got {:?}", diagnostic.message);
         }
     }
 
@@ -1362,16 +1351,6 @@ mod tests {
     }
 
     #[test]
-    fn reject_set_literal() {
-        assert!(parse_source("x = {1, 2, 3}\n").is_err());
-    }
-
-    #[test]
-    fn reject_is_comparison() {
-        assert!(parse_source("x = a is b\n").is_err());
-    }
-
-    #[test]
     fn source_too_large() {
         let src = "x = 1\n".repeat(200_000);
         assert!(parse_source(&src).is_err());
@@ -1402,23 +1381,6 @@ mod tests {
                 assert_eq!(descriptors.len(), 2);
             }
             other => panic!("expected Parallel stmt, got: {:?}", other),
-        }
-    }
-
-    #[test]
-    fn parallel_dict_without_tool_key_is_tp011() {
-        let err = parse_source("parallel({\"path\": \"x\"})\n")
-            .expect_err("missing tool key must be TP011");
-        match err {
-            ToolProgramError::Parse(diagnostic) => {
-                assert_eq!(diagnostic.code, DiagnosticCode::InvalidCallDescriptor);
-                assert!(
-                    diagnostic.message.contains("`tool`"),
-                    "TP011 must name the tool key, got: {}",
-                    diagnostic.message
-                );
-            }
-            other => panic!("expected Parse diagnostic, got: {:?}", other),
         }
     }
 

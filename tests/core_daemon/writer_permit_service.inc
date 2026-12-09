@@ -1,6 +1,6 @@
 //! Qualification: the daemon-side writer permit adapter.
 //!
-//! The store's own tests live in `crates/codegg-core/tests/writer_permit.rs`.
+//! The store's own tests live in `crates/codegg-core/tests/core_execution/writer_permit.inc`.
 //! These cover what the adapter adds: authoritative scope resolution, the
 //! bounded per-checkout waiter, the guard's release contract, and the operator
 //! surface.

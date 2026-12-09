@@ -67,3 +67,23 @@ tempfile.workspace = true
 regex.workspace = true
 serde.workspace = true
 toml.workspace = true
+
+[[test]]
+name = "core_fixtures"
+path = "tests/core_fixtures/mod.rs"
+
+[[test]]
+name = "core_session"
+path = "tests/core_session/mod.rs"
+
+[[test]]
+name = "core_execution"
+path = "tests/core_execution/mod.rs"
+
+[[test]]
+name = "core_context"
+path = "tests/core_context/mod.rs"
+
+[[test]]
+name = "core_queue_catalog"
+path = "tests/core_queue_catalog/mod.rs"

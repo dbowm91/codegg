@@ -25,8 +25,10 @@ The iteration gate, bounded at roughly three minutes on a warm tree:
    this list drifted twice.
 2. `cargo check --workspace --locked` — the library and binary targets.
 
-Measured on a warm tree: the 142 plain guards take ~50 s, and `cargo check`
-costs 1 s with fresh fingerprints or ~13 s after an edit in the root crate.
+Measured on a warm tree: the whole `plain` tier takes ~50 s, and `cargo check`
+costs 1 s with fresh fingerprints or ~13 s after an edit in the root crate. The
+tier's size is not quoted here for the same reason its membership is not: the
+recorded set in `scripts/verify.sh` is the only copy.
 
 ### `verify.sh full`
 
@@ -39,9 +41,33 @@ The pre-push gate:
 3. The trusted sandbox helper, built and copied into the profile `deps`
    directory the sandboxed integration tests load it from.
 4. `cargo nextest run --workspace --locked --profile ci`.
-5. The bounded feature pass: `-p codegg --features
-   server,plugins,lsp-test-support --profile subset --lib --test
-   lsp_test_support --test server_feature`.
+5. The bounded feature pass, as **two** invocations:
+   - `-p codegg --features server,plugins,lsp-test-support --profile subset
+     --lib --filterset "$feature_pass_selector"` — the library leg, restricted
+     to the exact `test(=…)` terms the scope map derives.
+   - `-p codegg --features server,plugins,lsp-test-support --profile subset
+     --test lsp_test_support --test server_feature` — the two feature-gated
+     integration families, unfiltered. Their targets carry
+     `required-features`, so they exist only in this configuration; a filter
+     over them would select the whole leg or none of it, and `cargo` fails
+     loudly on a `--test` name it cannot build, which is the intended
+     behaviour.
+
+   The split exists because the feature pass was paying for the whole library
+   to run a few dozen functions whose bodies can observe the extra features.
+   `scripts/test_feature_gates.py` derives the scope map from
+   `scripts/rust_test_scan.py` — which functions are gated behind a feature,
+   and which sit beside a `cfg(feature …)` production path without being gated
+   themselves (a *near* gate, which the map records and the filter keeps) —
+   `scripts/test_feature_pass_filter.py` renders it as nextest terms, and
+   `scripts/check_feature_pass_coverage.py` fails when a gated function loses
+   its term, when a term selects more than its own function, or when a family
+   leg disappears from `run_full`.
+
+   It is a configuration gate, not a coverage cut: a function is not re-run in
+   a configuration whose features its body cannot observe. Both invocations
+   still run under the same `subset` profile, and the default-configuration
+   sweep in step 4 still runs every function.
 
 Both modes set `CARGO_BUILD_JOBS=2` by default. Test execution runs
 under nextest profile `ci` (see below); plain `cargo test` broad runs
@@ -66,8 +92,22 @@ newline count exactly. A regex scan is **not** an acceptable substitute: on
 this tree it undercounts `tests/` by 76%, because `&'a T` reads as a
 character literal.
 
-As of **2026-10-21**, after the CI/test-throughput recovery M006 and M007
-milestones:
+The current total is **not quoted here**, because a count restated in a second
+place drifts from the thing it counts. Two files own it:
+
+- `architecture/overview.md`'s *Verified counts* table carries the **Test
+  functions** row, measured by `scripts/measure_test_portfolio.py`.
+- `docs/test-portfolio.toml` carries the banked ceiling, and
+  `scripts/check_test_portfolio.py` fails in **both** directions — when the
+  tree exceeds the ceiling and when the ceiling sits above the tree — so a
+  reduction re-banks the ceiling downward in the same change that retires the
+  tests, and the freed headroom cannot be spent silently later.
+
+The tables below are **history**: each records what the suite measured on its
+own date and is superseded as a current count.
+
+As of **2026-10-21** (superseded), after the CI/test-throughput recovery M006
+and M007 milestones:
 
 | Tree | Test functions | Test attributes |
 |------|---------------|-----------------|
@@ -96,6 +136,41 @@ Two guards enforce the properties these numbers express, and both run in
 - `scripts/check_test_duplication.py` — no two test bodies assert the same
   thing twice, unless `docs/test-duplication.toml` records the survivor.
 
+### Table-driven corpora
+
+A corpus that writes the same helper and the same assertion once per literal
+is one behaviour with N inputs, not N behaviours. It is written as **one
+test with a case table**, and the table is the record:
+
+- Every assertion carries the **case label** (the input and the expected
+  outcome) into the message. A red run prints which literal failed; a table
+  that only reports `cases[7]` has traded failure attribution for count and is
+  not an acceptable collapse.
+- A **boundary representative per class** stays named as its own test. For an
+  adversarial corpus the class boundary is part of the coverage, so the
+  neighbouring-input case does not dissolve into the table.
+- The table is not a fuzz replacement: every case is an explicit input the old
+  test wrote down, and every removed function's distinct literal has to reach
+  the survivor.
+- `docs/test-consolidation.toml` records each collapse — survivor, shape, the
+  case literals, the boundary representative, and the functions removed — and
+  `scripts/check_test_consolidation.py` fails when a recorded case literal is
+  missing from the survivor, when a boundary names no test, when a recorded
+  removal is still present, or when a group records cases without removals.
+
+A collapsed corpus therefore moves no assertion out of the suite; it removes
+the repetition around them.
+
+Applied by milestone M005 on **2026-12-09**: the `command_intent`, `eggsentry`,
+`codegg-git`, adversarial routing and projection, tool-program language and
+parser, LSP and TUI-render corpora now carry labelled case tables, and
+`docs/test-consolidation.toml` records every group's survivor, boundary
+representative and removed functions. The measured total and its re-banked
+ceiling are the *Test functions* row and `docs/test-portfolio.toml`; the
+milestone's measured shortfall against its own target, and the corpora that
+were exempted with their reasons, are recorded in
+`plans/closure/test-suite-portfolio/005-status.md`.
+
 ### Pass and skip accounting
 
 A test that skips **before** any assertion reports *passed* having proved
@@ -103,12 +178,12 @@ nothing. Every such body must be listed in
 `docs/test-assertion-quality.toml` with its class, the condition that
 triggers it, and the workflow that satisfies it — silence is not a reason.
 
-Measured on 2026-10-21 with `scripts/rust_test_scan.py`:
+Re-measured on 2026-12-09 with `scripts/rust_test_scan.py::TestFunction.skips_before_asserting`; matching entries are recorded in `docs/test-assertion-quality.toml`:
 
 | Class | Bodies | Meaning |
 |---|---|---|
-| `opt-in-gated` | 20 | The body runs only under an explicit environment opt-in (`CODEGG_REGENERATE_ASSETS`, `CODEGG_RUN_LINUX_BWRAP_FIRST_HOP`, `CODEGG_RUN_LINUX_CGROUP_V2_PROBE`, and the Linux sandbox opt-ins) |
-| `environment-absent` | 13 | The body runs only when a tool or a kernel capability the machine may not have is present — LSP server binaries, a spawnable helper shell, Landlock |
+| `opt-in-gated` | 27 | The body runs only under a named environment opt-in, including `CODEGG_REGENERATE_ASSETS` and Linux qualification probes |
+| `environment-absent` | 12 | The body runs only when an optional tool, helper process, or kernel capability is unavailable |
 | `unconditional` | **0** | A skip that fires on every machine |
 
 The guard's `--self-test` rejects an entry that names no satisfying
@@ -123,7 +198,7 @@ own reason. A qualification lane that promises a backend sets it to
 `required`, so a host whose `sandbox-exec` was removed, or whose kernel has
 Landlock disabled, fails the member instead of reporting a green skip.
 
-Two of the twenty opt-ins — `CODEGG_RUN_LINUX_BWRAP_FIRST_HOP` and
+Two of the 27 opt-ins — `CODEGG_RUN_LINUX_BWRAP_FIRST_HOP` and
 `CODEGG_RUN_LINUX_CGROUP_V2_PROBE` — are set by **no** workflow. They are
 manual probes, and their entries say so explicitly.
 
@@ -1760,3 +1835,30 @@ cannot run unattended: it needs an external SDM checkout and a pinned
 the usage contract, the SHA-shape check and the revision comparison each
 reject what they must, and that a matching revision passes the gate -- and
 that is what `quick` and CI run.
+
+Re-verified 2026-12-08 for the test-suite portfolio measurement:
+`python3 scripts/measure_test_portfolio.py --format toml` reports **19389**
+test functions at `1a1023fe3a9b13dddeb0f7249cff788c15356f43` (`tests/` 4,185 ·
+`src/` 5,600 · `crates/` 9,604, 0 unattributed), and
+`python3 scripts/check_test_portfolio.py` passes against the banked ceiling in
+`docs/test-portfolio.toml`. The totals section above now points at those two
+places instead of restating a number; the dated tables in it remain as history.
+`scripts/verify.sh` was not re-run for this note; the tier figures it quotes are
+the ones its own 2026-12-08 note records.
+
+### M003 — low-yield integration-target consolidation (2026-12-09)
+
+M003 consolidates `codegg-core` from 18 integration targets to five families,
+`codegg-cli` from six to one, and `codegg-client` from two to one; the CLI
+`bin/codegg` target remains unchanged. This is 19 fewer linked test executables,
+reducing the portfolio baseline from 81 to 62. The required package run listed
+1,547 tests across 10 binaries and passed them all. No before/after linker
+wall-time pair was collected in this implementation; the M005 medians above
+(13.9 s per single-file target, 24.7 s per family) are not an M003 timing
+result, so the five-minute link-time criterion remains unverified.
+
+## Source verification
+
+**2026-12-09** — re-measured pass/skip accounting with `scripts/rust_test_scan.py::TestFunction.skips_before_asserting` and verified the key set with `scripts/check_test_assertion_quality.py`. The scanner and `docs/test-assertion-quality.toml` now match in both directions. The three Landlock functions whose assertions precede their later skip remain in source and are no longer misclassified as skip-before-assertion.
+
+Also on **2026-12-09**: the `verify.sh full` section was rewritten against `scripts/verify.sh::run_full`, which now issues two feature-pass invocations (a filtered `--lib` leg and the two unfiltered `required-features` families); the `plain` tier's size was removed from the `verify.sh quick` section because `scripts/verify.sh::run_guards` is the only copy of that set, and a restated number is what drifted twice before. The scope-map, selector and coverage-guard names were checked against the scripts themselves. The table-driven-corpora section was written against `docs/test-consolidation.toml` and `scripts/check_test_consolidation.py` after M005 landed; its claims are the guard's checks, not a restatement of the manifest.

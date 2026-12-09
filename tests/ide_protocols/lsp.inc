@@ -200,13 +200,31 @@ async fn renamePreview_requires_file_path_line_column() {
 #[allow(non_snake_case)]
 async fn formatPreview_requires_file_path() {
     let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "formatPreview"
-        }))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ToolError::Execution(ref m) if m.contains("file_path")));
+    let cases = [
+        (
+            "operation=formatPreview; expected file_path error",
+            "formatPreview",
+            "file_path",
+        ),
+        (
+            "operation=semanticTokens; expected file_path error",
+            "semanticTokens",
+            "file_path",
+        ),
+        (
+            "operation=workspaceSymbol; expected symbol error",
+            "workspaceSymbol",
+            "symbol",
+        ),
+    ];
+    for (label, operation, expected) in cases {
+        let input = serde_json::json!({"operation": operation});
+        let err = tool.execute(input.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, ToolError::Execution(ref message) if message.contains(expected)),
+            "case {label} (input={input:?}): expected ToolError::Execution containing {expected:?}, got: {err:?}"
+        );
+    }
 }
 
 // ── 2. LSP tool is ReadOnly ───────────────────────────────────────────
@@ -298,66 +316,33 @@ async fn lsp_execute_missing_file_path() {
 #[tokio::test]
 async fn lsp_execute_missing_line_and_column_no_file() {
     let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": "goToDefinition"}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("file_path")),
-        "expected file_path error when all missing, got: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn lsp_execute_find_references_requires_file_path() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": "findReferences"}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("file_path")),
-        "expected file_path error for findReferences, got: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn lsp_execute_hover_requires_file_path() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": "hover"}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("file_path")),
-        "expected file_path error for hover, got: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn lsp_execute_document_symbol_requires_file_path() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": "documentSymbol"}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("file_path")),
-        "expected file_path error for documentSymbol, got: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn lsp_execute_diagnostics_requires_file_path() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": "diagnostics"}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("file_path")),
-        "expected file_path error for diagnostics, got: {err:?}"
-    );
+    let cases = [
+        (
+            "operation=goToDefinition; expected missing file_path error",
+            "goToDefinition",
+        ),
+        (
+            "operation=findReferences; expected missing file_path error",
+            "findReferences",
+        ),
+        ("operation=hover; expected missing file_path error", "hover"),
+        (
+            "operation=documentSymbol; expected missing file_path error",
+            "documentSymbol",
+        ),
+        (
+            "operation=diagnostics; expected missing file_path error",
+            "diagnostics",
+        ),
+    ];
+    for (label, operation) in cases {
+        let input = serde_json::json!({"operation": operation});
+        let err = tool.execute(input.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, ToolError::Execution(ref msg) if msg.contains("file_path")),
+            "case {label} (input={input:?}): expected missing file_path error, got: {err:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -376,14 +361,28 @@ async fn lsp_execute_workspace_symbol_requires_symbol() {
 #[tokio::test]
 async fn lsp_execute_code_lens_removed_from_schema() {
     let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": "codeLens"}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("unknown LSP operation")),
-        "expected unknown operation error for removed codeLens, got: {err:?}"
-    );
+    let cases = [
+        (
+            "operation=codeLens; expected unknown LSP operation error",
+            "codeLens",
+        ),
+        (
+            "operation=nonExistentOp; expected unknown LSP operation error",
+            "nonExistentOp",
+        ),
+        (
+            "operation=empty string; expected unknown LSP operation error",
+            "",
+        ),
+    ];
+    for (label, operation) in cases {
+        let input = serde_json::json!({"operation": operation});
+        let err = tool.execute(input.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, ToolError::Execution(ref msg) if msg.contains("unknown LSP operation")),
+            "case {label} (input={input:?}): expected unknown LSP operation error, got: {err:?}"
+        );
+    }
 }
 
 // ── 4b. Position validation with a real file ──────────────────────────
@@ -394,18 +393,32 @@ async fn lsp_execute_code_lens_removed_from_schema() {
 async fn lsp_execute_missing_line_with_file() {
     let (_dir, path) = temp_rs_file("fn main() {}");
     let tool = make_tool_with_root(_dir.path());
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "goToDefinition",
+    let cases = [
+        (
+            "operation=goToDefinition,file_path=<temp.rs>,column=1; expected line error",
+            "goToDefinition",
+        ),
+        (
+            "operation=findReferences,file_path=<temp.rs>,column=1; expected line error",
+            "findReferences",
+        ),
+        (
+            "operation=hover,file_path=<temp.rs>,column=1; expected line error",
+            "hover",
+        ),
+    ];
+    for (label, operation) in cases {
+        let input = serde_json::json!({
+            "operation": operation,
             "file_path": path.to_str().unwrap(),
             "column": 1
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("line") || msg.contains("permission denied") || msg.contains("symlink")),
-        "expected line error (or path permission on symlinked tempdir), got: {err:?}"
-    );
+        });
+        let err = tool.execute(input.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, ToolError::Execution(ref msg) if msg.contains("line") || msg.contains("permission denied") || msg.contains("symlink")),
+            "case {label} (input={input:?}): expected line error or path refusal for symlinked tempdir, got: {err:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -426,69 +439,7 @@ async fn lsp_execute_missing_column_with_file() {
     );
 }
 
-#[tokio::test]
-async fn lsp_execute_find_references_missing_line_with_file() {
-    let (_dir, path) = temp_rs_file("fn main() {}");
-    let tool = make_tool_with_root(_dir.path());
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "findReferences",
-            "file_path": path.to_str().unwrap(),
-            "column": 1
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("line") || msg.contains("permission denied") || msg.contains("symlink")),
-        "expected line error for findReferences (or path permission on symlinked tempdir), got: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn lsp_execute_hover_missing_line_with_file() {
-    let (_dir, path) = temp_rs_file("fn main() {}");
-    let tool = make_tool_with_root(_dir.path());
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "hover",
-            "file_path": path.to_str().unwrap(),
-            "column": 1
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("line") || msg.contains("permission denied") || msg.contains("symlink")),
-        "expected line error for hover (or path permission on symlinked tempdir), got: {err:?}"
-    );
-}
-
 // ── 5. Unknown operation ──────────────────────────────────────────────
-
-#[tokio::test]
-async fn lsp_execute_unknown_operation() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": "nonExistentOp"}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("unknown LSP operation")),
-        "expected unknown operation error, got: {err:?}"
-    );
-}
-
-#[tokio::test]
-async fn lsp_execute_empty_operation_string() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({"operation": ""}))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref msg) if msg.contains("unknown LSP operation")),
-        "expected unknown operation error for empty string, got: {err:?}"
-    );
-}
 
 // ── 6. Diagnostics parser ─────────────────────────────────────────────
 
@@ -531,12 +482,12 @@ fn parse_publish_diagnostics_unknown_notification() {
 
 #[test]
 fn parse_publish_diagnostics_malformed_json() {
-    assert!(parse_publish_diagnostics("not json at all").is_none());
-}
-
-#[test]
-fn parse_publish_diagnostics_empty_string() {
-    assert!(parse_publish_diagnostics("").is_none());
+    for input in ["not json at all", "", "[1, 2, 3]", "42"] {
+        assert!(
+            parse_publish_diagnostics(input).is_none(),
+            "case input={input:?}: expected no publish-diagnostics result"
+        );
+    }
 }
 
 #[test]
@@ -610,16 +561,6 @@ fn parse_publish_diagnostics_multiple_diagnostics() {
     assert_eq!(diags.len(), 2);
     assert_eq!(diags[0].message, "error one");
     assert_eq!(diags[1].message, "warning two");
-}
-
-#[test]
-fn parse_publish_diagnostics_json_array_not_object() {
-    assert!(parse_publish_diagnostics("[1, 2, 3]").is_none());
-}
-
-#[test]
-fn parse_publish_diagnostics_number_not_string() {
-    assert!(parse_publish_diagnostics("42").is_none());
 }
 
 // ── 7. Disabled LSP ───────────────────────────────────────────────────
@@ -1053,34 +994,47 @@ fn document_end_position_utf16_unicode() {
 #[allow(non_snake_case)]
 async fn sourceActionPreview_requires_action() {
     let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "sourceActionPreview",
-            "file_path": "src/lib.rs"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("action")),
-        "expected action error, got: {err:?}"
-    );
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn sourceActionPreview_requires_file_path() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "sourceActionPreview",
-            "action": "source.organizeImports"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("file_path")),
-        "expected file_path error, got: {err:?}"
-    );
+    let cases = [
+        (
+            "operation=sourceActionPreview,file_path=src/lib.rs; expected action error",
+            serde_json::json!({
+                "operation": "sourceActionPreview",
+                "file_path": "src/lib.rs"
+            }),
+            "action",
+        ),
+        (
+            "operation=sourceActionPreview,action=source.organizeImports; expected file_path error",
+            serde_json::json!({
+                "operation": "sourceActionPreview",
+                "action": "source.organizeImports"
+            }),
+            "file_path",
+        ),
+        (
+            "operation=semanticCheckPreview,file_path=src/lib.rs; expected content or patch error",
+            serde_json::json!({
+                "operation": "semanticCheckPreview",
+                "file_path": "src/lib.rs"
+            }),
+            "content or patch",
+        ),
+        (
+            "operation=semanticCheckPreview,patch=<unified diff>; expected file_path error",
+            serde_json::json!({
+                "operation": "semanticCheckPreview",
+                "patch": "@@ -1,1 +1,1 @@\n-fn main() {}\n+fn main() {}\n"
+            }),
+            "file_path",
+        ),
+    ];
+    for (label, input, expected) in cases {
+        let err = tool.execute(input.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, ToolError::Execution(ref message) if message.contains(expected)),
+            "case {label} (input={input:?}): expected ToolError::Execution containing {expected:?}, got: {err:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1102,40 +1056,6 @@ async fn sourceActionPreview_rejects_unsupported_action_without_lsp_request() {
 }
 
 // ── 13. semanticCheckPreview tests ──────────────────────────────────
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn semanticCheckPreview_requires_content_or_patch() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "semanticCheckPreview",
-            "file_path": "src/lib.rs"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("content or patch")),
-        "expected content-or-patch error, got: {err:?}"
-    );
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn semanticCheckPreview_requires_file_path() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "semanticCheckPreview",
-            "patch": "@@ -1,1 +1,1 @@\n-fn main() {}\n+fn main() {}\n"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("file_path")),
-        "expected file_path error, got: {err:?}"
-    );
-}
 
 #[tokio::test]
 #[allow(non_snake_case)]
@@ -2309,93 +2229,39 @@ async fn lsp_schema_includes_codeAction_params() {
 #[allow(non_snake_case)]
 async fn declaration_requires_file_path_line_column() {
     let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "declaration",
+    let cases = [
+        (
+            "operation=declaration,file_path=src/lib.rs; expected line or column error",
+            "declaration",
+        ),
+        (
+            "operation=implementation,file_path=src/lib.rs; expected line or column error",
+            "implementation",
+        ),
+        (
+            "operation=documentHighlights,file_path=src/lib.rs; expected line or column error",
+            "documentHighlights",
+        ),
+        (
+            "operation=signatureHelp,file_path=src/lib.rs; expected line or column error",
+            "signatureHelp",
+        ),
+        (
+            "operation=completion,file_path=src/lib.rs; expected line or column error",
+            "completion",
+        ),
+    ];
+    for (label, operation) in cases {
+        let input = serde_json::json!({
+            "operation": operation,
             "file_path": "src/lib.rs"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("line") || m.contains("column"))
-    );
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn implementation_requires_file_path_line_column() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "implementation",
-            "file_path": "src/lib.rs"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("line") || m.contains("column"))
-    );
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn documentHighlights_requires_file_path_line_column() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "documentHighlights",
-            "file_path": "src/lib.rs"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("line") || m.contains("column"))
-    );
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn signatureHelp_requires_file_path_line_column() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "signatureHelp",
-            "file_path": "src/lib.rs"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("line") || m.contains("column"))
-    );
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn completion_requires_file_path_line_column() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "completion",
-            "file_path": "src/lib.rs"
-        }))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, ToolError::Execution(ref m) if m.contains("line") || m.contains("column"))
-    );
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn semanticTokens_requires_file_path() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "semanticTokens"
-        }))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ToolError::Execution(ref m) if m.contains("file_path")));
+        });
+        let err = tool.execute(input.clone()).await.unwrap_err();
+        assert!(
+            matches!(err, ToolError::Execution(ref m) if m.contains("line") || m.contains("column")),
+            "case {label} (input={input:?}): expected line or column error, got: {err:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2428,19 +2294,6 @@ async fn codeActionPreview_requires_action_index() {
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::Execution(ref m) if m.contains("action_index")));
-}
-
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn workspaceSymbol_requires_symbol() {
-    let tool = make_tool();
-    let err = tool
-        .execute(serde_json::json!({
-            "operation": "workspaceSymbol"
-        }))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, ToolError::Execution(ref m) if m.contains("symbol")));
 }
 
 #[tokio::test]
