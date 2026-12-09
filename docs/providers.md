@@ -258,6 +258,11 @@ mapping for that model.
 
 ## Connecting from the TUI
 
+Provider connections can also be declared in a config file under the top-level
+`connections` key; see [Configuration](configuration.md#file-declared-connections)
+for the accepted shape and credential guidance. Loading a declaration does not
+rewrite the file.
+
 `/connect` lets you choose a provider and enter a credential in a masked
 field. The secret is not echoed into prompt history, command text, toasts, or
 debug output. Use `/connections` to choose the provider connection and model
@@ -321,6 +326,12 @@ codegg -m anthropic/<model-id>
 - `architecture/config.md`: the full configuration schema.
 
 ## Source verification
+
+Verified 2026-12-09 for config-declared connection fields and the project-layer
+plaintext warning against `ConnectionDeclaration`, `Config::validate`, and the
+`provider_refresh` serde rename/alias in `crates/codegg-config/src/schema.rs`,
+`plaintext_connection_warnings` in `crates/codegg-config/src/provenance.rs`, and
+`docs/configuration.md`.
 
 Verified 2026-12-09 for connection naming and rotation against
 `EggpoolProvisioner::create_connection` and `display_name_for` in

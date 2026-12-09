@@ -1345,9 +1345,20 @@ mod edit_command_tests {
     }
 
     #[test]
-    fn edit_target_prefers_an_explicit_path() {
+    fn edit_target_keeps_explicit_formats_and_uses_yaml_for_new_projects() {
         let target = edit_target_path(Some("/tmp/explicit.jsonc"), false).unwrap();
         assert_eq!(target, PathBuf::from("/tmp/explicit.jsonc"));
+        assert_eq!(config_template_for_path(&target), NEW_JSON_CONFIG_TEMPLATE);
+        {
+            let directory = tempfile::tempdir().expect("temporary project directory");
+            let fresh = project_editor_target_from(directory.path());
+            assert_eq!(fresh, directory.path().join(".codegg/codegg.yaml"));
+
+            let jsonc = directory.path().join(".codegg/codegg.jsonc");
+            fs::create_dir_all(jsonc.parent().expect("config parent")).expect("create config dir");
+            fs::write(&jsonc, "{}").expect("write existing JSONC config");
+            assert_eq!(project_editor_target_from(directory.path()), jsonc);
+        }
     }
 
     #[test]
@@ -1399,10 +1410,32 @@ mod edit_command_tests {
     }
 
     #[test]
-    fn new_config_template_parses_as_valid_config() {
-        // The file `edit` creates must not hand the user a parse error.
-        let parsed = paths::parse_config(NEW_CONFIG_TEMPLATE, Path::new("codegg.jsonc"));
-        assert!(parsed.is_ok(), "template must parse: {parsed:?}");
+    fn new_yaml_template_and_commented_connection_examples_validate() {
+        let parsed = paths::parse_config(NEW_CONFIG_TEMPLATE, Path::new("codegg.yaml"));
+        assert!(parsed.is_ok(), "YAML template must parse: {parsed:?}");
+        assert!(
+            parsed.unwrap().validate().is_ok(),
+            "starter config validates"
+        );
+        {
+            let commented = NEW_CONFIG_TEMPLATE
+                .split_once("# connections:\n")
+                .expect("template contains the connections example")
+                .1;
+            let example = commented
+                .lines()
+                .map(|line| line.strip_prefix("# ").unwrap_or(line))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let source = format!("version: \"1\"\nconnections:\n{example}\n");
+            let config = paths::parse_config(&source, Path::new("codegg.yaml"))
+                .expect("both commented auth examples are valid YAML declarations");
+            assert!(
+                config.validate().is_ok(),
+                "uncommented examples validate: {:?}",
+                config.validate()
+            );
+        }
     }
 }
 
@@ -3305,15 +3338,72 @@ async fn cmd_tool_advisor(command: &ToolAdvisorCommand) -> Result<(), AppError> 
 /// reliable default than the optional `nano`.
 const EDITOR_FALLBACKS: [&str; 4] = ["hx", "vim", "vi", "nano"];
 
-/// Header written into a freshly created config file so `edit` never hands an
-/// editor an empty buffer that parses as a valid but useless `{}`.
-const NEW_CONFIG_TEMPLATE: &str = "\
+/// YAML starter written for a new configuration layer.
+const NEW_CONFIG_TEMPLATE: &str = r##"# CodeGG configuration (YAML). Validate with codegg validate.
+# Environment variable references are interpolated from the environment.
+"$schema": "https://opencode.ai/schema/config.json"
+version: "1"
+log_level: info
+
+# Common options you may want to set:
+# model: anthropic/claude-sonnet-4-20250514
+# small_model: anthropic/claude-haiku-4-5-20251001
+# medium_model: anthropic/claude-sonnet-4-20250514
+# theme:
+#   name: auto
+# permission:
+#   default: ask
+# provider:
+#   openai:
+#     base_url: https://api.openai.com/v1
+
+# Uncomment a connection below. auth.value is accepted plaintext; auth.env
+# or the credential store keeps the key out of this checkout.
+# connections:
+#   work-anthropic:
+#     provider_kind: anthropic
+#     display_name: Work Anthropic
+#     endpoint: https://api.anthropic.com
+#     tls_policy: required
+#     scope: personal
+#     auth:
+#       type: api_key
+#       value: REPLACE_WITH_YOUR_KEY
+#     enabled: true
+#   local-openai-compatible:
+#     provider_kind: openai-compatible
+#     display_name: Local provider
+#     endpoint: http://127.0.0.1:11434/v1
+#     tls_policy: optional
+#     scope: personal
+#     auth:
+#       type: api_key
+#       env: LOCAL_PROVIDER_KEY
+#     enabled: false
+"##;
+
+/// Original JSONC starter for an explicitly selected JSON/JSONC target.
+const NEW_JSON_CONFIG_TEMPLATE: &str = "\
 // codegg configuration.
 //
 // JSONC: `//` and `/* */` comments are allowed. `${VAR}` is interpolated from
 // the environment. Validate after editing with `codegg validate`.
 {}
 ";
+
+fn config_template_for_path(path: &Path) -> &'static str {
+    if path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("json") || extension.eq_ignore_ascii_case("jsonc")
+        })
+    {
+        NEW_JSON_CONFIG_TEMPLATE
+    } else {
+        NEW_CONFIG_TEMPLATE
+    }
+}
 
 /// Split an `$EDITOR`-style value into argv.
 ///
@@ -3437,17 +3527,12 @@ fn edit_target_path(config: Option<&str>, project: bool) -> Result<PathBuf, AppE
         return Ok(PathBuf::from(path));
     }
     if project {
-        return paths::find_project_config()
-            .or_else(|| {
-                std::env::current_dir()
-                    .ok()
-                    .map(|dir| dir.join(".codegg").join("codegg.jsonc"))
-            })
-            .ok_or_else(|| {
-                AppError::Config(ConfigError::NotFound(
-                    "no project config found and the working directory is unavailable".to_string(),
-                ))
-            });
+        let cwd = std::env::current_dir().map_err(|_| {
+            AppError::Config(ConfigError::NotFound(
+                "no project config found and the working directory is unavailable".to_string(),
+            ))
+        })?;
+        return Ok(project_editor_target_from(&cwd));
     }
     // A project config already present is the file the user's current work is
     // actually driven by, so it is the more useful default than the global
@@ -3460,6 +3545,11 @@ fn edit_target_path(config: Option<&str>, project: bool) -> Result<PathBuf, AppE
             "could not determine the config directory".to_string(),
         ))
     })
+}
+
+fn project_editor_target_from(start: &Path) -> PathBuf {
+    paths::find_project_config_from(start)
+        .unwrap_or_else(|| start.join(".codegg").join("codegg.yaml"))
 }
 
 fn cmd_edit(config: Option<&str>, project: bool, editor: Option<&str>) -> Result<(), AppError> {
@@ -3478,7 +3568,7 @@ fn cmd_edit(config: Option<&str>, project: bool, editor: Option<&str>) -> Result
                 )))
             })?;
         }
-        std::fs::write(&target, NEW_CONFIG_TEMPLATE).map_err(|e| {
+        std::fs::write(&target, config_template_for_path(&target)).map_err(|e| {
             AppError::Config(ConfigError::NotFound(format!(
                 "{}: {}",
                 target.display(),
@@ -3567,6 +3657,45 @@ fn cmd_edit(config: Option<&str>, project: bool, editor: Option<&str>) -> Result
     Ok(())
 }
 
+fn discovered_layer_kind(path: &Path) -> Option<paths::ConfigLayerKind> {
+    let target = std::fs::canonicalize(path).ok()?;
+    paths::resolve_config_layer_paths()
+        .into_iter()
+        .find_map(|(kind, candidate)| {
+            std::fs::canonicalize(candidate)
+                .ok()
+                .filter(|candidate| candidate == &target)
+                .map(|_| kind)
+        })
+}
+
+fn emit_plaintext_connection_warnings(kind: paths::ConfigLayerKind, path: &Path, content: &str) {
+    let Ok(document) = paths::parse_config_document_value(content, path) else {
+        return;
+    };
+    for warning in codegg::config::provenance::plaintext_connection_warnings(kind, path, &document)
+    {
+        eprintln!("warning: {warning}");
+    }
+}
+
+fn warn_discovered_plaintext_connections() {
+    for (kind, path) in paths::resolve_config_layer_paths() {
+        if kind != paths::ConfigLayerKind::Project {
+            continue;
+        }
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            emit_plaintext_connection_warnings(kind, &path, &content);
+        }
+    }
+}
+
+fn warn_explicit_plaintext_connection(path: &Path, content: &str) {
+    if let Some(kind) = discovered_layer_kind(path) {
+        emit_plaintext_connection_warnings(kind, path, content);
+    }
+}
+
 async fn cmd_validate(config_path: Option<&str>) -> Result<(), AppError> {
     match config_path {
         Some(path) => {
@@ -3574,6 +3703,7 @@ async fn cmd_validate(config_path: Option<&str>) -> Result<(), AppError> {
                 .map_err(|e| AppError::Config(ConfigError::NotFound(format!("{}: {}", path, e))))?;
             let interpolated = paths::interpolate_env_vars(&content);
             let config = paths::parse_config(&interpolated, std::path::Path::new(path))?;
+            warn_explicit_plaintext_connection(std::path::Path::new(path), &content);
             match config.validate() {
                 Ok(()) => {
                     println!("Configuration is valid: {}", path);
@@ -3590,6 +3720,7 @@ async fn cmd_validate(config_path: Option<&str>) -> Result<(), AppError> {
         }
         None => {
             let config = Config::load()?;
+            warn_discovered_plaintext_connections();
             match config.validate() {
                 Ok(()) => {
                     println!("Configuration is valid.");

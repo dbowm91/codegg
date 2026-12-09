@@ -230,10 +230,13 @@ def coverage_problems(
     except ValueError as exc:
         return [f"cannot read the strategy table: {exc}"]
     catalog = {section_for_key(key) for key in catalog_keys(catalog_text)}
+    declared_fields = {
+        merge_guard.config_field_for_section(section, schema_source) for section in declared
+    }
 
     for label, left, right in (
         ("the catalog and the strategy table", catalog, declared),
-        ("the strategy table and `Config`", declared, fields),
+        ("the strategy table and `Config`", declared_fields, fields),
     ):
         missing = sorted(right - left)
         extra = sorted(left - right)

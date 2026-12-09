@@ -426,7 +426,9 @@ pub struct Config {
     pub provider: Option<HashMap<String, ProviderConfig>>,
     /// Daemon-owned provider-connection refresh policy. Background work is
     /// disabled by default; explicit refresh remains bounded by these caps.
+    #[serde(rename = "provider_refresh", alias = "provider_connections")]
     pub provider_connections: Option<ProviderConnectionsConfig>,
+    pub connections: Option<HashMap<String, ConnectionDeclaration>>,
     pub disabled_providers: Option<Vec<String>>,
     pub enabled_providers: Option<Vec<String>>,
     pub agent: Option<HashMap<String, AgentConfig>>,
@@ -635,6 +637,92 @@ impl Default for ProviderConnectionsConfig {
             refresh_overall_timeout_ms: 10_000,
             health_stale_after_ms: 5 * 60 * 1_000,
             refresh_backoff_base_ms: 1_000,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionTlsPolicy {
+    Required,
+    Optional,
+    Disabled,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionScope {
+    Personal,
+    Project,
+    Deployment,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectionDeclaration {
+    pub provider_kind: Option<String>,
+    pub display_name: Option<String>,
+    pub endpoint: Option<String>,
+    pub tls_policy: Option<ConnectionTlsPolicy>,
+    pub scope: Option<ConnectionScope>,
+    pub auth: Option<AuthConfig>,
+    pub account_id: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+impl ConnectionDeclaration {
+    fn validation_error(&self) -> Option<&'static str> {
+        if self
+            .provider_kind
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            Some("provider_kind is required")
+        } else if self
+            .display_name
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            Some("display_name is required")
+        } else if self
+            .endpoint
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
+            Some("endpoint is required")
+        } else if self.tls_policy.is_none() {
+            Some("tls_policy is required")
+        } else if self.scope.is_none() {
+            Some("scope is required")
+        } else {
+            None
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        if other.provider_kind.is_some() {
+            self.provider_kind.clone_from(&other.provider_kind);
+        }
+        if other.display_name.is_some() {
+            self.display_name.clone_from(&other.display_name);
+        }
+        if other.endpoint.is_some() {
+            self.endpoint.clone_from(&other.endpoint);
+        }
+        if other.tls_policy.is_some() {
+            self.tls_policy = other.tls_policy;
+        }
+        if other.scope.is_some() {
+            self.scope = other.scope;
+        }
+        if other.auth.is_some() {
+            self.auth.clone_from(&other.auth);
+        }
+        if other.account_id.is_some() {
+            self.account_id.clone_from(&other.account_id);
+        }
+        if other.enabled.is_some() {
+            self.enabled = other.enabled;
         }
     }
 }
@@ -3447,6 +3535,14 @@ impl Config {
     pub fn validate(&self) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
 
+        if let Some(connections) = &self.connections {
+            for (id, declaration) in connections {
+                if let Some(problem) = declaration.validation_error() {
+                    errors.push(format!("connections.{id}: {problem}"));
+                }
+            }
+        }
+
         if let Some(ref profiles) = self.model_profile {
             for (model, profile) in profiles {
                 let Some(capability) = &profile.reasoning_capability else {
@@ -4910,13 +5006,35 @@ mod tests {
     }
 
     #[test]
-    fn removed_todo_update_frequency_is_ignored_and_reserved_access_still_parses() {
+    fn retired_keys_and_provider_refresh_alias_preserve_compatibility() {
         let config: TaskStatePolicyConfig =
             serde_json::from_str(r#"{"update_frequency":"never","subagent_todo_access":"none"}"#)
                 .expect("removed unknown config key remains backward compatible");
 
         assert_eq!(config.subagent_todo_access, Some(SubagentTodoAccess::None));
         assert_eq!(config.max_total_items, None);
+        {
+            const POLICY: &str = r#"{"background_refresh":true,"max_concurrent_refreshes":2,"global_refresh_cap":7,"refresh_connect_timeout_ms":1100,"refresh_read_timeout_ms":2200,"refresh_overall_timeout_ms":3300,"health_stale_after_ms":4400,"refresh_backoff_base_ms":5500}"#;
+            let legacy: Config =
+                serde_json::from_str(&format!(r#"{{"provider_connections":{POLICY}}}"#))
+                    .expect("legacy refresh key remains accepted");
+            let canonical: Config =
+                serde_json::from_str(&format!(r#"{{"provider_refresh":{POLICY}}}"#))
+                    .expect("canonical refresh key parses");
+            assert_eq!(legacy, canonical);
+            let serialized = serde_json::to_value(legacy).expect("config serializes");
+            assert_eq!(
+                serialized["provider_refresh"],
+                serde_json::from_str::<serde_json::Value>(POLICY)
+                    .expect("all eight policy values parse"),
+                "all eight legacy policy values are retained"
+            );
+            assert!(serialized.get("provider_connections").is_none());
+            assert_eq!(
+                CONFIG_VERSION, "1",
+                "this alias does not require a version bump"
+            );
+        }
     }
 
     #[test]
@@ -5061,7 +5179,7 @@ mod tests {
     }
 
     #[test]
-    fn config_validation_includes_discovery_errors() {
+    fn config_validation_includes_discovery_and_connection_errors() {
         let config = Config {
             discovery: Some(DiscoveryConfig {
                 max_concurrent_scans: Some(0),
@@ -5074,6 +5192,31 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.contains("discovery.max_concurrent_scans")));
+        {
+            let config: Config = serde_json::from_str(r#"{"connections":{"work-id":{"provider_kind":"anthropic","display_name":"Work","tls_policy":"required","scope":"personal"}}}"#)
+            .expect("partial declaration remains inspectable");
+            let errors = config
+                .validate()
+                .expect_err("missing endpoint fails validation");
+            assert_eq!(
+                errors.len(),
+                1,
+                "one diagnostic is returned per incomplete id"
+            );
+            assert!(
+                errors[0].contains("connections.work-id"),
+                "id is named: {errors:?}"
+            );
+            assert!(errors[0].contains("endpoint"), "field is named: {errors:?}");
+
+            let error =
+                serde_json::from_str::<Config>(r#"{"connections":{"bad-id":{"endpont":"typo"}}}"#)
+                    .expect_err("unknown declaration field is rejected");
+            assert!(
+                error.to_string().contains("endpont"),
+                "unknown field is named: {error}"
+            );
+        }
     }
 
     #[test]

@@ -1,14 +1,17 @@
 # Configuration
 
-CodeGG configuration uses JSON with JSONC support, so `//` and `/* */`
-comments are allowed. The repository-root `codegg.example.jsonc` file is a
-fully commented starting point that you can edit down.
+CodeGG reads configuration from YAML (`.yaml` or `.yml`) and JSON/JSONC
+files; JSONC comments (`//` and `/* */`) are allowed. Empty `codegg edit`
+targets use a YAML starter, while an explicit JSON/JSONC target keeps its
+format. The repository-root `codegg.example.jsonc` is an annotated example of
+common settings, not an exhaustive list of every supported key.
 
 Check a config before relying on it:
 
 ```bash
 codegg validate                        # auto-detected config
-codegg validate --config ./my.jsonc    # a specific file
+codegg validate --config ./my.jsonc    # a specific JSONC file
+codegg validate --config ./my.yaml     # a specific YAML file
 ```
 
 To change one in your editor instead:
@@ -43,35 +46,71 @@ earlier one:
 | Order | Location | Notes |
 |---|---|---|
 | 1 | `$CODEGG_TUI_CONFIG` | An explicit file path, if it exists. Merged first, so it is the **lowest** precedence. |
-| 2 | System | macOS `/Library/Application Support/codegg/codegg.json`; other Unix `/etc/codegg/codegg.json`; Windows `%ProgramData%\codegg\codegg.json`. |
-| 3 | Global | `<config_dir>/codegg/codegg.jsonc`, then `.json`, then `config.json`. Falls back to `<config_dir>/codegg/codegg.jsonc`. |
-| 4 | Project | Walked upward from the working directory. Merged last, so it is the **highest** precedence. |
+| 2 | System | macOS `/Library/Application Support/codegg/`; other Unix `/etc/codegg/`; Windows `%ProgramData%\codegg\`. Probes `codegg.jsonc`, `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`. |
+| 3 | Global | `<config_dir>/codegg/`, probing `codegg.jsonc`, `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`. A new empty target is `codegg.yaml`. |
+| 4 | Project | Walked upward from the working directory. At each ancestor, probes `.codegg` then `codegg`, with `codegg.jsonc`, `codegg.json`, `codegg.yaml`, `codegg.yml` in each directory. Merged last, so it is the **highest** precedence. |
 
 So effective precedence, highest first, is: **project → global → system →
 `$CODEGG_TUI_CONFIG`**.
 
-How the layers combine depends on the field (the full table is under
-"Merge Strategies" in `architecture/config.md`): most sections combine
-key-by-key, maps replace per key, and `instructions` concatenates. A section
-whose fields are all non-`Option` (`security`, `provider_connections`,
-`deterministic_tools`) is replaced wholesale rather than merged. Within a
-key-by-key section, a nested block you specify replaces that whole block.
+How layers combine depends on the field (see "Merge Strategies" in
+`architecture/config.md`): most sections combine key-by-key, maps combine by
+key, and `instructions` concatenates. `connections` combines by connection id
+and then by declaration field. A section whose fields are all non-`Option`
+(`security`, `provider_refresh`, `deterministic_tools`) is replaced wholesale.
+Within a key-by-key section, a nested block you specify replaces that whole
+block. If multiple config candidates exist in one layer, the first in the order
+above wins and CodeGG warns about the ignored candidates.
 
 `<config_dir>` is the platform config directory. It is `~/.config` on Linux
 and `~/Library/Application Support` on macOS.
 
-Project discovery checks these four paths in each ancestor directory,
-starting at the working directory and walking up:
+Project discovery checks these paths at each ancestor, starting at the
+working directory and walking up; the listed formats are tried in order inside
+each `.codegg` or `codegg` directory:
 
 ```text
 <dir>/.codegg/codegg.jsonc
 <dir>/.codegg/codegg.json
+<dir>/.codegg/codegg.yaml
+<dir>/.codegg/codegg.yml
 <dir>/codegg/codegg.jsonc
 <dir>/codegg/codegg.json
+<dir>/codegg/codegg.yaml
+<dir>/codegg/codegg.yml
 ```
 
 Because the walk goes upward, a config at the repository root applies to every
 subdirectory beneath it.
+
+## File-declared connections
+
+A top-level `connections` map can declare a provider connection. Each entry
+needs `provider_kind`, `display_name`, `endpoint`, `tls_policy`, and `scope`;
+`auth` and `enabled` are optional. For example:
+
+```yaml
+connections:
+  work-anthropic:
+    provider_kind: anthropic
+    display_name: Work Anthropic
+    endpoint: https://api.anthropic.com
+    tls_policy: required
+    scope: personal
+    auth:
+      type: api_key
+      env: ANTHROPIC_API_KEY
+    enabled: true
+```
+
+`auth.value` accepts an inline credential, but a literal value in a project
+config produces a warning because it is stored in the checkout. Prefer
+`auth.env` or the credential store. A `${VAR}` reference is not treated as a
+literal credential. `codegg validate` reports incomplete declarations by
+connection id and rejects unknown fields within a declaration. The section is
+read and validated; it does not rewrite the config file. The legacy
+`provider_connections` file key remains accepted as an alias for
+`provider_refresh`.
 
 ## Three config mistakes to avoid
 
@@ -219,7 +258,7 @@ This page provides the narrative guide. The main groups are:
 | Group | Key | Guide |
 |---|---|---|
 | Model selection | `model`, `small_model`, `model_routers`, `model_profile` | above, and `architecture/config.md` |
-| Providers | `provider`, `disabled_providers`, `enabled_providers`, `provider_connections` | `docs/providers.md` |
+| Providers | `provider`, `disabled_providers`, `enabled_providers`, `provider_refresh`, `connections` | `docs/providers.md` |
 | MCP servers | `mcp` | `docs/MCP.md` |
 | Language servers | `lsp`, `experimental.lsp_tool` | `docs/LSP.md` |
 | Permissions | `permission`, `approval_reviewer` | `docs/tui.md`, `architecture/permission.md` |
@@ -241,6 +280,8 @@ network policy, and resource limits, see `architecture/jobs.md` and
 `architecture/config.md`.
 
 ## Source verification
+
+Verified 2026-12-09 against `resolve_config_layer_paths`, `find_project_config_from`, YAML candidate arrays, `parse_config_document`, and `merge_configs` in `crates/codegg-config/src/paths.rs`; `ConnectionDeclaration`, `Config::validate`, and the `provider_refresh` serde rename/alias in `crates/codegg-config/src/schema.rs`; and `plaintext_connection_warnings` in `crates/codegg-config/src/provenance.rs`. Confirmed that project plaintext warnings name the id/path and redact the value, while global-layer declarations are not warned.
 
 Verified 2026-12-09 against `config_write::apply_delta`, `apply_deltas`, `parse_document`, `verify_documents`, and `apply_to_path` in `crates/codegg-config/src/config_write.rs`; `load_config_document` and `parse_config_document` in `crates/codegg-config/src/paths.rs`; and `persist_theme_selection`, `persist_panel_hotkeys`, `persist_panel_placement`, `commit_status_line`, and `commit_session_panel_sections` in the TUI sources. Confirmed that preference writes are deltas on the global layer and preserve existing raw `${VAR}` references rather than persisting expanded values.
 

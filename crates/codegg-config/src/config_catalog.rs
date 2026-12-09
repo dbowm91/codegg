@@ -42,6 +42,7 @@ pub(crate) fn sentinel_config() -> Config {
         server: Some(ServerConfig::default()),
         provider: Some(HashMap::new()),
         provider_connections: Some(ProviderConnectionsConfig::default()),
+        connections: Some(HashMap::new()),
         disabled_providers: Some(Vec::new()),
         enabled_providers: Some(Vec::new()),
         agent: Some(HashMap::new()),
@@ -299,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn every_config_section_has_exactly_one_strategy_entry() {
+    fn every_config_section_has_one_strategy_including_connection_shapes() {
         let sections = catalog_sections();
         let declared: BTreeSet<&str> = STRATEGY_TABLE.iter().map(|entry| entry.section).collect();
         assert_eq!(
@@ -319,6 +320,16 @@ mod tests {
             .filter(|section| !sections.contains(*section))
             .collect();
         assert!(extra.is_empty(), "strategies for no section: {extra:?}");
+        {
+            let connections = strategy_for("connections").expect("connections has a strategy");
+            assert_eq!(connections.shape, MergeShape::UnionOfKeys);
+            assert_eq!(connections.combine_depth, 2);
+
+            let refresh =
+                strategy_for("provider_refresh").expect("provider refresh has a strategy");
+            assert_eq!(refresh.shape, MergeShape::WholeValue);
+            assert_eq!(refresh.combine_depth, 0);
+        }
     }
 
     #[test]
@@ -359,16 +370,17 @@ mod tests {
             STRATEGY_TABLE.len(),
             "the sentinel must produce one key per declared section"
         );
-        let renamed: Vec<&String> = keys
-            .iter()
-            .filter(|(key, section)| key.as_str() != section.as_str())
-            .map(|(key, _)| key)
-            .collect();
-        assert_eq!(
-            renamed,
-            vec!["$schema"],
-            "`$schema` is the only field whose serialized key differs from its name; \
-             a second rename needs a reviewed mapping"
+        assert!(
+            keys.contains_key("$schema"),
+            "the schema rename is serialized"
+        );
+        assert!(
+            keys.contains_key("provider_refresh"),
+            "the provider refresh rename is serialized"
+        );
+        assert!(
+            !keys.contains_key("provider_connections"),
+            "the legacy provider refresh alias is not serialized"
         );
     }
 }

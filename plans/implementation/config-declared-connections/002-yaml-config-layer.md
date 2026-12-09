@@ -8,6 +8,17 @@ Long-term requirements: `plans/000-long-term-specification.md` §13 (provider ar
 Applicable ADRs: `plans/adrs/ADR-0084-config-declared-provider-connections.md` (D1, D3, D5)
 Primary class: **infrastructure with a capability exit**
 
+Amended 2026-12-09 before handoff. Two scope reductions, both to avoid churn
+without a contract benefit:
+
+- `provider_connections` is renamed as a **file key** (`rename` plus `alias` on
+  the existing field), not as a struct field. The field has readers in
+  `crates/codegg-providers`, `crates/codegg-tui` and the root crate; renaming the
+  identifier would touch all of them to change a document key.
+- The `CONFIG_VERSION` bump and the v1→v2 migration step are **out of scope**.
+  The serde alias makes a v1 file load unchanged, so a version bump would record
+  a change no reader needs.
+
 ## 1. Objective
 
 YAML becomes a configuration layer the reader accepts, and a top-level `connections`
@@ -113,10 +124,10 @@ over `MAX_YAML_DOCUMENT_BYTES` is refused with the byte bound named.
 **`crates/codegg-config/src/schema.rs` — the schema.**
 
 - `pub connections: Option<HashMap<String, ConnectionDeclaration>>`.
-- `pub provider_refresh: Option<ProviderConnectionsConfig>` with
-  `#[serde(alias = "provider_connections")]`, and the old field name retired from
-  the struct. The alias is the one-release compatibility window; it is removed by a
-  later milestone, not silently.
+- The existing `provider_connections` field gains
+  `#[serde(rename = "provider_refresh", alias = "provider_connections")]`. The Rust
+  identifier is unchanged; only the document key moves. The alias is the
+  compatibility window and is removed by a later milestone, not silently.
 - `ConnectionDeclaration` with `#[serde(deny_unknown_fields)]` and fields:
   `provider_kind`, `display_name`, `endpoint`, `tls_policy`, `scope`, `auth`
   (the local `AuthConfig`), `account_id`, `enabled`. All optional except the ones

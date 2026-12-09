@@ -1,7 +1,18 @@
 use std::path::{Path, PathBuf};
 
+use crate::document::{parse_yaml, StructuredValue};
 use crate::error::ConfigError;
 use crate::schema::Config;
+
+const PROJECT_CONFIG_FILE_NAMES: [&str; 4] =
+    ["codegg.jsonc", "codegg.json", "codegg.yaml", "codegg.yml"];
+const LAYER_CONFIG_FILE_NAMES: [&str; 5] = [
+    "codegg.jsonc",
+    "codegg.json",
+    "codegg.yaml",
+    "codegg.yml",
+    "config.json",
+];
 
 macro_rules! merge_option {
     ($merged:expr, $config:expr, $($field:ident),*) => {
@@ -102,13 +113,16 @@ pub fn find_project_config() -> Option<PathBuf> {
 pub fn find_project_config_from(start: &Path) -> Option<PathBuf> {
     let mut current = start.to_path_buf();
     loop {
+        let mut candidates = Vec::new();
         for dir_name in [".codegg", "codegg"] {
-            for ext in ["jsonc", "json"] {
-                let config_path = current.join(dir_name).join(format!("codegg.{}", ext));
-                if config_path.exists() {
-                    return Some(config_path);
-                }
+            for name in PROJECT_CONFIG_FILE_NAMES {
+                candidates.push(current.join(dir_name).join(name));
             }
+        }
+        let (selected, ignored) = select_existing_config_candidate(candidates);
+        if let Some(selected) = selected {
+            warn_ignored_config_candidates(&selected, &ignored);
+            return Some(selected);
         }
         if !current.pop() {
             break;
@@ -118,14 +132,40 @@ pub fn find_project_config_from(start: &Path) -> Option<PathBuf> {
 }
 
 pub fn global_config_path() -> Option<PathBuf> {
-    let config_dir = dirs::config_dir()?;
-    for file in ["codegg.jsonc", "codegg.json", "config.json"] {
-        let p = config_dir.join("codegg").join(file);
-        if p.exists() {
-            return Some(p);
-        }
+    let config_dir = dirs::config_dir()?.join("codegg");
+    let candidates = LAYER_CONFIG_FILE_NAMES
+        .into_iter()
+        .map(|name| config_dir.join(name));
+    let (selected, ignored) = select_existing_config_candidate(candidates);
+    if let Some(selected) = selected {
+        warn_ignored_config_candidates(&selected, &ignored);
+        Some(selected)
+    } else {
+        Some(config_dir.join("codegg.yaml"))
     }
-    Some(config_dir.join("codegg").join("codegg.jsonc"))
+}
+
+fn select_existing_config_candidate(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut existing = candidates.into_iter().filter(|path| path.exists());
+    let selected = existing.next();
+    let ignored = existing.collect();
+    (selected, ignored)
+}
+
+fn config_candidate_warning(selected: &Path, ignored: &Path) -> String {
+    format!(
+        "ignoring config candidate {} because {} has higher precedence",
+        ignored.display(),
+        selected.display()
+    )
+}
+
+fn warn_ignored_config_candidates(selected: &Path, ignored: &[PathBuf]) {
+    for path in ignored {
+        tracing::warn!("{}", config_candidate_warning(selected, path));
+    }
 }
 
 #[doc = "Returns the user-level editor config location without requiring a file to exist."]
@@ -150,18 +190,24 @@ pub fn find_project_editor_config_from(start: &Path) -> Option<PathBuf> {
 }
 
 pub fn system_config_path() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        Some(PathBuf::from(
-            "/Library/Application Support/codegg/codegg.json",
-        ))
+    let config_dir = if cfg!(target_os = "macos") {
+        PathBuf::from("/Library/Application Support/codegg")
     } else if cfg!(unix) {
-        Some(PathBuf::from("/etc/codegg/codegg.json"))
+        PathBuf::from("/etc/codegg")
     } else if cfg!(windows) {
-        std::env::var("ProgramData")
-            .ok()
-            .map(|d| PathBuf::from(d).join("codegg").join("codegg.json"))
+        PathBuf::from(std::env::var("ProgramData").ok()?).join("codegg")
     } else {
-        None
+        return None;
+    };
+    let candidates = LAYER_CONFIG_FILE_NAMES
+        .into_iter()
+        .map(|name| config_dir.join(name));
+    let (selected, ignored) = select_existing_config_candidate(candidates);
+    if let Some(selected) = selected {
+        warn_ignored_config_candidates(&selected, &ignored);
+        Some(selected)
+    } else {
+        Some(config_dir.join("codegg.json"))
     }
 }
 
@@ -172,12 +218,12 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
 /// Load one config file, returning the parsed `Config` **and** the document it
 /// was parsed from.
 ///
-/// The document is the layer's own JSON5 value, so a caller can ask which keys
-/// the file actually specified. The typed `Config` cannot answer that: it is
+/// The document is the layer's own JSON5 or YAML value, so a caller can ask which
+/// keys the file actually specified. The typed `Config` cannot answer that: it is
 /// `#[serde(default)]` with `Option` fields, so a section a file never mentions
 /// still deserializes to a fully-formed (mostly-`None`) value. Provenance needs
-/// the presence fact, and this is the same parse that produced the value — a
-/// second parser here would be a second source of truth.
+/// the presence fact, and this is the same format-specific parse that produced
+/// the value — a second parser here would be a second source of truth.
 pub fn load_config_document(path: &Path) -> Result<(Config, serde_json::Value), ConfigError> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| ConfigError::NotFound(format!("{}: {}", path.display(), e)))?;
@@ -194,16 +240,46 @@ pub fn parse_config_document(
     content: &str,
     path: &Path,
 ) -> Result<(Config, serde_json::Value), ConfigError> {
-    let cleaned = strip_jsonc_comments(content);
+    let cleaned = clean_config_document(content, path);
     let value = parse_document_value(&cleaned, path)?;
     let config = parse_typed_config(&cleaned, path)?;
     Ok((config, value))
 }
 
-/// The document-level parse: JSON5 plus the removed-key guard.
+/// Parse a raw config value for diagnostics without environment interpolation.
+pub fn parse_config_document_value(
+    content: &str,
+    path: &Path,
+) -> Result<serde_json::Value, ConfigError> {
+    let cleaned = clean_config_document(content, path);
+    parse_document_value(&cleaned, path)
+}
+
+fn clean_config_document(content: &str, path: &Path) -> String {
+    if is_yaml_config_path(path) {
+        content.to_owned()
+    } else {
+        strip_jsonc_comments(content)
+    }
+}
+
+fn is_yaml_config_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml")
+        })
+}
+
+/// The document-level parse: JSON5 or YAML plus the removed-key guard.
 fn parse_document_value(cleaned: &str, path: &Path) -> Result<serde_json::Value, ConfigError> {
-    let value: serde_json::Value = json5::from_str(cleaned)
-        .map_err(|e| ConfigError::Parse(format!("{}: {}", path.display(), e)))?;
+    let value: serde_json::Value = if is_yaml_config_path(path) {
+        parse_yaml::<StructuredValue>(path.display().to_string(), cleaned.as_bytes())
+            .map_err(|error| ConfigError::Parse(format!("{}: {}", path.display(), error)))?
+    } else {
+        json5::from_str(cleaned)
+            .map_err(|error| ConfigError::Parse(format!("{}: {}", path.display(), error)))?
+    };
     if value.pointer("/search/fallback_to_builtin").is_some() {
         return Err(ConfigError::Parse(format!(
             "{}: search.fallback_to_builtin was removed; delete this setting because search failures no longer switch providers",
@@ -213,10 +289,15 @@ fn parse_document_value(cleaned: &str, path: &Path) -> Result<serde_json::Value,
     Ok(value)
 }
 
-/// The typed parse, kept as its own step so the error precedence and message
-/// shape of `parse_config` are unchanged.
+/// Keep typed parsing separate to preserve errors and retain the raw YAML document.
 fn parse_typed_config(cleaned: &str, path: &Path) -> Result<Config, ConfigError> {
-    json5::from_str(cleaned).map_err(|e| ConfigError::Parse(format!("{}: {}", path.display(), e)))
+    if is_yaml_config_path(path) {
+        parse_yaml::<Config>(path.display().to_string(), cleaned.as_bytes())
+            .map_err(|error| ConfigError::Parse(format!("{}: {}", path.display(), error)))
+    } else {
+        json5::from_str(cleaned)
+            .map_err(|error| ConfigError::Parse(format!("{}: {}", path.display(), error)))
+    }
 }
 
 fn strip_jsonc_comments(input: &str) -> String {
@@ -422,6 +503,20 @@ pub fn merge_configs(configs: &[Config]) -> Config {
                     }
                 }
                 None => merged.provider = Some(providers.clone()),
+            }
+        }
+        if let Some(ref connections) = config.connections {
+            match &mut merged.connections {
+                Some(ref mut existing) => {
+                    for (id, declaration) in connections {
+                        if let Some(existing) = existing.get_mut(id) {
+                            existing.merge(declaration);
+                        } else {
+                            existing.insert(id.clone(), declaration.clone());
+                        }
+                    }
+                }
+                None => merged.connections = Some(connections.clone()),
             }
         }
         if let Some(ref eggwork) = config.eggwork {
@@ -877,6 +972,73 @@ mod tests {
         let config = parse_config(input, Path::new("test.json")).unwrap();
         assert_eq!(config.log_level, Some("debug".to_string()));
         assert_eq!(config.model, Some("openai/gpt-4".to_string()));
+        {
+            const YAML: &str = r#"$schema: https://opencode.ai/schema/config.json
+version: "1"
+provider_refresh:
+  background_refresh: true
+connections:
+  work-anthropic:
+    provider_kind: anthropic
+    display_name: Work Anthropic
+    endpoint: https://api.anthropic.com
+    tls_policy: required
+    scope: personal
+    auth:
+      type: api_key
+      value: secret-that-must-not-be-printed
+    enabled: true
+"#;
+            const JSONC: &str = r#"{
+            "$schema": "https://opencode.ai/schema/config.json",
+            "version": "1",
+            "provider_connections": { "background_refresh": true },
+            "connections": { "work-anthropic": {
+                "provider_kind": "anthropic",
+                "display_name": "Work Anthropic",
+                "endpoint": "https://api.anthropic.com",
+                "tls_policy": "required",
+                "scope": "personal",
+                "auth": { "type": "api_key", "value": "secret-that-must-not-be-printed" },
+                "enabled": true
+            } }
+        }"#;
+            let yaml_path = Path::new("yaml-parity.yaml");
+            let jsonc_path = Path::new("jsonc-parity.jsonc");
+            let yaml = parse_config(YAML, yaml_path).expect("YAML declaration parses");
+            let jsonc = parse_config(JSONC, jsonc_path).expect("legacy JSONC declaration parses");
+            assert_eq!(yaml, jsonc, "YAML and JSONC produce the same typed config");
+            assert!(yaml.validate().is_ok(), "the declaration is complete");
+            let (parsed, document) =
+                parse_config_document(YAML, yaml_path).expect("document and config parse");
+            assert_eq!(parsed, yaml);
+            assert_eq!(
+                document["connections"]["work-anthropic"]["scope"],
+                "personal"
+            );
+        }
+        {
+            let path = Path::new("bounded.yaml");
+            let oversized = " ".repeat(crate::document::MAX_YAML_DOCUMENT_BYTES + 1);
+            let error = parse_config(&oversized, path).expect_err("oversized YAML is refused");
+            assert!(error
+                .to_string()
+                .contains(&crate::document::MAX_YAML_DOCUMENT_BYTES.to_string()));
+            assert!(error.to_string().contains("bounded.yaml"));
+
+            let error = parse_config(
+                "version: \"1\"\n---\nversion: \"1\"\n",
+                Path::new("multi.yaml"),
+            )
+            .expect_err("multiple YAML documents are refused");
+            assert!(error.to_string().contains("multi.yaml"));
+
+            let invalid_boolean = "connections:\n  local:\n    enabled: no\n";
+            assert!(
+                parse_config(invalid_boolean, Path::new("strict-boolean.yaml")).is_err(),
+                "YAML 1.2's `no` scalar must not be accepted as a boolean"
+            );
+        }
     }
 
     #[test]
@@ -991,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn test_find_project_config() {
+    fn config_discovery_prefers_supported_candidates() {
         let project_dir = tempfile::tempdir().unwrap();
         let config_dir = project_dir.path().join(".codegg");
         std::fs::create_dir_all(&config_dir).unwrap();
@@ -1000,6 +1162,54 @@ mod tests {
 
         let found = find_project_config_from(project_dir.path());
         assert_eq!(found, Some(config_file));
+        {
+            let directory = tempfile::tempdir().expect("temporary project directory");
+            let preferred_dir = directory.path().join(".codegg");
+            let secondary_dir = directory.path().join("codegg");
+            std::fs::create_dir_all(&preferred_dir).expect("create preferred config directory");
+            std::fs::create_dir_all(&secondary_dir).expect("create secondary config directory");
+            let json = preferred_dir.join("codegg.json");
+            let yaml = preferred_dir.join("codegg.yaml");
+            let secondary_jsonc = secondary_dir.join("codegg.jsonc");
+            std::fs::write(&json, "{}").expect("write JSON candidate");
+            std::fs::write(&yaml, "{}").expect("write YAML candidate");
+            std::fs::write(&secondary_jsonc, "{}").expect("write lower-priority candidate");
+
+            let selected =
+                find_project_config_from(directory.path()).expect("project config found");
+            assert_eq!(
+                selected, json,
+                "existing JSON keeps precedence over newly supported YAML"
+            );
+            let warning = config_candidate_warning(&selected, &yaml);
+            assert!(
+                warning.contains("codegg.yaml"),
+                "ignored sibling is named: {warning}"
+            );
+
+            let yaml_only = tempfile::tempdir().expect("create isolated YAML-only project");
+            let yml = yaml_only.path().join(".codegg/codegg.yml");
+            std::fs::create_dir_all(yml.parent().expect("YAML config parent"))
+                .expect("create YAML config directory");
+            std::fs::write(&yml, "version: \"1\"\n").expect("write .yml candidate");
+            assert_eq!(find_project_config_from(yaml_only.path()), Some(yml));
+        }
+        {
+            let directory = tempfile::tempdir().expect("temporary config directory");
+            for name in LAYER_CONFIG_FILE_NAMES {
+                std::fs::write(directory.path().join(name), "{}").expect("write candidate");
+            }
+            let candidates = LAYER_CONFIG_FILE_NAMES
+                .into_iter()
+                .map(|name| directory.path().join(name));
+            let (selected, ignored) = select_existing_config_candidate(candidates);
+            assert_eq!(selected, Some(directory.path().join("codegg.jsonc")));
+            assert_eq!(
+                ignored.len(),
+                4,
+                "remaining candidates are reported as ignored"
+            );
+        }
     }
 
     #[test]
@@ -1323,6 +1533,29 @@ mod tests {
             Some(crate::schema::WindowsShellKind::GitBash)
         );
         assert!(shell.output.is_some(), "unset output survives from base");
+        {
+            let lower: Config = serde_json::from_str(
+            r#"{"connections":{"work":{"provider_kind":"anthropic","display_name":"Old name","endpoint":"https://example.invalid"}}}"#,
+        )
+        .expect("lower declaration parses");
+            let higher: Config = serde_json::from_str(
+            r#"{"connections":{"work":{"display_name":"New name"},"local":{"provider_kind":"local"}}}"#,
+        )
+        .expect("higher declarations parse");
+
+            let merged = merge_configs(&[lower, higher]);
+            let connections = merged
+                .connections
+                .expect("connection declarations survive merging");
+            let work = connections.get("work").expect("same id is merged");
+            assert_eq!(work.provider_kind.as_deref(), Some("anthropic"));
+            assert_eq!(work.display_name.as_deref(), Some("New name"));
+            assert_eq!(work.endpoint.as_deref(), Some("https://example.invalid"));
+            assert!(
+                connections.contains_key("local"),
+                "later layer adds a connection id"
+            );
+        }
     }
 
     /// Default-backed sections replace wholesale, except the new presence-

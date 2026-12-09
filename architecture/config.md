@@ -3,7 +3,7 @@
 ## Purpose
 
 The config crate (`crates/codegg-config/`) handles configuration discovery,
-loading, JSONC parsing, field-level merging, encryption, hot-reload via
+loading, JSONC/YAML parsing, field-level merging, encryption, hot-reload via
 file watching, and schema validation. It is the single source of truth for
 all runtime configuration.
 
@@ -28,17 +28,18 @@ in `src/lib.rs`.
 ### Discovery Order (later overrides earlier)
 
 1. `CODEGG_TUI_CONFIG` environment variable
-2. System config (`/Library/Application Support/codegg/codegg.json` on macOS,
-   `/etc/codegg/codegg.json` on Unix, `%ProgramData%/codegg/codegg.json` on Windows)
-3. Global config (`<config_dir>/codegg/codegg.jsonc`, `codegg.json`, or
-   `config.json` — `~/.config/codegg/…` on Linux,
-   `~/Library/Application Support/codegg/…` on macOS)
-4. Project config (searches upward from the process cwd for
-   `.codegg/codegg.{jsonc,json}` or `codegg/codegg.{jsonc,json}`)
+2. System config (`/Library/Application Support/codegg/` on macOS, `/etc/codegg/`
+   on Unix, `%ProgramData%/codegg/` on Windows), probing `codegg.jsonc`,
+   `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`
+3. Global config (`<config_dir>/codegg/`) with the same candidate order; when no
+   file exists, the editor target defaults to `codegg.yaml`
+4. Project config, searching upward from the process cwd; at each ancestor it
+   tries `.codegg` then `codegg`, and within each directory tries
+   `codegg.jsonc`, `codegg.json`, `codegg.yaml`, then `codegg.yml`
 
 Only paths that exist are collected. The project search walks upward one
-parent at a time and tries `.codegg` then `codegg`, `jsonc` then `json`, at
-each level; the first hit wins.
+parent at a time and the first hit wins. If more than one candidate exists in
+a layer, the first is selected and ignored siblings are named in a warning.
 
 ### Loading Flow
 
@@ -46,7 +47,8 @@ each level; the first hit wins.
 Config::load()
   1. resolve_config_paths()    -> collect config file paths
   2. load_config() per path    -> interpolate_env_vars(), then
-                                 JSONC comment stripping + JSON5 parse
+                                 JSONC comment stripping + JSON5 parse, or
+                                 bounded YAML parse for `.yaml` / `.yml`
   3. merge_configs()           -> combine with per-field strategies
   4. migrate()                 -> "0" -> "1" version upgrade
   5. validate()                -> produce warnings (not errors)
@@ -58,6 +60,24 @@ the providers crate (`resolve_provider_credential`) and in the MCP auth store.
 `encryption::encrypt_provider_keys` / `decrypt_provider_keys`
 (`encryption.rs:544`/`:549`) are no-ops that exist only for call-site
 compatibility.
+
+### Declared provider connections
+
+`Config.connections` is a map of file-declared `ConnectionDeclaration` values.
+Each declaration is validated under its connection id; `provider_kind`,
+`display_name`, `endpoint`, `tls_policy`, and `scope` are required. The local
+`ConnectionTlsPolicy` accepts `required`, `optional`, or `disabled`;
+`ConnectionScope` accepts `personal`, `project`, or `deployment`. `auth` uses
+the existing tagged `AuthConfig` shape. A project-layer literal `auth.value`
+produces a warning naming the id and file without printing the credential; an
+`auth.env` or `${VAR}` reference does not. Unknown fields inside a declaration
+are rejected, while unknown top-level keys remain tolerated.
+
+The section merges by connection id and then by declaration field. The Rust
+field remains `provider_connections`, but its canonical serialized key is
+`provider_refresh`; the legacy document key `provider_connections` is accepted
+as an alias. Serialization uses `provider_refresh`, and the alias does not
+change `CONFIG_VERSION` (`"1"`).
 
 ### Write authority
 
@@ -100,7 +120,7 @@ the global layer.
 
 - **whole-value** — the later layer's value replaces the section. This covers
   the `merge_option!` overrides, `theme`, and `[session_panel]`, plus sections
-  whose every field is non-`Option` (`provider_connections`,
+  whose every field is non-`Option` (`provider_refresh`,
   `deterministic_tools`): serde has baked the default into those values, so
   field-by-field combination cannot distinguish "unset" from "set to default".
   A later layer containing `[session_panel]` replaces its complete ordered
@@ -113,10 +133,11 @@ the global layer.
   `human_shell`, `preflight`, `research`, `scheduler`, `scratch`, `shell`,
   `tool_backends`, `tool_deferral` use it, each via its own
   `merge(&mut self, other: &Self)` in `schema.rs`.
-- **union-of-keys** — a map's entries combine, and an entry a later layer
-  replaces is replaced whole (`provider`, `agent`, `mcp`, `commands`, `mode`,
-  `model_profile`, `model_routers`). `provider` is one level deeper than the
-  others because `ProviderConfig` owns its own `merge()`.
+- **union-of-keys** — map entries combine (`provider`, `agent`, `mcp`,
+  `commands`, `mode`, `model_profile`, `model_routers`, `connections`). An entry
+  is replaced whole unless its type owns a field-wise `merge()`; `provider` and
+  `connections` combine one level deeper through `ProviderConfig::merge()` and
+  `ConnectionDeclaration::merge()`, respectively.
 - **whole-value-with-inherit** — `security`, replaced whole except
   `gates.deny_critical_commands`, which is carried forward from the layer beneath
   when the later layer leaves it unset, so the critical-command gate is never
@@ -362,7 +383,9 @@ pub struct Config {
     pub autoupdate: Option<AutoupdateConfig>,
     pub server: Option<ServerConfig>,
     pub provider: Option<HashMap<String, ProviderConfig>>,
+    #[serde(rename = "provider_refresh", alias = "provider_connections")]
     pub provider_connections: Option<ProviderConnectionsConfig>,
+    pub connections: Option<HashMap<String, ConnectionDeclaration>>,
     pub disabled_providers: Option<Vec<String>>,
     pub enabled_providers: Option<Vec<String>>,
     pub agent: Option<HashMap<String, AgentConfig>>,
@@ -834,6 +857,8 @@ cargo test -p codegg-config -- validation   # validation tests
 - `docs/browser.md` — browser review settings and the review loop
 
 ## Source verification
+
+Verified 2026-12-09 against `PROJECT_CONFIG_FILE_NAMES`, `LAYER_CONFIG_FILE_NAMES`, `parse_config_document`, and `merge_configs` in `crates/codegg-config/src/paths.rs`; `ConnectionDeclaration`, `ConnectionTlsPolicy`, `ConnectionScope`, `Config::validate`, and the `provider_refresh` serde rename/alias in `crates/codegg-config/src/schema.rs`; `ConfigWatcher::reload_config` in `crates/codegg-config/src/watcher.rs`; and `plaintext_connection_warnings` / `STRATEGY_TABLE` in `crates/codegg-config/src/provenance.rs`. Confirmed the YAML bounds are applied by the shared `parse_yaml` boundary in `crates/codegg-config/src/document.rs`.
 
 Verified 2026-12-09 against `ConfigDelta`, `apply_delta`, `apply_deltas`, `apply_to_path`, `parse_document`, and `verify_documents` in `crates/codegg-config/src/config_write.rs`; `load_config_document`, `parse_config_document`, and `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `Config::save`, `Config::save_global`, and `write_atomic` in `crates/codegg-config/src/schema.rs`; and `persist_theme_selection`, `persist_panel_hotkeys`, `persist_panel_placement`, `commit_status_line`, and `commit_session_panel_sections` in the TUI sources. Confirmed the delta/refusal and raw-text behavior, the legacy method definitions, and that the converted TUI call sites use the global layer.
 
