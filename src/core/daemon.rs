@@ -5760,6 +5760,17 @@ pub(crate) fn eggpool_error_code(error: &crate::core::eggpool::EggpoolError) -> 
         crate::core::eggpool::EggpoolError::Cancelled => "connection_cancelled",
         crate::core::eggpool::EggpoolError::Probe(reason) => reason.code(),
         crate::core::eggpool::EggpoolError::Storage => "connection_storage_error",
+        crate::core::eggpool::EggpoolError::DeclarationRead => "connection_declaration_read_failed",
+        crate::core::eggpool::EggpoolError::DeclarationConflict => {
+            "connection_declaration_conflict"
+        }
+        crate::core::eggpool::EggpoolError::DeclarationWrite => {
+            "connection_declaration_write_failed"
+        }
+        crate::core::eggpool::EggpoolError::InvalidDeclaration => "invalid_connection_declaration",
+        crate::core::eggpool::EggpoolError::GlobalDeclarationRequired => {
+            "global_connection_required"
+        }
         crate::core::eggpool::EggpoolError::Rotation(_) => "connection_rotation_failed",
         crate::core::eggpool::EggpoolError::Refresh(_) => "connection_refresh_failed",
     }
@@ -5805,6 +5816,21 @@ pub(crate) fn eggpool_error_message(error: &crate::core::eggpool::EggpoolError) 
             crate::core::eggpool::ProbeReason::Cancelled => "Eggpool probe was cancelled",
         },
         crate::core::eggpool::EggpoolError::Storage => "Provider connection storage is unavailable",
+        crate::core::eggpool::EggpoolError::DeclarationRead => {
+            "Global provider connection config could not be read"
+        }
+        crate::core::eggpool::EggpoolError::DeclarationConflict => {
+            "Global provider connection config changed; retry the operation"
+        }
+        crate::core::eggpool::EggpoolError::DeclarationWrite => {
+            "Global provider connection config could not be written"
+        }
+        crate::core::eggpool::EggpoolError::InvalidDeclaration => {
+            "Provider connection declaration is invalid"
+        }
+        crate::core::eggpool::EggpoolError::GlobalDeclarationRequired => {
+            "Only global provider connections can be changed here"
+        }
         crate::core::eggpool::EggpoolError::UnsupportedProvider(_) => {
             "Provider is not supported for durable connections"
         }

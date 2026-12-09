@@ -729,7 +729,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 19108 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,043 · `src/` 5,526 · `crates/` 9,539, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 19131 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,043 · `src/` 5,528 · `crates/` 9,560, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 305 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 137 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 137 |
 | CI guard scripts | 117 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
@@ -1684,6 +1684,13 @@ tree that carries the acceptance and usability corrective, and moved
 19060 → **19108** (4,043 / 5,526 / 9,539 per tree) with
 `scripts/measure_test_portfolio.py`. The 2026-12-04 paragraph above did not
 include that row, which is why it had drifted 48 functions behind the tree.
+
+On **2026-12-09**, the config-declared provider-connection work was measured
+again with `scripts/measure_test_portfolio.py`: *Test functions* moved from
+**19108** to **19131** (4,043 / 5,528 / 9,560 per tree). The test-portfolio
+ceiling was re-banked to that measured total by
+`scripts/check_test_portfolio.py --bank` after adding the C002/C003 declaration,
+materialization, and reconciliation tests.
 
 Three coverage properties were also verified on the same tree, and each is now enforced by the structure of this document rather than by prose:
 

@@ -702,13 +702,25 @@ pub struct ConnectionDeclaration {
 impl ConnectionDeclaration {
     fn validation_errors(&self) -> Vec<String> {
         let mut errors = Vec::new();
-        if self.provider_kind.as_deref().is_none_or(|value| value.trim().is_empty()) {
+        if self
+            .provider_kind
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
             errors.push("provider_kind is required".to_string());
         }
-        if self.display_name.as_deref().is_none_or(|value| value.trim().is_empty()) {
+        if self
+            .display_name
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
             errors.push("display_name is required".to_string());
         }
-        if self.endpoint.as_deref().is_none_or(|value| value.trim().is_empty()) {
+        if self
+            .endpoint
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+        {
             errors.push("endpoint is required".to_string());
         }
         if self.tls_policy.is_none() {
@@ -767,18 +779,27 @@ impl ConnectionScope {
         }
         match self.kind {
             ConnectionScopeKind::Personal => {
-                if self.owner.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                if self
+                    .owner
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
                     errors.push("scope.owner is required for personal scope".to_string());
                 }
                 if self.project_id.is_some() {
                     errors.push("scope.project_id must be absent for personal scope".to_string());
                 }
                 if self.deployment_id.is_some() {
-                    errors.push("scope.deployment_id must be absent for personal scope".to_string());
+                    errors
+                        .push("scope.deployment_id must be absent for personal scope".to_string());
                 }
             }
             ConnectionScopeKind::Project => {
-                if self.project_id.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                if self
+                    .project_id
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
                     errors.push("scope.project_id is required for project scope".to_string());
                 }
                 if self.owner.is_some() {
@@ -789,7 +810,11 @@ impl ConnectionScope {
                 }
             }
             ConnectionScopeKind::Deployment => {
-                if self.deployment_id.as_deref().is_none_or(|value| value.trim().is_empty()) {
+                if self
+                    .deployment_id
+                    .as_deref()
+                    .is_none_or(|value| value.trim().is_empty())
+                {
                     errors.push("scope.deployment_id is required for deployment scope".to_string());
                 }
                 if self.owner.is_some() {
@@ -3615,7 +3640,9 @@ impl Config {
         if let Some(connections) = &self.connections {
             for (id, declaration) in connections {
                 if id.contains('.') {
-                    errors.push(format!("connections.{id}: connection id `{id}` must not contain a dot"));
+                    errors.push(format!(
+                        "connections.{id}: connection id `{id}` must not contain a dot"
+                    ));
                 }
                 for problem in declaration.validation_errors() {
                     errors.push(format!("connections.{id}: {problem}"));
@@ -5262,7 +5289,9 @@ mod tests {
     fn connection_scope_requires_exactly_the_matching_reference() {
         let valid = |scope: serde_json::Value| {
             let config: Config = serde_json::from_value(scope).expect("scope config parses");
-            config.validate().expect("matching scope reference validates");
+            config
+                .validate()
+                .expect("matching scope reference validates");
         };
         for (kind, reference, value) in [
             ("personal", "owner", "owner-1"),
@@ -5282,8 +5311,14 @@ mod tests {
 
         for (scope, field) in [
             (serde_json::json!({ "kind": "personal" }), "owner"),
-            (serde_json::json!({ "kind": "project", "project_id": "p", "owner": "o" }), "owner"),
-            (serde_json::json!({ "kind": "deployment", "deployment_id": "d", "project_id": "p" }), "project_id"),
+            (
+                serde_json::json!({ "kind": "project", "project_id": "p", "owner": "o" }),
+                "owner",
+            ),
+            (
+                serde_json::json!({ "kind": "deployment", "deployment_id": "d", "project_id": "p" }),
+                "project_id",
+            ),
         ] {
             let raw = serde_json::json!({
                 "connections": { "bad-id": {
@@ -5296,9 +5331,12 @@ mod tests {
             });
             let config: Config = serde_json::from_value(raw).expect("bad references still parse");
             let errors = config.validate().expect_err("mismatched scope refuses");
-            assert!(errors.iter().any(|error| {
-                error.contains("connections.bad-id") && error.contains(field)
-            }), "connection id and field are named: {errors:?}");
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| { error.contains("connections.bad-id") && error.contains(field) }),
+                "connection id and field are named: {errors:?}"
+            );
         }
 
         let config: Config = serde_json::from_value(serde_json::json!({
@@ -5309,9 +5347,12 @@ mod tests {
                 "tls_policy": "required",
                 "scope": { "kind": "personal", "owner": "owner-1" }
             }}
-        })).expect("dotted id parses as a map key");
+        }))
+        .expect("dotted id parses as a map key");
         let errors = config.validate().expect_err("dotted id is refused");
-        assert!(errors.iter().any(|error| error.contains("bad.id") && error.contains("dot")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("bad.id") && error.contains("dot")));
     }
 
     #[test]

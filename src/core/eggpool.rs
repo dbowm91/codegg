@@ -12,11 +12,12 @@
 //! strategy, while Eggpool remains a named compatible-proxy preset.
 //! [`EggpoolProvisioner`] is a compatibility alias over the same service.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{
-    collections::hash_map::DefaultHasher,
+    collections::{hash_map::DefaultHasher, HashSet},
     hash::{Hash, Hasher},
 };
 
@@ -26,10 +27,16 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+use codegg_config::config_write::{apply_delta, ConfigDelta};
+use codegg_config::schema::{
+    AuthConfig as ConfigAuthConfig, ConnectionDeclaration, ConnectionScope, ConnectionScopeKind,
+    ConnectionTlsPolicy,
+};
+use codegg_config::ConfigLayerKind;
 use codegg_core::identity::{PrincipalId, ProjectId, ProviderConnectionId};
 use codegg_core::provider_connections::{
-    Endpoint, ProviderConnection, ProviderConnectionState, ProviderKind, ProviderScope, SecretRef,
-    TlsPolicy,
+    Endpoint, NewProviderConnection, ProviderConnection, ProviderConnectionState, ProviderKind,
+    ProviderScope, SecretBindingLocator, SecretRef, TlsPolicy,
 };
 use codegg_protocol::provider::{
     ConnectionHealthDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
@@ -74,6 +81,18 @@ pub enum EggpoolError {
     Probe(ProbeReason),
     #[error("connection persistence failed")]
     Storage,
+    #[error("global provider connection configuration could not be read")]
+    DeclarationRead,
+    #[error(
+        "global provider connection declaration changed during write; retry after re-reading it"
+    )]
+    DeclarationConflict,
+    #[error("global provider connection declaration could not be written")]
+    DeclarationWrite,
+    #[error("provider connection declaration is invalid or cannot be materialized")]
+    InvalidDeclaration,
+    #[error("provider connection declaration is not in the global configuration layer")]
+    GlobalDeclarationRequired,
     #[error("rotation failed: {0}")]
     Rotation(#[from] RotationError),
     #[error("refresh failed: {0}")]
@@ -214,6 +233,9 @@ struct RotationSecret {
 pub struct ProviderConnectionProvisioner {
     pool: sqlx::SqlitePool,
     credential_store: Option<Arc<codegg_providers::CredentialStore>>,
+    declaration_config_path: Option<PathBuf>,
+    #[cfg(test)]
+    _test_declaration_config_dir: Option<Arc<tempfile::TempDir>>,
     operations: Arc<DashMap<String, CancellationToken>>,
     refreshes: Arc<RefreshFlights>,
     refresh_statuses: Arc<DashMap<String, ConnectionRefreshStatusDto>>,
@@ -241,8 +263,8 @@ pub type ProviderProvisionError = EggpoolError;
 struct ProvisioningTarget<'a> {
     operation_id: &'a str,
     connection_id: &'a ProviderConnectionId,
-    secret_ref: &'a SecretRef,
     account_id: &'a str,
+    connection: &'a NewProviderConnection,
 }
 
 impl ProviderConnectionProvisioner {
@@ -257,9 +279,21 @@ impl ProviderConnectionProvisioner {
         pool: sqlx::SqlitePool,
         credential_store: Option<Arc<codegg_providers::CredentialStore>>,
     ) -> Self {
+        #[cfg(test)]
+        let (declaration_config_path, test_declaration_config_dir) = {
+            let directory =
+                Arc::new(tempfile::tempdir().expect("isolated provider config directory"));
+            (Some(directory.path().join("codegg.yaml")), Some(directory))
+        };
+        #[cfg(not(test))]
+        let declaration_config_path = None;
+
         Self {
             pool,
             credential_store,
+            declaration_config_path,
+            #[cfg(test)]
+            _test_declaration_config_dir: test_declaration_config_dir,
             operations: Arc::new(DashMap::new()),
             refreshes: Arc::new(DashMap::new()),
             refresh_statuses: Arc::new(DashMap::new()),
@@ -329,10 +363,9 @@ impl ProviderConnectionProvisioner {
     /// Provision one durable provider connection for any setup-catalog
     /// provider through the shared sequence:
     ///
-    /// validate/normalize → staged journal → operation-owned protected
-    /// credential write → bounded probe/model discovery → one final
-    /// transaction publishing connection, health, catalog, and committed
-    /// provisioning state.
+    /// validate/normalize → global declaration → provisioning journal →
+    /// credential write → bounded probe/model discovery → materialized
+    /// connection and catalog publication.
     ///
     /// No network I/O happens inside the final SQLite transaction. Failures
     /// map to redacted stable codes; secrets never reach SQLite, logs, or
@@ -341,7 +374,7 @@ impl ProviderConnectionProvisioner {
         &self,
         request: CreateProviderConnectionRequest,
     ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
-        self.reconcile_once().await;
+        self.reconcile_once().await?;
         let spec = normalize_generic(&request)?;
         let operation_id = request
             .operation_id
@@ -353,6 +386,8 @@ impl ProviderConnectionProvisioner {
         let secret_ref = SecretRef::new();
         let idempotency_key = idempotency_key(&spec);
         let scope_parts = storage_scope(&spec.scope);
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
 
         // Replacement, not refusal: re-running `/connect` under an existing
         // name is how a credential is rotated, so refusing with `Conflict` made
@@ -384,6 +419,15 @@ impl ProviderConnectionProvisioner {
             _ => return Err(EggpoolError::NameTaken(spec.display_name.clone())),
         };
         if let Some((existing_id, _)) = superseded.as_ref() {
+            let existing_id =
+                ProviderConnectionId::parse(existing_id).map_err(|_| EggpoolError::Storage)?;
+            if !store
+                .is_config_materialized(&existing_id)
+                .await
+                .map_err(|_| EggpoolError::Storage)?
+            {
+                return Err(EggpoolError::NameTaken(spec.display_name.clone()));
+            }
             tracing::info!(
                 %existing_id,
                 provider = %spec.provider_id,
@@ -423,6 +467,22 @@ impl ProviderConnectionProvisioner {
             return Err(EggpoolError::Storage);
         }
 
+        let declaration = declaration_for_spec(&spec, &account_id);
+        write_global_declaration(
+            self.declaration_config_path.as_deref(),
+            &connection_id,
+            &declaration,
+        )?;
+        let connection_input = provider_connection_input(&spec, &account_id, secret_ref.clone())?;
+        store
+            .materialize_declaration(
+                &connection_id,
+                connection_input.clone(),
+                ProviderConnectionState::ProvisioningRotating,
+            )
+            .await
+            .map_err(|_| EggpoolError::Storage)?;
+
         let now = now_millis();
         sqlx::query(
             "INSERT INTO provider_provisioning (operation_id, connection_id, idempotency_key, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged', ?, ?)",
@@ -446,8 +506,6 @@ impl ProviderConnectionProvisioner {
         .map_err(|_| EggpoolError::Conflict)?;
 
         let cancel = CancellationToken::new();
-        let store =
-            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
         store
             .add_reference(
                 &connection_id,
@@ -464,14 +522,18 @@ impl ProviderConnectionProvisioner {
                 ProvisioningTarget {
                     operation_id: &operation_id,
                     connection_id: &connection_id,
-                    secret_ref: &secret_ref,
                     account_id: &account_id,
+                    connection: &connection_input,
                 },
                 superseded,
                 cancel,
             )
             .await;
         self.operations.remove(&operation_id);
+        if result.is_err() {
+            self.mark_declaration_credential_missing(&connection_id, &connection_input)
+                .await;
+        }
         if let Err(error) = store
             .remove_reference(
                 &connection_id,
@@ -496,8 +558,8 @@ impl ProviderConnectionProvisioner {
         let ProvisioningTarget {
             operation_id,
             connection_id,
-            secret_ref,
             account_id,
+            connection,
         } = target;
         let store = self
             .credential_store
@@ -600,8 +662,7 @@ impl ProviderConnectionProvisioner {
             .finalize(
                 operation_id,
                 connection_id,
-                secret_ref,
-                account_id,
+                connection,
                 spec,
                 superseded.as_ref(),
                 &probe,
@@ -616,6 +677,17 @@ impl ProviderConnectionProvisioner {
                 Some("connection_storage_error"),
             )
             .await;
+        } else if let Some((old_id, _)) = superseded {
+            if let Ok(old_id) = ProviderConnectionId::parse(&old_id) {
+                let metadata = codegg_core::provider_connections::ProviderConnectionStore::new(
+                    self.pool.clone(),
+                );
+                if let Ok(Some(old)) = metadata.get(&old_id).await {
+                    if let Err(_error) = self.delete(&old_id, old.revision).await {
+                        tracing::warn!(%old_id, "replaced provider connection removal is pending");
+                    }
+                }
+            }
         }
         result
     }
@@ -624,14 +696,22 @@ impl ProviderConnectionProvisioner {
         &self,
         operation_id: &str,
         connection_id: &ProviderConnectionId,
-        secret_ref: &SecretRef,
-        account_id: &str,
+        connection_input: &NewProviderConnection,
         spec: &NormalizedSpec,
         superseded: Option<&(String, i64)>,
         probe: &ProbeResult,
     ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
+        let connection =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone())
+                .materialize_declaration(
+                    connection_id,
+                    connection_input.clone(),
+                    ProviderConnectionState::Active,
+                )
+                .await
+                .map_err(|_| EggpoolError::Storage)?;
+        let connection_revision = connection.revision;
         let mut tx = self.pool.begin().await.map_err(|_| EggpoolError::Storage)?;
-        let (scope_kind, scope_ref) = storage_scope(&spec.scope);
         let mut retired_connection_id: Option<&str> = None;
 
         // Retire the connection this one replaces, inside the same transaction
@@ -700,26 +780,9 @@ impl ProviderConnectionProvisioner {
                 .map_err(|_| EggpoolError::Storage)?;
             }
         }
-        sqlx::query(
-            "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)",
-        )
-        .bind(connection_id.as_str())
-        .bind(&spec.provider_storage_key)
-        .bind(&spec.display_name)
-        .bind(spec.endpoint.as_str())
-        .bind(tls_key(spec.tls_policy))
-        .bind(scope_kind)
-        .bind(scope_ref)
-        .bind(secret_ref.as_str())
-        .bind(&spec.provider_id)
-        .bind(account_id)
-        .bind(now_millis())
-        .bind(now_millis())
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| EggpoolError::Conflict)?;
-        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, duration_ms, checked_at, catalog_revision) VALUES (?, 1, 'healthy', ?, ?, ?, ?)")
+        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, duration_ms, checked_at, catalog_revision) VALUES (?, ?, 'healthy', ?, ?, ?, ?)")
             .bind(connection_id.as_str())
+            .bind(connection_revision as i64)
             .bind(probe.credential.code())
             .bind(probe.duration_ms as i64)
             .bind(now_millis())
@@ -729,9 +792,10 @@ impl ProviderConnectionProvisioner {
             .map_err(|_| EggpoolError::Storage)?;
         if let Some(retired_connection_id) = retired_connection_id {
             let repointed = sqlx::query(
-                "UPDATE session SET provider_connection_id = ?, provider_connection_revision = 1, model_catalog_revision = ? WHERE provider_connection_id = ?",
+                "UPDATE session SET provider_connection_id = ?, provider_connection_revision = ?, model_catalog_revision = ? WHERE provider_connection_id = ?",
             )
             .bind(connection_id.as_str())
+            .bind(connection_revision as i64)
             .bind(&probe.catalog_revision)
             .bind(retired_connection_id)
             .execute(&mut *tx)
@@ -746,8 +810,9 @@ impl ProviderConnectionProvisioner {
             );
         }
         for model in &probe.models {
-            sqlx::query("INSERT INTO provider_connection_models (connection_id, revision, model_id, model_name, context_window, max_output_tokens, supports_tools, supports_vision) VALUES (?, 1, ?, ?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO provider_connection_models (connection_id, revision, model_id, model_name, context_window, max_output_tokens, supports_tools, supports_vision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
                 .bind(connection_id.as_str())
+                .bind(connection_revision as i64)
                 .bind(&model.id)
                 .bind(&model.name)
                 .bind(model.context_window as i64)
@@ -786,7 +851,10 @@ impl ProviderConnectionProvisioner {
                         &provider_ref,
                         &account_ref,
                         Some(existing_id),
-                        Some(account_id),
+                        connection_input
+                            .secret_binding
+                            .as_ref()
+                            .map(|binding| binding.account_ref.as_str()),
                     )
                     .await;
                 }
@@ -865,8 +933,8 @@ impl ProviderConnectionProvisioner {
         &self,
         operation_id: &str,
     ) -> Result<ConnectionProvisioningStatusDto, EggpoolError> {
-        self.reconcile_once().await;
-        sqlx::query_as::<_, (String, String, String, Option<String>)>(
+        self.reconcile_once().await?;
+        sqlx::query_as::<_, (String, String, String, Option<String>)> (
             "SELECT operation_id, state, connection_id, failure_code FROM provider_provisioning WHERE operation_id = ?",
         )
         .bind(operation_id)
@@ -883,6 +951,7 @@ impl ProviderConnectionProvisioner {
     }
 
     pub async fn list(&self) -> Result<Vec<ProviderConnectionSummaryDto>, EggpoolError> {
+        self.reconcile_once().await?;
         let store =
             codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
         let connections = store.list().await.map_err(|_| EggpoolError::Storage)?;
@@ -1553,10 +1622,24 @@ impl ProviderConnectionProvisioner {
         // Read the binding before the row goes away: purge removes the row,
         // and the credential it referenced has to be dropped with it or it is
         // orphaned with nothing left referencing it.
-        let binding = store
-            .get(connection_id)
-            .await?
-            .and_then(|connection| connection.secret_binding);
+        let current = store.get(connection_id).await?;
+        if current.is_some() && store.is_config_materialized(connection_id).await? {
+            let declarations = read_global_declarations(self.declaration_config_path.as_deref())
+                .map_err(|_| {
+                    codegg_core::provider_connections::ProviderConnectionError::Invalid(
+                        "global provider connection configuration could not be read".to_owned(),
+                    )
+                })?;
+            if declarations.contains_key(connection_id.as_str()) {
+                remove_global_declaration(self.declaration_config_path.as_deref(), connection_id)
+                    .map_err(|_| {
+                    codegg_core::provider_connections::ProviderConnectionError::Invalid(
+                        "global provider connection declaration could not be removed".to_owned(),
+                    )
+                })?;
+            }
+        }
+        let binding = current.and_then(|connection| connection.secret_binding);
         let outcome = store
             .delete_permanently(connection_id, expected_revision)
             .await?;
@@ -1949,48 +2032,351 @@ impl ProviderConnectionProvisioner {
         codegg_providers::credential_tail_hint(&plaintext)
     }
 
-    async fn reconcile_once(&self) {
-        if self.reconciled.load(Ordering::Acquire) {
-            return;
-        }
-        if let Err(error) = sqlx::query(
-            "DELETE FROM provider_connection_references WHERE reference_kind = 'provisioning_operation' AND reference_id NOT IN (SELECT operation_id FROM provider_provisioning WHERE state IN ('staged', 'probing'))",
-        )
-        .execute(&self.pool)
-        .await
+    async fn mark_declaration_credential_missing(
+        &self,
+        connection_id: &ProviderConnectionId,
+        connection: &NewProviderConnection,
+    ) {
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        if let Err(error) = store
+            .materialize_declaration(
+                connection_id,
+                connection.clone(),
+                ProviderConnectionState::CredentialMissing,
+            )
+            .await
         {
-            tracing::warn!(?error, "eggpool reconcile orphan reference cleanup failed");
+            tracing::warn!(?error, %connection_id, "provider declaration credential-missing state could not be retained");
         }
-        let rows = match sqlx::query_as::<_, (String, String, String)>(
-            "SELECT operation_id, secret_provider_ref, secret_account_ref FROM provider_provisioning WHERE state IN ('staged', 'probing')",
+    }
+
+    async fn reconcile_once(&self) -> Result<(), EggpoolError> {
+        if !self.reconciled.load(Ordering::Acquire) {
+            if let Err(error) = sqlx::query(
+                "DELETE FROM provider_connection_references WHERE reference_kind = 'provisioning_operation' AND reference_id NOT IN (SELECT operation_id FROM provider_provisioning WHERE state IN ('staged', 'probing'))",
+            )
+            .execute(&self.pool)
+            .await
+            {
+                tracing::warn!(?error, "provider connection orphan reference cleanup failed");
+            }
+            let rows = sqlx::query_as::<_, (String, String, String)>(
+                "SELECT operation_id, secret_provider_ref, secret_account_ref FROM provider_provisioning WHERE state IN ('staged', 'probing')",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| EggpoolError::Storage)?;
+            if rows.is_empty() {
+                self.reconciled.store(true, Ordering::Release);
+            } else if let Some(credentials) = self.credential_store.clone() {
+                for (operation_id, provider, account) in rows {
+                    if let Err(error) = credentials.remove(&provider, Some(&account)) {
+                        tracing::warn!(?error, %operation_id, "provider connection credential cleanup failed");
+                    }
+                    if let Err(error) = sqlx::query("UPDATE provider_provisioning SET state = 'failed', failure_code = 'daemon_restarted', time_updated = ? WHERE operation_id = ?")
+                        .bind(now_millis())
+                        .bind(operation_id.clone())
+                        .execute(&self.pool)
+                        .await
+                    {
+                        tracing::error!(?error, %operation_id, "provider connection restart state transition failed");
+                    }
+                }
+                self.reconciled.store(true, Ordering::Release);
+            }
+        }
+
+        let declarations = read_global_declarations(self.declaration_config_path.as_deref())?;
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        let in_progress = sqlx::query_scalar::<_, String>(
+            "SELECT connection_id FROM provider_provisioning WHERE state IN ('staged', 'probing')",
         )
         .fetch_all(&self.pool)
         .await
-        {
-            Ok(rows) => rows,
-            Err(_) => return,
-        };
-        if rows.is_empty() {
-            self.reconciled.store(true, Ordering::Release);
-            return;
-        }
-        let Some(store) = self.credential_store.clone() else {
-            return;
-        };
-        for (operation_id, provider, account) in rows {
-            if let Err(error) = store.remove(&provider, Some(&account)) {
-                tracing::warn!(?error, %operation_id, "eggpool reconcile credential cleanup failed");
+        .map_err(|_| EggpoolError::Storage)?
+        .into_iter()
+        .collect::<HashSet<_>>();
+        let mut declared_ids = HashSet::with_capacity(declarations.len());
+        for (raw_id, declaration) in declarations {
+            let id = ProviderConnectionId::parse(&raw_id)
+                .map_err(|_| EggpoolError::InvalidDeclaration)?;
+            declared_ids.insert(raw_id.clone());
+            if in_progress.contains(&raw_id) {
+                continue;
             }
-            if let Err(error) = sqlx::query("UPDATE provider_provisioning SET state = 'failed', failure_code = 'daemon_restarted', time_updated = ? WHERE operation_id = ?")
-                .bind(now_millis())
-                .bind(operation_id.clone())
-                .execute(&self.pool)
+            let (input, state) =
+                declaration_input(&id, &declaration, self.credential_store.as_deref())?;
+            store
+                .materialize_declaration(&id, input, state)
                 .await
-            {
-                tracing::error!(?error, %operation_id, "eggpool reconcile state transition failed");
+                .map_err(|_| EggpoolError::InvalidDeclaration)?;
+        }
+
+        for id in store
+            .config_materialized_ids()
+            .await
+            .map_err(|_| EggpoolError::Storage)?
+        {
+            if declared_ids.contains(id.as_str()) || in_progress.contains(id.as_str()) {
+                continue;
+            }
+            let Some(connection) = store.get(&id).await.map_err(|_| EggpoolError::Storage)? else {
+                continue;
+            };
+            match self.delete(&id, connection.revision).await {
+                Ok(codegg_core::provider_connections::PurgeOutcome::Blocked(_)) => {
+                    tracing::warn!(%id, "provider connection removal is pending an in-flight reference");
+                }
+                Ok(codegg_core::provider_connections::PurgeOutcome::Purged) => {}
+                Err(_) => return Err(EggpoolError::Storage),
             }
         }
-        self.reconciled.store(true, Ordering::Release);
+        Ok(())
+    }
+}
+
+fn read_global_declarations(
+    path_override: Option<&Path>,
+) -> Result<std::collections::HashMap<String, ConnectionDeclaration>, EggpoolError> {
+    let path = path_override
+        .map(Path::to_path_buf)
+        .or_else(codegg_config::global_config_path)
+        .ok_or(EggpoolError::DeclarationRead)?;
+    if !path.exists() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let config = codegg_config::load_config(&path).map_err(|_| EggpoolError::DeclarationRead)?;
+    config
+        .validate()
+        .map_err(|_| EggpoolError::InvalidDeclaration)?;
+    Ok(config.connections.unwrap_or_default())
+}
+
+fn write_global_declaration(
+    path_override: Option<&Path>,
+    id: &ProviderConnectionId,
+    declaration: &ConnectionDeclaration,
+) -> Result<(), EggpoolError> {
+    let value = serde_json::to_value(declaration).map_err(|_| EggpoolError::InvalidDeclaration)?;
+    let delta = ConfigDelta::from_segments(["connections", id.as_str()], value);
+    apply_global_declaration_delta(path_override, &delta)
+}
+
+fn remove_global_declaration(
+    path_override: Option<&Path>,
+    id: &ProviderConnectionId,
+) -> Result<(), EggpoolError> {
+    let delta = ConfigDelta::remove_from_segments(["connections", id.as_str()]);
+    apply_global_declaration_delta(path_override, &delta)
+}
+
+fn apply_global_declaration_delta(
+    path_override: Option<&Path>,
+    delta: &ConfigDelta,
+) -> Result<(), EggpoolError> {
+    let result = match path_override {
+        Some(path) => {
+            codegg_config::config_write::apply_delta_to_path(path, ConfigLayerKind::Global, delta)
+        }
+        None => apply_delta(ConfigLayerKind::Global, delta),
+    };
+    result.map(|_| ()).map_err(|error| match error {
+        codegg_config::config_write::ConfigWriteError::Conflict { .. } => {
+            EggpoolError::DeclarationConflict
+        }
+        codegg_config::config_write::ConfigWriteError::InvalidConnectionId { .. } => {
+            EggpoolError::InvalidDeclaration
+        }
+        _ => EggpoolError::DeclarationWrite,
+    })
+}
+
+fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDeclaration {
+    let scope = match &spec.scope {
+        ProviderScope::Personal { owner } => ConnectionScope {
+            kind: ConnectionScopeKind::Personal,
+            owner: Some(owner.as_str().to_owned()),
+            project_id: None,
+            deployment_id: None,
+        },
+        ProviderScope::Project { project_id } => ConnectionScope {
+            kind: ConnectionScopeKind::Project,
+            owner: None,
+            project_id: Some(project_id.as_str().to_owned()),
+            deployment_id: None,
+        },
+        ProviderScope::Deployment { deployment_id } => ConnectionScope {
+            kind: ConnectionScopeKind::Deployment,
+            owner: None,
+            project_id: None,
+            deployment_id: Some(deployment_id.clone()),
+        },
+    };
+    ConnectionDeclaration {
+        provider_kind: Some(spec.provider_id.clone()),
+        display_name: Some(spec.display_name.clone()),
+        endpoint: Some(spec.endpoint.as_str().to_owned()),
+        tls_policy: Some(match spec.tls_policy {
+            TlsPolicy::Required => ConnectionTlsPolicy::Required,
+            TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
+            TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
+        }),
+        scope: Some(scope),
+        auth: Some(ConfigAuthConfig::Stored {
+            account_id: Some(account_id.to_owned()),
+        }),
+        account_id: Some(account_id.to_owned()),
+        enabled: Some(true),
+    }
+}
+
+fn provider_connection_input(
+    spec: &NormalizedSpec,
+    account_id: &str,
+    secret_ref: SecretRef,
+) -> Result<NewProviderConnection, EggpoolError> {
+    let provider_kind = provider_kind_from_declaration(&spec.provider_id);
+    let secret_binding =
+        SecretBindingLocator::new(secret_ref, spec.provider_id.clone(), account_id)
+            .map_err(|_| EggpoolError::Storage)?;
+    Ok(NewProviderConnection {
+        provider_kind,
+        display_name: spec.display_name.clone(),
+        endpoint: spec.endpoint.clone(),
+        tls_policy: spec.tls_policy,
+        scope: spec.scope.clone(),
+        secret_binding: Some(secret_binding),
+    })
+}
+
+fn declaration_input(
+    id: &ProviderConnectionId,
+    declaration: &ConnectionDeclaration,
+    credentials: Option<&codegg_providers::CredentialStore>,
+) -> Result<(NewProviderConnection, ProviderConnectionState), EggpoolError> {
+    let provider_id = declaration
+        .provider_kind
+        .as_deref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let provider_kind = provider_kind_from_declaration(provider_id);
+    let display_name = declaration
+        .display_name
+        .clone()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let endpoint_value = declaration
+        .endpoint
+        .as_deref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let tls_policy = match declaration
+        .tls_policy
+        .ok_or(EggpoolError::InvalidDeclaration)?
+    {
+        ConnectionTlsPolicy::Required => TlsPolicy::Required,
+        ConnectionTlsPolicy::Optional => TlsPolicy::Optional,
+        ConnectionTlsPolicy::Disabled => TlsPolicy::Disabled,
+    };
+    let endpoint =
+        Endpoint::new(endpoint_value, tls_policy).map_err(|_| EggpoolError::InvalidDeclaration)?;
+    let scope = declaration
+        .scope
+        .as_ref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let scope = match scope.kind {
+        ConnectionScopeKind::Personal => ProviderScope::personal(
+            PrincipalId::parse(
+                scope
+                    .owner
+                    .as_deref()
+                    .ok_or(EggpoolError::InvalidDeclaration)?,
+            )
+            .map_err(|_| EggpoolError::InvalidDeclaration)?,
+        ),
+        ConnectionScopeKind::Project => ProviderScope::project(
+            ProjectId::parse(
+                scope
+                    .project_id
+                    .as_deref()
+                    .ok_or(EggpoolError::InvalidDeclaration)?,
+            )
+            .map_err(|_| EggpoolError::InvalidDeclaration)?,
+        ),
+        ConnectionScopeKind::Deployment => ProviderScope::deployment(
+            scope
+                .deployment_id
+                .clone()
+                .ok_or(EggpoolError::InvalidDeclaration)?,
+        )
+        .map_err(|_| EggpoolError::InvalidDeclaration)?,
+    };
+    let stored_auth = matches!(
+        declaration.auth.as_ref(),
+        Some(ConfigAuthConfig::Stored { .. })
+    );
+    let stored_account = match declaration.auth.as_ref() {
+        Some(ConfigAuthConfig::Stored { account_id }) => {
+            Some(account_id.as_deref().or(declaration.account_id.as_deref()))
+        }
+        _ => None,
+    };
+    let secret_binding = if let Some(Some(account)) = stored_account {
+        Some(
+            SecretBindingLocator::new(
+                SecretRef::parse(id.as_str()).map_err(|_| EggpoolError::InvalidDeclaration)?,
+                provider_id.to_owned(),
+                account.to_owned(),
+            )
+            .map_err(|_| EggpoolError::InvalidDeclaration)?,
+        )
+    } else {
+        None
+    };
+    let credential_present = if stored_auth {
+        credentials.is_some_and(|store| {
+            store.list().iter().any(|record| {
+                record.provider_id == provider_id
+                    && record.account_id.as_deref() == stored_account.flatten()
+            })
+        })
+    } else {
+        true
+    };
+    let state = if declaration.enabled == Some(false) {
+        ProviderConnectionState::Disabled
+    } else if !credential_present {
+        ProviderConnectionState::CredentialMissing
+    } else {
+        ProviderConnectionState::Active
+    };
+    Ok((
+        NewProviderConnection {
+            provider_kind,
+            display_name,
+            endpoint,
+            tls_policy,
+            scope,
+            secret_binding,
+        },
+        state,
+    ))
+}
+
+fn provider_kind_from_declaration(provider_id: &str) -> ProviderKind {
+    match provider_id {
+        "eggpool" => ProviderKind::Eggpool,
+        "openai_compatible" => ProviderKind::OpenAiCompatible,
+        "openai" => ProviderKind::OpenAi,
+        "anthropic" => ProviderKind::Anthropic,
+        "google" => ProviderKind::Google,
+        "azure_openai" => ProviderKind::AzureOpenAi,
+        value if value == EGGPOOL_PRESET_ID => ProviderKind::Eggpool,
+        value if value == AZURE_ID => ProviderKind::AzureOpenAi,
+        value if value == CUSTOM_COMPATIBLE_ID => ProviderKind::OpenAiCompatible,
+        value if value.starts_with("other:") => {
+            ProviderKind::Other(value.trim_start_matches("other:").to_owned())
+        }
+        value => ProviderKind::Other(value.to_owned()),
     }
 }
 
@@ -2779,6 +3165,11 @@ fn error_code(error: &EggpoolError) -> &'static str {
         EggpoolError::Conflict => "connection_conflict",
         EggpoolError::NameTaken(_) => "connection_name_taken",
         EggpoolError::Storage => "connection_storage_error",
+        EggpoolError::DeclarationRead => "connection_declaration_read_failed",
+        EggpoolError::DeclarationConflict => "connection_declaration_conflict",
+        EggpoolError::DeclarationWrite => "connection_declaration_write_failed",
+        EggpoolError::InvalidDeclaration => "invalid_connection_declaration",
+        EggpoolError::GlobalDeclarationRequired => "global_connection_required",
         EggpoolError::Rotation(_) => "connection_rotation_failed",
         EggpoolError::Refresh(_) => "connection_refresh_failed",
     }
@@ -3207,6 +3598,105 @@ mod tests {
             },
             operation_id: None,
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_declaration_round_trips_account_without_plaintext_key() {
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(pool, None);
+        let request = generic_request("openai");
+        let spec = normalize_generic(&request).expect("normalize provider request");
+        let id = ProviderConnectionId::new();
+        let declaration = declaration_for_spec(&spec, "account-test");
+        let path = provisioner
+            .declaration_config_path
+            .as_deref()
+            .expect("tests use an isolated global config path");
+
+        write_global_declaration(Some(path), &id, &declaration).expect("write declaration");
+        let contents = std::fs::read_to_string(path).expect("read isolated declaration file");
+        assert!(contents.contains("account-test"));
+        assert!(!contents.contains("generic-test-key"));
+        assert_eq!(
+            read_global_declarations(Some(path))
+                .expect("read declaration")
+                .get(id.as_str()),
+            Some(&declaration)
+        );
+
+        let (materialized, state) =
+            declaration_input(&id, &declaration, None).expect("convert declaration");
+        assert_eq!(materialized.scope, spec.scope);
+        assert_eq!(state, ProviderConnectionState::CredentialMissing);
+        let binding = materialized.secret_binding.expect("stored account binding");
+        assert_eq!(binding.provider_ref, "openai");
+        assert_eq!(binding.account_ref, "account-test");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn reconciliation_adopts_hand_edits_and_keeps_blocked_removal_pending() {
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(pool.clone(), None);
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool);
+        let request = generic_request("openai");
+        let spec = normalize_generic(&request).expect("normalize provider request");
+        let id = ProviderConnectionId::new();
+        let mut declaration = declaration_for_spec(&spec, "hand-edit-account");
+        let path = provisioner
+            .declaration_config_path
+            .as_deref()
+            .expect("tests use an isolated global config path");
+
+        write_global_declaration(Some(path), &id, &declaration).expect("seed declaration");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("initial materialization");
+        let first = store
+            .get(&id)
+            .await
+            .unwrap()
+            .expect("materialized connection");
+        assert_eq!(first.revision, 1);
+        assert_eq!(first.state, ProviderConnectionState::CredentialMissing);
+
+        declaration.display_name = Some("Hand-edited name".to_owned());
+        write_global_declaration(Some(path), &id, &declaration).expect("edit declaration");
+        provisioner.reconcile_once().await.expect("adopt hand edit");
+        let edited = store.get(&id).await.unwrap().expect("edited connection");
+        assert_eq!(edited.id, id);
+        assert_eq!(edited.revision, 2);
+        assert_eq!(edited.display_name, "Hand-edited name");
+
+        store
+            .add_reference(
+                &id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-removal",
+            )
+            .await
+            .unwrap();
+        remove_global_declaration(Some(path), &id).expect("remove declaration");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("pending removal reconciliation");
+        let tombstone = store.get(&id).await.unwrap().expect("blocked row remains");
+        assert_eq!(tombstone.state, ProviderConnectionState::Tombstoned);
+
+        store
+            .remove_reference(
+                &id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-removal",
+            )
+            .await
+            .unwrap();
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("finish pending removal");
+        assert!(store.get(&id).await.unwrap().is_none());
     }
 
     /// Fake endpoint with a configurable status/body. Mirrors `fake_eggpool`

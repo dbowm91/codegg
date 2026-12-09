@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19123
+ceiling = 19131
 banked_on = "2026-12-09"
-banked_at = "9320f233778a8a3fe0f6c06c09f8233d932a02b0"
-reason = "C001 adds fifteen tests for the new delta configuration writer (crates/codegg-config/src/config_write.rs): splice cases, verify-then-write refusals, conflict refusal, and layer isolation."
+banked_at = "5b8c238963dfc93952293515cf0fe102154a2f5e"
+reason = "C002 declaration-schema and C003 materialization/reconciliation tests add eight focused test functions above the existing 19123 ceiling."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -778,6 +778,211 @@ impl ProviderConnectionStore {
         &self.pool
     }
 
+    pub async fn config_materialized_ids(
+        &self,
+    ) -> Result<Vec<ProviderConnectionId>, ProviderConnectionError> {
+        let ids = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT connection_id FROM provider_connection_audit_events WHERE action = 'config:materialized' ORDER BY connection_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sql_error)?;
+        ids.into_iter()
+            .map(|id| ProviderConnectionId::parse(&id).map_err(ProviderConnectionError::Identity))
+            .collect()
+    }
+
+    pub async fn is_config_materialized(
+        &self,
+        id: &ProviderConnectionId,
+    ) -> Result<bool, ProviderConnectionError> {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS(SELECT 1 FROM provider_connection_audit_events WHERE connection_id = ? AND action = 'config:materialized')",
+        )
+        .bind(id.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map(|exists| exists != 0)
+        .map_err(map_sql_error)
+    }
+
+    pub async fn materialize_declaration(
+        &self,
+        id: &ProviderConnectionId,
+        input: NewProviderConnection,
+        state: ProviderConnectionState,
+    ) -> Result<ProviderConnection, ProviderConnectionError> {
+        input.validate()?;
+        if state == ProviderConnectionState::Tombstoned {
+            return Err(ProviderConnectionError::Invalid(
+                "a declaration cannot materialize a tombstone".to_owned(),
+            ));
+        }
+
+        let provider_kind = input.provider_kind.storage_key()?;
+        let (scope_kind, scope_ref) = input.scope.storage_parts();
+        let now = now_millis();
+        let Some(current) = self.get(id).await? else {
+            let mut tx = self.pool.begin().await.map_err(map_sql_error)?;
+            let (secret_ref, secret_provider_ref, secret_account_ref) =
+                secret_columns(input.secret_binding.as_ref());
+            sqlx::query(
+                "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+            )
+            .bind(id.as_str())
+            .bind(&provider_kind)
+            .bind(&input.display_name)
+            .bind(input.endpoint.as_str())
+            .bind(input.tls_policy.storage_key())
+            .bind(scope_kind)
+            .bind(scope_ref)
+            .bind(secret_ref)
+            .bind(secret_provider_ref)
+            .bind(secret_account_ref)
+            .bind(compatibility_state(state).storage_key())
+            .bind(now)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sql_error)?;
+            if is_extended_state(state) {
+                sqlx::query(
+                    "INSERT INTO provider_connection_lifecycle (connection_id, state, revision, time_updated) VALUES (?, ?, 1, ?)",
+                )
+                .bind(id.as_str())
+                .bind(state.storage_key())
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sql_error)?;
+            }
+            sqlx::query(
+                "INSERT INTO provider_connection_audit_events (event_id, connection_id, action, actor_seam, new_revision, endpoint_authority, outcome, time_created) VALUES (?, ?, 'config:materialized', 'local_operator', 1, ?, 'committed', ?)",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(id.as_str())
+            .bind(input.endpoint.as_str())
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sql_error)?;
+            tx.commit().await.map_err(map_sql_error)?;
+            return self
+                .get(id)
+                .await?
+                .ok_or_else(|| ProviderConnectionError::NotFound(id.clone()));
+        };
+
+        if current.state == ProviderConnectionState::Tombstoned
+            || !self.is_config_materialized(id).await?
+        {
+            return Err(ProviderConnectionError::Conflict);
+        }
+        let desired_binding = match (&input.secret_binding, &current.secret_binding) {
+            (Some(desired), Some(existing))
+                if desired.provider_ref == existing.provider_ref
+                    && desired.account_ref == existing.account_ref =>
+            {
+                Some(SecretBindingLocator::new(
+                    existing.secret_ref.clone(),
+                    desired.provider_ref.clone(),
+                    desired.account_ref.clone(),
+                )?)
+            }
+            _ => input.secret_binding.clone(),
+        };
+        let changed = current.provider_kind != input.provider_kind
+            || current.display_name != input.display_name
+            || current.endpoint != input.endpoint
+            || current.tls_policy != input.tls_policy
+            || current.scope != input.scope
+            || current.secret_binding != desired_binding
+            || current.state != state;
+        if !changed {
+            return Ok(current);
+        }
+        if current.state != state {
+            current.transition(state)?;
+        }
+
+        let revision = current.revision.saturating_add(1);
+        let mut tx = self.pool.begin().await.map_err(map_sql_error)?;
+        let (secret_ref, secret_provider_ref, secret_account_ref) =
+            secret_columns(desired_binding.as_ref());
+        let updated = sqlx::query(
+            "UPDATE provider_connections SET provider_kind = ?, display_name = ?, endpoint = ?, tls_policy = ?, scope_kind = ?, scope_ref = ?, secret_ref = ?, secret_provider_ref = ?, secret_account_ref = ?, state = ?, revision = ?, time_updated = ? WHERE id = ? AND revision = ?",
+        )
+        .bind(&provider_kind)
+        .bind(&input.display_name)
+        .bind(input.endpoint.as_str())
+        .bind(input.tls_policy.storage_key())
+        .bind(scope_kind)
+        .bind(scope_ref)
+        .bind(secret_ref)
+        .bind(secret_provider_ref)
+        .bind(secret_account_ref)
+        .bind(compatibility_state(state).storage_key())
+        .bind(revision as i64)
+        .bind(now)
+        .bind(id.as_str())
+        .bind(current.revision as i64)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sql_error)?;
+        if updated.rows_affected() != 1 {
+            tx.rollback().await.map_err(map_sql_error)?;
+            return self.revision_conflict(id, current.revision).await;
+        }
+        if current.provider_kind == input.provider_kind
+            && current.endpoint == input.endpoint
+            && current.tls_policy == input.tls_policy
+        {
+            sqlx::query(
+                "INSERT INTO provider_connection_models (connection_id, revision, model_id, model_name, context_window, max_output_tokens, supports_tools, supports_vision) SELECT connection_id, ?, model_id, model_name, context_window, max_output_tokens, supports_tools, supports_vision FROM provider_connection_models WHERE connection_id = ? AND revision = ?",
+            )
+            .bind(revision as i64)
+            .bind(id.as_str())
+            .bind(current.revision as i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sql_error)?;
+        }
+        if is_extended_state(state) {
+            sqlx::query(
+                "INSERT INTO provider_connection_lifecycle (connection_id, state, revision, time_updated) VALUES (?, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET state = excluded.state, revision = excluded.revision, time_updated = excluded.time_updated",
+            )
+            .bind(id.as_str())
+            .bind(state.storage_key())
+            .bind(revision as i64)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sql_error)?;
+        } else {
+            sqlx::query("DELETE FROM provider_connection_lifecycle WHERE connection_id = ?")
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sql_error)?;
+        }
+        sqlx::query(
+            "INSERT INTO provider_connection_audit_events (event_id, connection_id, action, actor_seam, old_revision, new_revision, endpoint_authority, outcome, time_created) VALUES (?, ?, 'config:updated', 'local_operator', ?, ?, ?, 'committed', ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(id.as_str())
+        .bind(current.revision as i64)
+        .bind(revision as i64)
+        .bind(input.endpoint.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_sql_error)?;
+        tx.commit().await.map_err(map_sql_error)?;
+        self.get(id)
+            .await?
+            .ok_or_else(|| ProviderConnectionError::NotFound(id.clone()))
+    }
+
     pub async fn create(
         &self,
         input: NewProviderConnection,
@@ -1591,6 +1796,40 @@ mod tests {
                 SecretBindingLocator::new(SecretRef::new(), "eggpool", "account-a").unwrap(),
             ),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declaration_materialization_keeps_id_and_is_idempotent() {
+        let pool = pool().await;
+        let store = ProviderConnectionStore::new(pool);
+        let id = ProviderConnectionId::new();
+        let initial = input(ProviderScope::project(ProjectId::new()));
+
+        let created = store
+            .materialize_declaration(&id, initial.clone(), ProviderConnectionState::Active)
+            .await
+            .unwrap();
+        assert_eq!(created.id, id);
+        assert_eq!(created.revision, 1);
+        assert!(store.is_config_materialized(&id).await.unwrap());
+
+        let unchanged = store
+            .materialize_declaration(&id, initial.clone(), ProviderConnectionState::Active)
+            .await
+            .unwrap();
+        assert_eq!(unchanged.revision, 1, "an identical declaration is a no-op");
+
+        let mut edited = initial;
+        edited.display_name = "Edited provider".to_owned();
+        let updated = store
+            .materialize_declaration(&id, edited, ProviderConnectionState::Disabled)
+            .await
+            .unwrap();
+        assert_eq!(updated.id, id);
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.display_name, "Edited provider");
+        assert_eq!(updated.state, ProviderConnectionState::Disabled);
+        assert_eq!(store.config_materialized_ids().await.unwrap(), vec![id]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Config-Declared Provider Connections Roadmap
 
-Status: **active — commissioned 2026-12-09. C001 and C002 are closed; C003 is
-ready for handoff.**
+Status: **active — commissioned 2026-12-09. C001, C002 and C003 are closed;
+C004 is next and its plan is written when it starts.**
 
 Long-term references:
 
@@ -291,7 +291,7 @@ move a connection between checkouts with a file copy.
 |---|---|---|---|---|
 | C001 config write authority | closed 2026-12-09 | `plans/implementation/config-declared-connections/001-config-write-authority.md` | `plans/closure/config-declared-connections/c001-write-authority.md` | — |
 | C002 YAML layer and declaration schema | closed 2026-12-09 | `plans/implementation/config-declared-connections/002-yaml-config-layer.md` | `plans/closure/config-declared-connections/c002-yaml-config-layer.md` | — |
-| C003 `/connect` writes the declaration | ready for handoff | `plans/implementation/config-declared-connections/003-connect-writes-the-config.md` | — | — |
+| C003 `/connect` writes the declaration | closed 2026-12-09 | `plans/implementation/config-declared-connections/003-connect-writes-the-config.md` | — | — |
 | C004 import, reconciliation, delete | blocked | written when C003 closes | — | C003 |
 | C005 retire the definition authorship | blocked | written when C004 closes | — | C004 |
 
