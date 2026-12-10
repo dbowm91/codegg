@@ -344,9 +344,13 @@ mod shell_dispatch_tests {
 
         assert!(get_user_messages(&app).is_empty());
         assert!(app.pending_shell_promotions.is_empty());
-        assert!(get_toasts(&app)
-            .iter()
-            .any(|toast| toast.contains("session before promoting")));
+        assert!(
+            get_toasts(&app)
+                .iter()
+                .any(|toast| toast.contains("Choose an existing conversation")),
+            "the promotion states what to do without naming a missing session: {:?}",
+            get_toasts(&app)
+        );
     }
 
     #[test]

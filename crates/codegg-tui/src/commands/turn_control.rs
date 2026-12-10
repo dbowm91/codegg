@@ -31,27 +31,26 @@ const START_PROMPT: &str = "Continue where you left off.";
 
 /// How the stop/resume key is written wherever the user is told about it.
 ///
-/// One spelling shared by the strip, the confirmation, and the dispatch call:
-/// three independently typed labels are three chances for the hint to name a
-/// key the user cannot find.
-///
-/// The spelling is the chord, not the old bare `x`: ADR-0042 gave the bare
-/// letter to the composer's Helix line-select, so the action moved to
-/// `Ctrl+Alt+X` and the hint has to name the key that actually works.
+/// One spelling shared by the strip, the confirmation and the dispatch call:
+/// three independently typed labels are three chances to name a key the user
+/// cannot find. It is the chord, not the old bare `x`: ADR-0042 gave the bare
+/// letter to the composer, so the action moved to `Ctrl+Alt+X` and the hint
+/// names the key that works.
 pub(crate) const STOP_KEY_LABEL: &str = "Ctrl+Alt+X";
 
 /// Stop the running turn.
 ///
-/// Refuses rather than guessing when there is nothing to stop: a `/stop` on an
-/// idle session should say so, not claim success for a request it never made.
+/// Refuses rather than guessing when there is nothing to stop, and does so
+/// silently: the idle badge is the explanation, so a dialog restates it.
 pub(crate) fn stop(app: &mut App) {
     if !matches!(app.session_state.session_status, SessionStatus::Working) {
         return;
     }
     let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
-        app.messages_state
-            .toasts
-            .error("Cannot stop the agent: no session is bound");
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::StopTurn,
+        );
         return;
     };
     // `TurnCancel` is addressed by `(session_id, turn_id)` and the daemon
@@ -281,6 +280,26 @@ pub(crate) fn expire_pending_stop_armed(app: &mut App) {
         .is_some_and(|armed| armed.elapsed() >= STOP_ARM_WINDOW)
     {
         app.prompt_state.stop_armed_at = None;
+    }
+}
+
+#[cfg(test)]
+mod sessionless_stop_tests {
+    use super::*;
+
+    #[test]
+    fn stopping_a_working_turn_is_queued_during_session_creation() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session_status = SessionStatus::Working;
+        app.session_seam_create_started = true;
+
+        stop(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::StopTurn)
+        );
+        assert_eq!(app.messages_state.toasts.len(), 0);
     }
 }
 

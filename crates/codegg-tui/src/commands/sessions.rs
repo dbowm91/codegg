@@ -3177,6 +3177,44 @@ mod transcript_reload_tests {
     }
 }
 
+#[cfg(test)]
+mod session_choice_tests {
+    use super::*;
+
+    fn last_message(app: &App) -> String {
+        app.messages_state
+            .toasts
+            .iter()
+            .last()
+            .map(|toast| toast.message.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn share_prompts_for_an_existing_session() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_share(&mut app);
+        let message = last_message(&app);
+        assert!(message.contains("existing session") && message.contains("/sessions"));
+    }
+
+    #[test]
+    fn unshare_prompts_for_an_existing_session() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_unshare(&mut app);
+        let message = last_message(&app);
+        assert!(message.contains("existing session") && message.contains("/sessions"));
+    }
+
+    #[test]
+    fn export_prompts_for_an_existing_session() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_export(&mut app, "");
+        let message = last_message(&app);
+        assert!(message.contains("existing session") && message.contains("/sessions"));
+    }
+}
+
 pub(crate) fn dispatch_new(app: &mut App) {
     app.new_session();
 }
@@ -3206,7 +3244,9 @@ pub(crate) fn dispatch_share(app: &mut App) {
                 .error("Session store not available");
         }
     } else {
-        app.messages_state.toasts.info("No active session to share");
+        app.messages_state
+            .toasts
+            .info("Choose an existing session in /sessions to share");
     }
 }
 
@@ -3215,7 +3255,9 @@ pub(crate) fn dispatch_unshare(app: &mut App) {
         let session_id = session.id.clone();
         app.enqueue_tui_command(TuiCommand::UnshareSession { session_id });
     } else {
-        app.messages_state.toasts.info("No active session");
+        app.messages_state
+            .toasts
+            .info("Choose an existing session in /sessions before unsharing");
     }
 }
 
@@ -3234,6 +3276,8 @@ pub(crate) fn dispatch_export(app: &mut App, argument: &str) {
         let session_id = session.id.clone();
         app.enqueue_tui_command(TuiCommand::ExportSession { session_id });
     } else {
-        app.messages_state.toasts.info("No active session");
+        app.messages_state
+            .toasts
+            .info("Choose an existing session in /sessions before exporting");
     }
 }

@@ -50,9 +50,9 @@ fn report_control_unavailable(app: &mut App) {
 /// text after `/control` (possibly empty for the bare lease view).
 pub(crate) fn dispatch_control_command(app: &mut App, args: &str) {
     let Some(session_id) = app.active_session_id().map(str::to_string) else {
-        app.open_info_dialog(
-            crate::components::dialogs::info::InfoType::Control,
-            vec!["No active session — open a session tab first".to_string()],
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::ControlCommand(args.to_string()),
         );
         return;
     };
@@ -792,5 +792,23 @@ mod tests {
         assert!(joined.contains("revision"));
         assert!(!joined.contains("cggt_"));
         assert!(!joined.contains("secret"));
+    }
+
+    #[test]
+    fn control_command_defers_until_session_creation_finishes() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_seam_create_started = true;
+
+        dispatch_control_command(&mut app, "status");
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(
+                &crate::commands::session_seam::DeferredAction::ControlCommand(
+                    "status".to_string()
+                )
+            )
+        );
+        assert_eq!(app.messages_state.toasts.len(), 0);
     }
 }

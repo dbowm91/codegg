@@ -468,7 +468,7 @@ pub(crate) fn handle_shell_event(app: &mut app::App, event: codegg::shell::Shell
                     };
                     if app.session_state.session.is_none() {
                         app.messages_state.toasts.warning(
-                            "Shell output remains private because no session is bound; select a session before promoting it",
+                            "Shell output remains private until you choose an existing conversation to receive it",
                         );
                         return;
                     }
@@ -532,7 +532,7 @@ pub(crate) fn handle_shell_include(
     if app.session_state.session.is_none() {
         app.messages_state
             .toasts
-            .warning("Select a session before promoting shell output; the output remains private");
+            .warning("Choose an existing conversation before promoting shell output; it remains private until then");
         return;
     }
     let cmd_id = ShellCommandId(id);
@@ -775,19 +775,24 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
 /// question. The daemon reads its own run bytes, redacts the assembled
 /// evidence, stages it and admits the turn **together**. There is no second
 /// request, and therefore no `pending` row that survives a failed one.
-fn submit_shell_ask(app: &mut app::App, id: u64, run_id: String, question: String) {
+pub(super) fn submit_shell_ask(app: &mut app::App, id: u64, run_id: String, question: String) {
     use codegg::protocol::core::{CoreRequest, CoreResponse};
 
+    let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::AskShellQuestion {
+                id,
+                run_id,
+                question,
+            },
+        );
+        return;
+    };
     let Some(client) = app.core_client.clone() else {
         app.messages_state
             .toasts
             .error("Cannot submit shell question: no daemon is connected");
-        return;
-    };
-    let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
-        app.messages_state
-            .toasts
-            .warning("Select a session before asking about shell output");
         return;
     };
     let Some(tx) = app.tui_cmd_tx.clone() else {
@@ -842,7 +847,7 @@ fn submit_shell_ask_standalone(app: &mut app::App, id: u64, text: String) {
             app.prompt_state.prompt.set_text(text);
             app.messages_state
                 .toasts
-                .warning("Select a session before asking about shell output; evidence remains in the composer");
+                .warning("Shell evidence remains in the composer until a conversation is selected");
             return;
         };
         let Some(tx) = app.tui_cmd_tx.clone() else {
@@ -1752,7 +1757,7 @@ mod promotion_tests {
 
 #[cfg(test)]
 mod shell_list_projection_tests {
-    use super::handle_shell_list;
+    use super::{handle_shell_event, handle_shell_include, handle_shell_list, submit_shell_ask};
     use crate::app::App;
     use codegg::protocol::projection::dto::ShellRunProjection;
     use codegg::protocol::projection::replay::{
@@ -1935,6 +1940,79 @@ mod shell_list_projection_tests {
             !text.contains("[promoted]"),
             "a run with no daemon binding is not claimed: {text}"
         );
+    }
+
+    #[test]
+    fn shell_include_keeps_output_private_until_an_existing_conversation_is_chosen() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.prompt_state
+            .prompt
+            .set_text("keep this draft".to_string());
+
+        handle_shell_include(&mut app, 17, "summary".into(), None);
+
+        let message = toast_text(&app);
+        assert!(
+            message.contains("Choose an existing conversation"),
+            "{message}"
+        );
+        assert!(message.contains("remains private"), "{message}");
+        assert_eq!(app.prompt_state.prompt.text(), "keep this draft");
+        assert!(app.pending_session_actions.is_empty());
+    }
+
+    #[test]
+    fn automatic_shell_promotion_remains_private_without_a_selected_conversation() {
+        let mut app = App::new_for_testing("/tmp".into());
+        local_entry(&mut app, 18, "echo private");
+        assert!(app
+            .shell_store
+            .get(codegg::shell::types::ShellCommandId(18))
+            .is_some_and(|entry| entry.promote_after));
+
+        handle_shell_event(
+            &mut app,
+            codegg::shell::ShellEvent::Exited {
+                id: codegg::shell::types::ShellCommandId(18),
+                status: Some(0),
+                elapsed: std::time::Duration::from_secs(1),
+            },
+        );
+
+        let message = toast_text(&app);
+        assert!(
+            message.contains("choose an existing conversation"),
+            "{message}"
+        );
+        assert!(!app
+            .shell_store
+            .get(codegg::shell::types::ShellCommandId(18))
+            .is_some_and(|entry| entry.promoted));
+    }
+
+    #[test]
+    fn shell_question_is_deferred_with_its_run_and_question_intact() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_seam_create_started = true;
+
+        submit_shell_ask(
+            &mut app,
+            19,
+            "daemon-run-19".to_string(),
+            "why did it fail?".to_string(),
+        );
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(
+                &crate::commands::session_seam::DeferredAction::AskShellQuestion {
+                    id: 19,
+                    run_id: "daemon-run-19".to_string(),
+                    question: "why did it fail?".to_string(),
+                }
+            )
+        );
+        assert!(app.messages_state.toasts.is_empty());
     }
 }
 

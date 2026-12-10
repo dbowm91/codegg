@@ -985,14 +985,19 @@ async fn the_task_command_carries_its_bound_in_the_argument() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_agent_family_is_executed_by_the_daemon() {
     let recorder = Arc::new(RecordingClient::default());
-    let mut app = app_with_project(recorder.clone());
+    let mut app = app_with_recorder(recorder.clone());
+    app.session_state.session = Some(codegg::session::Session {
+        id: "schedule-session".to_string(),
+        workspace_id: Some("workspace-1".to_string()),
+        ..Default::default()
+    });
 
     crate::commands::tasks::start_list_tasks(&mut app);
     wait_for_command(&recorder, "schedules").await;
     assert_eq!(
         recorded_for(&recorder, "schedules"),
         Some(("schedules".to_string(), String::new(), String::new())),
-        "the schedule listing must be executed as the catalog's schedules command"
+        "the session-scoped schedule listing must be executed as the catalog's schedules command"
     );
 }
 

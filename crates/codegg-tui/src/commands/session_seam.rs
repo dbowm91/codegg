@@ -9,11 +9,33 @@ use codegg::protocol::core::{CoreRequest, CoreResponse};
 pub(crate) const MAX_DEFERRED_ACTIONS: usize = 8;
 
 /// Session-scoped TUI actions that may be held until an initial session exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DeferredAction {
     OpenConnectionSelection,
     OpenGoalPanel,
     OpenControlPanel,
+    OpenQueue,
+    ConsolidateMemory,
+    ListTasksLegacy,
+    ScheduleTask {
+        interval_secs: u64,
+        message: String,
+    },
+    SpawnSubagent {
+        agent_name: String,
+        prompt: String,
+    },
+    StopTurn,
+    CompactSession,
+    ApplyChangeReview {
+        generation: u64,
+    },
+    ControlCommand(String),
+    AskShellQuestion {
+        id: u64,
+        run_id: String,
+        question: String,
+    },
 }
 
 /// Why a deferred action could not arm its SessionCreate request.
@@ -31,9 +53,7 @@ impl SessionCreateRefusal {
             Self::CoreClientUnavailable => {
                 "Core client unavailable; cannot start the requested action".to_string()
             }
-            Self::ProjectTabUnavailable => {
-                "No active project tab".to_string()
-            }
+            Self::ProjectTabUnavailable => "No active project tab".to_string(),
             Self::ProjectContextUnavailable(reason) => {
                 format!("Cannot resolve the selected project context: {reason}")
             }
@@ -320,6 +340,38 @@ fn run_deferred_action(app: &mut App, action: DeferredAction) {
                     .toasts
                     .error("Cannot open the control panel because its project context changed");
             }
+        }
+        DeferredAction::OpenQueue => crate::commands::queue::open_queue_box(app),
+        DeferredAction::ConsolidateMemory => {
+            crate::commands::memory::start_memory_consolidate(app);
+        }
+        DeferredAction::ListTasksLegacy => crate::commands::tasks::start_list_tasks(app),
+        DeferredAction::ScheduleTask {
+            interval_secs,
+            message,
+        } => {
+            crate::commands::tasks::start_task_schedule(app, interval_secs, message);
+        }
+        DeferredAction::SpawnSubagent { agent_name, prompt } => {
+            crate::commands::tasks::handle_spawn_subagent(app, agent_name, prompt);
+        }
+        DeferredAction::StopTurn => crate::commands::turn_control::stop(app),
+        DeferredAction::CompactSession => crate::commands::compaction::handle_compact_session(app),
+        DeferredAction::ApplyChangeReview { generation } => {
+            if app.change_review_state.is_open() && app.change_review_state.generation == generation
+            {
+                crate::commands::change_review::accept(app);
+            }
+        }
+        DeferredAction::ControlCommand(args) => {
+            crate::commands::control::dispatch_control_command(app, &args);
+        }
+        DeferredAction::AskShellQuestion {
+            id,
+            run_id,
+            question,
+        } => {
+            crate::commands::shell::submit_shell_ask(app, id, run_id, question);
         }
     }
 }

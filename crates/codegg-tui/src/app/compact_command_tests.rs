@@ -290,11 +290,11 @@ async fn an_answer_about_another_session_is_not_reported_as_this_sessions_compac
     );
 }
 
-/// With no session attached there is nothing to compact. The refusal used to be
-/// a toast repeating the empty session state the TUI already renders; the command
-/// now asks for nothing and announces nothing, so this asserts both halves.
+/// With no session, the compact command asks for one instead of repeating the
+/// empty session state the TUI already renders. With no daemon to ask, it
+/// reports the transport cause rather than a session precondition.
 #[test]
-fn the_compact_command_asks_nothing_when_no_session_is_attached() {
+fn the_compact_command_requests_a_session_instead_of_repeating_empty_state() {
     let mut app = App::new_for_testing("/tmp".into());
     dispatch(&mut app, "/compact");
     assert!(
@@ -305,9 +305,20 @@ fn the_compact_command_asks_nothing_when_no_session_is_attached() {
         app.session_state.compaction_count, 0,
         "no session means no compaction can have happened"
     );
+    let announced: Vec<&str> = app
+        .messages_state
+        .toasts
+        .iter()
+        .map(|toast| toast.message.as_str())
+        .collect();
+    assert_eq!(
+        announced.len(),
+        1,
+        "the command reports the one thing that stopped it: {announced:?}"
+    );
     assert!(
-        app.messages_state.toasts.is_empty(),
-        "the empty session state is the explanation; a toast would duplicate it"
+        !announced[0].to_ascii_lowercase().contains("session"),
+        "the refusal names the transport, not a session: {announced:?}"
     );
 }
 

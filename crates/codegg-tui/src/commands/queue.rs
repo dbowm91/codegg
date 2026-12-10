@@ -402,9 +402,10 @@ pub fn open_queue_box(app: &mut App) {
 
     let session_id = app.active_session_id().map(str::to_owned);
     let Some(session_id) = session_id else {
-        app.messages_state
-            .toasts
-            .warning("No active session. Open one to use /queue.");
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::OpenQueue,
+        );
         return;
     };
 
@@ -1042,51 +1043,45 @@ mod tests {
     use super::*;
     use codegg_core::session::user_prompt_queue::UserPromptQueueError;
 
-    /// A missing session gets a visible refusal, while an already-mounted box
-    /// stays silent because the command has already produced its result.
+    /// A request behind the in-flight create is queued; once bound, the
+    /// ordinary queue path opens the box as before.
     #[test]
-    fn opening_the_queue_box_reports_when_no_session_is_attached() {
-        let mut unattached = App::new_for_testing("/tmp".into());
-        assert!(
-            unattached.active_session_id().is_none(),
-            "the fixture must have no session, or this case proves nothing"
-        );
-        open_queue_box(&mut unattached);
-        assert!(
-            !unattached.ui_state.dialog.is_open(),
-            "no session means no queue to show, got {:?}",
-            unattached.ui_state.dialog
-        );
-        let refusal = unattached
-            .messages_state
-            .toasts
-            .iter()
-            .next()
-            .expect("the missing-session precondition must be reported");
-        assert_eq!(
-            refusal.message,
-            "No active session. Open one to use /queue."
-        );
+    fn opening_the_queue_box_defers_while_session_creation_is_pending() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.session_seam_create_started = true;
 
-        let mut attached = App::new_for_testing("/tmp".into());
-        let tab = attached
+        open_queue_box(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::OpenQueue)
+        );
+        assert!(!app.ui_state.dialog.is_open());
+        assert_eq!(app.messages_state.toasts.len(), 0);
+    }
+
+    #[test]
+    fn opening_the_queue_box_with_a_session_mounts_the_dialog_once() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let tab = app
             .project_tabs
             .active_mut()
             .expect("a testing app has one project tab");
         tab.session_id = Some("queue-test-session".into());
-        open_queue_box(&mut attached);
+        app.session_state.session = Some(codegg::session::Session {
+            id: "queue-test-session".into(),
+            ..Default::default()
+        });
+
+        open_queue_box(&mut app);
         assert!(
-            matches!(attached.ui_state.dialog, Dialog::Queue),
-            "the control must open the box, got {:?}",
-            attached.ui_state.dialog
+            matches!(app.ui_state.dialog, Dialog::Queue),
+            "the action must open the box, got {:?}",
+            app.ui_state.dialog
         );
-        let toast_count = attached.messages_state.toasts.len();
-        open_queue_box(&mut attached);
-        assert_eq!(
-            attached.messages_state.toasts.len(),
-            toast_count,
-            "opening an already visible queue remains silent"
-        );
+        let toast_count = app.messages_state.toasts.len();
+        open_queue_box(&mut app);
+        assert_eq!(app.messages_state.toasts.len(), toast_count);
     }
 
     /// Every code this module maps is pinned against the daemon's real

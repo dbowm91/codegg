@@ -219,16 +219,25 @@ async fn request_schedule_detail(
 }
 
 pub(crate) fn start_list_tasks(app: &mut App) {
+    if app
+        .project_execution_context()
+        .ok()
+        .is_some_and(|context| context.project_id.is_some())
+    {
+        crate::commands::work_orders::start_tasks_command(app);
+        return;
+    }
     let Some(session) = app.session_state.session.as_ref() else {
-        app.messages_state
-            .toasts
-            .warning("Listing tasks requires an active session.");
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::ListTasksLegacy,
+        );
         return;
     };
     let Some(workspace_id) = session.workspace_id.clone() else {
         app.messages_state
             .toasts
-            .warning("Listing tasks requires a session bound to a workspace.");
+            .warning("Task listing requires a project workspace.");
         return;
     };
     let request_id = app.dialog_state.task_list_request.begin();
@@ -337,15 +346,19 @@ pub(crate) fn apply_task_operation_finished(
 
 pub(crate) fn start_task_schedule(app: &mut App, interval_secs: u64, message: String) {
     let Some(session) = app.session_state.session.as_ref() else {
-        app.messages_state
-            .toasts
-            .warning("Scheduling a task requires an active session.");
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::ScheduleTask {
+                interval_secs,
+                message,
+            },
+        );
         return;
     };
     let Some(workspace_id) = session.workspace_id.clone() else {
         app.messages_state
             .toasts
-            .warning("Scheduling a task requires a session bound to a workspace.");
+            .warning("Scheduling a task requires a project workspace.");
         return;
     };
     let request_id = app.dialog_state.task_view.schedule_request.begin();
@@ -465,17 +478,18 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
         return;
     }
 
+    let Some(session) = app.session_state.session.clone() else {
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::SpawnSubagent { agent_name, prompt },
+        );
+        return;
+    };
+
     let Some(core_client) = app.core_client.clone() else {
         app.messages_state
             .toasts
             .warning("Spawning a subagent requires an available daemon.");
-        return;
-    };
-
-    let Some(session) = app.session_state.session.clone() else {
-        app.messages_state
-            .toasts
-            .warning("Spawning a subagent requires an active session.");
         return;
     };
     let context = match app.project_execution_context() {
@@ -724,6 +738,7 @@ mod tests {
         ScheduleIdResolutionError, SCHEDULE_DISPLAY_ID_LEN,
     };
     use crate::app::App;
+    use crate::app::Dialog;
     use serde_json::json;
 
     fn summary(id: &str, workspace_id: &str) -> codegg::protocol::dto::ScheduleSummaryDto {
@@ -939,43 +954,93 @@ mod tests {
     }
 
     #[test]
-    fn task_refusals_name_missing_session_workspace_and_daemon_without_echoing() {
-        let mut no_session = App::new_for_testing("/tmp".to_string());
-        start_list_tasks(&mut no_session);
-        start_task_schedule(&mut no_session, 60, "check status".to_string());
-        assert!(no_session
-            .messages_state
-            .toasts
-            .iter()
-            .all(|toast| toast.message.contains("active session")));
+    fn project_task_listing_uses_the_task_view_without_a_session() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let project_id = "project-1".to_string();
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("a testing app has one project tab");
+        tab.project_id = Some(project_id.clone());
+        tab.workspace_id = Some("workspace-1".to_string());
+        tab.workspace_root = Some(std::path::PathBuf::from("/tmp"));
 
-        let mut no_workspace = App::new_for_testing("/tmp".to_string());
-        no_workspace.session_state.session = Some(codegg::session::Session {
+        start_list_tasks(&mut app);
+
+        assert_eq!(
+            app.dialog_state.task_view.project_id.as_deref(),
+            Some(project_id.as_str())
+        );
+        assert!(matches!(app.ui_state.dialog, Dialog::TaskView));
+        assert!(app.session_state.session.is_none());
+    }
+
+    #[test]
+    fn legacy_task_listing_defers_until_session_creation_finishes() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_seam_create_started = true;
+
+        start_list_tasks(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::ListTasksLegacy)
+        );
+        assert!(app.messages_state.toasts.is_empty());
+    }
+
+    #[test]
+    fn session_scoped_task_mutations_defer_with_their_arguments() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_seam_create_started = true;
+
+        start_task_schedule(&mut app, 60, "check status".to_string());
+        handle_spawn_subagent(&mut app, "reviewer".to_string(), "check status".to_string());
+
+        assert!(app.pending_session_actions.contains(
+            &crate::commands::session_seam::DeferredAction::ScheduleTask {
+                interval_secs: 60,
+                message: "check status".to_string(),
+            }
+        ));
+        assert!(app.pending_session_actions.contains(
+            &crate::commands::session_seam::DeferredAction::SpawnSubagent {
+                agent_name: "reviewer".to_string(),
+                prompt: "check status".to_string(),
+            }
+        ));
+        assert!(app.messages_state.toasts.is_empty());
+    }
+
+    #[test]
+    fn task_schedule_reports_a_missing_project_workspace() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
             id: "session-1".to_string(),
             project_id: "project-1".to_string(),
             directory: "/tmp".to_string(),
             ..Default::default()
         });
-        start_list_tasks(&mut no_workspace);
-        start_task_schedule(&mut no_workspace, 60, "check status".to_string());
-        assert!(no_workspace
-            .messages_state
-            .toasts
-            .iter()
-            .all(|toast| toast.message.contains("workspace")));
 
-        let mut no_daemon = App::new_for_testing("/tmp".to_string());
-        handle_spawn_subagent(
-            &mut no_daemon,
-            "agent".to_string(),
-            "check status".to_string(),
-        );
-        assert!(no_daemon
-            .messages_state
-            .toasts
-            .iter()
-            .any(|toast| toast.message.contains("available daemon")));
-        assert!(no_daemon.messages_state.messages.messages.is_empty());
+        start_task_schedule(&mut app, 60, "check status".to_string());
+
+        assert!(app.messages_state.toasts.iter().any(|toast| {
+            toast.message.contains("project workspace")
+                && !toast.message.to_ascii_lowercase().contains("session")
+        }));
+    }
+
+    #[test]
+    fn subagent_spawn_reports_the_core_cause_when_binding_cannot_start() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+
+        handle_spawn_subagent(&mut app, "agent".to_string(), "check status".to_string());
+
+        assert!(app.messages_state.toasts.iter().any(|toast| {
+            toast.message.contains("Core client unavailable")
+                && !toast.message.to_ascii_lowercase().contains("session")
+        }));
+        assert!(app.messages_state.messages.messages.is_empty());
     }
 
     #[test]

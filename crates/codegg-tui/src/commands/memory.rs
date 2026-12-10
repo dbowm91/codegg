@@ -579,9 +579,10 @@ pub(crate) fn dispatch_memory_consolidate(app: &mut App) {
 
 pub(crate) fn start_memory_consolidate(app: &mut App) {
     if app.session_state.session.is_none() {
-        app.messages_state
-            .toasts
-            .info("No session is attached, so there is nothing to consolidate.");
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::ConsolidateMemory,
+        );
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -662,5 +663,24 @@ pub(crate) fn dispatch_habit_dismiss(app: &mut App, argument: &str) {
         let _ = send_tui(tx, TuiCommand::HabitDismiss { id });
     } else {
         warn_habit_store_unavailable(app);
+    }
+}
+
+#[cfg(test)]
+mod sessionless_consolidation_tests {
+    use super::*;
+
+    #[test]
+    fn memory_consolidation_is_queued_during_session_creation() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_seam_create_started = true;
+
+        start_memory_consolidate(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::ConsolidateMemory)
+        );
+        assert_eq!(app.messages_state.toasts.len(), 0);
     }
 }

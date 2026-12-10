@@ -84,18 +84,29 @@ fn empty_context_cost_and_usage_boxes_paint_no_explanatory_prose() {
 }
 
 #[test]
-fn queue_without_an_active_session_produces_visible_feedback() {
+fn queue_action_opens_for_the_selected_session() {
     let mut app = App::new_for_testing("/tmp".into());
+    let tab = app
+        .project_tabs
+        .active_mut()
+        .expect("a testing app has one project tab");
+    tab.session_id = Some("queue-render-session".into());
+    app.session_state.session = Some(codegg::session::Session {
+        id: "queue-render-session".into(),
+        ..Default::default()
+    });
+
     open_queue_box(&mut app);
+
     assert!(
-        !app.ui_state.dialog.is_open(),
-        "a missing session cannot mount a queue box"
+        matches!(app.ui_state.dialog, Dialog::Queue),
+        "the queue action must mount its dialog"
     );
     let rows = render_app(&mut app, 80, 24);
     let text = rows.concat();
     assert!(
-        text.contains("No active session. Open one to use /queue."),
-        "the command must name its missing session precondition: {rows:#?}"
+        text.contains("Queue"),
+        "the queue must be visible: {rows:#?}"
     );
 }
 

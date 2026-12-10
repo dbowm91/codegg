@@ -16,8 +16,10 @@ use codegg::protocol::core::CoreResponse;
 /// Ask the daemon to compact this session's context.
 pub(crate) fn handle_compact_session(app: &mut App) {
     if app.session_state.session.is_none() {
-        // No session means no compaction request can be issued; the empty session state is visible already.
-
+        crate::commands::session_seam::with_session(
+            app,
+            crate::commands::session_seam::DeferredAction::CompactSession,
+        );
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -68,6 +70,25 @@ pub(crate) fn apply_compact_session_finished(
         app.messages_state.toasts.error(&message);
     } else {
         app.messages_state.toasts.info(&message);
+    }
+}
+
+#[cfg(test)]
+mod sessionless_compaction_tests {
+    use super::*;
+
+    #[test]
+    fn compaction_is_queued_during_session_creation() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_seam_create_started = true;
+
+        handle_compact_session(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::CompactSession)
+        );
+        assert_eq!(app.messages_state.toasts.len(), 0);
     }
 }
 

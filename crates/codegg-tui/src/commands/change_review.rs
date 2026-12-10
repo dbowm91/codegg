@@ -42,7 +42,9 @@ pub enum ApplyRefusal {
 impl ApplyRefusal {
     pub fn message(&self) -> &'static str {
         match self {
-            ApplyRefusal::SessionUnavailable => "applying this change requires an active session",
+            ApplyRefusal::SessionUnavailable => {
+                "the apply request cannot resolve its conversation identity"
+            }
             ApplyRefusal::WorkspaceUnavailable => {
                 "applying this change requires an active workspace"
             }
@@ -259,6 +261,15 @@ pub fn apply_opened(
 /// weaken, extend, or bypass any daemon precondition.
 pub fn accept(app: &mut App) {
     if !app.change_review_state.is_open() {
+        return;
+    }
+    if app.active_session_id().is_none() {
+        let action = crate::commands::session_seam::DeferredAction::ApplyChangeReview {
+            generation: app.change_review_state.generation,
+        };
+        if !app.pending_session_actions.contains(&action) {
+            crate::commands::session_seam::with_session(app, action);
+        }
         return;
     }
     let preview_id = app.change_review_state.preview_id.clone();
@@ -913,5 +924,42 @@ mod tests {
         assert!(frontend.message().contains("candidate"));
         assert!(daemon.contains("unsaved"));
         assert_ne!(frontend.message(), daemon);
+    }
+
+    #[test]
+    fn sessionless_apply_waits_for_binding_without_marking_the_review_refused() {
+        use crate::app::state::change_review::ReviewVerdict;
+        use codegg_protocol::lsp::LspPreviewPatchDto;
+
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        open_carried(
+            &mut app,
+            LspPreviewCandidateDto {
+                preview_id: "sessionless-preview".to_string(),
+                preview_revision: 1,
+                preview_digest: "c".repeat(64),
+                kind: "formatting".to_string(),
+                title: "Format src/lib.rs".to_string(),
+                provenance: "editor:format:src/lib.rs".to_string(),
+                patches: vec![LspPreviewPatchDto {
+                    path: "src/lib.rs".to_string(),
+                    patch: PATCH.to_string(),
+                    original_hash: base_hash(),
+                }],
+            },
+        );
+        assert!(app.change_review_state.is_open());
+        let generation = app.change_review_state.generation;
+        app.session_seam_create_started = true;
+
+        accept(&mut app);
+
+        assert_eq!(
+            app.pending_session_actions.back(),
+            Some(&crate::commands::session_seam::DeferredAction::ApplyChangeReview { generation })
+        );
+        assert!(app.change_review_state.is_open());
+        assert_eq!(app.change_review_state.verdict, ReviewVerdict::Pending);
+        assert!(app.messages_state.toasts.is_empty());
     }
 }
