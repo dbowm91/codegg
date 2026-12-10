@@ -33,9 +33,17 @@ production source, and a guard keeps it that way.
   it calls `set_capabilities_without_session`, queues `ModelDialogConnectionsLoad`, and returns.
 - `crates/codegg-tui/src/components/dialogs/model.rs` — `CapabilityCatalogState::NoSession` and the
   `ladder_spans` copy "reasoning capabilities unavailable: no active session".
-- `crates/codegg-tui/src/app/mod.rs` — prompt submission refuses with "No session is bound to this
-  view; the prompt was not submitted"; connection selection refuses with "No active session. Open or
-  create one before selecting a connection."
+- `crates/codegg-tui/src/app/mod.rs` — `dispatch_turn_submit_request` refuses with "No session is
+  bound to this view; the prompt was not submitted"; connection selection refuses with "No active
+  session. Open or create one before selecting a connection."
+- `crates/codegg-tui/src/commands/prompt.rs` — **prompt submission already binds a session on demand**
+  for the local TUI: `start_session_create_for_prompt` sends `CoreRequest::SessionCreate` for the
+  captured workspace and `apply_session_create_for_prompt` applies one route-validated completion and
+  submits the captured prompt exactly once. `app/prompt_turn.rs` decides
+  `needs_session_create = !is_ws_attach_transport() && (session.is_none() || (workspace_active &&
+  !session_matches_selection))`. The refusal above is therefore reachable only when that continuation
+  was not armed — the WebSocket attach transport, a missing project tab, or a failed create — and it
+  reports the wrong reason for all three.
 - `crates/codegg-tui/src/commands/queue.rs` — "/queue" refuses with "No active session. Open one to
   use /queue." (`dispatch_queue_command` and one test-facing site).
 - `crates/codegg-tui/src/commands/control.rs` — "No active session — open a session tab first".
@@ -115,9 +123,14 @@ capability label other than a session one.
 a typed refusal enum. Acceptance: unit tests for reuse, single creation under two immediate calls,
 and each refusal variant.
 
-**WP-C — prompt submission.** Submission with no session binds and submits exactly once; the refusal
-path is reachable only for a typed non-session reason. Acceptance: unit test; the existing
-`fail_unstarted_turn` path is asserted not to fire for the no-session case.
+**WP-C — prompt submission.** Keep the existing on-demand continuation and correct its residual
+refusal. This work package is **smaller than originally planned**: the local path already creates the
+session and submits once, so the change is to make `dispatch_turn_submit_request`'s no-session branch
+unreachable in the ordinary case and, where it is still reachable, report the true cause — the
+transport does not support session creation, the project tab is missing, or the create failed with
+the daemon's message. Acceptance: a unit test that the local no-session submit creates and submits
+exactly once; a unit test that the refusal string after a failed create carries the daemon's reason;
+no test asserts a session-named sentence.
 
 **WP-D — selection.** Model and reasoning selection works with no session and persists as the
 project default (ADR-0085 §4.5); with a session it remains a session selection. Acceptance: unit
