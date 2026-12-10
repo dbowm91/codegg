@@ -223,3 +223,46 @@ anything not converted with its reason.
 Work packages A and B are independent and can proceed in parallel; C–E depend on B; F depends on A–E.
 The inventory in §3 is the checklist — do not consider the milestone complete while any row is
 undispositioned.
+
+## 17. WP-E disposition table (measured 2026-12-10)
+
+Every §3 row the conversion touched, with what it said, what it does now, and where the action lands.
+`seam` means the action is queued behind one coalesced `SessionCreate` and runs when the session binds,
+in the order the user asked for it. The guard (`scripts/check_no_session_named_refusals.py`) reports
+zero production sites and passes its own `--self-test`.
+
+| Site | Said | Now |
+|---|---|---|
+| `change_review.rs::accept` | "applying this change requires an active session" | `seam` — defers with the preview generation; a review replaced meanwhile is not applied |
+| `compaction.rs::handle_compact_session` | nothing at all (a bare `return`) | `seam` — `/compact` before a session now opens one and compacts |
+| `control.rs::dispatch_control_command` | "No active session — open a session tab first" | `seam` — carries the command's own arguments |
+| `memory.rs::start_memory_consolidate` | "No session is attached, so there is nothing to consolidate." | `seam` |
+| `queue.rs::open_queue_box` | "No active session. Open one to use /queue." | `seam` |
+| `tasks.rs::start_list_tasks` | "Listing tasks requires an active session." | project-scoped Task view when a project is in scope, else `seam` |
+| `tasks.rs::start_task_schedule` | "Scheduling a task requires an active session." | `seam` — carries interval and message |
+| `tasks.rs::handle_spawn_subagent` | "Spawning a subagent requires an active session." | `seam` — carries agent name and prompt |
+| `turn_control.rs::stop` | "Cannot stop the agent: no session is bound" | `seam`; the idle case stays a silent no-op, as the recorded effect says it must |
+| `shell.rs::submit_shell_ask` | "Select a session before asking about shell output" | `seam` — carries run id and question; the daemon check moved after it |
+| `app/mod.rs::submit_prompt` | "No session is bound to this view; the prompt was not submitted" | prompt submission creates the session (WP-C) and carries the text |
+| `app/prompt_turn.rs` | "No session bound to the daemon connection; prompt was not submitted" | the same path reports the project route it could not resolve |
+| `sessions.rs::dispatch_share` | "No active session to share" | data state: names the session list, because the object shared must already hold content |
+| `sessions.rs::dispatch_unshare` | "No active session" | data state, as above |
+| `sessions.rs::dispatch_export` | "No active session" | data state, as above |
+| `shell.rs::handle_shell_event` (auto-promotion) | "Shell output remains private because no session is bound…" | privacy fact, no missing-session sentence |
+| `shell.rs::handle_shell_include` | "Select a session before promoting shell output…" | the same fact, stated as a choice the user has not made yet |
+| `shell.rs::submit_shell_ask_standalone` | "Select a session before asking…" | the same, and the draft stays in the composer |
+
+Two findings worth recording rather than burying in the diff:
+
+1. `ApplyRefusal::SessionUnavailable` is not a toast. It is the change-review box's own refusal line,
+   rendered inside the review beside the diff, and its severity is the review's verdict state. The
+   toast policy therefore does not govern it; the session-named class does, which is why its message
+   changed while the other three `ApplyRefusal` messages stayed.
+2. `share`, `unshare` and `export` were deliberately **not** converted to the seam. Creating a session
+   on demand and then sharing it would share an empty conversation, which is a worse answer than
+   saying which list to pick from. The distinction is stable: `control`, `/queue`, `/stop`, `/compact`
+   and task scheduling act on a project's own state, while these three act on a conversation's
+   content, and content is what a new session does not have.
+
+`ApplyRefusal::WorkspaceUnavailable` still says "requires an active workspace"; it is rendered copy and
+belongs to S002 WP-F, not to this milestone's conversion.
