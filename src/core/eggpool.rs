@@ -27,7 +27,7 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use codegg_config::config_write::{apply_delta, ConfigDelta};
+use codegg_config::config_write::{apply_delta, apply_deltas_to_path, ConfigDelta};
 use codegg_config::schema::{
     AuthConfig as ConfigAuthConfig, ConnectionDeclaration, ConnectionScope, ConnectionScopeKind,
     ConnectionTlsPolicy,
@@ -42,8 +42,9 @@ use codegg_protocol::provider::{
     ConnectionHealthDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
     ConnectionRotateChange, ConnectionRotateStatusDto, CreateEggpoolConnectionRequest,
     CreateEggpoolConnectionResult, CreateProviderConnectionRequest, EggpoolConnectionScope,
-    EggpoolTlsPolicy, ProviderConnectionScope, ProviderConnectionSummaryDto,
-    ProviderCredentialKind, ProviderModelDto, ProviderTlsPolicy, SecretInputRef,
+    EggpoolTlsPolicy, ProviderConnectionImportReportDto, ProviderConnectionImportSkipDto,
+    ProviderConnectionScope, ProviderConnectionSummaryDto, ProviderCredentialKind,
+    ProviderModelDto, ProviderTlsPolicy, SecretInputRef,
 };
 use codegg_providers::qualification::{CatalogOutcome, CredentialVerification};
 use codegg_providers::setup_catalog::{
@@ -219,6 +220,60 @@ struct ProbeResult {
 struct RotationSecret {
     value: String,
     expires_at: Instant,
+}
+
+/// What one import run did, or would have done.
+///
+/// The import is the one-time migration of the rows that predate the
+/// configuration file. The report names what the file gained, what the file
+/// already declared, and what was left alone. It never carries a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionImportReport {
+    /// The run's identifier, recorded in the receipt beside the file.
+    pub run_id: String,
+    /// True when the run reported and wrote nothing.
+    pub dry_run: bool,
+    /// The configuration file the run read and wrote.
+    pub file: String,
+    /// The connection ids whose declaration this run wrote into the file.
+    ///
+    /// A dry run names the ids a real run would write, and writes nothing.
+    pub declarations_written: Vec<String>,
+    /// The connection ids the file already declared and this run took over.
+    ///
+    /// A dry run names the ids a real run would take over, and takes over
+    /// none.
+    pub adopted: Vec<String>,
+    /// The connection ids this run did not import, with the reason.
+    pub skipped: Vec<ConnectionImportSkip>,
+}
+
+impl ConnectionImportReport {
+    /// The protocol projection of one import run.
+    pub fn to_dto(&self) -> ProviderConnectionImportReportDto {
+        ProviderConnectionImportReportDto {
+            run_id: self.run_id.clone(),
+            dry_run: self.dry_run,
+            file: self.file.clone(),
+            declarations_written: self.declarations_written.clone(),
+            adopted: self.adopted.clone(),
+            skipped: self
+                .skipped
+                .iter()
+                .map(|skip| ProviderConnectionImportSkipDto {
+                    id: skip.id.clone(),
+                    reason: skip.reason.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// One connection the import did not take, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionImportSkip {
+    pub id: String,
+    pub reason: String,
 }
 
 /// Crash-consistency: per-connection maps are ephemeral caches; the SQL
@@ -2240,6 +2295,122 @@ impl ProviderConnectionProvisioner {
         }
         count("transition:tombstoned").await == 0
     }
+
+    /// Import the provider connections that predate the configuration file.
+    ///
+    /// The import is a one-time migration, not a repair: it runs only when
+    /// an operator asks for it, it writes every declaration in one atomic
+    /// replace, and a dry run writes nothing at all -- no file, no event, no
+    /// receipt.
+    ///
+    /// A row is a candidate when the file has never described it -- it
+    /// carries no `config:materialized` event -- and its state admits a
+    /// credential. A declaration already in the file wins over the row for
+    /// the same id: the import adopts the row instead of rewriting the
+    /// declaration. A row whose declaration vanished is a removal, and a
+    /// removal is never an import.
+    ///
+    /// The ownership marker is recorded after the file write, never before:
+    /// a marker without a declaration would let the reconcile pass purge the
+    /// row it was meant to describe.
+    pub async fn import_declarations(
+        &self,
+        dry_run: bool,
+    ) -> Result<ConnectionImportReport, EggpoolError> {
+        let path = self
+            .declaration_config_path
+            .clone()
+            .or_else(codegg_config::global_config_path)
+            .ok_or(EggpoolError::DeclarationRead)?;
+        let declarations = read_global_declarations(self.declaration_config_path.as_deref())?;
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        let rows = store.list().await.map_err(|_| EggpoolError::Storage)?;
+        let owned = store
+            .config_materialized_ids()
+            .await
+            .map_err(|_| EggpoolError::Storage)?
+            .into_iter()
+            .map(|id| id.as_str().to_owned())
+            .collect::<HashSet<_>>();
+
+        let mut report = ConnectionImportReport {
+            run_id: uuid::Uuid::new_v4().to_string(),
+            dry_run,
+            file: path.display().to_string(),
+            declarations_written: Vec::new(),
+            adopted: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let mut deltas: Vec<ConfigDelta> = Vec::new();
+        for row in &rows {
+            let id = row.id.as_str();
+            // The file already owns this row. A declaration that vanished is
+            // a removal, and the provisioner's delete path owns it; an import
+            // never resurrects a retired connection.
+            if owned.contains(id) {
+                continue;
+            }
+            // The declaration wins: the file is authoritative, so the row is
+            // taken over by it rather than rewritten.
+            if declarations.contains_key(id) {
+                report.adopted.push(id.to_owned());
+                continue;
+            }
+            if let Some(reason) = import_skip_reason(row.state) {
+                report.skipped.push(ConnectionImportSkip {
+                    id: id.to_owned(),
+                    reason: reason.to_owned(),
+                });
+                continue;
+            }
+            match declaration_for_import(&row.id, row) {
+                Ok(declaration) => {
+                    let value = serde_json::to_value(&declaration)
+                        .map_err(|_| EggpoolError::InvalidDeclaration)?;
+                    deltas.push(ConfigDelta::from_segments(["connections", id], value));
+                    report.declarations_written.push(id.to_owned());
+                }
+                Err(reason) => report.skipped.push(ConnectionImportSkip {
+                    id: id.to_owned(),
+                    reason,
+                }),
+            }
+        }
+        if dry_run {
+            return Ok(report);
+        }
+        if !deltas.is_empty() {
+            apply_deltas_to_path(&path, ConfigLayerKind::Global, &deltas).map_err(|error| {
+                match error {
+                    codegg_config::config_write::ConfigWriteError::Conflict { .. } => {
+                        EggpoolError::DeclarationConflict
+                    }
+                    codegg_config::config_write::ConfigWriteError::InvalidConnectionId {
+                        ..
+                    } => EggpoolError::InvalidDeclaration,
+                    _ => EggpoolError::DeclarationWrite,
+                }
+            })?;
+        }
+        let mut taken = report.declarations_written.clone();
+        taken.extend(report.adopted.iter().cloned());
+        for id in &taken {
+            let Ok(connection_id) = ProviderConnectionId::parse(id) else {
+                continue;
+            };
+            if let Err(error) = store.adopt_config_materialized(&connection_id).await {
+                // The declaration is in the file and the row is not owned yet.
+                // The next run adopts it, and until then the row keeps
+                // working from its own columns.
+                tracing::warn!(%id, ?error, "imported provider connection could not be adopted");
+            }
+        }
+        if !taken.is_empty() {
+            write_import_receipt(&path, &report)?;
+        }
+        Ok(report)
+    }
 }
 
 fn read_global_declarations(
@@ -2335,6 +2506,162 @@ fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDe
         account_id: Some(account_id.to_owned()),
         enabled: Some(true),
     }
+}
+
+/// Why a row is not an import candidate, if it is not one.
+fn import_skip_reason(state: ProviderConnectionState) -> Option<&'static str> {
+    match state {
+        ProviderConnectionState::Active | ProviderConnectionState::CredentialMissing => None,
+        ProviderConnectionState::Disabled => Some("the connection is disabled"),
+        ProviderConnectionState::Tombstoned => Some("the connection is retired"),
+        ProviderConnectionState::ProvisioningRotating => {
+            Some("the connection is still provisioning")
+        }
+        ProviderConnectionState::Error => Some("the connection is in an error state"),
+        ProviderConnectionState::Stale => Some("the connection is stale"),
+    }
+}
+
+/// The declaration that describes a row the file has not described yet.
+///
+/// Every field comes from the row, so materializing the declaration changes
+/// nothing the row already said. The provider id is the row's credential
+/// provider reference, because the row's `provider_kind` column is the
+/// storage key of the provider kind and reads `openai_compatible` for a
+/// provider whose id is `custom`.
+fn declaration_for_row(row: &ProviderConnection) -> Result<ConnectionDeclaration, String> {
+    let binding = row.secret_binding.as_ref();
+    let provider_kind = match binding {
+        Some(binding) => binding.provider_ref.clone(),
+        None => row
+            .provider_kind
+            .storage_key()
+            .map_err(|error| error.to_string())?,
+    };
+    let account_id = binding
+        .map(|binding| binding.account_ref.clone())
+        .unwrap_or_else(|| row.id.as_str().to_owned());
+    let scope = match &row.scope {
+        ProviderScope::Personal { owner } => ConnectionScope {
+            kind: ConnectionScopeKind::Personal,
+            owner: Some(owner.as_str().to_owned()),
+            project_id: None,
+            deployment_id: None,
+        },
+        ProviderScope::Project { project_id } => ConnectionScope {
+            kind: ConnectionScopeKind::Project,
+            owner: None,
+            project_id: Some(project_id.as_str().to_owned()),
+            deployment_id: None,
+        },
+        ProviderScope::Deployment { deployment_id } => ConnectionScope {
+            kind: ConnectionScopeKind::Deployment,
+            owner: None,
+            project_id: None,
+            deployment_id: Some(deployment_id.clone()),
+        },
+    };
+    Ok(ConnectionDeclaration {
+        provider_kind: Some(provider_kind),
+        display_name: Some(row.display_name.clone()),
+        endpoint: Some(row.endpoint.as_str().to_owned()),
+        tls_policy: Some(match row.tls_policy {
+            TlsPolicy::Required => ConnectionTlsPolicy::Required,
+            TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
+            TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
+        }),
+        scope: Some(scope),
+        auth: Some(ConfigAuthConfig::Stored {
+            account_id: Some(account_id.clone()),
+        }),
+        account_id: Some(account_id),
+        enabled: Some(true),
+    })
+}
+
+/// The declaration an import writes for a row, resolved the way the file
+/// resolves it.
+///
+/// The import never writes a declaration the file would refuse: the same
+/// resolution the reconcile pass performs decides whether the row can be
+/// described at all, so a row whose display name is not addressable or whose
+/// endpoint and TLS policy disagree is reported instead of written.
+fn declaration_for_import(
+    id: &ProviderConnectionId,
+    row: &ProviderConnection,
+) -> Result<ConnectionDeclaration, String> {
+    let declaration = declaration_for_row(row)?;
+    let resolved = declaration
+        .resolve(
+            id.as_str(),
+            Some(ConfigLayerKind::Global),
+            Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID),
+        )
+        .map_err(|errors| errors.join("; "))?;
+    let tls_policy = match resolved.tls_policy {
+        Some(ConnectionTlsPolicy::Required) => TlsPolicy::Required,
+        Some(ConnectionTlsPolicy::Optional) => TlsPolicy::Optional,
+        Some(ConnectionTlsPolicy::Disabled) => TlsPolicy::Disabled,
+        None => return Err("the declaration has no TLS policy".to_owned()),
+    };
+    Endpoint::new(resolved.endpoint.as_deref().unwrap_or_default(), tls_policy)
+        .map_err(|error| error.to_string())?;
+    Ok(resolved)
+}
+
+/// The durable record of one import run.
+///
+/// The receipt names the ids the run took and the run that took them. It
+/// sits beside the configuration file it describes. It is a record, not the
+/// idempotence mechanism: the ownership marker in the row family is what
+/// makes a second run take nothing.
+fn write_import_receipt(
+    config_path: &Path,
+    report: &ConnectionImportReport,
+) -> Result<(), EggpoolError> {
+    let path = config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("connection-import.json");
+    let imported = report
+        .declarations_written
+        .iter()
+        .chain(report.adopted.iter())
+        .cloned()
+        .collect::<Vec<_>>();
+    let skipped = report
+        .skipped
+        .iter()
+        .map(|skip| serde_json::json!({ "id": skip.id, "reason": skip.reason }))
+        .collect::<Vec<_>>();
+    let receipt = serde_json::json!({
+        "run_id": report.run_id,
+        "file": report.file,
+        "time_created": now_millis(),
+        "imported": imported,
+        "skipped": skipped,
+    });
+    let body = serde_json::to_vec_pretty(&receipt).map_err(|_| EggpoolError::DeclarationWrite)?;
+    write_file_atomically(&path, &body)
+}
+
+/// Write a file through a temporary name and a rename.
+///
+/// The receipt must never be half written: a reader that saw a partial
+/// receipt would read it as a run that took nothing.
+fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<(), EggpoolError> {
+    let temporary = path.with_extension(format!(
+        "json.tmp.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&temporary, contents).map_err(|_| EggpoolError::DeclarationWrite)?;
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        tracing::warn!(%error, path = %path.display(), "import receipt could not be replaced");
+        return Err(EggpoolError::DeclarationWrite);
+    }
+    Ok(())
 }
 
 fn provider_connection_input(
@@ -4293,6 +4620,302 @@ mod tests {
             "unchanged reconcile does not rewrite credential record"
         );
         assert_eq!(revision, second_revision);
+    }
+
+    /// A connection row the configuration file has never described.
+    ///
+    /// The store's `create` path writes no `config:materialized` event, so
+    /// the row it produces is exactly the legacy row the import exists for.
+    async fn legacy_connection_row(pool: &sqlx::SqlitePool) -> ProviderConnection {
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        store
+            .create(NewProviderConnection {
+                provider_kind: ProviderKind::OpenAiCompatible,
+                display_name: "legacy-connection".to_owned(),
+                endpoint: Endpoint::new("https://legacy.example/v1", TlsPolicy::Required)
+                    .expect("legacy endpoint"),
+                tls_policy: TlsPolicy::Required,
+                scope: ProviderScope::personal(
+                    PrincipalId::parse(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID)
+                        .expect("owner id"),
+                ),
+                secret_binding: Some(
+                    SecretBindingLocator::new(
+                        SecretRef::parse("legacy-secret").expect("secret ref"),
+                        "custom".to_owned(),
+                        "legacy-account".to_owned(),
+                    )
+                    .expect("secret binding"),
+                ),
+            })
+            .await
+            .expect("seed legacy connection row")
+    }
+
+    /// A provisioner, a credential store and one legacy row, ready to import.
+    async fn import_fixture(
+        pool: &sqlx::SqlitePool,
+    ) -> (
+        ProviderConnectionProvisioner,
+        Arc<codegg_providers::CredentialStore>,
+        ProviderConnection,
+    ) {
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        credentials
+            .put(
+                "custom",
+                Some("legacy-account"),
+                codegg_providers::CredentialKind::ApiKey,
+                "legacy-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed credential");
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let row = legacy_connection_row(pool).await;
+        (provisioner, credentials, row)
+    }
+
+    /// The receipt the import leaves beside the configuration file.
+    fn import_receipt_path(provisioner: &ProviderConnectionProvisioner) -> PathBuf {
+        provisioner
+            .declaration_config_path
+            .as_deref()
+            .and_then(Path::parent)
+            .expect("configuration directory")
+            .join("connection-import.json")
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_import_writes_one_declaration_per_unrecorded_row() {
+        let _env = DeclaredAuthEnvGuard::new("import-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+
+        let report = provisioner
+            .import_declarations(false)
+            .await
+            .expect("import declarations");
+
+        assert_eq!(
+            report.declarations_written,
+            vec![row.id.as_str().to_owned()]
+        );
+        assert!(report.adopted.is_empty(), "nothing was adopted");
+        assert!(report.skipped.is_empty(), "nothing was skipped");
+        assert!(!report.dry_run);
+
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("read declarations");
+        let declaration = declarations
+            .get(row.id.as_str())
+            .expect("the imported declaration is in the file");
+        assert_eq!(declaration.provider_kind.as_deref(), Some("custom"));
+        assert_eq!(
+            declaration.display_name.as_deref(),
+            Some("legacy-connection")
+        );
+        assert_eq!(
+            declaration.endpoint.as_deref(),
+            Some("https://legacy.example/v1")
+        );
+        assert_eq!(declaration.tls_policy, Some(ConnectionTlsPolicy::Required));
+        assert_eq!(declaration.enabled, Some(true));
+
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        assert!(
+            store
+                .is_config_materialized(&row.id)
+                .await
+                .expect("ownership marker"),
+            "the imported row is owned by the file"
+        );
+
+        let receipt = std::fs::read_to_string(import_receipt_path(&provisioner))
+            .expect("read import receipt");
+        assert!(
+            receipt.contains(row.id.as_str()),
+            "the receipt names the id"
+        );
+        assert!(
+            receipt.contains(&report.run_id),
+            "the receipt names the run"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_second_import_takes_nothing_and_leaves_the_file_alone() {
+        let _env = DeclaredAuthEnvGuard::new("import-idempotent-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, _row) = import_fixture(&pool).await;
+        provisioner
+            .import_declarations(false)
+            .await
+            .expect("first import");
+        let file = std::fs::read_to_string(
+            provisioner
+                .declaration_config_path
+                .as_deref()
+                .expect("configuration path"),
+        )
+        .expect("read configuration file");
+
+        let second = provisioner
+            .import_declarations(false)
+            .await
+            .expect("second import");
+
+        assert!(
+            second.declarations_written.is_empty(),
+            "nothing was written"
+        );
+        assert!(second.adopted.is_empty(), "nothing was adopted");
+        assert!(second.skipped.is_empty(), "nothing was skipped");
+        let after = std::fs::read_to_string(
+            provisioner
+                .declaration_config_path
+                .as_deref()
+                .expect("configuration path"),
+        )
+        .expect("read configuration file");
+        assert_eq!(file, after, "a second import does not rewrite the file");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_import_adopts_a_row_the_file_already_declares() {
+        let _env = DeclaredAuthEnvGuard::new("import-adopt-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+        let hand_written = ConnectionDeclaration {
+            provider_kind: Some("custom".to_owned()),
+            display_name: Some("hand-written".to_owned()),
+            endpoint: Some("https://legacy.example/v1".to_owned()),
+            tls_policy: Some(ConnectionTlsPolicy::Required),
+            scope: Some(declared_auth_scope()),
+            auth: Some(ConfigAuthConfig::Stored {
+                account_id: Some("legacy-account".to_owned()),
+            }),
+            account_id: Some("legacy-account".to_owned()),
+            enabled: Some(true),
+        };
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &row.id,
+            &hand_written,
+        )
+        .expect("write declaration");
+
+        let report = provisioner
+            .import_declarations(false)
+            .await
+            .expect("import declarations");
+
+        assert!(
+            report.declarations_written.is_empty(),
+            "the declaration in the file is not rewritten"
+        );
+        assert_eq!(report.adopted, vec![row.id.as_str().to_owned()]);
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("read declarations");
+        assert_eq!(
+            declarations
+                .get(row.id.as_str())
+                .expect("the declaration is still in the file")
+                .display_name
+                .as_deref(),
+            Some("hand-written"),
+            "the file stays authoritative for the declaration"
+        );
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        assert!(
+            store
+                .is_config_materialized(&row.id)
+                .await
+                .expect("ownership marker"),
+            "the adopted row is owned by the file"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_dry_run_import_writes_nothing() {
+        let _env = DeclaredAuthEnvGuard::new("import-dry-run-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+
+        let report = provisioner
+            .import_declarations(true)
+            .await
+            .expect("dry-run import");
+
+        assert!(report.dry_run);
+        assert_eq!(
+            report.declarations_written,
+            vec![row.id.as_str().to_owned()]
+        );
+        assert!(
+            !provisioner
+                .declaration_config_path
+                .as_deref()
+                .expect("configuration path")
+                .exists(),
+            "a dry run writes no configuration file"
+        );
+        assert!(
+            !import_receipt_path(&provisioner).exists(),
+            "a dry run writes no receipt"
+        );
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        assert!(
+            !store
+                .is_config_materialized(&row.id)
+                .await
+                .expect("ownership marker"),
+            "a dry run records no ownership"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_imported_declaration_projects_onto_the_row_it_describes() {
+        let _env = DeclaredAuthEnvGuard::new("import-projection-master");
+        let pool = migrated_pool().await;
+        let (provisioner, _credentials, row) = import_fixture(&pool).await;
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let before = store
+            .get(&row.id)
+            .await
+            .expect("read connection")
+            .expect("legacy row");
+
+        provisioner
+            .import_declarations(false)
+            .await
+            .expect("import declarations");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile the imported declaration");
+
+        let after = store
+            .get(&row.id)
+            .await
+            .expect("read connection")
+            .expect("projected row");
+        assert_eq!(
+            before.revision, after.revision,
+            "the projection of the row's own declaration does not move the revision"
+        );
+        assert_eq!(
+            before.secret_binding, after.secret_binding,
+            "the row keeps its own secret reference"
+        );
+        assert_eq!(after.state, ProviderConnectionState::Active);
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -1189,3 +1189,16 @@ dependent = "codegg-tui"
 [[dependencies]]
 member = "egglsp"
 dependent = "codegg-tui"
+
+# C004 WP-E: end-to-end parity for inline and stored declaration auth.
+[[groups]]
+id = "provider_declaration_parity"
+member = "codegg"
+paths = [
+  "src/core/eggpool.rs",
+  "src/core/session_selection.rs",
+  "crates/codegg-core/src/provider_connections.rs",
+  "crates/codegg-providers/src/auth_types.rs",
+  "crates/codegg-config/src/schema.rs",
+]
+targets = ["provider_declaration_parity"]

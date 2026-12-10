@@ -50,6 +50,23 @@ impl CoreDaemon {
                     }),
                 }
             }
+            CoreRequest::ProviderConnectionImport { dry_run } => {
+                let Some(provisioner) = self.eggpool_provisioner.as_ref() else {
+                    return Ok(CoreResponse::Error {
+                        code: "provider_connections_unavailable".to_string(),
+                        message: "Provider connections require a daemon SQLite catalog".to_string(),
+                    });
+                };
+                match provisioner.import_declarations(dry_run).await {
+                    Ok(report) => Ok(CoreResponse::ProviderConnectionImported {
+                        report: report.to_dto(),
+                    }),
+                    Err(error) => Ok(CoreResponse::Error {
+                        code: eggpool_error_code(&error).to_string(),
+                        message: eggpool_error_message(&error).to_string(),
+                    }),
+                }
+            }
             CoreRequest::ProviderSetupList => Ok(CoreResponse::ProviderSetupList {
                 providers: provider_setup_catalog_dtos(),
             }),

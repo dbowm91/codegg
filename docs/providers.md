@@ -332,6 +332,37 @@ codegg models -p anthropic
 codegg -m anthropic/<model-id>
 ```
 
+## Importing connections into the configuration file
+
+Connections created before the configuration file existed live only in the
+daemon's catalog. `codegg connections import` writes them into the global
+configuration file, once, so the file describes every connection you have.
+
+```bash
+codegg connections import --dry-run   # report what would be imported
+codegg connections import             # write the declarations
+```
+
+The command runs in the daemon, which owns both the catalog and the file, and
+it is a local-only operation: it rewrites your own global configuration file,
+so it never answers on a remote connection.
+
+- A connection the file already declares is **adopted**, not rewritten. The
+  file stays authoritative for it.
+- A connection that is disabled, retired, or still provisioning is **skipped**,
+  and the report says why.
+- A connection whose display name cannot be written in a model string, or
+  whose endpoint and TLS policy disagree, is **skipped** rather than written
+  in a form the file would refuse.
+- A second run takes nothing: the file's ownership of a connection is recorded
+  on the connection itself, so the import is idempotent.
+
+Every declaration the run writes lands in one atomic replace, so the file
+never holds half an import. The run also leaves a receipt,
+`connection-import.json`, beside the configuration file, naming the run and
+the connections it took. A dry run writes nothing at all - no file, no
+receipt - and reports what a real run would take.
+
 ## See also
 
 - `architecture/provider.md`: registry, credential resolution, and connection lifecycle.
@@ -353,6 +384,14 @@ contract against `ConnectionDeclaration::resolve` in
 `crates/codegg-config/src/schema.rs` and `reconcile_once`,
 `declaration_input`, `declaration_auth_failure_reason`, `create_connection`,
 `finalize` and `retired_by_replacement` in `src/core/eggpool.rs`.
+
+Verified 2026-12-10 for the one-time import against `import_declarations`,
+`declaration_for_row` and `declaration_for_import` in `src/core/eggpool.rs`,
+`adopt_config_materialized` in
+`crates/codegg-core/src/provider_connections.rs`, `apply_deltas_to_path` in
+`crates/codegg-config/src/config_write.rs`, the `provider_connection_import`
+descriptor in `crates/codegg-core/src/authorization/policy.rs`, and the
+`connections import` command in `crates/codegg-cli/src/main.rs`.
 
 Verified 2026-12-09 for connection naming and rotation against
 `EggpoolProvisioner::create_connection` and `display_name_for` in

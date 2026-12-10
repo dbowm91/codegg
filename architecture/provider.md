@@ -500,6 +500,73 @@ Covered by `successful_provision_persists_redacted_connection_and_catalog`,
 `connection_replacement_repoints_only_sessions_pinned_to_the_retired_id` and
 `reusing_a_name_replaces_that_connection` in `src/core/eggpool.rs`.
 
+### The One-Time Import (C004 WP-C)
+
+`ProviderConnectionProvisioner::import_declarations` (`src/core/eggpool.rs`)
+migrates the connection rows that predate the configuration file into it,
+once, on an operator's command. The surface is `codegg connections import
+[--dry-run]`, which sends `CoreRequest::ProviderConnectionImport`
+(`crates/codegg-protocol/src/core.rs`) and is served by the daemon
+(`src/core/daemon_providers.rs`). The request is local-only — it rewrites the
+owner's global configuration file — and its authorization descriptor is
+`ScopeKind::Opaque` with `Capability::ProjectConfigure`, so a team principal
+fails closed and only the local owner may run it. It is not a composer
+command: a one-time maintenance operation does not belong in every session's
+command list.
+
+**The candidate set.** A row is a candidate when it carries no
+`config:materialized` audit event — that event is the ownership marker the
+store checks — and its effective state is `active` or `credential_missing`. A
+`disabled` row is not imported: a disabled declaration carries no secret
+binding, so importing it would retract the credential the row still holds. A
+retired row is not imported: the provisioner's delete path owns an explicit
+removal, and a rotation's row has already left the file.
+
+**The shadowing rule.** A declaration already in the file wins over the row
+for the same id: the import does not rewrite it, and it adopts the row
+instead, so the file's declaration projects onto that row. A row whose
+declaration vanished is a removal and is never an import candidate.
+
+**Adoption.** `materialize_declaration` answers `Conflict` for a row that
+carries no `config:materialized` event, so the import records that event for
+every row it takes. The event is the ownership marker; there is no second
+mechanism and no new column.
+`ProviderConnectionStore::adopt_config_materialized`
+(`crates/codegg-core/src/provider_connections.rs`) writes it without touching
+the definition columns or the revision. The marker is written *after* the
+file, never before: a marker without a declaration would let the reconcile
+pass purge the row it was meant to describe.
+
+**The provider id is recovered from the binding.** The row's `provider_kind`
+column is the storage key of the provider kind and reads `openai_compatible`
+for a provider whose id is `custom`, so the declaration's `provider_kind` — the
+provider id — is taken from the row's `secret_provider_ref`, with the column
+as the fallback for a row that carries no binding.
+
+**One write, and a receipt.** Every declaration the import writes lands in
+one atomic multi-delta replace (`codegg_config::config_write::apply_deltas_to_path`),
+so the file never holds half an import. A durable receipt —
+`connection-import.json` beside the configuration file, written through a
+temporary name and a rename — names the run id and the ids the run took. It is
+a record, not the idempotence mechanism: the ownership marker is what makes a
+second run take nothing. A dry run writes nothing at all — no file, no event,
+no receipt — and its report names what a real run would take.
+
+**A declaration the file would refuse is never written.** The import resolves
+every candidate through the same `ConnectionDeclaration::resolve` the
+reconcile pass uses and validates its endpoint against its TLS policy, so a
+row whose display name is not addressable or whose endpoint and TLS policy
+disagree is reported as skipped instead of written.
+
+Covered by `the_import_writes_one_declaration_per_unrecorded_row`,
+`a_second_import_takes_nothing_and_leaves_the_file_alone`,
+`the_import_adopts_a_row_the_file_already_declares`,
+`a_dry_run_import_writes_nothing` and
+`the_imported_declaration_projects_onto_the_row_it_describes` in
+`src/core/eggpool.rs`, and
+`the_connection_import_request_round_trips_without_secrets` in
+`crates/codegg-protocol/src/core.rs`.
+
 ### Provider-Neutral Provisioning (M002)
 
 `ProviderConnectionProvisioner` (`src/core/eggpool.rs`; historical alias
@@ -2362,6 +2429,21 @@ in `src/core/eggpool.rs`; and the refusal sentences against
 `pinned_connection_state_message`, `pinned_connection_missing_message` and
 `selection_outcome_message` in `src/core/session_selection.rs` with the
 `connection_state` and `connection_missing` arms in `src/core/daemon_turns.rs`.
+
+Verified 2026-12-10 for the one-time import against
+`import_declarations`, `declaration_for_row`, `declaration_for_import`,
+`import_skip_reason`, `write_import_receipt` and `write_file_atomically` in
+`src/core/eggpool.rs`; `adopt_config_materialized`, `is_config_materialized`,
+`config_materialized_ids` and `materialize_declaration` in
+`crates/codegg-core/src/provider_connections.rs`;
+`apply_deltas_to_path` and `check_connection_ids` in
+`crates/codegg-config/src/config_write.rs`;
+`CoreRequest::ProviderConnectionImport`,
+`CoreResponse::ProviderConnectionImported` and `is_local_only` in
+`crates/codegg-protocol/src/core.rs`; the `provider_connection_import`
+descriptor in `crates/codegg-core/src/authorization/policy.rs`; the
+`ProviderConnectionImport` arm in `src/core/daemon_providers.rs`; and the
+`connections import` command in `crates/codegg-cli/src/main.rs`.
 
 Verified 2026-12-10 for config-declared connection materialization, the
 projection revision and the rotation contract against

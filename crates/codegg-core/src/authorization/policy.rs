@@ -255,6 +255,13 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::ProjectConfigure),
         ),
+        // The import rewrites the owner's global configuration file, so no
+        // project linkage exists and a team principal fails closed.
+        R::ProviderConnectionImport { .. } => OperationDescriptor::new(
+            "provider_connection_import",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
         R::ProviderSetupList => {
             OperationDescriptor::new("provider_setup_list", ScopeKind::Enumeration, None)
         }

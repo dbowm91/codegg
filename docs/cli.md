@@ -154,6 +154,19 @@ codegg auth logout openai
 history. On a fresh profile, the first protected write creates a managed master
 key automatically. See `docs/providers.md` for credential resolution details.
 
+### Importing connections into the configuration file
+
+```bash
+codegg connections import --dry-run   # report what would be imported
+codegg connections import             # write the declarations
+```
+
+The import migrates the connections that predate the configuration file into
+it, once. The daemon owns both the catalog and the file, so the command runs
+there; it is local-only, because it rewrites your own global configuration
+file. A dry run reports what a real run would take and writes nothing. See
+`docs/providers.md` for the candidate and shadowing rules.
+
 ## Configuration and diagnostics
 
 ```bash
@@ -394,6 +407,12 @@ HTTP client; it takes a server URL and an optional `--token`. The local socket
 equivalent is `codegg daemon attach`, which is always available.
 
 ## Source verification
+
+Verified 2026-12-10 for the `connections import` command against the
+`Connections`/`ConnectionsCommand` clap enums and `cmd_connections_import` in
+`crates/codegg-cli/src/main.rs`, `CoreRequest::ProviderConnectionImport` in
+`crates/codegg-protocol/src/core.rs`, and `import_declarations` in
+`src/core/eggpool.rs`.
 
 Verified 2026-12-09 that `exec` and `models` accept `KIND:NAME/MODEL` against
 `ModelAddress::parse` in `crates/codegg-core/src/session/qualified_model.rs`

@@ -742,6 +742,19 @@ kind = "module"
 note = "Socket transport endpoints in the daemon home, outside every checkout."
 
 [[root]]
+id = "module.provider_connections"
+path = "src/core/eggpool.rs"
+surface = "daemon"
+scope = "non-checkout"
+disposition = "out-of-contract"
+mediation = "none"
+owner = "ProviderConnectionProvisioner"
+locator = "managed-root: the user-scoped global configuration directory"
+lifetime = "daemon lifetime"
+kind = "module"
+note = "Provider connection provisioning writes the owner's global configuration file and the import receipt beside it. The configuration file is written only through the configuration write authority (`codegg_config::config_write` deltas); the receipt is written through a temporary name and a rename. Both land in the user-scoped configuration directory, outside every checkout."
+
+[[root]]
 id = "module.ide"
 path = "src/ide/mod.rs"
 surface = "daemon"

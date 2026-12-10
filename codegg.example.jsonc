@@ -185,9 +185,10 @@
     }
   },
 
-  // File-declared connections are read and validated from this section.
-  // Prefer env references or the credential store; a literal project-layer
-  // auth.value produces a warning because it lives in the checkout.
+  // File-declared connections are read from the global config for durable
+  // materialization. This api_key env reference resolves when the variable is
+  // set; prefer env references or the credential store, never a literal key.
+  // A literal project-layer auth.value warns because it lives in the checkout.
   "connections": {
     "work-anthropic": {
       "provider_kind": "anthropic",

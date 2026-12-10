@@ -13,9 +13,9 @@ use crate::provider::{
     ConnectionDetailDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
     ConnectionRotateChange, ConnectionRotateStatusDto, CreateEggpoolConnectionRequest,
     CreateEggpoolConnectionResult, CreateProviderConnectionRequest, CreateProviderConnectionResult,
-    ProviderConnectionSummaryDto, ProviderModelDto, ProviderSetupEntryDto, PurgeOutcome,
-    SecretInput, SecretInputRef, SessionLifecycleProjection, SessionSelectionDto,
-    UpdateSessionSelectionRequest,
+    ProviderConnectionImportReportDto, ProviderConnectionSummaryDto, ProviderModelDto,
+    ProviderSetupEntryDto, PurgeOutcome, SecretInput, SecretInputRef, SessionLifecycleProjection,
+    SessionSelectionDto, UpdateSessionSelectionRequest,
 };
 
 /// Core protocol version.
@@ -1704,6 +1704,9 @@ pub enum CoreResponse {
     ProviderConnectionCreated {
         result: CreateProviderConnectionResult,
     },
+    ProviderConnectionImported {
+        report: ProviderConnectionImportReportDto,
+    },
     ProviderSetupList {
         providers: Vec<ProviderSetupEntryDto>,
     },
@@ -3050,6 +3053,12 @@ pub enum CoreRequest {
     /// as a temporary compatibility adapter over the same generic service.
     ProviderConnectionCreate {
         request: CreateProviderConnectionRequest,
+    },
+    /// Import the provider connections that predate the configuration file
+    /// into it, once, with a receipt. The daemon owns the rows and the file,
+    /// so the request carries nothing but the dry-run flag.
+    ProviderConnectionImport {
+        dry_run: bool,
     },
     /// Secret-free daemon-owned provider setup catalog for selection
     /// surfaces. Carries no secrets and is safe for remote transport.
@@ -4876,6 +4885,8 @@ impl CoreRequest {
             // cache. The operator disposition removes one of those
             // trees, and it is just as local.
             Self::ScratchUsage { .. } | Self::ScratchReclaim { .. }
+            // The import rewrites the owner's global configuration file.
+            | Self::ProviderConnectionImport { .. }
         )
     }
 }
@@ -5825,7 +5836,8 @@ mod tests {
     use super::*;
     use crate::provider::{
         CreateProviderConnectionRequest, EggpoolConnectionScope, EggpoolTlsPolicy,
-        ProviderConnectionScope, ProviderCredentialKind, ProviderSetupEntryDto, ProviderTlsPolicy,
+        ProviderConnectionImportSkipDto, ProviderConnectionScope, ProviderCredentialKind,
+        ProviderSetupEntryDto, ProviderTlsPolicy,
     };
     use crate::ui::UiEffect;
 
@@ -6228,6 +6240,45 @@ mod tests {
         let json = serde_json::to_string(&request).unwrap();
         let round_tripped: CreateProviderConnectionRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(round_tripped, request);
+    }
+
+    #[test]
+    fn the_connection_import_request_round_trips_without_secrets() {
+        let request = CoreRequest::ProviderConnectionImport { dry_run: true };
+        let encoded = serde_json::to_value(&request).expect("the request encodes");
+        assert_eq!(encoded["type"], "provider_connection_import");
+        let decoded: CoreRequest = serde_json::from_value(encoded).expect("the request decodes");
+        match decoded {
+            CoreRequest::ProviderConnectionImport { dry_run } => assert!(dry_run),
+            other => panic!("expected ProviderConnectionImport, got {other:?}"),
+        }
+        // The import carries no credential, and it rewrites the owner's
+        // global configuration file, so it never leaves the local socket.
+        assert!(!CoreRequest::ProviderConnectionImport { dry_run: false }.is_secret_bearing());
+        assert!(CoreRequest::ProviderConnectionImport { dry_run: false }.is_local_only());
+
+        let response = CoreResponse::ProviderConnectionImported {
+            report: ProviderConnectionImportReportDto {
+                run_id: "run-1".to_string(),
+                dry_run: false,
+                file: "/tmp/codegg/codegg.yaml".to_string(),
+                declarations_written: vec!["legacy-connection".to_string()],
+                adopted: Vec::new(),
+                skipped: vec![ProviderConnectionImportSkipDto {
+                    id: "retired-connection".to_string(),
+                    reason: "the connection is retired".to_string(),
+                }],
+            },
+        };
+        let json = serde_json::to_string(&response).expect("the response encodes");
+        assert!(json.contains("provider_connection_imported"));
+        let round_tripped: CoreResponse =
+            serde_json::from_str(&json).expect("the response decodes");
+        assert_eq!(
+            serde_json::to_value(&round_tripped).expect("the response re-encodes"),
+            serde_json::to_value(&response).expect("the response encodes"),
+            "the import report must round-trip without loss"
+        );
     }
 
     #[test]

@@ -309,6 +309,16 @@ enum BrowserCommand {
 }
 
 #[derive(Subcommand, Clone, Debug)]
+enum ConnectionsCommand {
+    /// Import the provider connections that predate the configuration file
+    Import {
+        /// Report what the import would take, without writing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Clone, Debug)]
 enum Commands {
     /// Run offline tool-selection advisor benchmarks and diagnostics
     ToolAdvisor {
@@ -317,6 +327,11 @@ enum Commands {
     },
     /// List available providers
     Providers,
+    /// Manage the provider connections declared in the configuration file
+    Connections {
+        #[command(subcommand)]
+        command: ConnectionsCommand,
+    },
     /// List available models
     Models {
         /// Filter by provider
@@ -2236,6 +2251,9 @@ async fn main() -> Result<(), AppError> {
         match command {
             Commands::ToolAdvisor { command } => cmd_tool_advisor(command).await?,
             Commands::Providers => cmd_providers().await?,
+            Commands::Connections { command } => match command {
+                ConnectionsCommand::Import { dry_run } => cmd_connections_import(*dry_run).await?,
+            },
             Commands::Models { provider } => cmd_models(provider.clone()).await?,
             Commands::Sessions { archived } => cmd_sessions(*archived).await?,
             Commands::Session { id } => cmd_session_view(id).await?,
@@ -2698,6 +2716,83 @@ async fn main() -> Result<(), AppError> {
     launch_tui(&cli).await?;
 
     Ok(())
+}
+
+/// The bounded wait for one connection import.
+///
+/// The import reads every connection row and writes the configuration file
+/// once, so it is slower than a status read and still bounded: a daemon that
+/// cannot answer is reported as unavailable rather than hanging the command.
+const CONNECTION_IMPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Import the provider connections that predate the configuration file.
+///
+/// The daemon owns both the rows and the file, so the command asks the daemon
+/// to do the import and reports what it took. A dry run asks the same
+/// question and writes nothing.
+async fn cmd_connections_import(dry_run: bool) -> Result<(), AppError> {
+    use codegg::core::instance::DaemonPaths;
+    let paths = DaemonPaths::resolve();
+    let client = codegg::core::transport::SocketCoreClient::connect(&paths.endpoint_uri())
+        .await
+        .map_err(|error| {
+            AppError::Other(anyhow::anyhow!(
+                "daemon is not running or unreachable: {error}"
+            ))
+        })?;
+    let request = codegg::core::new_request(
+        "connection-import-1".into(),
+        CoreRequest::ProviderConnectionImport { dry_run },
+    );
+    let response = client
+        .request_bounded(request, CONNECTION_IMPORT_TIMEOUT)
+        .await
+        .map_err(|error| {
+            AppError::Other(anyhow::anyhow!(
+                "the daemon did not answer the connection import: {error}"
+            ))
+        })?;
+    match response {
+        CoreResponse::ProviderConnectionImported { report } => {
+            print_connection_import_report(&report);
+            Ok(())
+        }
+        CoreResponse::Error { code, message } => {
+            Err(AppError::Other(anyhow::anyhow!("{code}: {message}")))
+        }
+        other => Err(AppError::Other(anyhow::anyhow!(
+            "unexpected response: {other:?}"
+        ))),
+    }
+}
+
+/// Print what one import run took, or would have taken.
+fn print_connection_import_report(
+    report: &codegg::protocol::provider::ProviderConnectionImportReportDto,
+) {
+    if report.dry_run {
+        println!("Connection import (dry run): nothing was written");
+    } else {
+        println!("Connection import {}", report.run_id);
+    }
+    println!("  File: {}", report.file);
+    println!(
+        "  Declarations written: {}",
+        report.declarations_written.len()
+    );
+    for id in &report.declarations_written {
+        println!("    {id}");
+    }
+    println!("  Adopted: {}", report.adopted.len());
+    for id in &report.adopted {
+        println!("    {id}");
+    }
+    if !report.skipped.is_empty() {
+        println!("  Skipped: {}", report.skipped.len());
+        for skip in &report.skipped {
+            println!("    {}: {}", skip.id, skip.reason);
+        }
+    }
 }
 
 async fn cmd_providers() -> Result<(), AppError> {

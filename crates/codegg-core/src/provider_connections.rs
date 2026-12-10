@@ -35,7 +35,12 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
-    fn storage_key(&self) -> Result<String, ProviderConnectionError> {
+    /// The stable key this provider kind is stored under.
+    ///
+    /// The declaration layer names a provider by its catalog id, and the row
+    /// stores the kind, so a caller that has to write the kind back into a
+    /// declaration needs this key rather than the bare variant name.
+    pub fn storage_key(&self) -> Result<String, ProviderConnectionError> {
         let key = match self {
             Self::Eggpool => "eggpool".to_owned(),
             Self::OpenAiCompatible => "openai_compatible".to_owned(),
@@ -804,6 +809,44 @@ impl ProviderConnectionStore {
         .await
         .map(|exists| exists != 0)
         .map_err(map_sql_error)
+    }
+
+    /// Record that the configuration file owns this connection.
+    ///
+    /// The ownership marker is the `config:materialized` audit event, and
+    /// `materialize_declaration` refuses a row that carries none. The import
+    /// writes it for a row the file has just described, so the declaration
+    /// can project onto that row. It touches neither the definition columns
+    /// nor the revision: the file has described the row it already was.
+    ///
+    /// Returns whether this call took ownership. A row that is already owned
+    /// is left alone, and a retired row is refused.
+    pub async fn adopt_config_materialized(
+        &self,
+        id: &ProviderConnectionId,
+    ) -> Result<bool, ProviderConnectionError> {
+        if self.is_config_materialized(id).await? {
+            return Ok(false);
+        }
+        let current = self
+            .get(id)
+            .await?
+            .ok_or_else(|| ProviderConnectionError::NotFound(id.clone()))?;
+        if current.state == ProviderConnectionState::Tombstoned {
+            return Err(ProviderConnectionError::Conflict);
+        }
+        sqlx::query(
+            "INSERT INTO provider_connection_audit_events (event_id, connection_id, action, actor_seam, new_revision, endpoint_authority, outcome, time_created) VALUES (?, ?, 'config:materialized', 'local_operator', ?, ?, 'committed', ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(id.as_str())
+        .bind(current.revision as i64)
+        .bind(current.endpoint.as_str())
+        .bind(now_millis())
+        .execute(&self.pool)
+        .await
+        .map_err(map_sql_error)?;
+        Ok(true)
     }
 
     pub async fn materialize_declaration(

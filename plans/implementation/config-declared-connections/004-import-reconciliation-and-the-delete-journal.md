@@ -112,6 +112,105 @@ the stale declaration is inert until the file is edited. Reconcile does not
 edit the file: it runs on read paths, and an automatic file rewrite is the
 silent escalation C001 exists to stop.
 
+## Amendment 2026-12-10 — the import's surface, its candidates and its receipt
+
+WP-C deferred the surface to handoff and left the shadowing rule as prose.
+The decisions are settled here, and the candidate set, the shadowing rule and
+the receipt are stated in the contract the code must satisfy.
+
+**The surface is a daemon request with a command-line trigger.** The import
+reads the connection rows, so it runs in the daemon, which is the one writer
+of both the row family and the configuration file. The trigger is
+`codegg connections import [--dry-run]`, which sends
+`CoreRequest::ProviderConnectionImport`. The request is local-only, because
+it rewrites the owner's global configuration file, and its authorization
+descriptor is `ScopeKind::Opaque`, so a team principal fails closed and only
+the local owner may run it. It is not a composer command: a one-time
+maintenance operation does not belong in every session's command list.
+
+**The candidate set.** A row is a candidate when it carries no
+`config:materialized` audit event -- that event is the ownership marker the
+store checks, and a row without it is one the file has never described -- and
+its effective state is `active` or `credential_missing`. A `disabled` row is
+not imported: a disabled declaration carries no secret binding, so importing
+it would retract the credential the row still holds. A retired row is not
+imported: the provisioner's delete path owns an explicit removal, and a
+rotation's row has already left the file.
+
+**The shadowing rule.** A declaration already in the file wins over the row
+for the same id: the import does not rewrite it, and the row is adopted so the
+declaration projects onto it. A row whose declaration vanished is a removal
+and is never an import candidate.
+
+**Adoption.** `materialize_declaration` answers `Conflict` for a row that
+carries no `config:materialized` event, so the import records that event for
+each row it takes ownership of. The event is the ownership marker; there is
+no second mechanism and no new column. The projection that follows is a no-op
+on the row's definition columns: the declaration is derived from the row, the
+credential's provider and account references are the row's own, and the store
+preserves the row's secret reference when they match. The revision therefore
+does not move, and a session pinned to the row keeps its pin. This is proven
+by `the_imported_declaration_projects_onto_the_row_it_describes` in
+`src/core/eggpool.rs`.
+
+**The provider id is recovered from the binding, not the column.** The row's
+`provider_kind` column is the storage key of the provider kind, so it reads
+`openai_compatible` for a provider whose id is `custom`. The declaration's
+`provider_kind` is the provider id, and the credential is filed under it, so
+the import takes it from the row's `secret_provider_ref` and falls back to
+the column only for a row that carries no binding.
+
+**The receipt.** A durable receipt names the imported ids and the run id. It
+is a JSON file beside the global configuration file, written atomically, and
+it is the record of the run; the ownership marker is what makes a re-run a
+no-op, so the two do not duplicate each other. A dry run writes nothing at
+all: no file, no event, no receipt.
+
+**One write.** Every declaration the import writes lands in one atomic
+replace, so the file never holds half an import. That needs a multi-delta
+call that takes an explicit path, because the provisioner addresses a
+specific file: `apply_deltas_to_path` in
+`crates/codegg-config/src/config_write.rs` is that call, and it is the same
+splicer, the same re-parse and the same conflict check as the single-delta
+one.
+## Amendment 2026-12-10 — what the import's implementation settled
+
+The amendment above decided the import before the code existed. The
+implementation settled four points it left open, and one of them corrects the
+plan.
+
+**The guard consequence was wrong, and no guard widened.** WP-C said the
+import "adds a recorded caller of `apply_deltas`" and that
+`scripts/check_config_write_authority.py` would widen in the same diff. That
+guard has no recorded caller set: it refuses a `Config::save*` call outside
+`crates/codegg-config/src/config_write.rs`, and a function that loads a merged
+`Config` and writes it back. The import calls neither — it writes through
+`apply_deltas_to_path`, which is the same module, the same splicer, the same
+re-parse and the same conflict check as the single-delta writer. The guard's
+`--self-test` still passes unchanged, and it was not touched. The plan's
+premise is corrected here rather than in the guard.
+
+**A declaration the file would refuse is never written.** The import resolves
+every candidate through the same `ConnectionDeclaration::resolve` the
+reconcile pass uses, and validates its endpoint against its TLS policy,
+before it writes. A row whose display name is not addressable, or whose
+endpoint and TLS policy disagree, is reported as skipped rather than written
+in a form the file would reject at the next reconcile.
+
+**The skip reasons are the row's own state.** A row is skipped when its
+effective state is not `active` or `credential_missing`: disabled, retired,
+provisioning, error or stale. The report names which.
+
+**The manifests were re-banked, deliberately.** The import and the parity
+proof added seven test functions, so `docs/test-portfolio.toml` was re-banked
+at 19152 with the reason stated. The import's doc comments added comment mass
+to five Rust files, so `docs/comment-budget.toml` was re-banked at 143272
+comment lines. The provider-auth skill's new rule grew the skill corpus, so
+`docs/skill-budget.toml` was re-banked at 316267 bytes. Each manifest was
+written only by its sanctioned `--bank`. The `## Verified counts` rows in
+`architecture/overview.md` moved with the tree and were re-measured with
+`scripts/measure_overview_counts.py`, not incremented.
+
 ## 1. Objective
 
 Existing connection rows are imported into the configuration file once, with a

@@ -756,6 +756,34 @@ pub struct ProviderSetupEntryDto {
     pub env_var: Option<String>,
 }
 
+/// What one import run did, or would have done.
+///
+/// The import is the one-time migration of the rows that predate the
+/// configuration file. The report names what the file gained, what the file
+/// already declared, and what was left alone. It never carries a credential.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderConnectionImportReportDto {
+    /// The run's identifier, recorded in the receipt beside the file.
+    pub run_id: String,
+    /// True when the run reported and wrote nothing.
+    pub dry_run: bool,
+    /// The configuration file the run read and wrote.
+    pub file: String,
+    /// The connection ids whose declaration this run wrote into the file.
+    pub declarations_written: Vec<String>,
+    /// The connection ids the file already declared and this run took over.
+    pub adopted: Vec<String>,
+    /// The connection ids this run did not import, with the reason.
+    pub skipped: Vec<ProviderConnectionImportSkipDto>,
+}
+
+/// One connection the import did not take, and why.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderConnectionImportSkipDto {
+    pub id: String,
+    pub reason: String,
+}
+
 // ── Provider Connections Milestone 3: session selection ────────────────
 
 /// Wire-level model descriptor returned alongside a session's selected

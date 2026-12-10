@@ -203,15 +203,7 @@ pub fn apply_delta_to_path(
     if !matches!(layer, ConfigLayerKind::Global | ConfigLayerKind::Project) {
         return Err(ConfigWriteError::UnwritableLayer(layer));
     }
-    if delta
-        .segments
-        .first()
-        .is_some_and(|segment| segment == "connections")
-    {
-        if let Some(id) = delta.segments.get(1).filter(|id| id.contains('.')) {
-            return Err(ConfigWriteError::InvalidConnectionId { id: id.clone() });
-        }
-    }
+    check_connection_ids(std::slice::from_ref(delta))?;
     apply_to_path(
         path.to_path_buf(),
         layer,
@@ -220,12 +212,35 @@ pub fn apply_delta_to_path(
     )
 }
 
+/// Apply several deltas to one file in a single replace.
+///
+/// The same splicer, the same re-parse and the same conflict check as
+/// `apply_delta_to_path`: several keys land together or not at all.
+pub fn apply_deltas_to_path(
+    path: &Path,
+    layer: ConfigLayerKind,
+    deltas: &[ConfigDelta],
+) -> Result<WriteReceipt, ConfigWriteError> {
+    if !matches!(layer, ConfigLayerKind::Global | ConfigLayerKind::Project) {
+        return Err(ConfigWriteError::UnwritableLayer(layer));
+    }
+    check_connection_ids(deltas)?;
+    apply_to_path(path.to_path_buf(), layer, deltas, &mut |_| {})
+}
+
 /// Apply several deltas to one layer in a single replace, so a two-key
 /// preference lands together or not at all.
 pub fn apply_deltas(
     layer: ConfigLayerKind,
     deltas: &[ConfigDelta],
 ) -> Result<WriteReceipt, ConfigWriteError> {
+    check_connection_ids(deltas)?;
+    let path = resolve_layer_path(layer)?;
+    apply_to_path(path, layer, deltas, &mut |_| {})
+}
+
+/// A connection id cannot be represented as one literal key segment.
+fn check_connection_ids(deltas: &[ConfigDelta]) -> Result<(), ConfigWriteError> {
     for delta in deltas {
         if delta
             .segments
@@ -237,8 +252,7 @@ pub fn apply_deltas(
             }
         }
     }
-    let path = resolve_layer_path(layer)?;
-    apply_to_path(path, layer, deltas, &mut |_| {})
+    Ok(())
 }
 
 fn resolve_layer_path(layer: ConfigLayerKind) -> Result<PathBuf, ConfigWriteError> {

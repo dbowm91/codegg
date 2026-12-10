@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19145
+ceiling = 19152
 banked_on = "2026-12-10"
-banked_at = "0cbba73b61b924d86cfa018dff1d6a6720b40093"
-reason = "WP-B adds seven declaration-authentication regressions to the 19,138-function portfolio."
+banked_at = "ae534f706853852bbeae472877dd7585c2289cec"
+reason = "C004 WP-C import: five import tests in src/core/eggpool.rs, one protocol round-trip in crates/codegg-protocol/src/core.rs; C004 WP-E parity: one end-to-end declaration parity test in tests/provider_declaration_parity.rs"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

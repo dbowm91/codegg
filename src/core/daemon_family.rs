@@ -166,6 +166,7 @@ impl DaemonRequestFamily {
             CoreRequest::EggpoolConnectionCreate { .. } => Self::Providers,
             CoreRequest::EggpoolConnectionStatus { .. } => Self::Providers,
             CoreRequest::ProviderConnectionCreate { .. } => Self::Providers,
+            CoreRequest::ProviderConnectionImport { .. } => Self::Providers,
             CoreRequest::ProviderSetupList => Self::Providers,
             CoreRequest::ProviderConnectionList => Self::Providers,
             CoreRequest::ProviderConnectionModels { .. } => Self::Providers,

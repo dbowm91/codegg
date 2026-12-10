@@ -777,6 +777,9 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("project_restore", "config_change"),
     ("project_delete", "config_change"),
     ("project_update", "config_change"),
+    // The import rewrites the owner's global configuration file, so it is a
+    // configuration change, not a provider selection.
+    ("provider_connection_import", "config_change"),
     ("eggpool_connection_create", "provider_select"),
     ("provider_connection_create", "provider_select"),
     ("connection_rotate_begin", "provider_select"),

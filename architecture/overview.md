@@ -714,11 +714,11 @@ globs `scripts/check[-_]*` and prints **134**.
 | LSP server definitions | 42 | `crates/egglsp/src/server.rs::server_definitions()` |
 | `codegg-core` modules | 62 | `crates/codegg-core/src/lib.rs` (`pub mod`) |
 | `AppEvent` variants | 61 | `crates/codegg-core/src/bus/events.rs` |
-| `CoreRequest` variants | 294 (266 struct + 28 unit) | `crates/codegg-protocol/src/core.rs` |
-| `CoreResponse` variants | 200 (199 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
+| `CoreRequest` variants | 295 (267 struct + 28 unit) | `crates/codegg-protocol/src/core.rs` |
+| `CoreResponse` variants | 201 (200 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
 | `CoreEvent` variants | 99 | `crates/codegg-protocol/src/core.rs` |
 | `ProjectionEvent` variants | 54 | `crates/codegg-protocol/src/projection/event.rs` |
-| Authorized operations | 289 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`) — 289 arms carrying 289 distinct operation names, covering all 294 `CoreRequest` variants; the `representative_requests()` list holds 276 entries over 275 distinct variants |
+| Authorized operations | 290 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`) — 290 arms carrying 290 distinct operation names, covering all 295 `CoreRequest` variants; the `representative_requests()` list holds 276 entries over 275 distinct variants |
 | Identity newtypes | 19 | `typed_identity!` (`crates/codegg-core/src/identity.rs`) |
 | Built-in slash commands | 83 | asserted by `built_in_command_count_matches_release_docs` (`crates/codegg-tui/src/command.rs`) — the daemon's own catalog agrees: `crates/codegg-core/src/command_catalog.rs` carries 85 `command_id` literals over 83 distinct ids |
 | Built-in agents | 10 | `assets/agents/*.toml` |
@@ -729,10 +729,35 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 19145 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,043 · `src/` 5,535 · `crates/` 9,567, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
-| Integration test files | 305 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
-| Guard scripts (all) | 137 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 137 |
-| CI guard scripts | 117 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+| Test functions | 19152 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,044 · `src/` 5,540 · `crates/` 9,568, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Integration test files | 306 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
+| Guard scripts (all) | 138 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 138 |
+| CI guard scripts | 118 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+
+### Count reconciliation — the config-declared connection import (2026-12-10)
+
+C004's import milestone added one protocol variant, one authorized operation
+and six test functions; the end-to-end parity proof added a seventh test and
+a root integration-test module. Each row was re-measured with
+`python3 scripts/measure_overview_counts.py` and
+`python3 scripts/measure_test_portfolio.py` rather than incremented:
+
+- *`CoreRequest` variants* is **295** (267 struct + 28 unit) — the new
+  `ProviderConnectionImport` request.
+- *`CoreResponse` variants* is **201** (200 struct + 1 unit) — the new
+  `ProviderConnectionImported` answer.
+- *Authorized operations* is **290** — the new `provider_connection_import`
+  operation. The `representative_requests()` list is a sample and holds
+  **276** entries over 275 distinct variants, unchanged.
+- *Test functions* is **19152** (`tests/` 4,044 · `src/` 5,540 · `crates/`
+  9,568) — six import functions and one parity function.
+- *Integration test files* is **306** — `tests/provider_declaration_parity.rs`.
+
+Two rows were **stale on this branch and are corrected rather than
+incremented**: *Guard scripts (all)* read **137** and *CI guard scripts* read
+**117**, while the tree ships **138** and **118**. Both were re-measured with
+the same script, and `scripts/verify.sh::run_guards` names the same 138 guard
+scripts. Every other row was **confirmed unchanged** by measurement.
 
 ### Count reconciliation — the test portfolio measurement (2026-12-08)
 
