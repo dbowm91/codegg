@@ -66,7 +66,12 @@ any change to how a worktree is registered.
 ## 6. Required production changes
 
 **Storage.** A dedicated typed grant: `agent_trust` with states `unanswered` (absent),
-`allowed`, `denied`, keyed by canonical directory path and carrying the project id for reference.
+`allowed`, `denied`, keyed by canonical directory path and by nothing else. The project id is
+deliberately **not** carried: a directory is the subject a human was shown and answered about, and a
+second identity on the row can disagree with the directory the resolver matched (two worktrees of one
+project share a project id and are exactly the two rows that must differ). Repository inheritance is
+expressed through the shared git common directory instead, which is the only grouping the owner's
+rule actually names.
 
 The existing `worktree_preference` store is **not** the home for this. Its key is
 `(project_id, worktree_id, key)` where `worktree_id` is "the managed checkout identity, or empty for
