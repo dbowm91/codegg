@@ -724,12 +724,16 @@ impl ConnectionDeclaration {
             .endpoint
             .as_deref()
             .filter(|value| !value.trim().is_empty());
-        if endpoint.is_none() {
-            errors.push("endpoint is required".to_string());
-        } else if !connection_endpoint_scheme(endpoint.unwrap()).is_some_and(|scheme| {
-            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-        }) {
-            errors.push("tls_policy requires an http or https endpoint".to_string());
+        match endpoint {
+            None => errors.push("endpoint is required".to_string()),
+            Some(endpoint) => {
+                let scheme = connection_endpoint_scheme(endpoint);
+                if !scheme.is_some_and(|scheme| {
+                    scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+                }) {
+                    errors.push("tls_policy requires an http or https endpoint".to_string());
+                }
+            }
         }
         if let Some(scope) = &self.scope {
             errors.extend(scope.validation_errors());

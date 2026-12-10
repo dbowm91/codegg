@@ -5146,7 +5146,7 @@ mod tests {
         // Warm reconciliation first. `reconcile_once` deliberately fails every
         // 'staged'/'probing' row left behind by a crashed daemon, so a row
         // staged before the first call models a crash, not concurrency.
-        provisioner.reconcile_once().await;
+        provisioner.reconcile_once().await.expect("warm reconcile");
         let submitted = request(&host);
         let spec = normalize_generic(&CreateProviderConnectionRequest::from(submitted.clone()))
             .expect("normalize");

@@ -562,15 +562,19 @@ fn splice_yaml_delta(text: &str, delta: &ConfigDelta) -> Result<String, (usize, 
         })
         .unwrap_or(lines.len());
     let mut entries = Vec::new();
-    for index in section_start + 1..section_end {
-        let line = lines[index];
+    for (index, line) in lines
+        .iter()
+        .enumerate()
+        .take(section_end)
+        .skip(section_start + 1)
+    {
         if line.trimmed.contains('\t') {
             return fail(
                 index + 1,
                 "tab indentation makes the connections block ambiguous",
             );
         }
-        if yaml_line_is_comment_or_blank(line) {
+        if yaml_line_is_comment_or_blank(*line) {
             continue;
         }
         if line.trimmed.starts_with("<<:")
@@ -646,8 +650,8 @@ fn splice_yaml_delta(text: &str, delta: &ConfigDelta) -> Result<String, (usize, 
         .last()
         .map(|(index, _)| {
             let mut last_content = *index;
-            for line_index in *index + 1..section_end {
-                if !yaml_line_is_comment_or_blank(lines[line_index]) {
+            for (line_index, line) in lines.iter().enumerate().take(section_end).skip(*index + 1) {
+                if !yaml_line_is_comment_or_blank(*line) {
                     last_content = line_index;
                 }
             }
