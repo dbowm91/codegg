@@ -349,23 +349,19 @@ pub(crate) fn apply_snapshot_loaded(
                 );
             }
             let summary = format_restore_summary(&view, &fallbacks);
-            match &app.policy_ui.cached_model {
-                Some((connection, model)) => match (connection, model) {
-                    (Some(connection), Some(model)) => {
-                        app.messages_state.toasts.info(&format!(
-                            "{} Last model preference (daemon state): {}/{}",
-                            summary, connection, model
-                        ));
-                    }
-                    _ => {
-                        app.messages_state.toasts.info(&format!(
-                            "{} No last-used model preference stored.",
-                            summary
-                        ));
-                    }
-                },
-                None => app.messages_state.toasts.info(&summary),
-            }
+            let summary = match &app.policy_ui.cached_model {
+                Some((Some(connection), Some(model))) => format!(
+                    "{} Last model preference (daemon state): {}/{}",
+                    summary, connection, model
+                ),
+                Some(_) => format!("{} No last-used model preference stored.", summary),
+                None => summary,
+            };
+            tracing::info!(
+                target: "codegg::tui::policy",
+                summary = %summary,
+                "restored runtime policy at startup"
+            );
         }
         PolicySnapshotReason::SelectorRefresh => {
             app.open_info_dialog(

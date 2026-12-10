@@ -16,6 +16,118 @@ use crate::app::TuiCommand;
 use crate::async_cmd::spawn_registered_tui_task;
 use crate::task_lifecycle::TuiTaskKind;
 
+/// A model/reasoning choice made before a session exists, keyed by daemon project identity.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProjectModelDefault {
+    pub model: String,
+    pub reasoning: Option<codegg_protocol::core::ReasoningOverride>,
+}
+
+fn project_model_default_key(project_id: &str) -> String {
+    format!("codegg.tui.project_model_default.{project_id}")
+}
+
+/// Persist a sessionless selection on the active project, not on its directory.
+pub(crate) fn start_project_model_default_persist(
+    app: &mut App,
+    project_id: String,
+    default: ProjectModelDefault,
+) {
+    if project_id.trim().is_empty() || default.model.trim().is_empty() {
+        return;
+    }
+    let Some(preferences) = app.preferences.clone() else {
+        return;
+    };
+    app.task_registry.spawn(
+        TuiTaskKind::Other,
+        "persist-project-model-default",
+        async move {
+            if let Err(error) =
+                store_project_model_default(&preferences, &project_id, &default).await
+            {
+                tracing::warn!(project_id, %error, "failed to persist project model default");
+            }
+        },
+    );
+}
+
+async fn store_project_model_default(
+    preferences: &codegg::storage::UserPreferences,
+    project_id: &str,
+    default: &ProjectModelDefault,
+) -> Result<(), String> {
+    let value = serde_json::to_string(default).map_err(|error| error.to_string())?;
+    preferences
+        .set(&project_model_default_key(project_id), &value)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) async fn load_project_model_default(
+    preferences: Option<&codegg::storage::UserPreferences>,
+    project_id: &str,
+) -> Option<ProjectModelDefault> {
+    let preferences = preferences?;
+    if project_id.trim().is_empty() {
+        return None;
+    }
+    match preferences
+        .get(&project_model_default_key(project_id))
+        .await
+    {
+        Ok(Some(value)) => match serde_json::from_str::<ProjectModelDefault>(&value) {
+            Ok(default) if !default.model.trim().is_empty() => Some(default),
+            Ok(_) => None,
+            Err(error) => {
+                tracing::warn!(project_id, %error, "failed to decode project model default");
+                None
+            }
+        },
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(project_id, %error, "failed to read project model default");
+            None
+        }
+    }
+}
+
+/// Apply a project's pre-session default to its newly created session before its first turn.
+pub(crate) async fn apply_project_model_default_to_session(
+    client: &dyn codegg::core::CoreClient,
+    session_id: &str,
+    default: &ProjectModelDefault,
+) -> bool {
+    match client
+        .request(envelope(CoreRequest::ModelSelect {
+            session_id: session_id.to_string(),
+            model: default.model.clone(),
+            reasoning: default.reasoning.clone(),
+            expected_revision: None,
+        }))
+        .await
+    {
+        Ok(CoreResponse::ModelPreference { .. })
+        | Ok(CoreResponse::Ack)
+        | Ok(CoreResponse::ModelsSnapshot { .. }) => true,
+        Ok(CoreResponse::Error { code, message }) => {
+            tracing::warn!(%code, %message, "project model default was refused for the new session");
+            false
+        }
+        Ok(other) => {
+            tracing::warn!(
+                ?other,
+                "unexpected response while applying project model default"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to apply project model default to the new session");
+            false
+        }
+    }
+}
+
 /// Spawn a refresh of the current session's connection/model selection.
 /// Calls `SessionSelectionGet`, then `SessionSelectionList`, then (if a
 /// connection is selected) `SessionSelectionModels`, and finally posts a
@@ -336,8 +448,8 @@ pub(crate) fn start_model_select_persist(
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let Some(core_client) = core_client else {
-        // No daemon attached: the choice is still recorded in the tab
-        // manifest and applied when a session binds. Nothing to persist.
+        // No daemon attached: there is no session selection write to send.
+        // Any pre-session project default was persisted by the App path.
         return;
     };
     let model_for_reply = model.clone();
@@ -562,5 +674,95 @@ mod tests {
                 std::any::type_name_of_val(&other)
             ),
         }
+    }
+
+    #[tokio::test]
+    async fn project_model_default_round_trips_by_project_id() {
+        use sqlx::sqlite::SqlitePoolOptions;
+
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("in-memory preferences database");
+        codegg::session::schema::migrate(&pool)
+            .await
+            .expect("storage migrations");
+        let preferences = codegg::storage::UserPreferences::new(pool);
+        let default = ProjectModelDefault {
+            model: "provider/model-a".into(),
+            reasoning: Some(codegg_protocol::core::ReasoningOverride::Effort {
+                level: "high".into(),
+            }),
+        };
+
+        store_project_model_default(&preferences, "project-a", &default)
+            .await
+            .expect("save project default");
+
+        assert_eq!(
+            load_project_model_default(Some(&preferences), "project-a").await,
+            Some(default)
+        );
+        assert_eq!(
+            load_project_model_default(Some(&preferences), "project-b").await,
+            None,
+            "a project's preference must not leak to a neighboring project"
+        );
+    }
+
+    struct ProjectDefaultDaemon(
+        std::sync::Mutex<
+            Option<(
+                String,
+                String,
+                Option<codegg_protocol::core::ReasoningOverride>,
+            )>,
+        >,
+    );
+
+    #[async_trait::async_trait]
+    impl CoreClient for ProjectDefaultDaemon {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, AppError> {
+            match request.payload {
+                CoreRequest::ModelSelect {
+                    session_id,
+                    model,
+                    reasoning,
+                    ..
+                } => {
+                    *self.0.lock().expect("selection lock") = Some((session_id, model, reasoning));
+                    Ok(CoreResponse::Ack)
+                }
+                other => panic!("unexpected request: {other:?}"),
+            }
+        }
+
+        fn subscribe(&self) -> tokio::sync::mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    #[tokio::test]
+    async fn project_default_is_applied_to_the_created_session() {
+        let daemon = ProjectDefaultDaemon(std::sync::Mutex::new(None));
+        let default = ProjectModelDefault {
+            model: "provider/model-a".into(),
+            reasoning: Some(codegg_protocol::core::ReasoningOverride::Budget { tokens: 2048 }),
+        };
+
+        assert!(apply_project_model_default_to_session(&daemon, "session-a", &default).await);
+        assert_eq!(
+            *daemon.0.lock().expect("selection lock"),
+            Some((
+                "session-a".into(),
+                "provider/model-a".into(),
+                default.reasoning,
+            ))
+        );
     }
 }

@@ -488,6 +488,11 @@ pub struct App {
     pub tui_cmd_rx: Option<mpsc::Receiver<TuiCommand>>,
     tui_cmd_channel_ready: bool,
     pending_startup_work: bool,
+    pending_model_refresh: bool,
+    pub(crate) project_model_default_override: Option<(
+        String,
+        crate::commands::session_selection::ProjectModelDefault,
+    )>,
     pub remote_event_rx: Option<mpsc::Receiver<serde_json::Value>>,
     pub remote_send_tx: Option<mpsc::Sender<RemoteTuiMessage>>,
     /// Daemon event stream in socket mode.
@@ -1312,6 +1317,8 @@ impl App {
             tui_cmd_rx: None,
             tui_cmd_channel_ready: false,
             pending_startup_work: false,
+            pending_model_refresh: false,
+            project_model_default_override: None,
             remote_event_rx: None,
             remote_send_tx: None,
             core_event_rx: None,
@@ -1908,6 +1915,8 @@ impl App {
             tui_cmd_rx: None,
             tui_cmd_channel_ready: false,
             pending_startup_work: false,
+            pending_model_refresh: false,
+            project_model_default_override: None,
             remote_event_rx: None,
             remote_send_tx: None,
             core_event_rx: None,
@@ -2881,6 +2890,8 @@ impl App {
         if model_id.is_empty()
             || self.ui_state.reasoning_capabilities.contains_key(&model_id)
             || self.ui_state.capability_requested_for.as_deref() == Some(model_id.as_str())
+            || self.core_client.is_none()
+            || self.tui_cmd_tx.is_none()
         {
             return;
         }
@@ -2900,6 +2911,8 @@ impl App {
                 crate::commands::snippet::SnippetListPurpose::PanelSection,
             );
         }
+        self.ensure_current_model_capability();
+        self.resume_pending_model_refresh();
     }
 
     pub(crate) fn mark_tui_cmd_channel_ready(&mut self) {
@@ -2913,6 +2926,8 @@ impl App {
                 crate::commands::snippet::SnippetListPurpose::PanelSection,
             );
         }
+        self.ensure_current_model_capability();
+        self.resume_pending_model_refresh();
     }
 
     /// Create the frontend command channel if it does not exist yet.
@@ -3347,7 +3362,7 @@ impl App {
         };
         let Some(session_id) = self.session_state.session.as_ref().map(|s| s.id.clone()) else {
             self.fail_unstarted_turn(
-                "No session is bound to this view; the prompt was not submitted",
+                "The prompt could not be associated with a project turn; it was not submitted",
                 Some(&text),
             );
             return false;
@@ -9484,7 +9499,9 @@ impl App {
             if !session_has_own_selection {
                 let pending = self.active_model().trim().to_string();
                 if !pending.is_empty() {
-                    self.persist_durable_model_selection(pending);
+                    let reasoning =
+                        crate::commands::reasoning::override_for(&self.ui_state.reasoning_mode);
+                    self.persist_durable_model_selection_with(pending, reasoning);
                 }
             }
         }
@@ -10248,8 +10265,8 @@ impl App {
     ///
     /// Without this the choice only changed local state, so the status
     /// line advertised a model the next turn never ran. With no bound
-    /// session there is nothing durable to write yet; the selection is
-    /// recorded on the tab and applied when a session binds.
+    /// session, the model and reasoning level are saved under the daemon's
+    /// project id and applied to the next session for that project.
     pub fn persist_durable_model_selection(&mut self, model: String) {
         self.persist_durable_model_selection_with(model, None);
     }
@@ -10266,6 +10283,17 @@ impl App {
         reasoning: Option<codegg::protocol::core::ReasoningOverride>,
     ) {
         let Some(session_id) = self.active_session_id().map(str::to_owned) else {
+            self.ui_state.reasoning_mode =
+                codegg::protocol::core::ReasoningMode::from(reasoning.clone());
+            let Some(project_id) = self.active_project_id().map(str::to_owned) else {
+                return;
+            };
+            let default =
+                crate::commands::session_selection::ProjectModelDefault { model, reasoning };
+            self.project_model_default_override = Some((project_id.clone(), default.clone()));
+            crate::commands::session_selection::start_project_model_default_persist(
+                self, project_id, default,
+            );
             return;
         };
         let expected_revision = self.ui_state.reasoning_preference_revision;
@@ -11442,81 +11470,82 @@ impl App {
     }
 
     pub fn refresh_models(&mut self) {
-        let core_client = self.core_client.clone();
-        let cmd_tx = self.tui_cmd_tx.clone();
+        let (Some(core_client), Some(tx)) = (self.core_client.clone(), self.tui_cmd_tx.clone())
+        else {
+            self.pending_model_refresh = true;
+            return;
+        };
+        self.pending_model_refresh = false;
         // The daemon owns the effect. The refresh is the `refresh`
         // form of the catalog's `models` command.
         let scope = crate::command_route::scope_for(self);
-        if let (Some(core_client), Some(tx)) = (core_client, cmd_tx) {
-            self.task_registry
-                .spawn(TuiTaskKind::Command, "refresh-models", async move {
-                    match crate::command_route::send_command(
-                        &core_client,
-                        scope,
-                        "models",
-                        "refresh",
-                        "",
-                    )
-                    .await
-                    {
-                        Ok(codegg::protocol::core::CoreResponse::Json { data }) => {
-                            let models = data
-                                .get("models")
-                                .and_then(|v| v.as_array())
-                                .cloned()
-                                .unwrap_or_default();
-                            let model_ids: Vec<String> = models
-                                .iter()
-                                .filter_map(|m| m.as_str().map(ToOwned::to_owned))
-                                .collect();
-                            // The daemon resolved the capability for each of
-                            // these models and published it beside the id. A
-                            // value that does not decode is dropped rather
-                            // than guessed at: an unreadable capability is
-                            // the same "not established" a missing one is.
-                            let capabilities: Vec<(
-                                String,
-                                codegg::protocol::provider::ReasoningCapabilityDto,
-                            )> = data
-                                .get("capabilities")
-                                .and_then(|v| v.as_object())
-                                .map(|published| {
-                                    published
-                                        .iter()
-                                        .filter_map(|(model, value)| {
-                                            serde_json::from_value(value.clone())
-                                                .ok()
-                                                .map(|capability| (model.clone(), capability))
-                                        })
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            if tx
-                                .send(TuiCommand::UpdateModels {
-                                    models: model_ids,
-                                    capabilities,
-                                })
-                                .await
-                                .is_err()
-                            {
-                                tracing::debug!("model refresh completion receiver is gone");
-                            }
-                        }
-                        Ok(codegg::protocol::core::CoreResponse::Error { message, .. }) => {
-                            tracing::warn!("model refresh via core failed: {}", message);
-                        }
-                        Ok(other) => {
-                            tracing::warn!("unexpected models refresh response: {:?}", other);
-                        }
-                        Err(e) => {
-                            tracing::warn!("model refresh request failed: {}", e);
+        self.task_registry
+            .spawn(TuiTaskKind::Command, "refresh-models", async move {
+                match crate::command_route::send_command(
+                    &core_client,
+                    scope,
+                    "models",
+                    "refresh",
+                    "",
+                )
+                .await
+                {
+                    Ok(codegg::protocol::core::CoreResponse::Json { data }) => {
+                        let models = data
+                            .get("models")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        let model_ids: Vec<String> = models
+                            .iter()
+                            .filter_map(|m| m.as_str().map(ToOwned::to_owned))
+                            .collect();
+                        // The daemon published each capability beside its id;
+                        // an undecodable value is "not established", not a guess.
+                        let capabilities: Vec<(
+                            String,
+                            codegg::protocol::provider::ReasoningCapabilityDto,
+                        )> = data
+                            .get("capabilities")
+                            .and_then(|v| v.as_object())
+                            .map(|published| {
+                                published
+                                    .iter()
+                                    .filter_map(|(model, value)| {
+                                        serde_json::from_value(value.clone())
+                                            .ok()
+                                            .map(|capability| (model.clone(), capability))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        if tx
+                            .send(TuiCommand::UpdateModels {
+                                models: model_ids,
+                                capabilities,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            tracing::debug!("model refresh completion receiver is gone");
                         }
                     }
-                });
-        } else {
-            self.messages_state
-                .toasts
-                .warning("Core client or command channel not available for refresh");
+                    Ok(codegg::protocol::core::CoreResponse::Error { message, .. }) => {
+                        tracing::warn!("model refresh via core failed: {}", message);
+                    }
+                    Ok(other) => {
+                        tracing::warn!("unexpected models refresh response: {:?}", other);
+                    }
+                    Err(e) => {
+                        tracing::warn!("model refresh request failed: {}", e);
+                    }
+                }
+            });
+    }
+
+    fn resume_pending_model_refresh(&mut self) {
+        if self.pending_model_refresh && self.core_client.is_some() && self.tui_cmd_tx.is_some() {
+            self.refresh_models();
         }
     }
 
@@ -16559,6 +16588,64 @@ mod projection_adoption_tests {
             turn_submission_request_id(Some(&pending), "session-2", &"a".repeat(64)),
             "submit-1"
         );
+    }
+}
+
+#[cfg(test)]
+mod deferred_model_refresh_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct RefreshDaemon(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl CoreClient for RefreshDaemon {
+        async fn request(
+            &self,
+            _request: codegg::protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+        ) -> Result<codegg::protocol::core::CoreResponse, AppError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(codegg::protocol::core::CoreResponse::Json {
+                data: serde_json::json!({"models": [], "capabilities": {}}),
+            })
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    #[tokio::test]
+    async fn model_refresh_waits_for_core_and_command_channel_without_toasting() {
+        let mut app = App::new_for_testing("/tmp/model-refresh-prerequisites".into());
+        let requests = Arc::new(AtomicUsize::new(0));
+
+        app.refresh_models();
+        assert!(app.pending_model_refresh);
+        assert!(app.messages_state.toasts.iter().next().is_none());
+
+        app.set_core_client(Arc::new(RefreshDaemon(requests.clone())));
+        assert!(app.pending_model_refresh, "the sender is still unavailable");
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(2);
+        app.tui_cmd_tx = Some(tx);
+        app.resume_pending_model_refresh();
+        assert!(!app.pending_model_refresh);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while requests.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the deferred model refresh should reach the daemon");
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert!(app.messages_state.toasts.iter().next().is_none());
     }
 }
 

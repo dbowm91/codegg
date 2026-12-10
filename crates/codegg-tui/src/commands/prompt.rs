@@ -21,6 +21,20 @@ pub(crate) fn start_session_create_for_prompt(app: &mut App) {
     let route = pending.route.clone();
     let prompt = pending.prompt.clone();
     let context = pending.context.clone();
+    let project_id = context.project_id.clone();
+    let preferences = app.preferences.clone();
+    let fallback_default = {
+        let model = app.active_model().trim().to_string();
+        (!model.is_empty()).then(|| crate::commands::session_selection::ProjectModelDefault {
+            model,
+            reasoning: crate::commands::reasoning::override_for(&app.ui_state.reasoning_mode),
+        })
+    };
+    let cached_default = app
+        .project_model_default_override
+        .as_ref()
+        .filter(|(cached_project, _)| Some(cached_project.as_str()) == project_id.as_deref())
+        .map(|(_, default)| default.clone());
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
     let scope_tab_id = route
@@ -62,13 +76,45 @@ pub(crate) fn start_session_create_for_prompt(app: &mut App) {
             );
 
             let completion = match core_client.request(request).await {
-                Ok(CoreResponse::Session { session }) => TuiCommand::PromptSessionCreated {
-                    request_id,
-                    route,
-                    prompt,
-                    session: Some(session),
-                    error: None,
-                },
+                Ok(CoreResponse::Session { mut session }) => {
+                    let project_default = if let Some(default) = cached_default {
+                        Some(default)
+                    } else if let Some(project_id) = project_id.as_deref() {
+                        crate::commands::session_selection::load_project_model_default(
+                            preferences.as_ref(),
+                            project_id,
+                        )
+                        .await
+                        .or(fallback_default)
+                    } else {
+                        fallback_default
+                    };
+                    let has_session_selection = session
+                        .selected_model_id
+                        .as_deref()
+                        .is_some_and(|model| !model.trim().is_empty());
+                    if !has_session_selection {
+                        if let Some(default) = project_default {
+                            if crate::commands::session_selection::apply_project_model_default_to_session(
+                                core_client.as_ref(),
+                                &session.id,
+                                &default,
+                            )
+                            .await
+                            {
+                                // Set so the workspace bind keeps the saved reasoning level.
+                                session.selected_model_id = Some(default.model);
+                            }
+                        }
+                    }
+                    TuiCommand::PromptSessionCreated {
+                        request_id,
+                        route,
+                        prompt,
+                        session: Some(session),
+                        error: None,
+                    }
+                }
                 Ok(CoreResponse::Error { code, message }) => TuiCommand::PromptSessionCreated {
                     request_id,
                     route,

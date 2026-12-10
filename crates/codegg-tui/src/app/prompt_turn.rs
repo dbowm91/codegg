@@ -370,7 +370,7 @@ impl App {
                 self.set_session_status(SessionStatus::Error);
                 self.messages_state
                     .toasts
-                    .error("No session bound to the daemon connection; prompt was not submitted");
+                    .error("The daemon connection has no project route for this prompt");
                 return;
             }
         } else {
