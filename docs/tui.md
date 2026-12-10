@@ -24,9 +24,16 @@ Closing the TUI window does not stop an accepted run. Reopen the same session to
 
 ## Projects and sessions
 
-Use `Shift+F` in Normal mode to open the project picker (`Ctrl+\\` also works mid-prompt). `Ctrl+Alt+N` and `Ctrl+Alt+B` move between project tabs. A project tab supplies the workspace for its session.
+Use `Shift+F` in Normal mode to open the project picker (`Ctrl+\\` also works mid-prompt). `Ctrl+Alt+N` and `Ctrl+Alt+B` move between project tabs. A project tab supplies the project for its session.
 
-After a directory is opened and its daemon workspace/project binding is active, you can use sessionless project-scoped reads before creating or attaching a chat session.
+Nothing you do at startup needs a chat session to exist first. Pick a model and a reasoning
+level, open the connection list, read the goal and control panels, list tasks and start the
+terminal — all of it works in a freshly launched CodeGG with no session. Where an action genuinely
+needs a session's identity, CodeGG creates one for the project on demand and then runs the action;
+you are never asked to open a session first.
+
+The terminal is part of this: a project gets a shell as soon as the project opens, so the panel is
+never an empty box explaining that nothing is attached.
 
 The TUI uses the daemon's project catalog. For the separate project-local legacy store used by CLI session commands, see [docs/cli.md](cli.md). For the daemon, see [docs/daemon.md](daemon.md).
 
@@ -1225,6 +1232,11 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 - [Daemon](daemon.md)
 
 ## Source verification
+
+Checked 2026-12-10 the startup guarantees stated above against
+`crates/codegg-tui/src/commands/session_seam.rs` and
+`crates/codegg-tui/src/app/modal.rs::ensure_model_capabilities`, which takes
+no session branch.
 
 Checked 2026-11-23 against `crates/codegg-cli/src/main.rs`, `crates/codegg-tui/src/input.rs`, `crates/codegg-tui/src/command.rs`, `crates/codegg-core/src/command_catalog.rs`, and `crates/codegg-tui/src/commands/exit_control.rs`. Session store locations were checked against `crates/codegg-core/src/storage/mod.rs`.
 
