@@ -118,9 +118,21 @@ family asks; unresolvable family fails closed.
 directory was previously blocked and offers allow. Acceptance: render tests for both wordings; a test
 that answering "no" leaves the terminal and the panel surfaces working.
 
-**WP-E — enforcement.** The session seam (ADR-0085), subagent spawn, agent schedules and agent resume
-refuse for trust, with the typed reason; nothing else refuses. Acceptance: one test per path proving
-no agent session is created while trusted paths still work.
+**WP-E — enforcement at one boundary, not four.** Enforce where a turn is admitted, in the daemon:
+`src/core/daemon_turns.rs`, the `TurnSubmit` handler. That one boundary already carries the ordinary
+turn, the delegated subagent run, the scheduled agent turn and the resumed continuation — every one of
+them arrives as a submit. A frontend-side check would cover the first of those, be bypassed by any
+other frontend, and miss the scheduler entirely; four separate checks would be four places to forget.
+The refusal is typed, names the directory, and says agents are not permitted there; the terminal,
+editor, files and chat stay unaffected. Acceptance: one test per entry path — ordinary turn, subagent
+spawn, scheduled turn, resumed continuation — proving no agent run starts under `denied` or
+`unanswered`, a test that the same paths run under `allowed`, and a test that a non-agent surface is
+unaffected by a denial.
+
+**WP-D must land no later than WP-E.** Refusing turns in a never-seen directory with no way to answer
+the prompt would make that directory unusable for agents permanently, which is the exact defect this
+milestone exists to remove, inverted. Enforcement without the box is a regression, not a partial
+feature.
 
 **WP-F — project vocabulary.** Establish the exhaustive rendered-copy inventory, replace "workspace"
 with "project" in it, and update every test that pins those strings. Acceptance: the inventory is
