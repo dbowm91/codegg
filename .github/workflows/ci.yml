@@ -179,6 +179,17 @@ jobs:
       - name: Toast disposition guard
         run: python3 scripts/check_toast_disposition.py
 
+      # A session is an identity the daemon mints, not a permission it grants,
+      # so no production literal may report an action as refused for want of
+      # one. A unit is the literal, not the line: the guard uses the shared
+      # Rust-aware scanner, so a lifetime is not a character literal and a
+      # sentence inside a comment is not shipped copy.
+      - name: Sessionless action guard (self-test)
+        run: python3 scripts/check_no_session_named_refusals.py --self-test
+
+      - name: Sessionless action guard
+        run: python3 scripts/check_no_session_named_refusals.py
+
       - name: Storage catalog guard (self-test)
         run: python3 scripts/check_storage_catalog.py --self-test
 

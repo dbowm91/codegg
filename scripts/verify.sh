@@ -112,6 +112,8 @@ self-test python3 scripts/check_frontend_action_set.py --self-test
 plain python3 scripts/check_frontend_action_set.py
 self-test python3 scripts/check_toast_disposition.py --self-test
 plain python3 scripts/check_toast_disposition.py
+self-test python3 scripts/check_no_session_named_refusals.py --self-test
+plain python3 scripts/check_no_session_named_refusals.py
 self-test python3 scripts/check_desktop_gate_wiring.py --self-test
 plain python3 scripts/check_desktop_gate_wiring.py
 self-test python3 scripts/check_desktop_panel_authority.py --self-test
