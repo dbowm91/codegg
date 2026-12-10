@@ -78,6 +78,7 @@ A skill earns its place by being **loadable when it is needed** and
 | `jobs` | `architecture/jobs.md` | `security-hardening` | `architecture/security.md`, `permission.md`, `approval_reviewer.md` |
 | `mcp-plugin` | `architecture/mcp.md`, `plugin.md` | `lsp-ide` | `architecture/lsp.md`, `tui.md`, `client.md` |
 | `permission` | `architecture/permission.md`, `approval_reviewer.md` | `tui` | `architecture/tui.md` |
+| | | `toast` | `architecture/tui.md` |
 | | | `upgrade` | `architecture/upgrade.md` |
 | | | `util` | `architecture/util.md` |
 | | | `architecture-review` | `architecture/overview.md` |
