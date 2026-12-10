@@ -678,14 +678,23 @@ impl ProviderConnectionProvisioner {
             )
             .await;
         } else if let Some((old_id, _)) = superseded {
+            // The superseded connection is retired, not removed: `finalize`
+            // already retired it in place, keeping its row, its audit history
+            // and the sessions it repointed, and its credential was dropped
+            // with the replacement. Its declaration leaves the file, because
+            // the file is the authority — a connection it no longer declares
+            // must not be resurrected. The provisioner's delete path stays the
+            // owner of an explicit removal.
             if let Ok(old_id) = ProviderConnectionId::parse(&old_id) {
-                let metadata = codegg_core::provider_connections::ProviderConnectionStore::new(
-                    self.pool.clone(),
-                );
-                if let Ok(Some(old)) = metadata.get(&old_id).await {
-                    if let Err(_error) = self.delete(&old_id, old.revision).await {
-                        tracing::warn!(%old_id, "replaced provider connection removal is pending");
-                    }
+                if let Err(error) =
+                    remove_global_declaration(self.declaration_config_path.as_deref(), &old_id)
+                {
+                    tracing::warn!(
+                        %error,
+                        %old_id,
+                        reason = "declaration_removal_failed",
+                        "replaced provider connection declaration could not be removed"
+                    );
                 }
             }
         }
@@ -2106,12 +2115,80 @@ impl ProviderConnectionProvisioner {
             if in_progress.contains(&raw_id) {
                 continue;
             }
-            let (input, state) =
-                declaration_input(&id, &declaration, self.credential_store.as_deref())?;
-            store
-                .materialize_declaration(&id, input, state)
-                .await
+            let declaration = declaration
+                .resolve(
+                    &raw_id,
+                    Some(ConfigLayerKind::Global),
+                    Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID),
+                )
                 .map_err(|_| EggpoolError::InvalidDeclaration)?;
+            let current = store.get(&id).await.map_err(|_| EggpoolError::Storage)?;
+            let was_config_materialized = if current.is_some() {
+                store
+                    .is_config_materialized(&id)
+                    .await
+                    .map_err(|_| EggpoolError::Storage)?
+            } else {
+                false
+            };
+            let (input, state) =
+                declaration_input(&id, &declaration, self.credential_store.as_ref())?;
+            let mut retraction_failed = false;
+            if was_config_materialized {
+                if let Some(previous) = current.as_ref().and_then(|row| row.secret_binding.as_ref())
+                {
+                    let retained = input.secret_binding.as_ref().is_some_and(|binding| {
+                        binding.provider_ref == previous.provider_ref
+                            && binding.account_ref == previous.account_ref
+                    });
+                    if !retained {
+                        match self.credential_store.as_ref() {
+                            Some(credentials) => {
+                                if credentials
+                                    .remove(&previous.provider_ref, Some(&previous.account_ref))
+                                    .is_err()
+                                {
+                                    tracing::warn!(
+                                        %id,
+                                        provider_id = %previous.provider_ref,
+                                        account_id = %previous.account_ref,
+                                        reason = "credential_store_retraction_failed",
+                                        "provider declaration credential could not be retracted"
+                                    );
+                                    retraction_failed = true;
+                                }
+                            }
+                            None => {
+                                tracing::warn!(
+                                    %id,
+                                    provider_id = %previous.provider_ref,
+                                    account_id = %previous.account_ref,
+                                    reason = "credential_store_unavailable",
+                                    "provider declaration credential could not be retracted"
+                                );
+                                retraction_failed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            match store.materialize_declaration(&id, input, state).await {
+                Ok(_) => {}
+                // A connection the file declares but the row refuses cannot be
+                // materialized: the row is tombstoned or not
+                // config-materialized. One such connection must not fail the pass.
+                Err(codegg_core::provider_connections::ProviderConnectionError::Conflict) => {
+                    tracing::warn!(
+                        %id,
+                        reason = "materialization_conflict",
+                        "declared provider connection cannot be materialized"
+                    );
+                }
+                Err(_) => return Err(EggpoolError::InvalidDeclaration),
+            }
+            if retraction_failed {
+                return Err(EggpoolError::CredentialStore);
+            }
         }
 
         for id in store
@@ -2125,6 +2202,14 @@ impl ProviderConnectionProvisioner {
             let Some(connection) = store.get(&id).await.map_err(|_| EggpoolError::Storage)? else {
                 continue;
             };
+            // A connection retired by a replacement keeps its row: it is the
+            // tombstone of the rotation. One retired by an explicit removal is
+            // purged, because that is the removal the file recorded.
+            if connection.state == ProviderConnectionState::Tombstoned
+                && self.retired_by_replacement(&id).await
+            {
+                continue;
+            }
             match self.delete(&id, connection.revision).await {
                 Ok(codegg_core::provider_connections::PurgeOutcome::Blocked(_)) => {
                     tracing::warn!(%id, "provider connection removal is pending an in-flight reference");
@@ -2134,6 +2219,26 @@ impl ProviderConnectionProvisioner {
             }
         }
         Ok(())
+    }
+
+    /// Whether the catalog retired this connection by a replacement: the audit
+    /// trail tells a rotation (`replace:superseded`, the row stays) from an
+    /// explicit removal (`transition:tombstoned`, the row is purged).
+    async fn retired_by_replacement(&self, id: &ProviderConnectionId) -> bool {
+        let count = async |action: &'static str| {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM provider_connection_audit_events WHERE connection_id = ? AND action = ?",
+            )
+            .bind(id.as_str())
+            .bind(action)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0)
+        };
+        if count("replace:superseded").await == 0 {
+            return false;
+        }
+        count("transition:tombstoned").await == 0
     }
 }
 
@@ -2254,7 +2359,7 @@ fn provider_connection_input(
 fn declaration_input(
     id: &ProviderConnectionId,
     declaration: &ConnectionDeclaration,
-    credentials: Option<&codegg_providers::CredentialStore>,
+    credentials: Option<&Arc<codegg_providers::CredentialStore>>,
 ) -> Result<(NewProviderConnection, ProviderConnectionState), EggpoolError> {
     let provider_id = declaration
         .provider_kind
@@ -2310,44 +2415,108 @@ fn declaration_input(
         )
         .map_err(|_| EggpoolError::InvalidDeclaration)?,
     };
-    let stored_auth = matches!(
-        declaration.auth.as_ref(),
-        Some(ConfigAuthConfig::Stored { .. })
-    );
-    let stored_account = match declaration.auth.as_ref() {
-        Some(ConfigAuthConfig::Stored { account_id }) => {
-            Some(account_id.as_deref().or(declaration.account_id.as_deref()))
+    let auth = declaration
+        .auth
+        .as_ref()
+        .ok_or(EggpoolError::InvalidDeclaration)?;
+    let account_id = match auth {
+        ConfigAuthConfig::Stored { account_id } => {
+            account_id.as_deref().unwrap_or(id.as_str()).to_owned()
         }
-        _ => None,
+        _ => id.as_str().to_owned(),
     };
-    let secret_binding = if let Some(Some(account)) = stored_account {
-        Some(
-            SecretBindingLocator::new(
-                SecretRef::parse(id.as_str()).map_err(|_| EggpoolError::InvalidDeclaration)?,
-                provider_id.to_owned(),
-                account.to_owned(),
-            )
-            .map_err(|_| EggpoolError::InvalidDeclaration)?,
-        )
-    } else {
-        None
+    let desired_binding = SecretBindingLocator::new(
+        SecretRef::parse(id.as_str()).map_err(|_| EggpoolError::InvalidDeclaration)?,
+        provider_id.to_owned(),
+        account_id.clone(),
+    )
+    .map_err(|_| EggpoolError::InvalidDeclaration)?;
+    let stored_auth = matches!(auth, ConfigAuthConfig::Stored { .. });
+    let provider_auth = provider_auth_config(auth);
+    let resolver_context = codegg_providers::ResolverContext {
+        provider_id: provider_id.to_owned(),
+        account_id: stored_auth.then(|| account_id.clone()),
+        store: if stored_auth {
+            credentials.cloned()
+        } else {
+            None
+        },
+        capability: codegg_providers::credential_capability_for(provider_id),
+        ..Default::default()
     };
-    let credential_present = if stored_auth {
-        credentials.is_some_and(|store| {
-            store.list().iter().any(|record| {
-                record.provider_id == provider_id
-                    && record.account_id.as_deref() == stored_account.flatten()
-            })
-        })
-    } else {
-        true
-    };
+    let mut secret_binding = None;
+    let mut credential_reason = None;
+    match codegg_providers::AuthResolver::new().resolve(Some(&provider_auth), &resolver_context) {
+        Ok(Some(resolved)) if !resolved.credential.secret.is_empty() => {
+            if let Some(credentials) = credentials {
+                let existing = credentials
+                    .get_credential(provider_id, Some(&account_id))
+                    .ok()
+                    .flatten();
+                let unchanged = existing.as_ref().is_some_and(|credential| {
+                    credential.secret == resolved.credential.secret
+                        && credential.kind == resolved.credential.kind
+                        && credential.expires_at == resolved.credential.expires_at
+                });
+                if !unchanged {
+                    if credentials
+                        .find_record(provider_id, Some(&account_id))
+                        .is_some()
+                    {
+                        tracing::info!(
+                            %id,
+                            provider_id,
+                            account_id,
+                            "config-materialized connection overwrites an existing credential"
+                        );
+                    }
+                    if let Err(error) = credentials.put(
+                        provider_id,
+                        Some(&account_id),
+                        resolved.credential.kind,
+                        &resolved.credential.secret,
+                        resolved.credential.expires_at,
+                        Vec::new(),
+                    ) {
+                        credential_reason = Some(declaration_auth_failure_reason(&error));
+                        if credentials.remove(provider_id, Some(&account_id)).is_err() {
+                            tracing::warn!(
+                                %id,
+                                provider_id,
+                                account_id,
+                                reason = "credential_store_cleanup_failed",
+                                "provider declaration credential cleanup failed"
+                            );
+                        }
+                    } else {
+                        secret_binding = Some(desired_binding);
+                    }
+                } else {
+                    secret_binding = Some(desired_binding);
+                }
+            } else {
+                credential_reason = Some("credential_store_unavailable");
+            }
+        }
+        Ok(Some(_)) => credential_reason = Some("empty_credential"),
+        Ok(None) => credential_reason = Some("no_credential_resolved"),
+        Err(error) => credential_reason = Some(declaration_auth_failure_reason(&error)),
+    }
+    if let Some(reason) = credential_reason {
+        tracing::warn!(
+            %id,
+            provider_id,
+            account_id,
+            reason,
+            "provider declaration credential could not be resolved"
+        );
+    }
     let state = if declaration.enabled == Some(false) {
         ProviderConnectionState::Disabled
-    } else if !credential_present {
-        ProviderConnectionState::CredentialMissing
-    } else {
+    } else if secret_binding.is_some() {
         ProviderConnectionState::Active
+    } else {
+        ProviderConnectionState::CredentialMissing
     };
     Ok((
         NewProviderConnection {
@@ -2360,6 +2529,59 @@ fn declaration_input(
         },
         state,
     ))
+}
+
+fn provider_auth_config(auth: &ConfigAuthConfig) -> codegg_providers::AuthConfig {
+    match auth {
+        ConfigAuthConfig::ApiKey {
+            env,
+            value,
+            encrypted_value,
+        } => codegg_providers::AuthConfig::ApiKey {
+            env: env.clone(),
+            value: value.clone(),
+            encrypted_value: encrypted_value.clone(),
+        },
+        ConfigAuthConfig::Stored { account_id } => codegg_providers::AuthConfig::Stored {
+            account_id: account_id.clone(),
+        },
+        ConfigAuthConfig::ExternalCommand {
+            command,
+            args,
+            timeout_ms,
+        } => codegg_providers::AuthConfig::ExternalCommand {
+            command: command.clone(),
+            args: args.clone(),
+            timeout_ms: *timeout_ms,
+        },
+        ConfigAuthConfig::OAuthDevice {
+            client_id,
+            scopes,
+            auth_url,
+            token_url,
+        } => codegg_providers::AuthConfig::OAuthDevice {
+            client_id: client_id.clone(),
+            scopes: scopes.clone(),
+            auth_url: auth_url.clone(),
+            token_url: token_url.clone(),
+        },
+        ConfigAuthConfig::None => codegg_providers::AuthConfig::None,
+    }
+}
+
+fn declaration_auth_failure_reason(error: &codegg_providers::AuthError) -> &'static str {
+    match error {
+        codegg_providers::AuthError::NotFound(_) => "credential_not_found",
+        codegg_providers::AuthError::Expired(_) => "credential_expired",
+        codegg_providers::AuthError::AmbiguousCredential { .. } => "credential_ambiguous",
+        codegg_providers::AuthError::MasterKeyMissing => "master_key_missing",
+        codegg_providers::AuthError::Crypto(_) => "credential_decryption_failed",
+        codegg_providers::AuthError::Io(_) => "credential_store_io_failed",
+        codegg_providers::AuthError::Json(_) => "credential_store_data_invalid",
+        codegg_providers::AuthError::Unsupported(_) => "unsupported_auth_mode",
+        codegg_providers::AuthError::Invalid(_) => "invalid_auth_configuration",
+        codegg_providers::AuthError::ExternalCommand { .. } => "external_auth_failed",
+    }
 }
 
 fn provider_kind_from_declaration(provider_id: &str) -> ProviderKind {
@@ -3600,6 +3822,519 @@ mod tests {
         }
     }
 
+    const DECLARED_AUTH_ENV_NAME: &str = "CODEGG_DECLARED_AUTH_TEST_KEY";
+    const DECLARED_AUTH_ENV_NAMES: [&str; 6] = [
+        "CODEGG_MASTER_KEY",
+        "CODEGG_ENCRYPTION_KEY",
+        "OPENCODE_ENCRYPTION_KEY",
+        "CODEGG_MASTER_KEY_FILE",
+        "OPENAI_API_KEY",
+        DECLARED_AUTH_ENV_NAME,
+    ];
+
+    struct DeclaredAuthEnvGuard {
+        previous: [Option<String>; 6],
+        _env_lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl DeclaredAuthEnvGuard {
+        fn new(master_key: &str) -> Self {
+            let env_lock = crate::auth::test_support::lock_env();
+            let previous = DECLARED_AUTH_ENV_NAMES.map(|name| {
+                let previous = std::env::var(name).ok();
+                std::env::remove_var(name);
+                previous
+            });
+            std::env::set_var("CODEGG_MASTER_KEY", master_key);
+            Self {
+                previous,
+                _env_lock: env_lock,
+            }
+        }
+
+        fn set_credential(&self, value: &str) {
+            std::env::set_var(DECLARED_AUTH_ENV_NAME, value);
+        }
+    }
+
+    impl Drop for DeclaredAuthEnvGuard {
+        fn drop(&mut self) {
+            for (name, value) in DECLARED_AUTH_ENV_NAMES
+                .into_iter()
+                .zip(self.previous.iter_mut())
+            {
+                if let Some(value) = value.take() {
+                    std::env::set_var(name, value);
+                } else {
+                    std::env::remove_var(name);
+                }
+            }
+        }
+    }
+
+    fn declared_auth_declaration(
+        auth: ConfigAuthConfig,
+        scope: Option<ConnectionScope>,
+    ) -> ConnectionDeclaration {
+        ConnectionDeclaration {
+            provider_kind: Some("openai".to_owned()),
+            display_name: Some("declared-openai".to_owned()),
+            endpoint: Some("https://api.openai.com/v1".to_owned()),
+            tls_policy: Some(ConnectionTlsPolicy::Required),
+            scope,
+            auth: Some(auth),
+            account_id: None,
+            enabled: Some(true),
+        }
+    }
+
+    fn declared_auth_scope() -> ConnectionScope {
+        ConnectionScope {
+            kind: ConnectionScopeKind::Personal,
+            owner: Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID.to_owned()),
+            project_id: None,
+            deployment_id: None,
+        }
+    }
+
+    async fn assert_declared_turn_pin(
+        pool: &sqlx::SqlitePool,
+        credentials: &Arc<codegg_providers::CredentialStore>,
+        expected_secret: &str,
+    ) {
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let locators =
+            crate::core::session_selection::connection_credential_locators(&connection_store).await;
+        let Some((registration_key, locator)) =
+            locators.into_iter().find(|(key, _)| key == "openai")
+        else {
+            panic!("active declaration must produce an OpenAI turn locator");
+        };
+        assert_eq!(locator.provider_ref, "openai");
+        let credential = credentials
+            .get_credential(&locator.provider_ref, Some(&locator.account_ref))
+            .expect("read exact bound credential")
+            .expect("bound credential exists");
+        assert!(
+            credential.secret == expected_secret,
+            "bound credential matches declaration"
+        );
+
+        let mut registry = codegg_providers::ProviderRegistry::new();
+        codegg_providers::register_builtin_with_config_for_turn(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            "openai",
+            &registration_key,
+            Some(&locator),
+            Some(credentials),
+        )
+        .expect("turn registration resolves the bound credential");
+        assert!(registry.get(&registration_key).is_some());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_value_materializes_and_pins_its_credential() {
+        let _env = DeclaredAuthEnvGuard::new("declared-value-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let account_id = "declared-value";
+        credentials
+            .put(
+                "openai",
+                Some(account_id),
+                codegg_providers::CredentialKind::ApiKey,
+                "operator-stored-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed existing account credential");
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse(account_id).expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: None,
+                value: Some("declared-value-key".to_owned()),
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::Active);
+        let binding = connection.secret_binding.expect("credential binding");
+        assert_eq!(binding.account_ref, account_id);
+        assert_declared_turn_pin(&pool, &credentials, "declared-value-key").await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_env_materializes_when_set() {
+        let _env = DeclaredAuthEnvGuard::new("declared-env-set-master");
+        _env.set_credential("declared-env-key");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-env-set").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: Some(DECLARED_AUTH_ENV_NAME.to_owned()),
+                value: None,
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::Active);
+        assert_declared_turn_pin(&pool, &credentials, "declared-env-key").await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_env_without_value_is_missing_and_unbound() {
+        let _env = DeclaredAuthEnvGuard::new("declared-env-missing-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-env-missing").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: Some(DECLARED_AUTH_ENV_NAME.to_owned()),
+                value: None,
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool);
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::CredentialMissing);
+        assert!(connection.secret_binding.is_none());
+        assert!(credentials
+            .find_record("openai", Some(id.as_str()))
+            .is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn removing_declared_env_reference_retracts_bound_credential() {
+        let _env = DeclaredAuthEnvGuard::new("declared-env-retract-master");
+        _env.set_credential("declared-env-retract-key");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-env-retract").expect("connection id");
+        let mut declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: Some(DECLARED_AUTH_ENV_NAME.to_owned()),
+                value: None,
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+        credentials
+            .put(
+                "openai",
+                Some(id.as_str()),
+                codegg_providers::CredentialKind::ApiKey,
+                "declared-env-retract-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed previously imported account");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let endpoint = Endpoint::new("https://api.openai.com/v1", TlsPolicy::Required)
+            .expect("valid endpoint");
+        let binding = SecretBindingLocator::new(
+            SecretRef::parse(id.as_str()).expect("secret ref"),
+            "openai",
+            id.as_str(),
+        )
+        .expect("secret binding");
+        connection_store
+            .materialize_declaration(
+                &id,
+                NewProviderConnection {
+                    provider_kind: ProviderKind::OpenAi,
+                    display_name: "declared-openai".to_owned(),
+                    endpoint,
+                    tls_policy: TlsPolicy::Required,
+                    scope: ProviderScope::personal(
+                        PrincipalId::parse(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID)
+                            .expect("local owner id"),
+                    ),
+                    secret_binding: Some(binding),
+                },
+                ProviderConnectionState::Active,
+            )
+            .await
+            .expect("seed config-materialized connection");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("resolve env declaration");
+        declaration.auth = Some(ConfigAuthConfig::ApiKey {
+            env: None,
+            value: None,
+            encrypted_value: None,
+        });
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("remove env reference");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("retract unresolved credential");
+
+        assert!(
+            credentials
+                .find_record("openai", Some(id.as_str()))
+                .is_none(),
+            "credential store entry is retracted"
+        );
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert_eq!(connection.state, ProviderConnectionState::CredentialMissing);
+        assert!(connection.secret_binding.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn global_declaration_without_scope_materializes_with_local_owner() {
+        let _env = DeclaredAuthEnvGuard::new("declared-scope-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            ProviderConnectionProvisioner::with_credential_store(pool.clone(), Some(credentials));
+        let id = ProviderConnectionId::parse("declared-no-scope").expect("connection id");
+        let declaration = ConnectionDeclaration {
+            provider_kind: Some("openai".to_owned()),
+            endpoint: Some("https://api.openai.com/v1".to_owned()),
+            ..ConnectionDeclaration::default()
+        };
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool);
+        let connection = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection");
+        assert!(matches!(
+            connection.scope,
+            ProviderScope::Personal { owner }
+                if owner.as_str() == codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID
+        ));
+        assert_eq!(connection.state, ProviderConnectionState::CredentialMissing);
+        assert!(connection.secret_binding.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn unchanged_declared_credential_reconcile_does_not_write_store() {
+        let _env = DeclaredAuthEnvGuard::new("declared-idempotent-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-idempotent").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: None,
+                value: Some("declared-idempotent-key".to_owned()),
+                encrypted_value: None,
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("initial reconcile");
+        let first = credentials
+            .find_record("openai", Some(id.as_str()))
+            .expect("first reconcile imports credential");
+        let connection_store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let revision = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection")
+            .revision;
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("unchanged reconcile");
+        let second = credentials
+            .find_record("openai", Some(id.as_str()))
+            .expect("credential remains stored");
+        let second_revision = connection_store
+            .get(&id)
+            .await
+            .expect("read connection")
+            .expect("materialized connection")
+            .revision;
+        assert!(
+            first.encrypted_secret == second.encrypted_secret
+                && first.updated_at == second.updated_at,
+            "unchanged reconcile does not rewrite credential record"
+        );
+        assert_eq!(revision, second_revision);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn declared_api_key_encrypted_value_materializes_credential() {
+        let master_key = "declared-encrypted-master";
+        let _env = DeclaredAuthEnvGuard::new(master_key);
+        let secret = "declared-encrypted-key";
+        let encrypted = codegg_providers::crypto::encrypt_to_string(secret, master_key)
+            .expect("encrypt test credential");
+        let directory = tempdir().expect("credential tempdir");
+        let credentials = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credentials.clone()),
+        );
+        let id = ProviderConnectionId::parse("declared-encrypted").expect("connection id");
+        let declaration = declared_auth_declaration(
+            ConfigAuthConfig::ApiKey {
+                env: None,
+                value: None,
+                encrypted_value: Some(encrypted),
+            },
+            Some(declared_auth_scope()),
+        );
+        write_global_declaration(
+            provisioner.declaration_config_path.as_deref(),
+            &id,
+            &declaration,
+        )
+        .expect("write declaration");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile declaration");
+        assert_declared_turn_pin(&pool, &credentials, secret).await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn stored_declaration_round_trips_account_without_plaintext_key() {
         let pool = migrated_pool().await;
@@ -3628,9 +4363,7 @@ mod tests {
             declaration_input(&id, &declaration, None).expect("convert declaration");
         assert_eq!(materialized.scope, spec.scope);
         assert_eq!(state, ProviderConnectionState::CredentialMissing);
-        let binding = materialized.secret_binding.expect("stored account binding");
-        assert_eq!(binding.provider_ref, "openai");
-        assert_eq!(binding.account_ref, "account-test");
+        assert!(materialized.secret_binding.is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3660,13 +4393,13 @@ mod tests {
         assert_eq!(first.revision, 1);
         assert_eq!(first.state, ProviderConnectionState::CredentialMissing);
 
-        declaration.display_name = Some("Hand-edited name".to_owned());
+        declaration.display_name = Some("Hand-edited-name".to_owned());
         write_global_declaration(Some(path), &id, &declaration).expect("edit declaration");
         provisioner.reconcile_once().await.expect("adopt hand edit");
         let edited = store.get(&id).await.unwrap().expect("edited connection");
         assert_eq!(edited.id, id);
         assert_eq!(edited.revision, 2);
-        assert_eq!(edited.display_name, "Hand-edited name");
+        assert_eq!(edited.display_name, "Hand-edited-name");
 
         store
             .add_reference(
@@ -5795,21 +6528,28 @@ mod tests {
         let pool = migrated_pool().await;
         let (host, server) = fake_eggpool(Duration::ZERO);
         let provisioner =
-            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
         let result = provisioner
             .create(request(&host))
             .await
             .expect("provision succeeds");
         server.join().expect("fake server joins");
 
-        // `secret_ref` is NOT NULL, so "no usable binding" is modelled as a
-        // binding that resolves to nothing — the same state a purged credential
-        // leaves behind.
-        sqlx::query("UPDATE provider_connections SET secret_ref = 'ref-absent', secret_account_ref = 'account-absent' WHERE id = ?")
-            .bind(result.connection.id.as_str())
-            .execute(&pool)
-            .await
-            .unwrap();
+        // The row is a projection of the file, so its secret columns cannot
+        // be edited to model an unusable binding: the reconcile pass rewrites
+        // them from the declaration. A binding that resolves to nothing is
+        // modelled the way it actually happens — the credential record is gone
+        // from the store, which is the state a purged credential leaves
+        // behind.
+        let account_id = result.connection.id.to_string();
+        let record = credential_store
+            .list()
+            .into_iter()
+            .find(|record| record.account_id.as_deref() == Some(account_id.as_str()))
+            .expect("the provisioned credential is in the store");
+        credential_store
+            .remove(&record.provider_id, record.account_id.as_deref())
+            .expect("remove the credential record");
         let summary = provisioner
             .list()
             .await

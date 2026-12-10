@@ -28,6 +28,90 @@ nothing, that a hand-written `display_name` bypasses the model-grammar check
 belong to this milestone rather than a separate one because C004's own import
 would otherwise write declarations in a form the manual path cannot reproduce.
 
+## Amendment 2026-12-10 — the C003 regression this milestone inherits
+
+C003 part 2 (`ffcacba68`) shipped with four red tests that were green at
+`5b8c23896`. The closure was recorded on `verify.sh quick`, which does not run
+the eggpool suite, so the regression was not seen. Baseline evidence, measured
+in a detached worktree rather than assumed:
+
+- `9320f2337` (pre-roadmap): 50 passed, 0 failed.
+- `534a7ca12`, `5b7990172`, `5b8c23896` (C002 closed, C003 part 1): 50 passed,
+  0 failed.
+- `ffcacba68` (C003 part 2): 48 passed, **4 failed**.
+
+The four are `successful_provision_persists_redacted_connection_and_catalog`,
+`connection_replacement_repoints_only_sessions_pinned_to_the_retired_id`,
+`reusing_a_name_replaces_that_connection` and
+`connection_summary_omits_the_hint_without_a_credential_binding`. They are
+**pre-existing**, not caused by WP-A or WP-B, and they are this milestone's work
+because its own import would write declarations in the broken form.
+
+Three causes, all in the create path:
+
+1. **The published connection lands on revision 2, not 1.** The create path
+   materializes the row once at `ProvisioningRotating` and again at `Active`,
+   and `materialize_declaration` counts a lifecycle-state change as a material
+   change, so the second materialization bumps the revision. C003's plan says a
+   newly declared connection is revision 1.
+2. **The two materialization paths disagree about the secret binding.** The
+   create path writes a `SecretRef` from the provisioning flow and the
+   declaration path derives one from the connection id, so the row's secret
+   columns depend on which path ran last.
+3. **A replaced connection is purged instead of retired.** The create path calls
+   the provisioner's delete on the superseded connection after a successful
+   replacement, so the row that the contract says must leave the active set as
+   `disabled` is removed entirely.
+
+The fourth failure, `connection_summary_omits_the_hint_without_a_credential_binding`,
+models "no usable binding" by editing the row's secret columns. Under ADR-0084
+D1 the row is a projection, and reconcile rewrites those columns from the
+declaration, so the edit cannot survive. The **assertion** is right and is kept;
+only the modelling changes, to removing the credential record from the store,
+which is what "no usable binding" means when the file is the authority.
+
+**Decisions.** The legacy contracts are the authority: the four tests keep their
+assertions, and the code changes to satisfy them. The revision tracks the
+*definition*, not the lifecycle state, because a lifecycle transition is not a
+change of the definition ADR-0084 makes the file authoritative for. A replaced
+connection is retired in place and its declaration leaves the file rather than
+being rewritten as disabled, so the file describes only the live declarations
+and the reconcile pass cannot resurrect it. `enabled: false` materializes with
+no secret binding. **Corrected 2026-12-10** — the amendment below records why.
+
+## Amendment 2026-12-10 — the rotation's declaration leaves the file
+
+The amendment above and WP-D said the superseded declaration is *rewritten as
+disabled*. The implemented contract is that it **leaves the file**, and this
+amendment corrects the plan, because a reader would otherwise derive the wrong
+behaviour from it.
+
+A rotation writes a fresh connection id — `create_connection` calls
+`ProviderConnectionId::new` — so the replacement's declaration is a different
+key from the retired one's. Keeping the retired declaration as
+`enabled: false` would leave the file describing a connection the user has
+rotated away from, and every reconcile pass would try to materialize it and be
+refused, because `materialize_declaration` answers `Conflict` for a tombstoned
+row. Removing it keeps the file's claim equal to the set of live declarations,
+and the tombstone stays where the diagnostics live: the row's `disabled` state,
+its `tombstoned` lifecycle row, its tombstone record, its audit history and
+the sessions repointed at the replacement. The provisioner's delete path
+remains the owner of an *explicit* removal, and that is what purges a row.
+
+**The consequence for the removal rules.** A declaration that vanished is not
+always a removal. `retired_by_replacement` (`src/core/eggpool.rs`) separates
+the two cases by the audit trail: `replace:superseded` present and
+`transition:tombstoned` absent means a rotation, and the reconcile pass must
+not purge that row; a `transition:tombstoned` event means an explicit removal,
+and that row is purged.
+
+**A stated limit.** The removal of the retired declaration happens after the
+publishing transaction commits, so a crash in that window leaves a declaration
+for a retired connection. Reconcile skips it rather than resurrecting it, and
+the stale declaration is inert until the file is edited. Reconcile does not
+edit the file: it runs on read paths, and an automatic file rewrite is the
+silent escalation C001 exists to stop.
+
 ## 1. Objective
 
 Existing connection rows are imported into the configuration file once, with a
@@ -192,6 +276,18 @@ Owner decision 2026-12-09: import, as a reconcile-time projection.
 durably. This is the one behavioural change of the decision and it belongs in
 `docs/providers.md` in the same diff.
 
+**The publication contract.** The create path publishes the connection at
+**revision 1**. The revision tracks the definition — provider kind, display
+name, endpoint, TLS policy, scope and the secret binding — and a lifecycle
+transition alone does not move it, so materializing at `ProvisioningRotating` and
+publishing at `Active` lands on one revision and a re-applied file stays
+idempotent. The two materialization paths must agree on the secret binding:
+one derivation, one value, so the row's secret columns do not depend on which
+path ran last.
+
+**A disabled declaration carries no secret binding.** A connection the file
+marks `enabled: false` is not selectable and must not look credentialed.
+
 ### WP-C — the one-time import
 
 Enumerate rows that carry no `config:materialized` audit event and no
@@ -200,6 +296,15 @@ declaration, and write one fully explicit declaration per row through
 re-run writes nothing. Shadowing (R5): a declaration wins over a row for the
 same id and the row is re-materialised from it; a config-materialised row whose
 declaration vanished is a removal and never an import candidate.
+
+**Adoption.** `materialize_declaration`
+(`crates/codegg-core/src/provider_connections.rs`) answers `Conflict` for a
+row that carries no `config:materialized` audit event, so an imported legacy
+row must be *adopted* before the file can project onto it. The import records
+ownership for each id it imports, and its test proves that a declaration
+written for a legacy row becomes that row's projection rather than a skipped
+conflict. A row retired by a rotation is adopted by neither: its declaration
+left the file and its audit trail says `replace:superseded`.
 
 **Decision.** The import is an explicit, idempotent command with a dry run, not
 an automatic rewrite at daemon start. Automatic would edit the user file as a
@@ -215,6 +320,13 @@ writer root is created.
 
 ### WP-D — removal semantics and the delete journal
 
+- **A replaced connection is retired in place, not purged.** The create path
+  removes the superseded declaration from the file and leaves the row with its
+  `disabled` state and its `tombstoned` lifecycle row, its audit history and
+  its repointed sessions. The provisioner's delete path stays the owner of an
+  *explicit* removal; a rotation is not a removal. The reconcile pass must not
+  resurrect a retired connection, and the retired declaration must not be
+  re-imported.
 - A session pinned to a removed connection: the row is purged, so the pin
   dangles. The next turn must report `DurableModelSelection::ConnectionMissing`
   and refuse, never fall back silently to the ambient store.

@@ -108,6 +108,18 @@ to violate.
    API-key coercion for OAuth/signing/multi-field auth. The
    `catalog_covers_builtin_registration_order_with_explicit_disposition`
    test enforces this.
+4d. **Declared connection auth is a reconcile-time projection.**
+   `reconcile_once` resolves declarations in the global layer with
+   `LOCAL_OWNER_PRINCIPAL_ID` and routes auth through `AuthResolver`. Persist a
+   resolved non-empty credential in `CredentialStore`, writing only when
+   changed, then bind it. Enabled unresolved rows stay unbound
+   `CredentialMissing` (`Disabled` stays disabled); retract a config-materialized
+   binding when auth changes or stops resolving. A rotated connection is retired
+   in place: its row, lifecycle row, tombstone, audit history and repointed
+   sessions are kept, its declaration leaves the file, and the audit pair
+   `replace:superseded` without `transition:tombstoned` is what keeps the
+   reconcile pass from purging it. Never add turn-time config reads
+   or parallel env/decryption paths; full contract: `architecture/provider.md`.
 5. **MCP OAuth stays separate from `CredentialStore`.** A `TokenSet` is a
    server-scoped multi-field lifecycle (access/refresh/expiry/type/scope)
    with its own versioned whole-store envelope; it reuses only the
@@ -299,4 +311,4 @@ endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-09 against `crates/codegg-core/src/session/qualified_model.rs`, `registration_key`, `resolve_turn_provider` and `connection_credential_locators` in `src/core/session_selection.rs`, `turn_registry_locators` in `src/core/daemon_turns.rs`, `register_as` and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`, and `create_connection` in `src/core/eggpool.rs`.
+Verified 2026-12-10 against `ModelAddress::parse`, `registration_key` and `resolve_qualified_model` in `crates/codegg-core/src/session/qualified_model.rs`, `resolve_turn_provider` and `connection_credential_locators` in `src/core/session_selection.rs`, `turn_registry_locators` in `src/core/daemon_turns.rs`, `register_as` and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`, `ConnectionDeclaration::resolve` in `crates/codegg-config/src/schema.rs`, `reconcile_once` (global `LOCAL_OWNER_PRINCIPAL_ID` resolution), `declaration_input`, `provider_auth_config`, `finalize` and `retired_by_replacement` in `src/core/eggpool.rs`, `materialize_declaration` in `crates/codegg-core/src/provider_connections.rs`, and `AuthResolver::resolve` / `CredentialStore::put` in `crates/codegg-providers/src/auth_types.rs`.

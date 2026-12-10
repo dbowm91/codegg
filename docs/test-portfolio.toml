@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19138
-banked_on = "2026-12-09"
-banked_at = "bef9759c45a36ed1e2a3c36bdadc77bb71217532"
-reason = "WP-A adds seven focused connection-declaration tests over the existing 19131-function ceiling."
+ceiling = 19145
+banked_on = "2026-12-10"
+banked_at = "0cbba73b61b924d86cfa018dff1d6a6720b40093"
+reason = "WP-B adds seven declaration-authentication regressions to the 19,138-function portfolio."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

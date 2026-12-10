@@ -425,6 +425,81 @@ the store's transition path. The `provider_connections.state` CHECK only
 admits `active`/`disabled`/`credential_missing`, which is also why tombstoned
 and superseded rows are recorded in the lifecycle table instead.
 
+### Config-Declared Connection Materialization (C004 WP-B)
+
+`ProviderConnectionProvisioner::reconcile_once` reads declarations from the
+global configuration layer and calls `ConnectionDeclaration::resolve` with
+`ConfigLayerKind::Global` and `LOCAL_OWNER_PRINCIPAL_ID`. The layer-aware
+resolution defaults an omitted personal scope only for global declarations;
+project-layer declarations are not materialized by this path.
+
+`declaration_input` maps the declared auth descriptor to provider auth and uses
+`AuthResolver`, rather than a second environment/decryption path. Resolved
+API-key credentials (`env`, inline `value`, or `encrypted_value`) are persisted
+through `CredentialStore` during reconciliation under the connection id. A
+non-empty resolved credential must be present in the store before the row gets a
+`secret_binding` and `Active` state. Missing, empty, unsupported, or otherwise
+unresolvable auth produces no binding and a redacted reason code; an enabled
+connection becomes `CredentialMissing`, while `enabled: false` remains
+`Disabled`. Reconcile compares the resolved credential with its stored record
+and skips `CredentialStore::put` when unchanged.
+
+When an existing config-materialized declaration changes to another account or
+no longer resolves, reconciliation retracts the prior bound record before
+updating the connection projection. Secrets are never logged. Removal of a
+declaration and its row follows the separate removal path.
+
+Covered by `declared_api_key_value_materializes_and_pins_its_credential`,
+`declared_api_key_env_materializes_when_set`,
+`declared_api_key_env_without_value_is_missing_and_unbound`,
+`declared_api_key_encrypted_value_materializes_credential`,
+`removing_declared_env_reference_retracts_bound_credential`, and
+`unchanged_declared_credential_reconcile_does_not_write_store` in
+`src/core/eggpool.rs`.
+
+### The Projection Revision and the Rotation Contract (C004 WP-B)
+
+`materialize_declaration` (`crates/codegg-core/src/provider_connections.rs`)
+separates a **definition change** from a **state change**. The revision tracks
+the definition — provider kind, display name, endpoint, TLS policy, scope and
+the secret binding — and a lifecycle transition alone does not move it. A
+connection published by `/connect` is therefore revision 1: the create path
+materializes it once while provisioning and once when it is published, and the
+second materialization changes the lifecycle state only. Re-applying an
+unchanged declaration is idempotent in the revision and in the row's models.
+
+**A replaced connection is retired in place, not purged.** `finalize`
+(`src/core/eggpool.rs`) retires the superseded row inside the transaction that
+publishes the replacement: its legacy state becomes `disabled`, its lifecycle
+row becomes `tombstoned`, a tombstone record is written, the audit trail keeps
+`replace:superseded`, and the sessions pinned to it are repointed at the
+replacement. The row stays. Its declaration leaves the file, because the file
+is the authority for the definition and a rotation replaces one declaration
+with another under a fresh connection id — the retired connection is not
+re-declared. The provisioner's delete path stays the owner of an *explicit*
+removal, and that is what purges a row.
+
+**The audit trail tells a rotation from a removal.** `retired_by_replacement`
+(`src/core/eggpool.rs`) reads `provider_connection_audit_events`: a connection
+with a `replace:superseded` event and no `transition:tombstoned` event was
+retired by a rotation, so the reconcile pass must not purge it; a connection
+whose `transition:tombstoned` event is present was explicitly removed, and it
+is purged. Without the discriminator, the removal path would delete the row a
+rotation deliberately kept.
+
+**Two stated limits.** `reconcile_once` reads the global layer only, so a
+project-layer declaration is not materialized by that path. And the rotation's
+declaration removal happens after the publishing transaction commits, so a
+crash in that window leaves a declaration for a retired connection; reconcile
+skips it — `materialize_declaration` answers `Conflict` for a tombstoned row —
+rather than resurrecting it, and the stale declaration stays inert until the
+file is edited. Reconcile does not edit the file: it runs on read paths, and an
+automatic file rewrite is the silent escalation C001 exists to stop.
+
+Covered by `successful_provision_persists_redacted_connection_and_catalog`,
+`connection_replacement_repoints_only_sessions_pinned_to_the_retired_id` and
+`reusing_a_name_replaces_that_connection` in `src/core/eggpool.rs`.
+
 ### Provider-Neutral Provisioning (M002)
 
 `ProviderConnectionProvisioner` (`src/core/eggpool.rs`; historical alias
@@ -2287,6 +2362,17 @@ in `src/core/eggpool.rs`; and the refusal sentences against
 `pinned_connection_state_message`, `pinned_connection_missing_message` and
 `selection_outcome_message` in `src/core/session_selection.rs` with the
 `connection_state` and `connection_missing` arms in `src/core/daemon_turns.rs`.
+
+Verified 2026-12-10 for config-declared connection materialization, the
+projection revision and the rotation contract against
+`ConnectionDeclaration::resolve` in `crates/codegg-config/src/schema.rs`,
+`materialize_declaration` and `is_config_materialized` in
+`crates/codegg-core/src/provider_connections.rs`, `reconcile_once`,
+`declaration_input`, `provider_auth_config`,
+`declaration_auth_failure_reason`, `create_connection`, `create_inner`,
+`finalize` and `retired_by_replacement` in `src/core/eggpool.rs`, and the
+`AuthResolver::resolve` and `CredentialStore::put` contracts in
+`crates/codegg-providers/src/auth_types.rs`.
 
 Verified 2026-12-07 for the pinned turn's provider authority against `turn_registry_locators` and `resolve_turn_provider` in `src/core/daemon_turns.rs`, `classify_durable_model_selection` and `connection_credential_locators` in `src/core/session_selection.rs`, and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`.
 

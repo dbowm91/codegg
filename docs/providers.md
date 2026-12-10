@@ -258,10 +258,24 @@ mapping for that model.
 
 ## Connecting from the TUI
 
-Provider connections can also be declared in a config file under the top-level
-`connections` key; see [Configuration](configuration.md#file-declared-connections)
-for the accepted shape and credential guidance. Loading a declaration does not
-rewrite the file.
+Provider connections can also be declared in the global config file under the
+top-level `connections` key; see [Configuration](configuration.md#file-declared-connections)
+for the accepted shape and credential guidance. Project-layer declarations are
+not materialized as durable provider connections. A `display_name` must use
+letters, digits, `.`, `_` or `-` so it can be addressed in a model string.
+Loading a declaration does not rewrite the file.
+
+For an API-key declaration, `auth.env` is read when daemon reconciliation runs,
+and the resolved credential is persisted through the encrypted credential store
+for that connection. It is therefore not an environment-only, per-turn lookup.
+If the reference no longer resolves during a later reconciliation, the stored
+credential is retracted and an enabled connection is marked `CredentialMissing`.
+
+Running `/connect` again for a name that already exists rotates that
+connection. The previous one is retired rather than deleted: it keeps its
+history in `/connections`, its sessions are repointed at the replacement, and
+its declaration leaves the configuration file. The old credential is dropped,
+so the replacement is the only one that can authenticate.
 
 `/connect` lets you choose a provider and enter a credential in a masked
 field. The secret is not echoed into prompt history, command text, toasts, or
@@ -332,6 +346,13 @@ plaintext warning against `ConnectionDeclaration`, `Config::validate`, and the
 `provider_refresh` serde rename/alias in `crates/codegg-config/src/schema.rs`,
 `plaintext_connection_warnings` in `crates/codegg-config/src/provenance.rs`, and
 `docs/configuration.md`.
+
+Verified 2026-12-10 for global-only durable reconciliation, credential
+materialization/retraction, state and name-grammar behavior, and the rotation
+contract against `ConnectionDeclaration::resolve` in
+`crates/codegg-config/src/schema.rs` and `reconcile_once`,
+`declaration_input`, `declaration_auth_failure_reason`, `create_connection`,
+`finalize` and `retired_by_replacement` in `src/core/eggpool.rs`.
 
 Verified 2026-12-09 for connection naming and rotation against
 `EggpoolProvisioner::create_connection` and `display_name_for` in

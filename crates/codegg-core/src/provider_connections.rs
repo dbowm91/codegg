@@ -891,21 +891,30 @@ impl ProviderConnectionStore {
             }
             _ => input.secret_binding.clone(),
         };
-        let changed = current.provider_kind != input.provider_kind
+        // The revision tracks the *definition*, not the lifecycle state: the
+        // file is authoritative for the definition, and a lifecycle transition
+        // changes none of it. Counting it would land a freshly declared
+        // connection on revision 2, because the create path materializes it
+        // once while provisioning and once when it is published.
+        let definition_changed = current.provider_kind != input.provider_kind
             || current.display_name != input.display_name
             || current.endpoint != input.endpoint
             || current.tls_policy != input.tls_policy
             || current.scope != input.scope
-            || current.secret_binding != desired_binding
-            || current.state != state;
-        if !changed {
+            || current.secret_binding != desired_binding;
+        let state_changed = current.state != state;
+        if !definition_changed && !state_changed {
             return Ok(current);
         }
-        if current.state != state {
+        if state_changed {
             current.transition(state)?;
         }
 
-        let revision = current.revision.saturating_add(1);
+        let revision = if definition_changed {
+            current.revision.saturating_add(1)
+        } else {
+            current.revision
+        };
         let mut tx = self.pool.begin().await.map_err(map_sql_error)?;
         let (secret_ref, secret_provider_ref, secret_account_ref) =
             secret_columns(desired_binding.as_ref());
@@ -933,7 +942,10 @@ impl ProviderConnectionStore {
             tx.rollback().await.map_err(map_sql_error)?;
             return self.revision_conflict(id, current.revision).await;
         }
-        if current.provider_kind == input.provider_kind
+        // A lifecycle-only change leaves the revision where it is, and
+        // copying would duplicate the models at the revision they carry.
+        if definition_changed
+            && current.provider_kind == input.provider_kind
             && current.endpoint == input.endpoint
             && current.tls_policy == input.tls_policy
         {
