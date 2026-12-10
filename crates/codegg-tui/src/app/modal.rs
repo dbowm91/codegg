@@ -383,14 +383,15 @@ impl App {
             return;
         }
         let Some(session_id) = self.session_state.session.as_ref().map(|s| s.id.clone()) else {
-            self.dialog_state
-                .model_dialog
-                .set_capabilities_without_session();
+            self.dialog_state.model_dialog.set_capabilities_loading();
+            // The capability catalog is provider metadata, not session state;
+            // `ModelsRefresh` carries no session identity.
             // Naming the connection a row belongs to is not a session fact,
             // so the connection catalog is asked for directly: without it the
             // box lists bare provider ids and a kind with two connections
             // cannot be selected at all.
             self.enqueue_tui_command(crate::app::TuiCommand::ModelDialogConnectionsLoad);
+            self.refresh_models();
             return;
         };
         self.dialog_state.model_dialog.set_capabilities_loading();

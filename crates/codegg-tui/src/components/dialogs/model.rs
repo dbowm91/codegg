@@ -61,7 +61,6 @@ enum CapabilityCatalogState {
     Unrequested,
     Loading,
     Loaded,
-    NoSession,
     Failed,
 }
 
@@ -273,10 +272,6 @@ impl ModelDialog {
         self.capability_state = CapabilityCatalogState::Loading;
     }
 
-    pub fn set_capabilities_without_session(&mut self) {
-        self.capability_state = CapabilityCatalogState::NoSession;
-    }
-
     pub fn set_capabilities_failed(&mut self) {
         self.capability_state = CapabilityCatalogState::Failed;
     }
@@ -404,9 +399,6 @@ impl ModelDialog {
             } else {
                 match self.capability_state {
                     CapabilityCatalogState::Loading => "reasoning capabilities loading",
-                    CapabilityCatalogState::NoSession => {
-                        "reasoning capabilities unavailable: no active session"
-                    }
                     CapabilityCatalogState::Failed => "reasoning capabilities unavailable",
                     CapabilityCatalogState::Unrequested => "reasoning capabilities not loaded",
                     CapabilityCatalogState::Loaded => "reasoning capability not returned",
