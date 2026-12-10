@@ -16,9 +16,8 @@
 //!
 //! ## Why below the chrome threshold is not asserted
 //!
-//! `PanelChrome::has_chrome` declines below 12×4, where a border and a title
-//! would consume the content they frame. A borderless column has no edge to
-//! style, so the sweep measures the four sizes names, all above it, and
+//! Below 12×4 a border and a title would consume the content they frame, so
+//! the sweep measures the four sizes above and
 //! [`every_panel_below_the_chrome_threshold_paints_no_chrome_border`] checks
 //! the decline separately.
 //!
@@ -26,9 +25,8 @@
 //!
 //! Chat and Terminal already implemented this policy by hand, so their frames
 //! at 80×24 and 120×40, focused and unfocused, are recorded as digests and
-//! compared on every run: if a digest moves, the panel body moved. The Chat
-//! digests are the pre-adoption baseline (`7642b9e38`); the Terminal digests
-//! were re-measured on 2026-12-04 after the terminal body changed.
+//! compared on every run: if a digest moves, the panel body moved. The dates
+//! and reasons each digest was last taken are beside them.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -182,36 +180,38 @@ fn the_i3b_check_rejects_the_pre_adoption_agents_panel() {
 #[test]
 fn chat_and_terminal_corpora_stay_byte_identical_to_the_pre_adoption_baseline() {
     // The Chat digests are the pre-adoption baseline (`7642b9e38`); the
-    // Terminal digests were re-measured on 2026-12-04, because the
-    // terminal panel body deliberately changed. A moved digest still means
-    // a moved panel body, which is what this control case is for.
+    // Terminal digests were re-measured on 2026-12-10, because the panel's
+    // empty state now describes the project instead of an unattached
+    // workspace. A moved digest still means a moved panel body.
     let expected: &[(SidePanelId, u16, u16, bool, u64)] = &[
         (SidePanelId::Chat, 80, 24, true, 3167304810658960557),
         (SidePanelId::Chat, 80, 24, false, 783957252602921977),
         (SidePanelId::Chat, 120, 40, true, 3754238857442777879),
         (SidePanelId::Chat, 120, 40, false, 6330799720704254993),
-        (SidePanelId::Terminal, 80, 24, true, 14981452377170079169),
-        (SidePanelId::Terminal, 80, 24, false, 12206553601563957102),
-        (SidePanelId::Terminal, 120, 40, true, 13361506652051417917),
-        (SidePanelId::Terminal, 120, 40, false, 11055974471201460903),
+        (SidePanelId::Terminal, 80, 24, true, 16167878493621661205),
+        (SidePanelId::Terminal, 80, 24, false, 7742258598483623672),
+        (SidePanelId::Terminal, 120, 40, true, 17733747930214081340),
+        (SidePanelId::Terminal, 120, 40, false, 8645732941601887511),
     ];
     let theme = theme();
     let mut panels = super::focus::ready_panels(&theme);
-    for (panel, width, height, focused, hash) in expected {
-        panels.host.dock(*panel, PanelPlacement::Right);
-        panels.host.set_visible_at(PanelPlacement::Right, true);
-        let frame = panels.capture(
-            PanelPlacement::Right,
-            Rect::new(0, 0, *width, *height),
-            *focused,
-        );
-        assert_eq!(
-            digest(&frame),
-            *hash,
-            "{panel:?} at {width}x{height} (focused={focused}) moved; the control case says \
-             the primitive is wrong, not the panel"
-        );
-    }
+    let measured: Vec<(SidePanelId, u16, u16, bool, u64)> = expected
+        .iter()
+        .map(|(panel, width, height, focused, _)| {
+            panels.host.dock(*panel, PanelPlacement::Right);
+            panels.host.set_visible_at(PanelPlacement::Right, true);
+            let frame = panels.capture(
+                PanelPlacement::Right,
+                Rect::new(0, 0, *width, *height),
+                *focused,
+            );
+            (*panel, *width, *height, *focused, digest(&frame))
+        })
+        .collect();
+    assert_eq!(
+        measured, expected,
+        "a panel body moved; the control case says the primitive is wrong, not the panel"
+    );
 }
 
 #[test]

@@ -92,6 +92,18 @@ fn panel_column_text(app: &App, buffer: &Buffer) -> String {
         .join("\n")
 }
 
+/// The panel's copy read as text: border glyphs and the whitespace a narrow
+/// panel introduces are removed, so wording does not depend on column count.
+fn panel_copy(layout: &str) -> String {
+    layout
+        .chars()
+        .filter(|c| !matches!(c, '│' | '┌' | '┐' | '└' | '┘' | '─'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The retired hint, from the pre-corrective panel body.
 const RETIRED_HINT: &str = "press i for a shell";
 
@@ -115,18 +127,19 @@ async fn a_terminal_starting_or_idle_uses_project_state_copy() {
     select_terminal_panel(&mut app);
 
     let starting_buffer = render(&mut app, 240, 45);
-    let starting = panel_column_text(&app, &starting_buffer);
+    let starting_layout = panel_column_text(&app, &starting_buffer);
+    let starting = panel_copy(&starting_layout);
     assert!(
         starting.contains(STARTING_REASON),
-        "a pending shell create renders progress; expected {STARTING_REASON:?}; body={starting:?}"
+        "a pending shell create renders progress; expected {STARTING_REASON:?}; body={starting_layout:?}"
     );
     assert!(
         !starting.contains(RETIRED_HINT),
-        "the panel body must not advertise a command it cannot honour; body={starting:?}"
+        "the panel body must not advertise a command it cannot honour; body={starting_layout:?}"
     );
     assert!(
         !starting.contains(FORBIDDEN_ABSENCE_COPY),
-        "starting must not be presented as an unattached workspace: {starting:?}"
+        "starting must not be presented as an unattached workspace: {starting_layout:?}"
     );
 
     let mut idle_app = test_app();
@@ -134,13 +147,14 @@ async fn a_terminal_starting_or_idle_uses_project_state_copy() {
         .panel_host
         .dock(SidePanelId::Terminal, PanelPlacement::Right);
     let idle_buffer = render(&mut idle_app, 240, 45);
-    let idle = panel_column_text(&idle_app, &idle_buffer);
+    let idle_layout = panel_column_text(&idle_app, &idle_buffer);
+    let idle = panel_copy(&idle_layout);
     assert!(
         idle.contains(IDLE_REASON),
-        "the idle panel describes its project state; expected {IDLE_REASON:?}; body={idle:?}"
+        "the idle panel describes its project state; expected {IDLE_REASON:?}; body={idle_layout:?}"
     );
     assert!(
         !idle.contains(FORBIDDEN_ABSENCE_COPY),
-        "the idle panel must not claim a workspace attachment is missing: {idle:?}"
+        "the idle panel must not claim a workspace attachment is missing: {idle_layout:?}"
     );
 }
