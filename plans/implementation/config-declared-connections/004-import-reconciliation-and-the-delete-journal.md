@@ -211,6 +211,51 @@ written only by its sanctioned `--bank`. The `## Verified counts` rows in
 `architecture/overview.md` moved with the tree and were re-measured with
 `scripts/measure_overview_counts.py`, not incremented.
 
+## Amendment 2026-12-10 — the removal's effect on a session, and the journal
+
+WP-D left the removal's effect on a session's own selection as prose. The
+implementation settles it, and the settlement contradicts one earlier
+contract, so both are stated here.
+
+**The pin survives a removal, and the turn refuses.** A removal must be
+visible to the session that was pinned to it. `detach_sessions`
+(`crates/codegg-core/src/provider_connections.rs`) cleared
+`session.provider_connection_id` together with the `selected_session`
+reference rows, so a removed connection left the session unbound and the next
+turn fell back to the ambient store — a provider the user never chose. The
+method is now `release_session_references`: it drops the reference rows, so
+session history still never blocks a purge, and it leaves the pin alone. The
+row behind the pin is gone, `classify_durable_model_selection`
+(`src/core/session_selection.rs`) reports `ConnectionMissing`, and the turn
+path (`src/core/daemon_turns.rs`) refuses that classification with the
+`connection_missing` code and `pinned_connection_missing_message`. Only an
+explicit re-selection clears the pin.
+
+**The divergence from C003 is deliberate.** The C003 plan recorded that
+`detach_sessions` clears `session.provider_connection_id`; that is no longer
+true, and the C003 plan carries a dated amendment saying so. This is the
+second divergence from C003 in this milestone — the first is the rotation's
+retired-in-place row — and the C004 closure record reconciles both.
+
+**The journal is the audit trail, and it is enough.** WP-D's decision was to
+reconstruct the pending-removal set from audit events before proposing a
+schema change. It can be reconstructed, so no table is added and
+`docs/storage-table-owners.toml` and `architecture/storage-catalog.md` are
+untouched. A rotation is recorded as `replace:superseded` and an explicit
+removal as `transition:tombstoned`, and `retired_by_replacement`
+(`src/core/eggpool.rs`) reads the difference: a rotated row survives its
+declaration's departure, and a row pending a purge keeps both its tombstone
+and the event that says why. A *completed* purge removes the row and its
+audit events together, because the removal is finished and there is nothing
+left to reconstruct. That is the limit of the claim: the journal records what
+is pending and what was rotated, not what has already been purged.
+
+**`RevisionMoved` is untouched.** A pin whose revision moved past the
+connection's still falls back to the client-supplied model string. The
+connection is present, so the session's provider has not changed, and WP-D's
+requirement is about a *removed* connection. The classification stays a
+separate, still-open question.
+
 ## 1. Objective
 
 Existing connection rows are imported into the configuration file once, with a

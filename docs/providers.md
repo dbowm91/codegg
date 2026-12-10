@@ -277,6 +277,13 @@ history in `/connections`, its sessions are repointed at the replacement, and
 its declaration leaves the configuration file. The old credential is dropped,
 so the replacement is the only one that can authenticate.
 
+Removing a connection is different from rotating it. A removal leaves the
+session's own selection pointing at it: the session keeps its choice, the
+connection behind it is gone, and the next turn is refused with
+`connection_missing` instead of quietly running against whatever provider
+happens to be ambient. Pick another connection in `/connections` to continue.
+The connection's credential is dropped with it.
+
 `/connect` lets you choose a provider and enter a credential in a masked
 field. The secret is not echoed into prompt history, command text, toasts, or
 debug output. Use `/connections` to choose the provider connection and model
@@ -427,3 +434,7 @@ Checked 2026-12-04 against `reasoning_options` and `ReasoningOptionSet` in
 Checked 2026-11-23 against `crates/codegg-providers/src/provider_core.rs`, `crates/codegg-providers/src/auth_types.rs`, `crates/codegg-providers/src/setup_catalog.rs`, `crates/codegg-providers/src/discovery.rs`, `crates/codegg-config/src/encryption.rs`, `crates/codegg-cli/src/main.rs`, and `crates/codegg-tui/src/command.rs`.
 
 Corrected: only Anthropic, OpenAI, Google, and OpenRouter honor a custom `auth.env`; other built-in providers use their conventional variable. Reviewed-profile models need a reviewed model mapping, while generic OpenAI-compatible providers use their configured route.
+
+Verified 2026-12-10 for the removal contract against `release_session_references`
+and `delete_permanently` in `crates/codegg-core/src/provider_connections.rs` and
+the `ConnectionMissing` arm in `src/core/daemon_turns.rs`.

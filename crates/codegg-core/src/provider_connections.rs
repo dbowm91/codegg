@@ -1397,55 +1397,54 @@ impl ProviderConnectionStore {
             .map(|_| current.state != ProviderConnectionState::Tombstoned)
     }
 
-    /// Detach every session bound to this connection, so a deliberate delete is
-    /// not blocked forever by session history.
+    /// Release the session history that would block a purge, without
+    /// clearing the sessions' own selection.
     ///
-    /// A `selected_session` reference is bookkeeping, not a live handle: nothing
-    /// is executing, and the session survives the connection it was pinned to.
-    /// Treating that history as a hard blocker made a connection undeletable
-    /// for as long as any session had ever selected it, with no operator action
-    /// that could clear it. Detaching clears `session.provider_connection_id`
-    /// and drops the matching reference rows in one transaction, so a session
-    /// left unbound can re-select any other connection.
+    /// A `selected_session` reference is bookkeeping, not a live handle:
+    /// nothing is executing, and the session survives the connection it was
+    /// pinned to. Treating that history as a hard blocker made a connection
+    /// undeletable for as long as any session had ever selected it, with no
+    /// operator action that could clear it. Releasing drops the matching
+    /// reference rows, so a purge is never held hostage by a selection that
+    /// is only history.
     ///
-    /// Only this reference kind is detached. `active_runtime` and
+    /// The session's `provider_connection_id` is deliberately *not* cleared.
+    /// A removal changes what a session runs on, and that change has to be
+    /// visible: the pin stays, the row behind it is gone, and the next turn
+    /// reports `ConnectionMissing` instead of silently falling back to the
+    /// ambient store. Only an explicit re-selection clears the pin.
+    ///
+    /// Only this reference kind is released. `active_runtime` and
     /// `provisioning_operation` describe work that is still in flight, so
     /// [`Self::purge`] keeps blocking on those.
-    pub async fn detach_sessions(
+    pub async fn release_session_references(
         &self,
         id: &ProviderConnectionId,
     ) -> Result<u64, ProviderConnectionError> {
-        let mut tx = self.pool.begin().await.map_err(map_sql_error)?;
-        let detached = sqlx::query(
-            "UPDATE session SET provider_connection_id = NULL WHERE provider_connection_id = ?",
-        )
-        .bind(id.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(map_sql_error)?
-        .rows_affected();
-        sqlx::query(
+        let released = sqlx::query(
             "DELETE FROM provider_connection_references WHERE connection_id = ? AND reference_kind = ?",
         )
         .bind(id.as_str())
         .bind(ProviderConnectionReferenceKind::SelectedSession.storage_key())
-        .execute(&mut *tx)
+        .execute(&self.pool)
         .await
-        .map_err(map_sql_error)?;
-        tx.commit().await.map_err(map_sql_error)?;
-        Ok(detached)
+        .map_err(map_sql_error)?
+        .rows_affected();
+        Ok(released)
     }
 
-    /// One-step hard delete: tombstone the row, detach the sessions that
-    /// referenced it, then purge it.
+    /// One-step hard delete: tombstone the row, release the session history
+    /// that referenced it, then purge it.
     ///
     /// The tombstone transition is kept as the first step so the compatibility
     /// projection in `provider_connections` never holds a state its CHECK
     /// rejects, and so anything racing the delete observes a tombstoned row
-    /// rather than a vanished one. Session references are detached rather than
-    /// blocking — see [`Self::detach_sessions`]. [`PurgeOutcome::Blocked`]
-    /// remains reachable for in-flight runtime and provisioning references, and
-    /// leaves the tombstone in place for `p` to finish once those clear.
+    /// rather than a vanished one. Session references are released rather than
+    /// blocking — see [`Self::release_session_references`]. The session's own
+    /// pin survives, so the removal stays visible to the next turn.
+    /// [`PurgeOutcome::Blocked`] remains reachable for in-flight runtime and
+    /// provisioning references, and leaves the tombstone in place for `p` to
+    /// finish once those clear.
     ///
     /// [`Self::delete`] keeps its tombstone-only contract for callers that
     /// want the intermediate state.
@@ -1457,12 +1456,12 @@ impl ProviderConnectionStore {
         let tombstone = self
             .transition(id, expected_revision, ProviderConnectionState::Tombstoned)
             .await?;
-        let detached = self.detach_sessions(id).await?;
-        if detached > 0 {
+        let released = self.release_session_references(id).await?;
+        if released > 0 {
             tracing::info!(
                 connection = %id.as_str(),
-                detached_sessions = detached,
-                "provider connection delete detached referencing sessions"
+                released_session_references = released,
+                "provider connection delete released the session history that held it"
             );
         }
         self.purge(id, tombstone.revision).await
@@ -2320,10 +2319,12 @@ mod tests {
         assert!(store.get(&created.id).await.unwrap().is_none());
     }
 
-    /// A session pinned to a connection must come back unbound, not be left
-    /// pointing at a row that no longer exists.
+    /// A removal must not clear the session's own selection. The pin stays,
+    /// the row behind it is gone, and the next turn reports the connection as
+    /// missing rather than falling back to the ambient store. The session
+    /// history is released so the purge is never held hostage by it.
     #[tokio::test(flavor = "current_thread")]
-    async fn delete_detaches_the_sessions_that_referenced_the_connection() {
+    async fn delete_releases_the_session_reference_without_clearing_the_selection() {
         let database = pool().await;
         let store = ProviderConnectionStore::new(database.clone());
         let created = store
@@ -2367,7 +2368,15 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(store.detach_sessions(&created.id).await.unwrap(), 1);
+        assert_eq!(
+            store.release_session_references(&created.id).await.unwrap(),
+            1,
+            "the session history must be released so it cannot block the purge"
+        );
+        assert!(
+            store.references(&created.id).await.unwrap().is_empty(),
+            "the released session reference must be gone"
+        );
 
         let bound: Option<String> =
             sqlx::query_scalar("SELECT provider_connection_id FROM session WHERE id = ?")
@@ -2375,9 +2384,10 @@ mod tests {
                 .fetch_one(&database)
                 .await
                 .unwrap();
-        assert!(
-            bound.is_none(),
-            "a detached session must not keep pointing at the removed connection"
+        assert_eq!(
+            bound.as_deref(),
+            Some(created.id.as_str()),
+            "a removed connection must leave the session's pin dangling, so the next turn refuses"
         );
         assert!(matches!(
             store
@@ -2386,6 +2396,17 @@ mod tests {
                 .unwrap(),
             PurgeOutcome::Purged
         ));
+        let bound_after_purge: Option<String> =
+            sqlx::query_scalar("SELECT provider_connection_id FROM session WHERE id = ?")
+                .bind("session-1")
+                .fetch_one(&database)
+                .await
+                .unwrap();
+        assert_eq!(
+            bound_after_purge.as_deref(),
+            Some(created.id.as_str()),
+            "the purge must leave the dangling pin in place, not clear it"
+        );
     }
 
     /// A blocked delete leaves the row tombstoned; pressing `d` again must

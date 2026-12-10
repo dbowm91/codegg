@@ -610,17 +610,29 @@ impl CoreDaemon {
                                 ),
                             });
                         }
-                        // No durable selection, a connection row that is gone,
-                        // or a revision that moved past the pin: none of these
-                        // can speak for the model, so the client-supplied model
-                        // string stays the identity. A *present* connection with
-                        // a *missing* model is `UnknownModel` above and never
-                        // lands here.
+                        Ok(crate::core::session_selection::DurableModelSelection::ConnectionMissing {
+                            connection_id,
+                        }) => {
+                            // The connection the session pinned is gone. A
+                            // silent fallback to the ambient store would run the
+                            // turn on a provider the user never chose, so the
+                            // turn refuses and names the connection that is
+                            // missing. The pin survives the removal, so this
+                            // is the turn's answer to it.
+                            return Ok(CoreResponse::Error {
+                                code: "connection_missing".to_string(),
+                                message: crate::core::session_selection::pinned_connection_missing_message(
+                                    &connection_id,
+                                ),
+                            });
+                        }
+                        // No durable selection, or a revision that moved past
+                        // the pin: neither can speak for the model, so the
+                        // client-supplied model string stays the identity. A
+                        // *present* connection with a *missing* model is
+                        // `UnknownModel` above and never lands here.
                         Ok(
                             crate::core::session_selection::DurableModelSelection::Unselected
-                            | crate::core::session_selection::DurableModelSelection::ConnectionMissing {
-                                ..
-                            }
                             | crate::core::session_selection::DurableModelSelection::RevisionMoved {
                                 ..
                             },
@@ -5190,6 +5202,92 @@ mod tests {
             DurableModelSelection::ConnectionMissing {
                 connection_id: connection_id.as_str().to_string(),
             },
+        );
+    }
+
+    /// A removal is visible to the session that was pinned to it. The pin
+    /// survives the removal, so the next turn reports the connection as
+    /// missing and refuses — it never falls back to the ambient store, which
+    /// would run the turn on a provider the user never chose.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_session_pinned_to_a_removed_connection_refuses_the_turn() {
+        let pool = pool().await;
+        let (daemon, runtime) = daemon(pool.clone()).await;
+        let session_id = create_session(&daemon).await;
+        let connection_id = seed_connection(&pool, ProviderKind::OpenAi).await;
+        seed_catalog(&pool, &connection_id, &["gpt-4o"]).await;
+        let connection = ProviderConnectionStore::new(pool.clone())
+            .get(&connection_id)
+            .await
+            .expect("get connection")
+            .expect("connection row");
+        write_durable_selection(
+            &pool,
+            &session_id,
+            &connection_id,
+            connection.revision,
+            "gpt-4o",
+        )
+        .await;
+
+        // The removal path: the row is tombstoned and purged, and the
+        // session's own pin is left dangling.
+        ProviderConnectionStore::new(pool.clone())
+            .delete_permanently(&connection_id, connection.revision)
+            .await
+            .expect("remove the connection");
+
+        let bound: Option<String> =
+            sqlx::query_scalar("SELECT provider_connection_id FROM session WHERE id = ?")
+                .bind(&session_id)
+                .fetch_one(&pool)
+                .await
+                .expect("read the session pin");
+        assert_eq!(
+            bound.as_deref(),
+            Some(connection_id.as_str()),
+            "the removal must leave the pin dangling so the next turn refuses"
+        );
+
+        let classified = classify_durable_model_selection(
+            daemon
+                .selection_service
+                .as_ref()
+                .expect("service")
+                .session_store
+                .as_ref(),
+            daemon
+                .selection_service
+                .as_ref()
+                .expect("service")
+                .connection_store
+                .as_ref(),
+            &session_id,
+        )
+        .await
+        .expect("classify");
+        assert_eq!(
+            classified,
+            DurableModelSelection::ConnectionMissing {
+                connection_id: connection_id.as_str().to_string(),
+            },
+        );
+
+        let response = daemon
+            .handle_request(turn_request(&session_id, "openai/gpt-4o"))
+            .await
+            .expect("turn submit");
+        assert!(
+            matches!(
+                &response,
+                CoreResponse::Error { code, message }
+                    if code == "connection_missing" && message.contains(connection_id.as_str())
+            ),
+            "a removed connection must refuse the turn: {response:?}",
+        );
+        assert!(
+            !runtime.called.load(Ordering::SeqCst),
+            "the turn must not run against the ambient store"
         );
     }
 }

@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19152
+ceiling = 19155
 banked_on = "2026-12-10"
-banked_at = "ae534f706853852bbeae472877dd7585c2289cec"
-reason = "C004 WP-C import: five import tests in src/core/eggpool.rs, one protocol round-trip in crates/codegg-protocol/src/core.rs; C004 WP-E parity: one end-to-end declaration parity test in tests/provider_declaration_parity.rs"
+banked_at = "023cf5de505514e6ccce6317ecbfdcb570f42199"
+reason = "C004 WP-D removal semantics: the credential dropped with a removed row now has its own test in src/core/eggpool.rs"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

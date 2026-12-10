@@ -897,19 +897,43 @@ than a vanished one. `Blocked` is reported with the concrete blockers
 the tombstone for `p`; the previous tombstone-only behaviour reported nothing
 and left the user with a row that looked deleted.
 
-**A delete detaches its sessions; only in-flight work blocks it.** A
+**A delete releases its session history; only in-flight work blocks it.** A
 `selected_session` reference is bookkeeping, not a live handle: nothing is
 executing and the session outlives the connection it was pinned to. Counting it
 as a hard blocker made a connection permanently undeletable as soon as any
 session had ever selected it, with no operator action that could clear it — one
 `eggstackmain` row accumulated 43 genuine references and became unreachable in
-the UI while still listed. `detach_sessions` therefore clears
-`session.provider_connection_id` and drops the matching
-`provider_connection_references` rows in one transaction, so the session comes
-back unbound and may re-select any other connection. `active_runtime` and
-`provisioning_operation` describe work that is still running, so `purge` keeps
-blocking on those, and `purge_eligibility` still reports session counts for
-callers that ask before deleting.
+the UI while still listed. `release_session_references`
+(`crates/codegg-core/src/provider_connections.rs`) therefore drops the matching
+`provider_connection_references` rows, so the session history can never hold a
+purge hostage. `active_runtime` and `provisioning_operation` describe work
+that is still running, so `purge` keeps blocking on those, and
+`purge_eligibility` still reports session counts for callers that ask before
+deleting.
+
+**A removal leaves the session's pin dangling.** The removal does *not* clear
+`session.provider_connection_id`. A removal changes what a session runs on, and
+that change has to be visible: the pin stays, the row behind it is gone, and
+`classify_durable_model_selection` (`src/core/session_selection.rs`) reports
+`ConnectionMissing`. The turn path (`src/core/daemon_turns.rs`) refuses that
+classification with the `connection_missing` code and
+`pinned_connection_missing_message`, so the turn never falls back silently to
+the ambient store — it would run the turn on a provider the user never chose.
+Only an explicit re-selection clears the pin. This is a deliberate change from
+the earlier contract, which cleared the pin together with the reference rows:
+that made the removal invisible, and the session quietly fell back to the
+ambient store. C004 WP-D owns the change and its closure record reconciles
+the divergence from the C003 plan's wording.
+
+**The journal is the audit trail, and it is enough.** A rotation is recorded
+as `replace:superseded` and an explicit removal as `transition:tombstoned`,
+and `retired_by_replacement` (`src/core/eggpool.rs`) reconstructs the
+difference from those two actions: a rotated row survives its declaration's
+departure, and a row pending a purge keeps both its tombstone and the event
+that says why. The pending-removal set is therefore readable from
+`provider_connection_audit_events` alone, so no table is added. A *completed*
+purge removes the row and its audit events together — the removal is finished
+and there is nothing left to reconstruct.
 
 **Every lifecycle verb is bound *and* printed.** `/connections` binds
 `e` enable/disable, `d` delete (confirm), `R` rotate, `r` refresh, `u` restore,
@@ -2645,3 +2669,12 @@ in `crates/codegg-providers/src/connection.rs` and
 `captured_catalog_discovery_resolves_only_declared_effort_choices` in
 `tests/agent_loop/opencode_go_connection_trajectory.inc` for the root caller,
 loopback discovery, and origin-only redirection.
+
+Verified 2026-12-10 for the removal semantics and the delete journal against
+`release_session_references`, `delete_permanently`, `purge`, `purge_eligibility`
+and `ProviderConnectionState::can_transition_to` in
+`crates/codegg-core/src/provider_connections.rs`;
+`classify_durable_model_selection` and `pinned_connection_missing_message` in
+`src/core/session_selection.rs`; the `ConnectionMissing` arm in
+`src/core/daemon_turns.rs`; and `retired_by_replacement` and the reconcile
+removal loop in `src/core/eggpool.rs`.

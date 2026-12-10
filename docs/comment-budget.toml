@@ -13,8 +13,8 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 143274
-max_comment_words = 1280270
+max_comment_lines = 143307
+max_comment_words = 1280618
 max_ratio = 0.1281
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
@@ -92,7 +92,7 @@ max_ratio = 0.1281
 "crates/codegg-core/src/projection_replay/service.rs" = { max_comment_lines = 72, max_ratio = 0.1088 }
 "crates/codegg-core/src/projection_replay/store.rs" = { max_comment_lines = 23, max_ratio = 0.0346 }
 "crates/codegg-core/src/protocol_conversions.rs" = { max_comment_lines = 92, max_ratio = 0.088 }
-"crates/codegg-core/src/provider_connections.rs" = { max_comment_lines = 126, max_ratio = 0.0584 }
+"crates/codegg-core/src/provider_connections.rs" = { max_comment_lines = 136, max_ratio = 0.0627 }
 "crates/codegg-core/src/repository_lineage.rs" = { max_comment_lines = 40, max_ratio = 0.091 }
 "crates/codegg-core/src/run_placement.rs" = { max_comment_lines = 76, max_ratio = 0.563 }
 "crates/codegg-core/src/run_store.rs" = { max_comment_lines = 225, max_ratio = 0.1012 }
@@ -626,10 +626,10 @@ max_ratio = 0.1281
 "src/core/daemon_shutdown.rs" = { max_comment_lines = 38, max_ratio = 0.2969 }
 "src/core/daemon_skills.rs" = { max_comment_lines = 95, max_ratio = 0.1004 }
 "src/core/daemon_team.rs" = { max_comment_lines = 56, max_ratio = 0.0833 }
-"src/core/daemon_turns.rs" = { max_comment_lines = 742, max_ratio = 0.1727 }
+"src/core/daemon_turns.rs" = { max_comment_lines = 753, max_ratio = 0.172 }
 "src/core/daemon_work_orders.rs" = { max_comment_lines = 75, max_ratio = 0.0599 }
 "src/core/daemon_workspace_dashboard.rs" = { max_comment_lines = 78, max_ratio = 0.1753 }
-"src/core/eggpool.rs" = { max_comment_lines = 631, max_ratio = 0.0951 }
+"src/core/eggpool.rs" = { max_comment_lines = 643, max_ratio = 0.0952 }
 "src/core/event_log.rs" = { max_comment_lines = 148, max_ratio = 0.1614 }
 "src/core/global_agent_authority.rs" = { max_comment_lines = 99, max_ratio = 1.1 }
 "src/core/instance.rs" = { max_comment_lines = 150, max_ratio = 0.2389 }

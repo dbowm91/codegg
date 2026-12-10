@@ -4993,7 +4993,7 @@ mod tests {
     async fn reconciliation_adopts_hand_edits_and_keeps_blocked_removal_pending() {
         let pool = migrated_pool().await;
         let provisioner = ProviderConnectionProvisioner::with_credential_store(pool.clone(), None);
-        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool);
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
         let request = generic_request("openai");
         let spec = normalize_generic(&request).expect("normalize provider request");
         let id = ProviderConnectionId::new();
@@ -5039,6 +5039,17 @@ mod tests {
             .expect("pending removal reconciliation");
         let tombstone = store.get(&id).await.unwrap().expect("blocked row remains");
         assert_eq!(tombstone.state, ProviderConnectionState::Tombstoned);
+        let journal: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM provider_connection_audit_events WHERE connection_id = ?",
+        )
+        .bind(id.as_str())
+        .fetch_all(&pool)
+        .await
+        .expect("the pending removal's journal");
+        assert!(
+            journal.contains(&"transition:tombstoned".to_owned()),
+            "a pending removal must be reconstructible from the journal alone: {journal:?}"
+        );
 
         store
             .remove_reference(
@@ -5714,6 +5725,129 @@ mod tests {
             states,
             vec!["active".to_string(), "disabled".to_string()],
             "the same name replaces the connection it names"
+        );
+    }
+
+    /// The journal is the audit trail, not a table. A rotation is recorded
+    /// as `replace:superseded` and an explicit removal as
+    /// `transition:tombstoned`, and the reconcile pass reconstructs the
+    /// difference from those two actions. A rotated row therefore survives
+    /// its declaration's departure, and the pending-removal set is readable
+    /// from the journal alone — so no table is needed to hold it.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_journal_keeps_a_rotated_row_out_of_the_removal_set() {
+        let _master = MasterKeyGuard::new("eggpool-journal-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let (host, server) = fake_eggpool_repeating(PROBE_REQUEST_COUNT * 2, Duration::ZERO);
+
+        let mut first = request(&host);
+        first.display_name = Some("work".to_string());
+        first.operation_id = Some("prov-journal-1".to_owned());
+        let created = provisioner
+            .create(first)
+            .await
+            .expect("first connection provisions");
+        let mut second = request(&host);
+        second.display_name = Some("work".to_string());
+        second.operation_id = Some("prov-journal-2".to_owned());
+        let replacement = provisioner
+            .create(second)
+            .await
+            .expect("the rotation provisions");
+        server.join().expect("fake server joins");
+
+        let retired = ProviderConnectionId::parse(&created.connection.id).expect("connection id");
+        assert_ne!(
+            retired.as_str(),
+            replacement.connection.id,
+            "a rotation writes a fresh connection id"
+        );
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM provider_connection_audit_events WHERE connection_id = ? ORDER BY action",
+        )
+        .bind(retired.as_str())
+        .fetch_all(&pool)
+        .await
+        .expect("the retired connection's journal");
+        assert!(
+            actions.contains(&"replace:superseded".to_owned()),
+            "the rotation must be recorded in the journal: {actions:?}"
+        );
+        assert!(
+            !actions.contains(&"transition:tombstoned".to_owned()),
+            "a rotation is not an explicit removal: {actions:?}"
+        );
+
+        // The retired declaration left the file, so the reconcile pass finds
+        // a config-materialized row with no declaration behind it.
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile after the rotation");
+        let survivor =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone())
+                .get(&retired)
+                .await
+                .expect("read the retired row")
+                .expect("a rotated row keeps its tombstone");
+        assert_eq!(
+            survivor.state,
+            ProviderConnectionState::Tombstoned,
+            "the journal must keep the rotated row out of the removal set"
+        );
+    }
+
+    /// The credential a removed connection used is dropped with it. A
+    /// credential left behind with no row referencing it is an orphan, and the
+    /// turn resolver refuses such a store as ambiguous rather than picking
+    /// one of the leftovers.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_removal_drops_the_credential_with_the_row() {
+        let _master = MasterKeyGuard::new("eggpool-removal-credential-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
+        let result = provisioner
+            .create(request(&host))
+            .await
+            .expect("initial provision succeeds");
+        server.join().expect("initial fake server joins");
+        let connection_id = ProviderConnectionId::parse(&result.connection.id).unwrap();
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "the provisioned connection holds exactly one credential"
+        );
+
+        provisioner
+            .delete(&connection_id, result.connection.revision)
+            .await
+            .expect("the removal succeeds");
+
+        assert!(
+            credential_store.list().is_empty(),
+            "the credential must be dropped with the row that referenced it"
+        );
+        assert!(
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool)
+                .get(&connection_id)
+                .await
+                .unwrap()
+                .is_none(),
+            "the removed row must be gone"
         );
     }
 

@@ -30,6 +30,18 @@ bound path through cwd — the exact mistake the tool-path rule forbids. A
 project-layer connection stays readable and hand-authored; `/connect` refuses a
 layer it cannot name rather than escalating.
 
+Third amendment, 2026-12-10: C004 WP-D changed what a removal does to a
+session's own selection. `detach_sessions` cleared
+`session.provider_connection_id` together with the `selected_session`
+reference rows, so a removed connection left the session unbound and the next
+turn fell back to the ambient store. C004 WP-D requires the removal to be
+visible: the pin survives, the row behind it is gone, and the turn refuses
+with `connection_missing`. The method is now `release_session_references`; it
+drops the reference rows only, and an explicit re-selection clears the pin.
+The claim below that a session reference never blocks a removal still holds —
+it is the *pin* that is no longer cleared. The C004 closure record reconciles
+this against the purge-on-replacement divergence from the same milestone.
+
 ## 1. Objective
 
 `/connect` stops creating a row and starts editing the configuration file. A create,
