@@ -280,15 +280,6 @@ messages = ["\"Session creation failed: unexpected daemon response\"", "&format!
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
-symbol = "open_connection_selection_dialog"
-constructor = "error"
-count = 1
-disposition = "alert"
-rule = "The requested dialog cannot open without a session; retain the actionable refusal."
-messages = ["\"No active session. Open or create one before selecting a connection.\""]
-
-[[site]]
-path = "crates/codegg-tui/src/app/mod.rs"
 symbol = "open_external_editor"
 constructor = "error"
 count = 1
@@ -1823,6 +1814,51 @@ count = 1
 disposition = "alert"
 rule = "Missing core client remains in retained history because the review cannot start."
 messages = ["\"Core client unavailable\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "with_session"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A deferred action that could not be queued did not happen; the user must know the command was dropped rather than assume it ran."
+messages = ["&format!( \"Deferred-action queue is full (maximum {MAX_DEFERRED_ACTIONS} actions)\" )"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "start_pending_session_create"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The create that would have started the deferred action could not be spawned; keep its cause."
+messages = ["error"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "run_deferred_action"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "The project context moved between queueing and draining, so the action did not run; keep both causes."
+messages = ["\"Cannot open the goal panel because its project context changed\"", "\"Cannot open the control panel because its project context changed\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "fail_current_create"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A daemon-side session create failed and took every queued action with it; the daemon reason is the alert."
+messages = ["&error"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "refuse_pending_actions"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The queued actions cannot arm a create at all; state the cause instead of dropping them silently."
+messages = ["&refusal.message()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"

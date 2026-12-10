@@ -1047,6 +1047,12 @@ pub enum TuiCommand {
         session: Option<codegg::protocol::dto::Session>,
         error: Option<String>,
     },
+    /// Completion of the session create shared by session-scoped deferred actions.
+    SessionSeamCreated {
+        request_id: u64,
+        session: Option<codegg::protocol::dto::Session>,
+        error: Option<String>,
+    },
     /// Completion: a desktop notification has been sent.
     NotificationSent {
         error: Option<String>,

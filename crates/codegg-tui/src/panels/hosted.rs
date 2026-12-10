@@ -403,7 +403,7 @@ mod tests {
         for state in [
             PlaceholderState::Loading,
             PlaceholderState::Empty("the current project has no files"),
-            PlaceholderState::Cannot("no active session"),
+            PlaceholderState::Cannot("not available"),
             PlaceholderState::Failed("permission denied".to_string()),
         ] {
             let mut placeholder = Placeholder::new(SidePanelId::Files, Some(state.clone()));
@@ -436,8 +436,8 @@ mod tests {
             for state in [
                 PlaceholderState::Loading,
                 PlaceholderState::Empty("the current project has no files"),
-                PlaceholderState::Cannot("no active session"),
-                PlaceholderState::Failed("workspace closed".to_string()),
+                PlaceholderState::Cannot("not available"),
+                PlaceholderState::Failed("project closed".to_string()),
             ] {
                 let mut placeholder = Placeholder::new(id, Some(state.clone()));
                 let text = rendered(&mut placeholder, "x", false);
@@ -469,9 +469,7 @@ mod tests {
 
         let mut empty = Placeholder::new(
             SidePanelId::Files,
-            Some(PlaceholderState::Empty(
-                "No files in the current project.",
-            )),
+            Some(PlaceholderState::Empty("No files in the current project.")),
         );
         let empty_text = rendered(&mut empty, SidePanelId::Files.label(), false);
         assert!(empty_text.contains("Nothing to show."));

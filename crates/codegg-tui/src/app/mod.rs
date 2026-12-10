@@ -354,6 +354,15 @@ pub struct App {
     /// (and cleared) by `open_logs_window`, so a filtered view never leaks
     /// into a later panel selection.
     pub(crate) pending_logs_view: Option<LogsView>,
+    /// Ordered, bounded actions waiting for a session created by the session seam.
+    pub(crate) pending_session_actions:
+        std::collections::VecDeque<crate::commands::session_seam::DeferredAction>,
+    /// Lifecycle guard for the coalesced session-seam create.
+    pub(crate) session_seam_create_request: crate::app::state::AsyncUiRequestState,
+    pub(crate) session_seam_create_started: bool,
+    /// Captured route and workspace authority for the in-flight create.
+    pub(crate) session_seam_create_route: Option<crate::app::state::UiRouteToken>,
+    pub(crate) session_seam_create_context: Option<crate::app::state::ProjectExecutionContext>,
     pub status_bar: StatusBarWidget,
     /// Frontend-local cache of the daemon-resolved runtime policy
     /// (approval mode / sandbox profile / enforcement / reviewer
@@ -1266,6 +1275,11 @@ impl App {
             ),
             dock_on_open: None,
             pending_logs_view: None,
+            pending_session_actions: std::collections::VecDeque::new(),
+            session_seam_create_request: crate::app::state::AsyncUiRequestState::new(),
+            session_seam_create_started: false,
+            session_seam_create_route: None,
+            session_seam_create_context: None,
             status_bar,
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
@@ -1857,6 +1871,11 @@ impl App {
             panel_host: crate::panels::SidePanelHost::new(),
             dock_on_open: None,
             pending_logs_view: None,
+            pending_session_actions: std::collections::VecDeque::new(),
+            session_seam_create_request: crate::app::state::AsyncUiRequestState::new(),
+            session_seam_create_started: false,
+            session_seam_create_route: None,
+            session_seam_create_context: None,
             status_bar: StatusBarWidget::new(Arc::clone(&theme)),
             policy_ui: crate::commands::policy::PolicyUiState::default(),
             session_store: None,
@@ -8162,14 +8181,18 @@ impl App {
     /// selection before showing choices, so the user sees what they have
     /// now and what they can change it to.
     pub(crate) fn open_connection_selection_dialog(&mut self) {
-        let session_id = match self.session_state.session.as_ref() {
-            Some(s) => s.id.clone(),
-            None => {
-                self.messages_state
-                    .toasts
-                    .error("No active session. Open or create one before selecting a connection.");
-                return;
-            }
+        let Some(session_id) = self
+            .session_state
+            .session
+            .as_ref()
+            .map(|session| session.id.clone())
+            .filter(|session_id| !session_id.is_empty())
+        else {
+            crate::commands::session_seam::with_session(
+                self,
+                crate::commands::session_seam::DeferredAction::OpenConnectionSelection,
+            );
+            return;
         };
         self.dialog_state.connection_selection_dialog = Some(
             crate::components::dialogs::connection_selection::ConnectionSelectionDialog::new(

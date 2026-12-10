@@ -50,6 +50,7 @@ pub(super) mod revert;
 pub(super) mod run_rerun;
 pub(super) mod security;
 pub(super) mod session_report;
+pub(super) mod session_seam;
 pub(super) mod session_selection;
 pub(super) mod sessions;
 pub(super) mod shell;

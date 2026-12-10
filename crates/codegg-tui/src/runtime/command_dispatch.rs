@@ -1706,6 +1706,15 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app, request_id, route, prompt, session, error,
             );
         }
+        TuiCommand::SessionSeamCreated {
+            request_id,
+            session,
+            error,
+        } => {
+            super::super::commands::session_seam::apply_pending_session_create(
+                app, request_id, session, error,
+            );
+        }
         TuiCommand::TaskSheetPrefetched {
             request_id,
             route,

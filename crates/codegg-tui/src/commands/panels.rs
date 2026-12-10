@@ -471,13 +471,16 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
                 PanelFill::Cannot("no pending plan confirmation")
             }
         }
-        P::Goal => match app.session_state.session.clone() {
-            Some(session) => {
-                crate::commands::goals::start_goal_show(app, session.id);
+        P::Goal => {
+            if crate::commands::session_seam::with_session(
+                app,
+                crate::commands::session_seam::DeferredAction::OpenGoalPanel,
+            ) {
                 PanelFill::Loading
+            } else {
+                PanelFill::Cannot("action could not be queued")
             }
-            None => PanelFill::Cannot("no active session"),
-        },
+        }
         // Mirrors `show_collaborators`: it opens its box synchronously from
         // already-resolved presence state, but refuses without a project.
         P::Collaborators => {
@@ -619,14 +622,15 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
                 }
             }
         }
-        // Mirrors `dispatch_control_command`: it refuses without a session and
-        // otherwise starts an async read.
+        // Queue the read behind the shared session-create seam when needed.
         P::Control => {
-            if app.active_session_id().is_none() {
-                PanelFill::Cannot("no active session")
-            } else {
-                crate::commands::control::dispatch_control_command(app, "");
+            if crate::commands::session_seam::with_session(
+                app,
+                crate::commands::session_seam::DeferredAction::OpenControlPanel,
+            ) {
                 PanelFill::Loading
+            } else {
+                PanelFill::Cannot("action could not be queued")
             }
         }
         // Mounts the Task view and then refreshes it, so the box is real and
