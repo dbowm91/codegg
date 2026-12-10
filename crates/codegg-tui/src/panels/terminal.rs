@@ -73,12 +73,18 @@ use super::{PanelCtx, PanelHints, PanelKey, SidePanel, SidePanelId};
 #[derive(Debug, Default)]
 pub struct TerminalPanel {
     handle: Option<String>,
+    starting: bool,
 }
 
 impl TerminalPanel {
     /// Handle this panel is showing, if any.
     pub fn handle(&self) -> Option<&str> {
         self.handle.as_deref()
+    }
+
+    /// Track startup progress without giving the panel authority to spawn.
+    pub(crate) fn set_starting(&mut self, starting: bool) {
+        self.starting = starting;
     }
 
     /// Show `handle`, or the controller's active view when it is already
@@ -88,6 +94,9 @@ impl TerminalPanel {
     /// the same way the chat panel never resolves a project.
     pub fn show(&mut self, handle: Option<&str>) {
         self.handle = handle.map(str::to_string);
+        if self.handle.is_some() {
+            self.starting = false;
+        }
     }
 
     /// Forget the handle. Called when the view it names disappears, so the
@@ -117,12 +126,15 @@ impl TerminalPanel {
     /// `StartTerminal` on purpose: only the command layer can tell an exited
     /// process (replace it) from a detached one (re-attach), and the panel is
     /// not allowed to know that difference.
-    fn type_intent(&self) -> TuiMsg {
+    fn type_intent(&mut self) -> TuiMsg {
         match self.handle.as_deref() {
             Some(handle) => TuiMsg::TerminalPanelFocus {
                 handle: handle.to_string(),
             },
-            None => TuiMsg::StartTerminal,
+            None => {
+                self.starting = true;
+                TuiMsg::StartTerminal
+            }
         }
     }
 }
@@ -212,10 +224,16 @@ impl SidePanel for TerminalPanel {
         .split(inner);
 
         let Some(handle) = self.handle.clone() else {
-            // A *why*, never a command: the panel states that this workspace
-            // has no terminal rather than naming a key; the hint row owns it.
+            // The in-flight create is visible immediately; otherwise state the
+            // project condition honestly, without claiming an attachment is
+            // missing. The hint row owns any key instructions.
+            let message = if self.starting {
+                " Starting terminal for this project"
+            } else {
+                " No terminal process is running for this project"
+            };
             Paragraph::new(Line::from(Span::styled(
-                " no terminal attached to this workspace",
+                message,
                 Style::default().fg(theme.muted),
             )))
             .wrap(Wrap { trim: true })

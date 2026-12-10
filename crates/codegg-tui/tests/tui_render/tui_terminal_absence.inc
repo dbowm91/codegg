@@ -6,34 +6,24 @@ use std::sync::Arc;
 
 use codegg::core::CoreClient;
 use codegg::error::AppError;
-use codegg::protocol::core::{
-    CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope,
-};
+use codegg::protocol::core::{CoreEvent, CoreRequest, CoreResponse, EventEnvelope};
+use codegg_tui::app::App;
 use codegg_tui::input::InputMode;
 use codegg_tui::panels::{PanelPlacement, SidePanelId};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::Terminal;
 
-/// The retired hint, from the pre-corrective panel body.
-const RETIRED_HINT: &str = "press i for a shell";
-
-/// The reason the panel states instead.
-const TRUTHFUL_REASON: &str = "no terminal attached to this workspace";
-
-/// Project bound by the active tab.
-const PROJECT: &str = "project-a";
-
-struct NullClient;
+struct PendingClient;
 
 #[async_trait::async_trait]
-impl CoreClient for NullClient {
+impl CoreClient for PendingClient {
     async fn request(
         &self,
-        _request: RequestEnvelope<CoreRequest>,
+        _request: codegg::protocol::core::RequestEnvelope<CoreRequest>,
     ) -> Result<CoreResponse, AppError> {
-        Err(AppError::Tui("no daemon in panel tests".to_string()))
+        std::future::pending().await
     }
 
     fn subscribe(&self) -> tokio::sync::mpsc::Receiver<EventEnvelope<CoreEvent>> {
@@ -42,104 +32,115 @@ impl CoreClient for NullClient {
     }
 }
 
-/// An app with one bound project tab: a panel resolves its workspace from the
-/// active tab, never the process cwd, so a tab-less app would render nothing.
-fn test_app() -> codegg_tui::app::App {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("root");
-    std::fs::create_dir_all(&root).unwrap();
-
-    let mut app = codegg_tui::app::App::new_for_testing(root.display().to_string());
-    app.project_tabs = codegg_tui::app::state::ProjectTabs::new();
-    let mut tab = codegg_tui::app::state::ProjectTabState::empty(
-        codegg_tui::app::state::ProjectTabId::new(),
-        "Alpha".to_string(),
+fn test_app() -> App {
+    let mut app = App::new_for_testing("/tmp/terminal-absence".into());
+    app.project_tabs.set_active_identities(
+        Some("project-terminal-absence".into()),
+        Some("workspace-terminal-absence".into()),
+        None,
     );
-    tab.project_id = Some(PROJECT.to_string());
-    tab.workspace_id = Some("workspace-a".to_string());
-    tab.workspace_root = Some(root);
-    app.project_tabs.add_tab(tab);
-    let first = app.project_tabs.ordered()[0].tab_id.clone();
-    app.project_tabs.set_active(&first);
-
-    app.set_core_client(Arc::new(NullClient));
-    let (tx, _rx) = tokio::sync::mpsc::channel(32);
+    app.set_core_client(Arc::new(PendingClient));
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
     app.tui_cmd_tx = Some(tx);
+    app.tui_cmd_rx = Some(rx);
     app
 }
 
 fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
-    KeyEvent {
-        code,
-        modifiers,
-        kind: KeyEventKind::Press,
-        state: KeyEventState::NONE,
-    }
+    KeyEvent::new(code, modifiers)
 }
 
-/// Render `app` and return the buffer so assertions read real cells.
-fn render(app: &mut codegg_tui::app::App, width: u16, height: u16) -> Buffer {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("test terminal");
+fn select_terminal_panel(app: &mut App) {
+    app.ui_state.input_mode = InputMode::Normal;
+    app.on_key(key(KeyCode::Char('S'), KeyModifiers::SHIFT));
+    for _ in 0..=SidePanelId::ALL.len() {
+        app.on_key(key(KeyCode::Char('k'), KeyModifiers::NONE));
+    }
+    for _ in 0..SidePanelId::Terminal.index() {
+        app.on_key(key(KeyCode::Char('j'), KeyModifiers::NONE));
+    }
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(
+        app.panel_host.active(),
+        SidePanelId::Terminal,
+        "the terminal panel must be selected before its loading copy is checked"
+    );
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     terminal.draw(|frame| app.render(frame)).expect("draw");
     terminal.backend().buffer().clone()
 }
 
-/// The body text between the last two vertical borders of each row: that is
-/// the rightmost panel column, independent of its width.
-fn panel_column_text(buf: &Buffer) -> String {
-    const BORDER: char = '\u{2502}';
-    let mut text = String::new();
-    for y in 0..buf.area.height {
-        let row: Vec<char> = (0..buf.area.width)
-            .flat_map(|x| buf[(x, y)].symbol().chars())
-            .collect();
-        let Some(last) = row.iter().rposition(|c| *c == BORDER) else {
-            continue;
-        };
-        let Some(prev) = row[..last].iter().rposition(|c| *c == BORDER) else {
-            continue;
-        };
-        let body: String = row[prev + 1..last].iter().collect();
-        let body = body.trim();
-        if body.is_empty() {
-            continue;
-        }
-        text.push_str(body);
-        text.push(' ');
-    }
-    text
+fn panel_column_text(app: &App, buffer: &Buffer) -> String {
+    let Some((_, area)) = app
+        .panel_areas
+        .iter()
+        .find(|(placement, _)| *placement == app.panel_host.placement())
+        .copied()
+    else {
+        return String::new();
+    };
+    (area.y..area.y + area.height)
+        .map(|y| {
+            (area.x..area.x + area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
-/// A terminal with no attachment states the reason, not a command.
+/// The retired hint, from the pre-corrective panel body.
+const RETIRED_HINT: &str = "press i for a shell";
+
+/// Progress shown while a visible panel's asynchronous shell create is pending.
+const STARTING_REASON: &str = "Starting terminal for this project";
+
+/// Honest project state when no create is in flight.
+const IDLE_REASON: &str = "No terminal process is running for this project";
+
+/// Copy forbidden for the terminal panel's empty state.
+const FORBIDDEN_ABSENCE_COPY: &str = "not attached to this workspace";
+
+/// A visible terminal announces asynchronous startup, and an idle terminal
+/// describes its project state without claiming an attachment is missing.
 #[tokio::test(flavor = "current_thread")]
-async fn a_terminal_with_no_attachment_states_the_reason_not_a_command() {
+async fn a_terminal_starting_or_idle_uses_project_state_copy() {
     let mut app = test_app();
     app.ui_state.input_mode = InputMode::Normal;
     app.panel_host
         .dock(SidePanelId::Terminal, PanelPlacement::Right);
-    // Cycle to Terminal; bounded by the docked panel count, not a fixed count.
-    let mut presses = 0;
-    while app.panel_host.active() != SidePanelId::Terminal && presses < 16 {
-        app.on_key(key(KeyCode::Down, KeyModifiers::SHIFT));
-        presses += 1;
-    }
-    assert_eq!(
-        app.panel_host.active(),
-        SidePanelId::Terminal,
-        "the terminal panel must be the one under test"
-    );
+    select_terminal_panel(&mut app);
 
-    let body = panel_column_text(&render(&mut app, 240, 45));
-
+    let starting_buffer = render(&mut app, 240, 45);
+    let starting = panel_column_text(&app, &starting_buffer);
     assert!(
-        !body.contains(RETIRED_HINT),
-        "the panel body must not advertise a command it cannot honour; \
-         it still says {RETIRED_HINT:?}; the body was {body:?}"
+        starting.contains(STARTING_REASON),
+        "a pending shell create renders progress; expected {STARTING_REASON:?}; body={starting:?}"
     );
     assert!(
-        body.contains(TRUTHFUL_REASON),
-        "the panel must state why it is empty; expected {TRUTHFUL_REASON:?}; \
-         the body was {body:?}"
+        !starting.contains(RETIRED_HINT),
+        "the panel body must not advertise a command it cannot honour; body={starting:?}"
+    );
+    assert!(
+        !starting.contains(FORBIDDEN_ABSENCE_COPY),
+        "starting must not be presented as an unattached workspace: {starting:?}"
+    );
+
+    let mut idle_app = test_app();
+    idle_app
+        .panel_host
+        .dock(SidePanelId::Terminal, PanelPlacement::Right);
+    let idle_buffer = render(&mut idle_app, 240, 45);
+    let idle = panel_column_text(&idle_app, &idle_buffer);
+    assert!(
+        idle.contains(IDLE_REASON),
+        "the idle panel describes its project state; expected {IDLE_REASON:?}; body={idle:?}"
+    );
+    assert!(
+        !idle.contains(FORBIDDEN_ABSENCE_COPY),
+        "the idle panel must not claim a workspace attachment is missing: {idle:?}"
     );
 }

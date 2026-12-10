@@ -5170,14 +5170,11 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
 
     // Resolve the launch directory into typed project/workspace identities
     // before anything session-scoped runs. The TUI opens in a compatibility
-    // tab that only carries the directory, and the daemon resolves a
-    // directory locator by catalog lookup only — it never registers on a
-    // miss. Without this bootstrap, launching CodeGG for the first time in a
-    // directory left every session-scoped request failing with
-    // `project_context_required`, and the startup session create failed
-    // silently. Both registration steps are idempotent, so a known
-    // directory re-resolves to the same ids. Failures are non-fatal: the TUI
-    // still renders and reports the specific error.
+    // tab that only carries the directory; `ensure_bound_project_context`
+    // registers the canonical workspace and project, creating each on a miss.
+    // Both registrations are idempotent, so a known directory returns the same
+    // ids. Failures are non-fatal: the TUI still renders and reports the
+    // specific error.
     if app.core_client.is_some() && app.active_project_id().is_none() {
         match app
             .bootstrap_launch_project_context(std::path::Path::new(&project_dir))
@@ -5234,6 +5231,7 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
     app.ensure_tui_cmd_channel();
 
     if cli.no_session {
+        app.prepare_startup_panels();
         tui::run_event_loop(&mut app).await?;
         return Ok(());
     }
@@ -5355,6 +5353,11 @@ async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
         }
     }
 
+    // Prepare panels only after the active project/workspace binding and any
+    // launch session have settled. The command channel above is already
+    // installed, so a visible Terminal panel's create can be queued before the
+    // event loop's first render.
+    app.prepare_startup_panels();
     tui::run_event_loop(&mut app).await
 }
 

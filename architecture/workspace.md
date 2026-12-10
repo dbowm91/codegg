@@ -78,8 +78,15 @@ an explicit later project/workspace selection.
 `SessionBinding` expresses the typed internal relation. Launch and local
 picker opens share an idempotent ensure-bound flow: an unseen directory gets
 a project named after its final path component, and reopening it returns the
-existing binding. Selecting a project stores its canonical workspace root on
-the client tab; `ExecutionContext` is resolved from that active tab and never
+existing binding. At CLI startup, `App::bootstrap_launch_project_context`
+delegates to `ensure_bound_project_context`, which sends `WorkspaceRegister`
+then `ProjectRegister`. `WorkspaceRegistry::get_or_register` and
+`ProjectCatalog::register_local_project` create their records on a miss;
+repeating registration for the same canonical root returns the same identities.
+This create-on-miss registration is distinct from the later
+`ProjectContextResolver::resolve` command-scope lookup, which does not register
+a directory. Selecting a project stores its canonical workspace root on the
+client tab; `ExecutionContext` is resolved from that active tab and never
 from daemon process cwd. `project_id` and
 `directory` remain as compatibility projections in storage and DTOs; the
 directory is a filesystem locator, not a project identity. New daemon code
@@ -149,10 +156,12 @@ Repository lineage can be shared by separate project roots; it never selects
 another root's project binding.
 
 Reconciliation is the *catalog's* auto-provisioning rule: a previously
-unseen workspace root gets **its own** logical project. That is right for a
-directory the user opens and wrong for a launch, which is why a checkout
-launch binds through the explicit `ProjectStorage::bind_checkout_workspace`
-path instead (M006). See `architecture/session_launch.md` and
+unseen workspace root gets **its own** logical project. This is correct for a
+directory opened directly, including the launch directory registered on first
+use. A managed-checkout session launch is different: it must bind the checkout
+workspace to the already-named project through the explicit
+`ProjectStorage::bind_checkout_workspace` path, rather than creating a second
+project identity (M006). See `architecture/session_launch.md` and
 `architecture/project_identity_storage.md`.
 
 ## Protocol
@@ -311,6 +320,12 @@ directory. Directory compatibility is delegated to the canonical context
 resolver and succeeds only for an existing unique project/workspace binding.
 
 ## Source verification
+
+Verified 2026-12-10 for launch directory registration-on-first-use against
+`App::bootstrap_launch_project_context`,
+`commands::project_picker::ensure_bound_project_context`, the
+`WorkspaceRegister` handler (`WorkspaceRegistry::get_or_register`), and the
+`ProjectRegister` handler (`ProjectCatalog::register_local_project`).
 
 Verified 2026-12-04 for the command-scope contract against
 `crates/codegg-tui/src/command_route.rs::scope_for`,

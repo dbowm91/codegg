@@ -225,9 +225,10 @@ fn persist_panel_hotkeys(app: &mut App) {
 /// Run the load a panel needs before it can be read.
 ///
 /// A dock swaps slots, so the terminal can be revealed on an edge the keyboard
-/// is not pointing at: visibility, not focus, is the rule. A terminal on screen
-/// with no shell is a dead box reading "no terminal attached to this workspace".
-fn load_visible_panel(app: &mut App) {
+/// is not pointing at: visibility, not focus, is the rule. A visible terminal
+/// with no live view starts or reattaches its shell; this is also the startup
+/// seam used before the first frame.
+pub(super) fn load_visible_panel(app: &mut App) {
     let showing = PanelPlacement::ALL.iter().copied().any(|placement| {
         app.panel_host.panel_at(placement) == SidePanelId::Terminal
             && app.panel_host.is_visible_at(placement)
@@ -244,6 +245,8 @@ fn load_visible_panel(app: &mut App) {
         return;
     }
     crate::commands::interactive_terminal::ready_terminal_panel(app);
+    let starting = app.terminal_panel_spawn;
+    app.panel_host.terminal_panel_mut().set_starting(starting);
 }
 
 /// Switch to `id`, binding the chat panel if needed.
