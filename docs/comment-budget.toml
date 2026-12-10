@@ -13,14 +13,14 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 143418
-max_comment_words = 1281723
-max_ratio = 0.1282
+max_comment_lines = 143453
+max_comment_words = 1282056
+max_ratio = 0.128
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
 # recorded here. A file that crosses the unlisted floor must be added.
 [files]
-"crates/codegg-cli/src/main.rs" = { max_comment_lines = 621, max_ratio = 0.1099 }
+"crates/codegg-cli/src/main.rs" = { max_comment_lines = 622, max_ratio = 0.11 }
 "crates/codegg-cli/tests/cli_protocols/tool_program_m017_notification_confirmation.inc" = { max_comment_lines = 50, max_ratio = 0.109 }
 "crates/codegg-client/src/compose.rs" = { max_comment_lines = 88, max_ratio = 0.1612 }
 "crates/codegg-client/src/document.rs" = { max_comment_lines = 87, max_ratio = 0.0369 }
@@ -104,7 +104,7 @@ max_ratio = 0.1282
 "crates/codegg-core/src/session/models.rs" = { max_comment_lines = 59, max_ratio = 0.3711 }
 "crates/codegg-core/src/session/qualified_model.rs" = { max_comment_lines = 137, max_ratio = 0.2076 }
 "crates/codegg-core/src/session/request_ledger.rs" = { max_comment_lines = 40, max_ratio = 0.0599 }
-"crates/codegg-core/src/session/schema.rs" = { max_comment_lines = 494, max_ratio = 0.113 }
+"crates/codegg-core/src/session/schema.rs" = { max_comment_lines = 494, max_ratio = 0.1123 }
 "crates/codegg-core/src/session/selection_catalog.rs" = { max_comment_lines = 23, max_ratio = 0.2 }
 "crates/codegg-core/src/session/skill_promotion.rs" = { max_comment_lines = 83, max_ratio = 0.2365 }
 "crates/codegg-core/src/session/state.rs" = { max_comment_lines = 34, max_ratio = 0.0454 }
@@ -228,11 +228,11 @@ max_ratio = 0.1282
 "crates/codegg-sandbox/src/seatbelt.rs" = { max_comment_lines = 113, max_ratio = 0.2777 }
 "crates/codegg-sdk/src/lib.rs" = { max_comment_lines = 60, max_ratio = 0.1112 }
 "crates/codegg-tui/src/app/command_argument_tests.rs" = { max_comment_lines = 25, max_ratio = 0.1158 }
-"crates/codegg-tui/src/app/commands.rs" = { max_comment_lines = 512, max_ratio = 0.3465 }
+"crates/codegg-tui/src/app/commands.rs" = { max_comment_lines = 513, max_ratio = 0.346 }
 "crates/codegg-tui/src/app/compact_command_tests.rs" = { max_comment_lines = 25, max_ratio = 0.0857 }
 "crates/codegg-tui/src/app/input.rs" = { max_comment_lines = 118, max_ratio = 0.0846 }
-"crates/codegg-tui/src/app/mod.rs" = { max_comment_lines = 2788, max_ratio = 0.1976 }
-"crates/codegg-tui/src/app/modal.rs" = { max_comment_lines = 96, max_ratio = 0.1356 }
+"crates/codegg-tui/src/app/mod.rs" = { max_comment_lines = 2788, max_ratio = 0.1962 }
+"crates/codegg-tui/src/app/modal.rs" = { max_comment_lines = 98, max_ratio = 0.1387 }
 "crates/codegg-tui/src/app/plugin_ui.rs" = { max_comment_lines = 60, max_ratio = 0.2239 }
 "crates/codegg-tui/src/app/present_card.rs" = { max_comment_lines = 25, max_ratio = 0.3206 }
 "crates/codegg-tui/src/app/project_session.rs" = { max_comment_lines = 125, max_ratio = 0.5842 }
@@ -280,9 +280,9 @@ max_ratio = 0.1282
 "crates/codegg-tui/src/commands/agent_editor.rs" = { max_comment_lines = 207, max_ratio = 0.1487 }
 "crates/codegg-tui/src/commands/agents.rs" = { max_comment_lines = 57, max_ratio = 0.064 }
 "crates/codegg-tui/src/commands/appearance.rs" = { max_comment_lines = 23, max_ratio = 0.0551 }
-"crates/codegg-tui/src/commands/change_review.rs" = { max_comment_lines = 165, max_ratio = 0.2368 }
+"crates/codegg-tui/src/commands/change_review.rs" = { max_comment_lines = 165, max_ratio = 0.2227 }
 "crates/codegg-tui/src/commands/chat.rs" = { max_comment_lines = 209, max_ratio = 0.1179 }
-"crates/codegg-tui/src/commands/control.rs" = { max_comment_lines = 47, max_ratio = 0.0648 }
+"crates/codegg-tui/src/commands/control.rs" = { max_comment_lines = 47, max_ratio = 0.0635 }
 "crates/codegg-tui/src/commands/diagnostics.rs" = { max_comment_lines = 38, max_ratio = 0.0475 }
 "crates/codegg-tui/src/commands/diff.rs" = { max_comment_lines = 47, max_ratio = 0.1808 }
 "crates/codegg-tui/src/commands/dispatch_tests.rs" = { max_comment_lines = 72, max_ratio = 0.2196 }
@@ -291,28 +291,28 @@ max_ratio = 0.1282
 "crates/codegg-tui/src/commands/file_tree.rs" = { max_comment_lines = 442, max_ratio = 0.2251 }
 "crates/codegg-tui/src/commands/goals.rs" = { max_comment_lines = 23, max_ratio = 0.03 }
 "crates/codegg-tui/src/commands/interactive_terminal.rs" = { max_comment_lines = 861, max_ratio = 0.2557 }
-"crates/codegg-tui/src/commands/manifest_restore.rs" = { max_comment_lines = 106, max_ratio = 0.2449 }
+"crates/codegg-tui/src/commands/manifest_restore.rs" = { max_comment_lines = 107, max_ratio = 0.2591 }
 "crates/codegg-tui/src/commands/observe.rs" = { max_comment_lines = 64, max_ratio = 0.1119 }
-"crates/codegg-tui/src/commands/panels.rs" = { max_comment_lines = 551, max_ratio = 0.5875 }
+"crates/codegg-tui/src/commands/panels.rs" = { max_comment_lines = 551, max_ratio = 0.5831 }
 "crates/codegg-tui/src/commands/plugin_management.rs" = { max_comment_lines = 41, max_ratio = 0.0526 }
 "crates/codegg-tui/src/commands/plugins.rs" = { max_comment_lines = 75, max_ratio = 0.0559 }
-"crates/codegg-tui/src/commands/policy.rs" = { max_comment_lines = 112, max_ratio = 0.147 }
+"crates/codegg-tui/src/commands/policy.rs" = { max_comment_lines = 112, max_ratio = 0.1478 }
 "crates/codegg-tui/src/commands/presence.rs" = { max_comment_lines = 56, max_ratio = 0.1892 }
 "crates/codegg-tui/src/commands/primary_projection.rs" = { max_comment_lines = 42, max_ratio = 0.0944 }
 "crates/codegg-tui/src/commands/project_catalog.rs" = { max_comment_lines = 38, max_ratio = 0.3248 }
 "crates/codegg-tui/src/commands/project_picker.rs" = { max_comment_lines = 101, max_ratio = 0.0662 }
 "crates/codegg-tui/src/commands/promotion.rs" = { max_comment_lines = 26, max_ratio = 0.0913 }
-"crates/codegg-tui/src/commands/prompt.rs" = { max_comment_lines = 25, max_ratio = 0.0583 }
-"crates/codegg-tui/src/commands/queue.rs" = { max_comment_lines = 302, max_ratio = 0.3484 }
+"crates/codegg-tui/src/commands/prompt.rs" = { max_comment_lines = 26, max_ratio = 0.0549 }
+"crates/codegg-tui/src/commands/queue.rs" = { max_comment_lines = 302, max_ratio = 0.3516 }
 "crates/codegg-tui/src/commands/reasoning.rs" = { max_comment_lines = 102, max_ratio = 0.1415 }
 "crates/codegg-tui/src/commands/security.rs" = { max_comment_lines = 29, max_ratio = 0.1667 }
-"crates/codegg-tui/src/commands/session_selection.rs" = { max_comment_lines = 87, max_ratio = 0.1921 }
-"crates/codegg-tui/src/commands/sessions.rs" = { max_comment_lines = 128, max_ratio = 0.0437 }
-"crates/codegg-tui/src/commands/shell.rs" = { max_comment_lines = 45, max_ratio = 0.0235 }
+"crates/codegg-tui/src/commands/session_selection.rs" = { max_comment_lines = 90, max_ratio = 0.1413 }
+"crates/codegg-tui/src/commands/sessions.rs" = { max_comment_lines = 128, max_ratio = 0.0431 }
+"crates/codegg-tui/src/commands/shell.rs" = { max_comment_lines = 45, max_ratio = 0.0227 }
 "crates/codegg-tui/src/commands/subagent_steer.rs" = { max_comment_lines = 187, max_ratio = 0.5055 }
 "crates/codegg-tui/src/commands/team.rs" = { max_comment_lines = 104, max_ratio = 0.0555 }
 "crates/codegg-tui/src/commands/transcript_follow.rs" = { max_comment_lines = 339, max_ratio = 0.197 }
-"crates/codegg-tui/src/commands/turn_control.rs" = { max_comment_lines = 84, max_ratio = 0.4353 }
+"crates/codegg-tui/src/commands/turn_control.rs" = { max_comment_lines = 84, max_ratio = 0.3926 }
 "crates/codegg-tui/src/commands/work_orders.rs" = { max_comment_lines = 329, max_ratio = 0.0788 }
 "crates/codegg-tui/src/commands/workspace_dashboard.rs" = { max_comment_lines = 228, max_ratio = 0.102 }
 "crates/codegg-tui/src/commands/workspace_view.rs" = { max_comment_lines = 39, max_ratio = 0.0275 }
@@ -331,7 +331,7 @@ max_ratio = 0.1282
 "crates/codegg-tui/src/components/dialogs/info.rs" = { max_comment_lines = 179, max_ratio = 0.1609 }
 "crates/codegg-tui/src/components/dialogs/keybind.rs" = { max_comment_lines = 54, max_ratio = 0.0783 }
 "crates/codegg-tui/src/components/dialogs/mcp.rs" = { max_comment_lines = 41, max_ratio = 0.0576 }
-"crates/codegg-tui/src/components/dialogs/model.rs" = { max_comment_lines = 310, max_ratio = 0.1125 }
+"crates/codegg-tui/src/components/dialogs/model.rs" = { max_comment_lines = 310, max_ratio = 0.1128 }
 "crates/codegg-tui/src/components/dialogs/panel_list.rs" = { max_comment_lines = 42, max_ratio = 0.2 }
 "crates/codegg-tui/src/components/dialogs/panel_manager.rs" = { max_comment_lines = 196, max_ratio = 0.2961 }
 "crates/codegg-tui/src/components/dialogs/permission.rs" = { max_comment_lines = 78, max_ratio = 0.1286 }
@@ -392,10 +392,10 @@ max_ratio = 0.1282
 "crates/codegg-tui/src/panels/chat.rs" = { max_comment_lines = 135, max_ratio = 0.4704 }
 "crates/codegg-tui/src/panels/chrome.rs" = { max_comment_lines = 53, max_ratio = 0.3272 }
 "crates/codegg-tui/src/panels/help.rs" = { max_comment_lines = 43, max_ratio = 0.5658 }
-"crates/codegg-tui/src/panels/hosted.rs" = { max_comment_lines = 149, max_ratio = 0.4746 }
+"crates/codegg-tui/src/panels/hosted.rs" = { max_comment_lines = 149, max_ratio = 0.4776 }
 "crates/codegg-tui/src/panels/mod.rs" = { max_comment_lines = 964, max_ratio = 0.5547 }
 "crates/codegg-tui/src/panels/session.rs" = { max_comment_lines = 31, max_ratio = 0.2349 }
-"crates/codegg-tui/src/panels/terminal.rs" = { max_comment_lines = 189, max_ratio = 0.5193 }
+"crates/codegg-tui/src/panels/terminal.rs" = { max_comment_lines = 191, max_ratio = 0.504 }
 "crates/codegg-tui/src/render_cost.rs" = { max_comment_lines = 255, max_ratio = 1.016 }
 "crates/codegg-tui/src/runtime/app_events.rs" = { max_comment_lines = 25, max_ratio = 0.0272 }
 "crates/codegg-tui/src/runtime/command_dispatch.rs" = { max_comment_lines = 84, max_ratio = 0.0229 }

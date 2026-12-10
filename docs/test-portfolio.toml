@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19161
+ceiling = 19196
 banked_on = "2026-12-10"
-banked_at = "6c2f155be2107d74a4c99f208c9045c41eaf4c56"
-reason = "C005 retires the definition authorship and adds the catalog-derived endpoint proofs; the C004 repair's shipped-example validation test is carried in this tree"
+banked_at = "32e28b46d86ead65a56819cb8b6c8d896d20e341"
+reason = "sessionless-surface milestone: one test per converted refusal site, the session seam's reuse/create/refusal cases, and the agent-trust resolver's inheritance rules, including denial-never-inherited"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -21,8 +21,8 @@ point the other three at it.
   then the `architecture/` doc for the contract behind it.
 - Every doc that states a fact carries a dated `## Source verification` note naming what
   was checked and when. Do not re-stamp a doc you did not re-check.
-- `docs/validation/` closure records are **historical evidence**: their line numbers
-  are pinned to old SHAs by design. Never "refresh" them.
+- `docs/validation/` closure records are **historical evidence**: pinned to old
+  SHAs by design. Never "refresh" them.
 - `plans/registry.md` is authoritative for milestone status — check it before
   assuming any roadmap state. `plans/README.md` defines the hierarchy and status
   vocabulary; the `planning` skill is the operational guide.
@@ -255,7 +255,7 @@ Rules that are easy to get wrong:
 > `architecture/` document each bullet names; load the skill behind a rule
 > (`tool-execution`, `permission`, `agent`, `tui`) rather than
 > re-reading this file. Local harness probes go in `agentfindings.md`
-> (git-ignored, never commit): scope, repro, recommended fix.
+> (git-ignored): scope, repro, fix.
 
 - **A relative tool path is relative to the session's `workspace_root`**, never the
   process cwd. Turns run in a user-scoped daemon whose cwd is wherever it was

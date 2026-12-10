@@ -316,15 +316,6 @@ messages = ["&format!(\"Theme applied, but failed to save config: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
-symbol = "refresh_models"
-constructor = "warning"
-count = 1
-disposition = "alert"
-rule = "The requested refresh cannot run without its client/channel; retain the refusal."
-messages = ["\"Core client or command channel not available for refresh\""]
-
-[[site]]
-path = "crates/codegg-tui/src/app/mod.rs"
 symbol = "refuse_permission_response_while_observing"
 constructor = "warning"
 count = 1
@@ -1177,14 +1168,7 @@ count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure remains in retained toast history."
 messages = ["\"Core unavailable — check daemon status with /doctor\""]
-[[site]]
-path = "crates/codegg-tui/src/commands/memory.rs"
-symbol = "start_memory_consolidate"
-constructor = "info"
-count = 1
-disposition = "alert"
-rule = "Alert: a refusal that explains why the key did nothing, kept on info per M006's measurement."
-messages = ["\"No session is attached, so there is nothing to consolidate.\""]
+
 [[site]]
 path = "crates/codegg-tui/src/commands/memory.rs"
 symbol = "start_memory_forget"
@@ -1463,15 +1447,6 @@ count = 2
 disposition = "alert"
 rule = "Missable policy failure; retain it as an alert in searchable toast history."
 messages = ["\"Runtime policy: daemon returned no policy payload\"", "&format!(\"Runtime policy: {}\", err)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/policy.rs"
-symbol = "apply_snapshot_loaded"
-constructor = "info"
-count = 3
-disposition = "alert"
-rule = "Missable startup restore state; retain the notice in searchable toast history."
-messages = ["&format!( \"{} Last model preference (daemon state): {}/{}\", summary, connection, model )", "&format!( \"{} No last-used model preference stored.\", summary )", "&summary"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/policy.rs"
@@ -2048,6 +2023,7 @@ count = 1
 disposition = "alert"
 rule = "Alert: announces the modal ask input the operator may miss; a dialog would cover the prompt it asks them to type into."
 messages = ["&format!( \"Ask a question about shell run {id} and press Enter; Esc cancels\" )"]
+
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
 symbol = "handle_run_human_shell"
@@ -2209,15 +2185,6 @@ count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
 messages = ["\"Cannot submit shell question: TUI command channel is unavailable\"", "\"Cannot submit shell question: no daemon is connected\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/shell.rs"
-symbol = "submit_shell_ask"
-constructor = "warning"
-count = 1
-disposition = "alert"
-rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Select a session before asking about shell output\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2475,7 +2442,7 @@ messages = ["\"Cannot carry on: the codegg core is unavailable.\""]
 path = "crates/codegg-tui/src/commands/turn_control.rs"
 symbol = "stop"
 constructor = "error"
-count = 3
+count = 2
 disposition = "alert"
 rule = "Missing turn id remains in retained history so the operator can retry once the turn is addressable."
 messages = ["\"Cannot stop the agent: no session is bound\"", "\"Cannot stop the agent: the codegg core is unavailable.\"", "\"Cannot stop the agent: this turn has not reported an id yet. Try again in a moment.\","]
@@ -4702,14 +4669,6 @@ count = 0
 disposition = "removed"
 rule = "Duplicate: the box was already visible. Superseded by the live warning entry below, which answers the missing-session precondition with the state it names."
 messages = ["\"No session is bound yet, so there is no prompt queue to show.\"", "\"The prompt queue box is already open.\""]
-[[site]]
-path = "crates/codegg-tui/src/commands/queue.rs"
-symbol = "open_queue_box"
-constructor = "warning"
-count = 1
-disposition = "alert"
-rule = "The requested box cannot open without a session; retain the actionable refusal. Re-opening an already-visible queue stays silent, which is the duplicate entry above."
-messages = ["\"No active session. Open one to use /queue.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/queue.rs"
@@ -5318,7 +5277,7 @@ messages = ["\"Task schedules require an active workspace\""]
 path = "crates/codegg-tui/src/commands/tasks.rs"
 symbol = "start_list_tasks"
 constructor = "warning"
-count = 2
+count = 1
 disposition = "alert"
 rule = "A command that cannot run says why. The earlier Rule 4 removal treated a refusal as an echo of the operator's own press; a refusal names a precondition the operator cannot otherwise see, and it leaves no mark on screen, so it is a rule-1 alert with retained history."
 messages = ["\"Listing tasks requires a session bound to a workspace.\"", "\"Listing tasks requires an active session.\""]
@@ -5327,7 +5286,7 @@ messages = ["\"Listing tasks requires a session bound to a workspace.\"", "\"Lis
 path = "crates/codegg-tui/src/commands/tasks.rs"
 symbol = "start_task_schedule"
 constructor = "warning"
-count = 2
+count = 1
 disposition = "alert"
 rule = "The same refusal class as start_list_tasks: both verbs stop on the same two preconditions and neither changes anything on screen, so the sentence is the whole outcome."
 messages = ["\"Scheduling a task requires a session bound to a workspace.\"", "\"Scheduling a task requires an active session.\""]
@@ -5345,7 +5304,7 @@ messages = ["&err"]
 path = "crates/codegg-tui/src/commands/tasks.rs"
 symbol = "handle_spawn_subagent"
 constructor = "warning"
-count = 5
+count = 4
 disposition = "alert"
 rule = "A refused spawn changes nothing on screen, so the precondition it names is the whole outcome: prompt, daemon, session, workspace and command channel, each with retained history."
 messages = ["\"A subagent prompt cannot be empty.\"", "\"Could not start subagent work because the TUI command channel is unavailable.\"", "\"Spawning a subagent requires an active session.\"", "\"Spawning a subagent requires an active workspace.\"", "\"Spawning a subagent requires an available daemon.\""]
@@ -5727,4 +5686,53 @@ count = 1
 disposition = "alert"
 rule = "A refusal that explains why the key did nothing. The box paints its own notice line, so this call is reached only when no box is open and nothing else would carry the refusal: /worktree <unknown> at the prompt, or a create refused because a launch is still in flight."
 messages = ["&message"]
+
+[[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "refresh_models"
+constructor = "warning"
+count = 0
+disposition = "removed"
+rule = "The message reported an ordering artifact: the catalog refresh was requested before the command channel existed. The refresh is now deferred until its prerequisites are present, so there is no failure to report and nothing to notify."
+messages = ["\"Core client or command channel not available for refresh\""]
+
+
+[[site]]
+path = "crates/codegg-tui/src/commands/policy.rs"
+symbol = "apply_snapshot_loaded"
+constructor = "info"
+count = 0
+disposition = "removed"
+rule = "A startup summary of what the software restored is a log line, not a notification. It is now a structured tracing record."
+messages = ["&format!( \"Restored runtime policy: approval={} sandbox={}\", ... )"]
+
+
+[[site]]
+path = "crates/codegg-tui/src/commands/memory.rs"
+symbol = "start_memory_consolidate"
+constructor = "info"
+count = 0
+disposition = "removed"
+rule = "The refusal this toast carried was about a missing session, which is an identity the daemon mints. The action binds one on demand through the session seam instead of reporting the absence."
+messages = ["\"No session is attached, so there is nothing to consolidate.\""]
+
+
+[[site]]
+path = "crates/codegg-tui/src/commands/queue.rs"
+symbol = "open_queue_box"
+constructor = "warning"
+count = 0
+disposition = "removed"
+rule = "The queue panel refused without a session; it now binds one through the session seam, so the box opens instead of explaining why it cannot."
+messages = ["\"No active session. Open one to use /queue.\""]
+
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "submit_shell_ask"
+constructor = "warning"
+count = 0
+disposition = "removed"
+rule = "Asking about a shell run needed a session only for identity; the action binds one on demand, so the prompt is submitted rather than refused."
+messages = ["\"no session is bound\""]
 
