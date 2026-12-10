@@ -230,7 +230,7 @@ fn render_dashboard(
         ("Ctrl+R", "refresh"),
     ]);
     let hint_text = hint.render(usize::from(area.width.saturating_sub(4)).max(1));
-    let section = Section::new("Workspace", theme)
+    let section = Section::new("Projects", theme)
         .focused(true)
         .hint(&hint_text);
     let inner = section.draw(area, frame.buffer_mut());
@@ -467,7 +467,7 @@ mod tests {
         let mut dialog = WorkspaceDashboardDialog::new();
         dialog.set_snapshot(WorkspaceDashboardSnapshot::from_state(&state));
         let normal = render_to_text(&mut dialog, 80, 24);
-        assert!(normal.contains("Workspace"));
+        assert!(normal.contains("Projects"));
         assert!(normal.contains("Payments"));
         assert!(normal.contains("Search"));
         let narrow = render_to_text(&mut dialog, 40, 20);

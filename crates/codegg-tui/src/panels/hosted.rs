@@ -402,7 +402,7 @@ mod tests {
     fn a_hosted_placeholder_keeps_the_panel_title_and_focus_dot() {
         for state in [
             PlaceholderState::Loading,
-            PlaceholderState::Empty("the current workspace has no files"),
+            PlaceholderState::Empty("the current project has no files"),
             PlaceholderState::Cannot("no active session"),
             PlaceholderState::Failed("permission denied".to_string()),
         ] {
@@ -435,7 +435,7 @@ mod tests {
         for (id, loader) in cases {
             for state in [
                 PlaceholderState::Loading,
-                PlaceholderState::Empty("the current workspace has no files"),
+                PlaceholderState::Empty("the current project has no files"),
                 PlaceholderState::Cannot("no active session"),
                 PlaceholderState::Failed("workspace closed".to_string()),
             ] {
@@ -470,12 +470,12 @@ mod tests {
         let mut empty = Placeholder::new(
             SidePanelId::Files,
             Some(PlaceholderState::Empty(
-                "No files in the current workspace.",
+                "No files in the current project.",
             )),
         );
         let empty_text = rendered(&mut empty, SidePanelId::Files.label(), false);
         assert!(empty_text.contains("Nothing to show."));
-        assert!(empty_text.contains("No files in the current workspace."));
+        assert!(empty_text.contains("No files in the current project."));
 
         let mut failed = Placeholder::new(
             SidePanelId::Memory,
