@@ -323,32 +323,68 @@ struct ProvisioningTarget<'a> {
 }
 
 impl ProviderConnectionProvisioner {
-    pub fn new(pool: sqlx::SqlitePool) -> Self {
+    /// The daemon's provisioner: its declarations go to the user's global
+    /// configuration file.
+    ///
+    /// Crate-private on purpose. The declaration write is a real write to a
+    /// real configuration file, so only in-crate code — the daemon — may take
+    /// the constructor that resolves the user's own file. A test names an
+    /// isolated file through
+    /// [`ProviderConnectionProvisioner::with_credential_store_and_config_path`]
+    /// instead.
+    pub(crate) fn new(pool: sqlx::SqlitePool) -> Self {
         let credential_store = codegg_providers::CredentialStore::at_default_location()
             .ok()
             .map(Arc::new);
         Self::with_credential_store(pool, credential_store)
     }
 
-    pub fn with_credential_store(
+    /// Crate-private for the same reason as [`ProviderConnectionProvisioner::new`]:
+    /// this constructor resolves the user's global configuration file.
+    pub(crate) fn with_credential_store(
         pool: sqlx::SqlitePool,
         credential_store: Option<Arc<codegg_providers::CredentialStore>>,
     ) -> Self {
         #[cfg(test)]
-        let (declaration_config_path, test_declaration_config_dir) = {
+        let provisioner = {
             let directory =
                 Arc::new(tempfile::tempdir().expect("isolated provider config directory"));
-            (Some(directory.path().join("codegg.yaml")), Some(directory))
+            let path = directory.path().join("codegg.yaml");
+            let mut provisioner = Self::build(pool, credential_store, Some(path));
+            provisioner._test_declaration_config_dir = Some(directory);
+            provisioner
         };
         #[cfg(not(test))]
-        let declaration_config_path = None;
+        let provisioner = Self::build(pool, credential_store, None);
+        provisioner
+    }
 
+    /// A provisioner whose declarations are written to `declaration_config_path`.
+    ///
+    /// The daemon resolves the user's global configuration file itself. A test
+    /// that drives the create path names an isolated file here, because the
+    /// declaration write is a real write to a real configuration file: a suite
+    /// that shares the user's file races every other writer of it — the
+    /// daemon included — and leaves the user's own connections in it.
+    pub fn with_credential_store_and_config_path(
+        pool: sqlx::SqlitePool,
+        credential_store: Option<Arc<codegg_providers::CredentialStore>>,
+        declaration_config_path: PathBuf,
+    ) -> Self {
+        Self::build(pool, credential_store, Some(declaration_config_path))
+    }
+
+    fn build(
+        pool: sqlx::SqlitePool,
+        credential_store: Option<Arc<codegg_providers::CredentialStore>>,
+        declaration_config_path: Option<PathBuf>,
+    ) -> Self {
         Self {
             pool,
             credential_store,
             declaration_config_path,
             #[cfg(test)]
-            _test_declaration_config_dir: test_declaration_config_dir,
+            _test_declaration_config_dir: None,
             operations: Arc::new(DashMap::new()),
             refreshes: Arc::new(DashMap::new()),
             refresh_statuses: Arc::new(DashMap::new()),

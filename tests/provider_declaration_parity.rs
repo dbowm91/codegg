@@ -202,9 +202,10 @@ async fn inline_and_stored_declarations_materialize_the_same_active_turn_credent
     codegg_core::session::schema::migrate(&pool)
         .await
         .expect("migrate in-memory provider connection pool");
-    let provisioner = ProviderConnectionProvisioner::with_credential_store(
+    let provisioner = ProviderConnectionProvisioner::with_credential_store_and_config_path(
         pool.clone(),
         Some(credentials.clone()),
+        config_path.clone(),
     );
 
     write_handwritten_declaration(
