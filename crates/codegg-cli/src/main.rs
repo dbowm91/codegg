@@ -1455,6 +1455,25 @@ mod edit_command_tests {
 }
 
 #[cfg(test)]
+mod shipped_sample_tests {
+    use super::*;
+
+    /// The repository's annotated example config is a shipped sample, so it
+    /// must satisfy the validation a user's own file has to satisfy.
+    #[test]
+    fn the_shipped_example_config_validates() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../codegg.example.jsonc");
+        let content = std::fs::read_to_string(&path).expect("the example config ships");
+        let config = paths::parse_config(&content, &path).expect("the example config parses");
+        assert!(
+            config.validate().is_ok(),
+            "the shipped example config validates: {:?}",
+            config.validate()
+        );
+    }
+}
+
+#[cfg(test)]
 mod output_format_tests {
     use super::OutputFormat;
 
@@ -3453,11 +3472,12 @@ log_level: info
 #     base_url: https://api.openai.com/v1
 
 # Uncomment a connection below. auth.value is accepted plaintext; auth.env
-# or the credential store keeps the key out of this checkout.
+# or the credential store keeps the key out of this checkout. display_name is
+# optional and defaults to the connection id; an explicit one may use only
+# letters, digits, ".", "_" and "-".
 # connections:
 #   work-anthropic:
 #     provider_kind: anthropic
-#     display_name: Work Anthropic
 #     endpoint: https://api.anthropic.com
 #     tls_policy: required
 #     scope: { kind: personal, owner: local-user }
@@ -3467,7 +3487,6 @@ log_level: info
 #     enabled: true
 #   local-openai-compatible:
 #     provider_kind: openai-compatible
-#     display_name: Local provider
 #     endpoint: http://127.0.0.1:11434/v1
 #     tls_policy: optional
 #     scope: { kind: personal, owner: local-user }

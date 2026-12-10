@@ -13,14 +13,14 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 143328
-max_comment_words = 1280813
+max_comment_lines = 143330
+max_comment_words = 1280837
 max_ratio = 0.1281
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
 # recorded here. A file that crosses the unlisted floor must be added.
 [files]
-"crates/codegg-cli/src/main.rs" = { max_comment_lines = 619, max_ratio = 0.1098 }
+"crates/codegg-cli/src/main.rs" = { max_comment_lines = 621, max_ratio = 0.1099 }
 "crates/codegg-cli/tests/cli_protocols/tool_program_m017_notification_confirmation.inc" = { max_comment_lines = 50, max_ratio = 0.109 }
 "crates/codegg-client/src/compose.rs" = { max_comment_lines = 88, max_ratio = 0.1612 }
 "crates/codegg-client/src/document.rs" = { max_comment_lines = 87, max_ratio = 0.0369 }

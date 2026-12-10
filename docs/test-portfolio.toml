@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19155
+ceiling = 19156
 banked_on = "2026-12-10"
-banked_at = "023cf5de505514e6ccce6317ecbfdcb570f42199"
-reason = "C004 WP-D removal semantics: the credential dropped with a removed row now has its own test in src/core/eggpool.rs"
+banked_at = "71de25973f92b78524a06c482c9d54feaffeaab8"
+reason = "C004's second repair adds the shipped example config's validation test in crates/codegg-cli/src/main.rs"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
