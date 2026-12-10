@@ -13,10 +13,10 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **101**
-- Migrations: **101**
-- Tables: **125**
-- Indexes: **226**
+- Layout version: **102**
+- Migrations: **102**
+- Tables: **126**
+- Indexes: **227**
 
 ## Migrations
 
@@ -123,6 +123,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v99 | none |
 | v100 | 1 table |
 | v101 | 1 table, 1 index |
+| v102 | 1 table, 1 index |
 
 ## Tables
 
@@ -1744,6 +1745,26 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `worktree` | TEXT | NOT NULL | 0 | - |
 
 - Indexes: none
+
+### `project_agent_trust`
+
+- Owner: `crates/codegg-core/src/project_agent_trust.rs`
+- Introduced: v102
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `canonical_root` | TEXT | NULL | 1 | - |
+| `decided_at` | INTEGER | NULL | 0 | - |
+| `git_common_dir` | TEXT | NULL | 0 | - |
+| `state` | TEXT | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `idx_project_agent_trust_git_common_dir` | v102 |
 
 ### `project_health`
 

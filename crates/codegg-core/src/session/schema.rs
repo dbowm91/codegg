@@ -329,6 +329,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 101 {
         migrate_and_record(pool, 101).await?;
     }
+    if current_version < 102 {
+        migrate_and_record(pool, 102).await?;
+    }
 
     Ok(())
 }
@@ -445,6 +448,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             99 => migrate_v99(&mut tx).await?,
             100 => migrate_v100(&mut tx).await?,
             101 => migrate_v101(&mut tx).await?,
+            102 => migrate_v102(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -733,6 +737,30 @@ async fn migrate_v101(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
     .map_err(|error| StorageError::Migration(error.to_string()))?;
     sqlx::query(
         "CREATE UNIQUE INDEX IF NOT EXISTS user_snippets_request_id_unique ON user_snippets (request_id)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+async fn migrate_v102(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS project_agent_trust (
+            canonical_root TEXT PRIMARY KEY,
+            state TEXT NOT NULL CHECK (state IN ('unanswered', 'allowed', 'denied')),
+            git_common_dir TEXT,
+            decided_at INTEGER,
+            updated_at INTEGER NOT NULL
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_project_agent_trust_git_common_dir ON project_agent_trust(git_common_dir)",
     )
     .execute(&mut **tx)
     .await
