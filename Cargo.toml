@@ -339,6 +339,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # `cargo build` and from the shipped binary, and it has no config, protocol,
 # environment, or CLI setter.
 codegg-providers = { workspace = true, features = ["capture-test-support"] }
+# C005 test-only seam: the legacy provider-connection definition authors, which
+# the configuration file replaced. Dev-dependency-only: under resolver = "2"
+# the feature is absent from `cargo build` and from the shipped binary.
+codegg-core = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [

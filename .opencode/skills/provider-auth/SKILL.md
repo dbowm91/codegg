@@ -130,6 +130,15 @@ to violate.
    multi-delta write. A dry run writes nothing at all. Never turn this into a
    daemon-startup rewrite: an automatic edit of the user's configuration file is
    the silent escalation C001 exists to stop.
+4f. **A rotation writes the declaration, then projects the row.** The file
+   is the authority for a connection's definition, so a rotation that changed
+   only the row would be undone by the next reconcile. `rotate_transaction`
+   resolves the declaration it commits with `ConnectionDeclaration::resolve`,
+   writes it through the configuration write authority, and projects the row
+   through `apply_definition`, the one write of the definition columns. A
+   declaration the file would refuse is a refusal (`declaration_invalid`), and
+   the ownership marker is written after the file, never before. Full
+   contract: `architecture/provider.md`.
 5. **MCP OAuth stays separate from `CredentialStore`.** A `TokenSet` is a
    server-scoped multi-field lifecycle (access/refresh/expiry/type/scope)
    with its own versioned whole-store envelope; it reuses only the
@@ -280,6 +289,7 @@ Full contract: `architecture/provider.md`.
 ```bash
 bash scripts/check_provider_connections_m4_coverage.sh      # connection lifecycle coverage
 bash scripts/check_provider_connections_tombstone_compat.sh  # tombstone compat
+python3 scripts/check_provider_connection_definition_authority.py  # one write of the definition columns
 python3 scripts/check_provider_qualification.py             # catalog != credential verification
 python3 scripts/check_provider_wire_boundary.py             # only neutral eggpool contracts
 python3 scripts/check_provider_multi_surface_dispatch.py    # one surface per request, fails closed
@@ -324,4 +334,4 @@ endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-10 for the one-time import and the declaration contracts against `import_declarations`, `declaration_for_row`, `declaration_for_import`, `reconcile_once` (global `LOCAL_OWNER_PRINCIPAL_ID` resolution), `declaration_input`, `provider_auth_config`, `finalize` and `retired_by_replacement` in `src/core/eggpool.rs`, `adopt_config_materialized` and `materialize_declaration` in `crates/codegg-core/src/provider_connections.rs`, `apply_deltas_to_path` in `crates/codegg-config/src/config_write.rs`, `ConnectionDeclaration::resolve` in `crates/codegg-config/src/schema.rs`, the `provider_connection_import` descriptor in `crates/codegg-core/src/authorization/policy.rs`, the `connections import` command in `crates/codegg-cli/src/main.rs`, `ModelAddress::parse`, `registration_key` and `resolve_qualified_model` in `crates/codegg-core/src/session/qualified_model.rs`, `resolve_turn_provider` and `connection_credential_locators` in `src/core/session_selection.rs`, `turn_registry_locators` in `src/core/daemon_turns.rs`, `register_as` and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`, and `AuthResolver::resolve` / `CredentialStore::put` in `crates/codegg-providers/src/auth_types.rs`.
+Verified 2026-12-10 for the one-time import, the declaration contracts, the rotation contract and the single write against `import_declarations`, `declaration_for_row`, `declaration_for_import`, `reconcile_once` (global `LOCAL_OWNER_PRINCIPAL_ID` resolution), `declaration_input`, `provider_auth_config`, `finalize` and `retired_by_replacement` in `src/core/eggpool.rs`, `rotate_transaction`, `declaration_for_rotation` and `rotation_declaration_error` in `src/core/eggpool.rs`, `adopt_config_materialized`, `adopt_config_materialized_in`, `materialize_declaration` and `apply_definition` in `crates/codegg-core/src/provider_connections.rs`, `apply_deltas_to_path` in `crates/codegg-config/src/config_write.rs`, `ConnectionDeclaration::resolve` in `crates/codegg-config/src/schema.rs`, the `provider_connection_import` descriptor in `crates/codegg-core/src/authorization/policy.rs`, the `connections import` command in `crates/codegg-cli/src/main.rs`, `ModelAddress::parse`, `registration_key` and `resolve_qualified_model` in `crates/codegg-core/src/session/qualified_model.rs`, `resolve_turn_provider` and `connection_credential_locators` in `src/core/session_selection.rs`, `turn_registry_locators` in `src/core/daemon_turns.rs`, `register_as` and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`, `AuthResolver::resolve` / `CredentialStore::put` in `crates/codegg-providers/src/auth_types.rs`, and `scripts/check_provider_connection_definition_authority.py`.

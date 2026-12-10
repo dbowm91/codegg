@@ -21,6 +21,16 @@ check_tree() {
         || { echo "missing restore API"; return 1; }
     rg -q 'ProviderConnectionState::Tombstoned' "${root}/crates/codegg-core/src/provider_connections.rs" \
         || { echo "missing tombstone transition"; return 1; }
+
+    # The deletion journal is the audit trail, and it is enough: the
+    # reconcile pass reconstructs the pending-removal set from two actions.
+    # A rotation writes `replace:superseded`; an explicit removal writes
+    # `transition:tombstoned`, which the transition composes from the state
+    # key, so the state above and the actions here are one contract.
+    for action in replace:superseded transition:tombstoned; do
+        rg -q -- "${action}" "${root}/src/core/eggpool.rs" \
+            || { echo "missing the ${action} journal action"; return 1; }
+    done
 }
 
 # Builds a tree that satisfies every rule. The optional argument names one
@@ -30,7 +40,14 @@ write_fixture() {
     local skip="${2:-}"
     local table
 
-    mkdir -p "${dir}/crates/codegg-core/src/session"
+    mkdir -p "${dir}/crates/codegg-core/src/session" "${dir}/src/core"
+    : > "${dir}/src/core/eggpool.rs"
+    if [ "${skip}" != "journal:rotation" ]; then
+        printf 'replace:superseded\n' >> "${dir}/src/core/eggpool.rs"
+    fi
+    if [ "${skip}" != "journal:removal" ]; then
+        printf 'transition:tombstoned\n' >> "${dir}/src/core/eggpool.rs"
+    fi
     : > "${dir}/crates/codegg-core/src/session/schema.rs"
     if [ "${skip}" != "migration" ]; then
         printf 'async fn migrate_v31(conn: &Connection) {}\n' \
@@ -97,6 +114,10 @@ self_test() {
     run_case "a dropped purge API" 1 "missing purge eligibility API" "purge"
     run_case "a dropped restore API" 1 "missing restore API" "restore"
     run_case "a dropped tombstone transition" 1 "missing tombstone transition" "tombstone"
+    run_case "a dropped rotation journal action" 1 \
+        "missing the replace:superseded journal action" "journal:rotation"
+    run_case "a dropped removal journal action" 1 \
+        "missing the transition:tombstoned journal action" "journal:removal"
 
     # Anti-vacuity: every rule is "rg found it", and an empty tree is exactly
     # what a renamed path looks like. It must be refused, not accepted.
@@ -120,7 +141,7 @@ self_test() {
         echo "provider-connections tombstone compatibility self-test failed: ${failures} case(s)"
         return 1
     fi
-    echo "provider-connections tombstone compatibility self-test ok (7 cases)"
+    echo "provider-connections tombstone compatibility self-test ok (9 cases)"
     return 0
 }
 

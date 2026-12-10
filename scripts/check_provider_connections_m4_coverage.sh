@@ -24,7 +24,8 @@ check_tree() {
     # family (src/core/daemon_family.rs), rather than in the WS layer.
     for variant in ConnectionRotateBegin ConnectionRotateCancel ConnectionRotateStatus \
         ConnectionRefreshBegin ConnectionRefreshCancel ConnectionRefreshStatus \
-        ConnectionEnable ConnectionDisable ConnectionDelete ConnectionRestore ConnectionPurge; do
+        ConnectionEnable ConnectionDisable ConnectionDelete ConnectionRestore ConnectionPurge \
+        ProviderConnectionImport; do
         rg -q "CoreRequest::${variant} \{" "${root}/src/core/daemon_providers.rs" \
             || { echo "missing daemon handler for CoreRequest::${variant}"; return 1; }
         rg -q "CoreRequest::${variant} \\{ [.][.] \\} => Self::Providers" "${root}/src/core/daemon_family.rs" \
@@ -34,7 +35,7 @@ check_tree() {
     for variant in ConnectionRotateBegin ConnectionRotateCancel ConnectionRotateStatus \
         ConnectionRefreshBegin ConnectionRefreshCancel ConnectionRefreshStatus \
         ConnectionEnable ConnectionDelete ConnectionRestore ConnectionPurge \
-        SessionLifecycleGet; do
+        ProviderConnectionImport SessionLifecycleGet; do
         rg -q "${variant}" "${root}/crates/codegg-protocol/src/core.rs" \
             || { echo "missing CoreRequest::${variant}"; return 1; }
     done
@@ -73,7 +74,8 @@ write_fixture() {
     : > "${dir}/crates/codegg-protocol/src/core.rs"
     for variant in ConnectionRotateBegin ConnectionRotateCancel ConnectionRotateStatus \
         ConnectionRefreshBegin ConnectionRefreshCancel ConnectionRefreshStatus \
-        ConnectionEnable ConnectionDisable ConnectionDelete ConnectionRestore ConnectionPurge; do
+        ConnectionEnable ConnectionDisable ConnectionDelete ConnectionRestore ConnectionPurge \
+        ProviderConnectionImport; do
         if [ "${variant}" != "${skip_handler}" ]; then
             printf 'CoreRequest::%s { .. } => {}\n' "${variant}" \
                 >> "${dir}/src/core/daemon_providers.rs"
@@ -132,6 +134,9 @@ self_test() {
         "missing Providers routing for CoreRequest::ConnectionRotateBegin" "" "" "ConnectionRotateBegin"
     run_case "a removed protocol variant" 1 "missing CoreRequest::SessionLifecycleGet" \
         "" "" "" "SessionLifecycleGet"
+    run_case "a removed import handler" 1 \
+        "missing daemon handler for CoreRequest::ProviderConnectionImport" \
+        "" "ProviderConnectionImport"
 
     # Anti-vacuity: every rule is "rg found it". An empty tree is what a renamed
     # path looks like, and it must be reported missing rather than accepted.
@@ -155,7 +160,7 @@ self_test() {
         echo "provider-connections lifecycle coverage self-test failed: ${failures} case(s)"
         return 1
     fi
-    echo "provider-connections lifecycle coverage self-test ok (7 cases)"
+    echo "provider-connections lifecycle coverage self-test ok (8 cases)"
     return 0
 }
 

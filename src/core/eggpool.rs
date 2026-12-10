@@ -120,6 +120,12 @@ pub enum RotationError {
     Cancelled,
     #[error("rotation persistence failed")]
     Storage,
+    #[error("the rotated declaration is not valid: {0}")]
+    DeclarationInvalid(String),
+    #[error("the configuration file changed while the rotation was committing")]
+    DeclarationConflict,
+    #[error("the configuration file could not be written")]
+    DeclarationWrite,
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -1406,34 +1412,76 @@ impl ProviderConnectionProvisioner {
         };
 
         let new_revision = current.revision.saturating_add(1);
+        // The configuration file is the authority for a connection's
+        // definition. A rotation that changed the row alone would be undone
+        // by the next reconcile, which projects the file's declaration back
+        // onto the row, so the rotation writes the declaration it commits
+        // and projects the row from it.
+        let declaration = declaration_for_rotation(
+            connection_id,
+            &current,
+            &endpoint,
+            tls_policy,
+            &display_name,
+            &binding,
+        )
+        .map_err(RotationError::DeclarationInvalid)?;
         let mut tx = self
             .pool
             .begin()
             .await
             .map_err(|_| RotationError::Storage)?;
-        let update = sqlx::query(
-            "UPDATE provider_connections SET endpoint = ?, tls_policy = ?, display_name = ?, secret_ref = ?, secret_provider_ref = ?, secret_account_ref = ?, state = 'active', revision = ?, time_updated = ? WHERE id = ? AND revision = ?",
-        )
-        .bind(endpoint.as_str())
-        .bind(tls_key(tls_policy))
-        .bind(&display_name)
-        .bind(binding.secret_ref.as_str())
-        .bind(&binding.provider_ref)
-        .bind(&binding.account_ref)
-        .bind(new_revision as i64)
-        .bind(now_millis())
-        .bind(connection_id.as_str())
-        .bind(expected_revision as i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| RotationError::Storage)?;
-        if update.rows_affected() != 1 {
+        let projected = NewProviderConnection {
+            provider_kind: provider_kind_from_declaration(&binding.provider_ref),
+            display_name: display_name.clone(),
+            endpoint: endpoint.clone(),
+            tls_policy,
+            scope: current.scope.clone(),
+            secret_binding: Some(binding.clone()),
+        };
+        let updated = store
+            .apply_definition(
+                &mut tx,
+                connection_id,
+                &projected,
+                ProviderConnectionState::Active,
+                new_revision,
+                Some(expected_revision),
+            )
+            .await
+            .map_err(|_| RotationError::Storage)?;
+        if updated != 1 {
             drop(tx);
             if staged_secret.is_some() {
                 let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
             }
             return Err(RotationError::StaleRevision);
         }
+        // The declaration is written before the transaction commits, so the
+        // file and the row move together: a file write that fails rolls the
+        // row back, and a commit that fails leaves the file describing what
+        // the operator asked for, which the next reconcile projects onto the
+        // row.
+        if let Err(error) = write_global_declaration(
+            self.declaration_config_path.as_deref(),
+            connection_id,
+            &declaration,
+        ) {
+            let _ = tx.rollback().await;
+            if staged_secret.is_some() {
+                let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+            }
+            return Err(rotation_declaration_error(error));
+        }
+        // The file describes this connection now, so the row it describes is
+        // the file's to project onto. The marker is written after the file
+        // write for the same reason the import writes it after: a marker
+        // without a declaration would let the reconcile pass purge the row it
+        // was meant to describe.
+        store
+            .adopt_config_materialized_in(&mut tx, connection_id)
+            .await
+            .map_err(|_| RotationError::Storage)?;
         let old_catalog = sqlx::query_scalar::<_, Option<String>>(
             "SELECT catalog_revision FROM provider_connection_health WHERE connection_id = ?",
         )
@@ -2505,8 +2553,12 @@ fn apply_global_declaration_delta(
     })
 }
 
-fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDeclaration {
-    let scope = match &spec.scope {
+/// The declaration scope a row's scope projects onto.
+///
+/// The row family stores a scope as a kind and a reference, and the
+/// configuration file states it as the same pair with the reference named.
+fn connection_scope(scope: &ProviderScope) -> ConnectionScope {
+    match scope {
         ProviderScope::Personal { owner } => ConnectionScope {
             kind: ConnectionScopeKind::Personal,
             owner: Some(owner.as_str().to_owned()),
@@ -2525,7 +2577,49 @@ fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDe
             project_id: None,
             deployment_id: Some(deployment_id.clone()),
         },
+    }
+}
+
+/// The declaration that describes a connection the rotation just declared.
+///
+/// The configuration file is the authority for a connection's definition,
+/// so a rotation writes the declaration it commits instead of changing the
+/// row alone. The declaration is resolved the way the file resolves it, so
+/// a rotation can never write a form the file would refuse.
+fn declaration_for_rotation(
+    id: &ProviderConnectionId,
+    current: &ProviderConnection,
+    endpoint: &Endpoint,
+    tls_policy: TlsPolicy,
+    display_name: &str,
+    binding: &codegg_core::provider_connections::SecretBindingLocator,
+) -> Result<ConnectionDeclaration, String> {
+    let declaration = ConnectionDeclaration {
+        provider_kind: Some(binding.provider_ref.clone()),
+        display_name: Some(display_name.to_owned()),
+        endpoint: Some(endpoint.as_str().to_owned()),
+        tls_policy: Some(match tls_policy {
+            TlsPolicy::Required => ConnectionTlsPolicy::Required,
+            TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
+            TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
+        }),
+        scope: Some(connection_scope(&current.scope)),
+        auth: Some(ConfigAuthConfig::Stored {
+            account_id: Some(binding.account_ref.clone()),
+        }),
+        account_id: Some(binding.account_ref.clone()),
+        enabled: Some(true),
     };
+    declaration
+        .resolve(
+            id.as_str(),
+            Some(ConfigLayerKind::Global),
+            Some(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID),
+        )
+        .map_err(|errors| errors.join("; "))
+}
+
+fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDeclaration {
     ConnectionDeclaration {
         provider_kind: Some(spec.provider_id.clone()),
         display_name: Some(spec.display_name.clone()),
@@ -2535,7 +2629,7 @@ fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDe
             TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
             TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
         }),
-        scope: Some(scope),
+        scope: Some(connection_scope(&spec.scope)),
         auth: Some(ConfigAuthConfig::Stored {
             account_id: Some(account_id.to_owned()),
         }),
@@ -2577,26 +2671,6 @@ fn declaration_for_row(row: &ProviderConnection) -> Result<ConnectionDeclaration
     let account_id = binding
         .map(|binding| binding.account_ref.clone())
         .unwrap_or_else(|| row.id.as_str().to_owned());
-    let scope = match &row.scope {
-        ProviderScope::Personal { owner } => ConnectionScope {
-            kind: ConnectionScopeKind::Personal,
-            owner: Some(owner.as_str().to_owned()),
-            project_id: None,
-            deployment_id: None,
-        },
-        ProviderScope::Project { project_id } => ConnectionScope {
-            kind: ConnectionScopeKind::Project,
-            owner: None,
-            project_id: Some(project_id.as_str().to_owned()),
-            deployment_id: None,
-        },
-        ProviderScope::Deployment { deployment_id } => ConnectionScope {
-            kind: ConnectionScopeKind::Deployment,
-            owner: None,
-            project_id: None,
-            deployment_id: Some(deployment_id.clone()),
-        },
-    };
     Ok(ConnectionDeclaration {
         provider_kind: Some(provider_kind),
         display_name: Some(row.display_name.clone()),
@@ -2606,7 +2680,7 @@ fn declaration_for_row(row: &ProviderConnection) -> Result<ConnectionDeclaration
             TlsPolicy::Optional => ConnectionTlsPolicy::Optional,
             TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
         }),
-        scope: Some(scope),
+        scope: Some(connection_scope(&row.scope)),
         auth: Some(ConfigAuthConfig::Stored {
             account_id: Some(account_id.clone()),
         }),
@@ -3836,6 +3910,21 @@ fn refresh_error_code(error: &RefreshError) -> &'static str {
     }
 }
 
+/// The rotation error a failed declaration write maps to.
+///
+/// A conflict means the file moved under the rotation, an invalid
+/// declaration means the rotation would write a form the file refuses, and
+/// anything else is a write that did not land.
+fn rotation_declaration_error(error: EggpoolError) -> RotationError {
+    match error {
+        EggpoolError::DeclarationConflict => RotationError::DeclarationConflict,
+        EggpoolError::InvalidDeclaration => RotationError::DeclarationInvalid(
+            "the declaration the rotation writes is not valid".to_owned(),
+        ),
+        _ => RotationError::DeclarationWrite,
+    }
+}
+
 fn rotation_error_code(error: &RotationError) -> &'static str {
     match error {
         RotationError::NotFound => "not_found",
@@ -3847,6 +3936,9 @@ fn rotation_error_code(error: &RotationError) -> &'static str {
         RotationError::CredentialRejected => "credential_authentication_failed",
         RotationError::Cancelled => "cancelled",
         RotationError::Storage => "storage",
+        RotationError::DeclarationInvalid(_) => "declaration_invalid",
+        RotationError::DeclarationConflict => "declaration_conflict",
+        RotationError::DeclarationWrite => "declaration_write",
     }
 }
 
@@ -6105,7 +6197,9 @@ mod tests {
                 ConnectionRotateChange::CredentialAndEndpoint {
                     endpoint: format!("{rotated_host}/v1"),
                     tls_policy: "disabled".to_owned(),
-                    display_name: Some("Rotated Eggpool".to_owned()),
+                    // The rotation writes the declaration it commits, and
+                    // the file carries only a name that is addressable.
+                    display_name: Some("Rotated-Eggpool".to_owned()),
                 },
                 secret_ref,
                 true,
@@ -6124,7 +6218,126 @@ mod tests {
             .unwrap();
         assert_eq!(stored.revision, result.connection.revision + 1);
         assert_eq!(stored.endpoint.as_str(), format!("{rotated_host}/v1"));
-        assert_eq!(stored.display_name, "Rotated Eggpool");
+        assert_eq!(stored.display_name, "Rotated-Eggpool");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_rotation_survives_the_next_reconcile() {
+        // The configuration file is the authority for a connection's
+        // definition, so a rotation that changes the row without changing
+        // the file is undone by the next reconcile: the file's declaration
+        // is projected back onto the row. The rotation must leave the file
+        // describing what it committed.
+        let _master = MasterKeyGuard::new("eggpool-workflow-rotation-reconcile-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
+        let result = provisioner
+            .create(request(&host))
+            .await
+            .expect("initial provision succeeds");
+        server.join().expect("initial fake server joins");
+        let connection_id = ProviderConnectionId::parse(&result.connection.id).unwrap();
+
+        let (rotated_host, rotated_server) = fake_eggpool(Duration::ZERO);
+        let secret_ref = SecretInputRef::new("rotation-secret-handle").unwrap();
+        assert!(provisioner.register_rotation_secret(secret_ref.clone(), "rotated-key".to_owned()));
+        provisioner
+            .rotate(
+                "rotation-reconcile",
+                &connection_id,
+                result.connection.revision,
+                ConnectionRotateChange::CredentialAndEndpoint {
+                    endpoint: format!("{rotated_host}/v1"),
+                    tls_policy: "disabled".to_owned(),
+                    display_name: None,
+                },
+                secret_ref,
+                true,
+            )
+            .await
+            .expect("rotation succeeds");
+        rotated_server.join().expect("rotation fake server joins");
+
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile after the rotation");
+        let reconciled =
+            codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone())
+                .get(&connection_id)
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            reconciled.endpoint.as_str(),
+            format!("{rotated_host}/v1"),
+            "the reconcile must not revert a committed rotation"
+        );
+        assert!(
+            reconciled.secret_binding.is_some(),
+            "the rotated credential must survive the reconcile"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_rotation_refuses_a_display_name_the_file_would_not_carry() {
+        // The rotation writes the declaration it commits, and the file
+        // refuses a display name that is not addressable. The rotation must
+        // refuse too rather than write a form the next reconcile would
+        // reject, and it must leave the row and the file untouched.
+        let _master = MasterKeyGuard::new("eggpool-workflow-rotation-name-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
+        let result = provisioner
+            .create(request(&host))
+            .await
+            .expect("initial provision succeeds");
+        server.join().expect("initial fake server joins");
+        let connection_id = ProviderConnectionId::parse(&result.connection.id).unwrap();
+
+        let (rotated_host, rotated_server) = fake_eggpool(Duration::ZERO);
+        let secret_ref = SecretInputRef::new("rotation-secret-handle").unwrap();
+        assert!(provisioner.register_rotation_secret(secret_ref.clone(), "rotated-key".to_owned()));
+        let refused = provisioner
+            .rotate(
+                "rotation-unsafe-name",
+                &connection_id,
+                result.connection.revision,
+                ConnectionRotateChange::CredentialAndEndpoint {
+                    endpoint: format!("{rotated_host}/v1"),
+                    tls_policy: "disabled".to_owned(),
+                    display_name: Some("Rotated Eggpool".to_owned()),
+                },
+                secret_ref,
+                true,
+            )
+            .await;
+        rotated_server.join().expect("rotation fake server joins");
+        assert!(
+            matches!(refused, Err(RotationError::DeclarationInvalid(_))),
+            "a display name the file would refuse must not be committed"
+        );
+        let unchanged = codegg_core::provider_connections::ProviderConnectionStore::new(pool)
+            .get(&connection_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unchanged.revision, result.connection.revision);
+        assert_eq!(unchanged.endpoint.as_str(), format!("{host}/v1"));
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -6831,6 +7044,84 @@ mod tests {
             "an equivalent active connection must be treated as replaceable, \
              not as a refusal"
         );
+    }
+
+    /// A connection's endpoint belongs to the provider catalog, not to the
+    /// operator: a `Fixed` provider's address is the catalog's and a
+    /// user-supplied one is refused, while an `OptionalOverride` provider falls
+    /// back to the catalog's default when the operator supplies none. Adding a
+    /// provider therefore needs no address to be typed anywhere.
+    #[test]
+    fn a_connect_derives_its_endpoint_from_the_provider_catalog() {
+        let fixed = normalize_generic(&generic_request("google"))
+            .expect("a fixed-endpoint provider resolves with no operator endpoint");
+        assert_eq!(
+            fixed.endpoint.as_str().trim_end_matches('/'),
+            setup_catalog::GOOGLE_ENDPOINT.trim_end_matches('/'),
+            "the endpoint is the catalog's"
+        );
+        let mut overridden = generic_request("google");
+        overridden.endpoint = Some("https://example.invalid/v1".to_owned());
+        let error = normalize_generic(&overridden)
+            .expect_err("a fixed-endpoint provider owns its endpoint");
+        assert!(
+            matches!(&error, EggpoolError::InvalidEndpoint(message) if message
+                .contains("managed by the provider definition")),
+            "the refusal names the reason: {error:?}"
+        );
+        let optional = normalize_generic(&generic_request("openai"))
+            .expect("an optional-override provider falls back to the catalog");
+        assert_eq!(
+            optional.endpoint.as_str().trim_end_matches('/'),
+            setup_catalog::OPENAI_BASE_URL.trim_end_matches('/'),
+            "the fallback endpoint is the catalog's"
+        );
+    }
+
+    /// The declaration the connect path resolves reaches the configuration
+    /// file, so the address a connection uses lives in the file the operator
+    /// reads and edits. `read_global_declarations` parses and validates the
+    /// whole document, so reaching the declaration also proves the file the
+    /// connect path wrote is a valid configuration.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_connect_writes_the_declaration_it_resolved_into_the_configuration_file() {
+        let _master = MasterKeyGuard::new("generic-connect-declaration-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let body = r#"{"data":[{"id":"model-a","name":"Model A"}]}"#.to_string();
+        let (host, server) = fake_status_server(200, body, Duration::ZERO);
+        let provisioner = ProviderConnectionProvisioner::with_credential_store(
+            pool.clone(),
+            Some(credential_store.clone()),
+        );
+
+        let mut request = generic_request("openai");
+        request.endpoint = Some(host.clone());
+        request.tls_policy = Some(ProviderTlsPolicy::Disabled);
+        let result = provisioner
+            .create_connection(request)
+            .await
+            .expect("connect succeeds against the local fake");
+        server.join().expect("fake server joins");
+
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("the connect path wrote a readable configuration file");
+        let declaration = declarations.get(&result.connection.id).unwrap_or_else(|| {
+            panic!(
+                "the configuration file names no declaration for {}",
+                result.connection.id
+            )
+        });
+        assert_eq!(
+            declaration.endpoint.as_deref(),
+            Some(result.connection.endpoint.as_str()),
+            "the file carries the endpoint the connection resolved"
+        );
+        assert_eq!(declaration.provider_kind.as_deref(), Some("openai"));
     }
 
     #[tokio::test(flavor = "current_thread")]

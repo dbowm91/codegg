@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19156
+ceiling = 19161
 banked_on = "2026-12-10"
-banked_at = "71de25973f92b78524a06c482c9d54feaffeaab8"
-reason = "C004's second repair adds the shipped example config's validation test in crates/codegg-cli/src/main.rs"
+banked_at = "6c2f155be2107d74a4c99f208c9045c41eaf4c56"
+reason = "C005 retires the definition authorship and adds the catalog-derived endpoint proofs; the C004 repair's shipped-example validation test is carried in this tree"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

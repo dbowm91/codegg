@@ -5403,6 +5403,24 @@ mod tests {
         );
     }
 
+    /// The endpoint is required in the file. A declaration that names a
+    /// provider but no address is not a connection the daemon can resolve, so
+    /// the file refuses it rather than letting the row supply one.
+    #[test]
+    fn connection_declaration_requires_an_endpoint() {
+        let config: Config = serde_json::from_str(
+            r#"{"connections":{"work-anthropic":{"provider_kind":"anthropic","auth":{"type":"stored"}}}}"#,
+        )
+        .expect("endpoint-free declaration parses");
+        let errors = config
+            .validate()
+            .expect_err("a declaration without an endpoint must be refused");
+        assert!(
+            errors.iter().any(|error| error.contains("endpoint")),
+            "the missing field is named: {errors:?}"
+        );
+    }
+
     #[test]
     fn connection_declaration_scope_can_be_layer_aware() {
         let config: Config = serde_json::from_str(

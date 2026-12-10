@@ -457,6 +457,46 @@ Covered by `declared_api_key_value_materializes_and_pins_its_credential`,
 `unchanged_declared_credential_reconcile_does_not_write_store` in
 `src/core/eggpool.rs`.
 
+### The Two Stores and the One Write (C005)
+
+A provider connection lives in two stores, and they are not the same kind of
+thing.
+
+| Store | Holds | Authority |
+|---|---|---|
+| the global configuration file | the definition: provider kind, display name, endpoint, TLS policy, scope, auth and enabled | authoritative (ADR-0084 D1) |
+| `provider_connections` and its sibling tables | the projection of that definition, plus what is not configuration: health, discovered catalogs, in-flight references, the deletion journal and the audit trail | derived for the definition, authoritative for the rest |
+
+**The definition columns have exactly one writer.** `apply_definition`
+(`crates/codegg-core/src/provider_connections.rs`) is the only function in the
+tree that inserts into `provider_connections` or updates it with a definition
+column. The materializer calls it to project the file; the rotation calls it
+to project the definition it just wrote to the file. The two legacy authors —
+`create` and `update` — sit behind
+`#[cfg(any(test, feature = "test-support"))]`, so a shipped build does not
+compile their SQL at all, and the feature that turns them back on is enabled
+only from the root package's dev-dependencies.
+`scripts/check_provider_connection_definition_authority.py` proves the
+property, and its `--self-test` proves it rejects a writer that lost its
+gate.
+
+**The rotation writes the file, then projects the row.** A rotation that
+changed only the row would be undone by the next reconcile, which projects
+the file's declaration back onto the row — and, when the credential had been
+pruned, would take the binding with it. `rotate_transaction`
+(`src/core/eggpool.rs`) therefore resolves the declaration it commits with
+the same `ConnectionDeclaration::resolve` the file resolves, writes it
+through the configuration write authority, and projects the row from it in
+the same transaction. A declaration the file would refuse is a refusal, not a
+write: the rotation reports `declaration_invalid` and leaves the row and the
+file untouched. The ownership marker is written after the file write, for
+the same reason the import writes it after — a marker without a declaration
+would let the reconcile pass purge the row it was meant to describe.
+
+Covered by `a_rotation_survives_the_next_reconcile` and
+`a_rotation_refuses_a_display_name_the_file_would_not_carry` in
+`src/core/eggpool.rs`.
+
 ### The Projection Revision and the Rotation Contract (C004 WP-B)
 
 `materialize_declaration` (`crates/codegg-core/src/provider_connections.rs`)
@@ -2678,3 +2718,12 @@ and `ProviderConnectionState::can_transition_to` in
 `src/core/session_selection.rs`; the `ConnectionMissing` arm in
 `src/core/daemon_turns.rs`; and `retired_by_replacement` and the reconcile
 removal loop in `src/core/eggpool.rs`.
+
+Verified 2026-12-10 for the two stores and the one write against
+`apply_definition`, `adopt_config_materialized_in` and
+`ProviderConnectionStore::materialize_declaration` in
+`crates/codegg-core/src/provider_connections.rs`; `rotate_transaction`,
+`declaration_for_rotation` and `write_global_declaration` in
+`src/core/eggpool.rs`; `ConnectionDeclaration::resolve` in
+`crates/codegg-config/src/schema.rs`; and
+`scripts/check_provider_connection_definition_authority.py`.

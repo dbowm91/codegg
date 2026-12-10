@@ -645,20 +645,6 @@ impl From<&ProviderConnection> for ProviderConnectionUpdate {
     }
 }
 
-impl ProviderConnectionUpdate {
-    fn validate(&self) -> Result<(), ProviderConnectionError> {
-        NewProviderConnection {
-            provider_kind: self.provider_kind.clone(),
-            display_name: self.display_name.clone(),
-            endpoint: self.endpoint.clone(),
-            tls_policy: self.tls_policy,
-            scope: self.scope.clone(),
-            secret_binding: self.secret_binding.clone(),
-        }
-        .validate()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum PurgeBlocker {
@@ -849,6 +835,121 @@ impl ProviderConnectionStore {
         Ok(true)
     }
 
+    /// Record that the configuration file owns this connection, inside the
+    /// caller's transaction.
+    ///
+    /// A rotation writes a declaration for the connection it rotates, and
+    /// the row that declaration describes has to be the file's to project
+    /// onto. The marker is written after the file write for the same reason
+    /// the import writes it after: a marker without a declaration would let
+    /// the reconcile pass purge the row it was meant to describe.
+    pub async fn adopt_config_materialized_in(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        id: &ProviderConnectionId,
+    ) -> Result<bool, ProviderConnectionError> {
+        let materialized = sqlx::query_scalar::<_, i64>(
+            "SELECT EXISTS(SELECT 1 FROM provider_connection_audit_events WHERE connection_id = ? AND action = 'config:materialized')",
+        )
+        .bind(id.as_str())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(map_sql_error)?;
+        if materialized != 0 {
+            return Ok(false);
+        }
+        let current = sqlx::query_as::<_, (i64, String)>(
+            "SELECT revision, endpoint FROM provider_connections WHERE id = ?",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(map_sql_error)?
+        .ok_or_else(|| ProviderConnectionError::NotFound(id.clone()))?;
+        sqlx::query(
+            "INSERT INTO provider_connection_audit_events (event_id, connection_id, action, actor_seam, new_revision, endpoint_authority, outcome, time_created) VALUES (?, ?, 'config:materialized', 'local_operator', ?, ?, 'committed', ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(id.as_str())
+        .bind(current.0)
+        .bind(&current.1)
+        .bind(now_millis())
+        .execute(&mut **tx)
+        .await
+        .map_err(map_sql_error)?;
+        Ok(true)
+    }
+
+    /// The one write of the definition columns.
+    ///
+    /// Every path that changes a connection's definition goes through this
+    /// function: the materializer, which projects the file, and the
+    /// rotation, which projects the new definition the operator just
+    /// declared. The rotation runs inside its own transaction, so the write
+    /// takes the transaction rather than opening one.
+    ///
+    /// `expected_revision` is `None` for a row that does not exist yet, in
+    /// which case the row is inserted at `revision`.
+    pub async fn apply_definition(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        id: &ProviderConnectionId,
+        input: &NewProviderConnection,
+        state: ProviderConnectionState,
+        revision: u64,
+        expected_revision: Option<u64>,
+    ) -> Result<u64, ProviderConnectionError> {
+        let provider_kind = input.provider_kind.storage_key()?;
+        let (scope_kind, scope_ref) = input.scope.storage_parts();
+        let (secret_ref, secret_provider_ref, secret_account_ref) =
+            secret_columns(input.secret_binding.as_ref());
+        let now = now_millis();
+        let Some(expected_revision) = expected_revision else {
+            sqlx::query(
+                "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id.as_str())
+            .bind(&provider_kind)
+            .bind(&input.display_name)
+            .bind(input.endpoint.as_str())
+            .bind(input.tls_policy.storage_key())
+            .bind(scope_kind)
+            .bind(scope_ref)
+            .bind(secret_ref)
+            .bind(secret_provider_ref)
+            .bind(secret_account_ref)
+            .bind(compatibility_state(state).storage_key())
+            .bind(revision as i64)
+            .bind(now)
+            .bind(now)
+            .execute(&mut **tx)
+            .await
+            .map_err(map_sql_error)?;
+            return Ok(1);
+        };
+        let updated = sqlx::query(
+            "UPDATE provider_connections SET provider_kind = ?, display_name = ?, endpoint = ?, tls_policy = ?, scope_kind = ?, scope_ref = ?, secret_ref = ?, secret_provider_ref = ?, secret_account_ref = ?, state = ?, revision = ?, time_updated = ? WHERE id = ? AND revision = ?",
+        )
+        .bind(&provider_kind)
+        .bind(&input.display_name)
+        .bind(input.endpoint.as_str())
+        .bind(input.tls_policy.storage_key())
+        .bind(scope_kind)
+        .bind(scope_ref)
+        .bind(secret_ref)
+        .bind(secret_provider_ref)
+        .bind(secret_account_ref)
+        .bind(compatibility_state(state).storage_key())
+        .bind(revision as i64)
+        .bind(now)
+        .bind(id.as_str())
+        .bind(expected_revision as i64)
+        .execute(&mut **tx)
+        .await
+        .map_err(map_sql_error)?;
+        Ok(updated.rows_affected())
+    }
+
     pub async fn materialize_declaration(
         &self,
         id: &ProviderConnectionId,
@@ -862,32 +963,11 @@ impl ProviderConnectionStore {
             ));
         }
 
-        let provider_kind = input.provider_kind.storage_key()?;
-        let (scope_kind, scope_ref) = input.scope.storage_parts();
         let now = now_millis();
         let Some(current) = self.get(id).await? else {
             let mut tx = self.pool.begin().await.map_err(map_sql_error)?;
-            let (secret_ref, secret_provider_ref, secret_account_ref) =
-                secret_columns(input.secret_binding.as_ref());
-            sqlx::query(
-                "INSERT INTO provider_connections (id, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, revision, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-            )
-            .bind(id.as_str())
-            .bind(&provider_kind)
-            .bind(&input.display_name)
-            .bind(input.endpoint.as_str())
-            .bind(input.tls_policy.storage_key())
-            .bind(scope_kind)
-            .bind(scope_ref)
-            .bind(secret_ref)
-            .bind(secret_provider_ref)
-            .bind(secret_account_ref)
-            .bind(compatibility_state(state).storage_key())
-            .bind(now)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(map_sql_error)?;
+            self.apply_definition(&mut tx, id, &input, state, 1, None)
+                .await?;
             if is_extended_state(state) {
                 sqlx::query(
                     "INSERT INTO provider_connection_lifecycle (connection_id, state, revision, time_updated) VALUES (?, ?, 1, ?)",
@@ -959,29 +1039,25 @@ impl ProviderConnectionStore {
             current.revision
         };
         let mut tx = self.pool.begin().await.map_err(map_sql_error)?;
-        let (secret_ref, secret_provider_ref, secret_account_ref) =
-            secret_columns(desired_binding.as_ref());
-        let updated = sqlx::query(
-            "UPDATE provider_connections SET provider_kind = ?, display_name = ?, endpoint = ?, tls_policy = ?, scope_kind = ?, scope_ref = ?, secret_ref = ?, secret_provider_ref = ?, secret_account_ref = ?, state = ?, revision = ?, time_updated = ? WHERE id = ? AND revision = ?",
-        )
-        .bind(&provider_kind)
-        .bind(&input.display_name)
-        .bind(input.endpoint.as_str())
-        .bind(input.tls_policy.storage_key())
-        .bind(scope_kind)
-        .bind(scope_ref)
-        .bind(secret_ref)
-        .bind(secret_provider_ref)
-        .bind(secret_account_ref)
-        .bind(compatibility_state(state).storage_key())
-        .bind(revision as i64)
-        .bind(now)
-        .bind(id.as_str())
-        .bind(current.revision as i64)
-        .execute(&mut *tx)
-        .await
-        .map_err(map_sql_error)?;
-        if updated.rows_affected() != 1 {
+        let projected = NewProviderConnection {
+            provider_kind: input.provider_kind.clone(),
+            display_name: input.display_name.clone(),
+            endpoint: input.endpoint.clone(),
+            tls_policy: input.tls_policy,
+            scope: input.scope.clone(),
+            secret_binding: desired_binding.clone(),
+        };
+        let updated = self
+            .apply_definition(
+                &mut tx,
+                id,
+                &projected,
+                state,
+                revision,
+                Some(current.revision),
+            )
+            .await?;
+        if updated != 1 {
             tx.rollback().await.map_err(map_sql_error)?;
             return self.revision_conflict(id, current.revision).await;
         }
@@ -1036,51 +1112,6 @@ impl ProviderConnectionStore {
         self.get(id)
             .await?
             .ok_or_else(|| ProviderConnectionError::NotFound(id.clone()))
-    }
-
-    pub async fn create(
-        &self,
-        input: NewProviderConnection,
-    ) -> Result<ProviderConnection, ProviderConnectionError> {
-        input.validate()?;
-        let id = ProviderConnectionId::new();
-        let now = now_millis();
-        let (scope_kind, scope_ref) = input.scope.storage_parts();
-        let provider_kind = input.provider_kind.storage_key()?;
-        let (secret_ref, secret_provider_ref, secret_account_ref) =
-            secret_columns(input.secret_binding.as_ref());
-
-        let result = sqlx::query(
-            r#"
-            INSERT INTO provider_connections (
-                id, provider_kind, display_name, endpoint, tls_policy,
-                scope_kind, scope_ref, secret_ref, secret_provider_ref,
-                secret_account_ref, state, revision, time_created, time_updated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)
-            "#,
-        )
-        .bind(id.as_str())
-        .bind(provider_kind)
-        .bind(&input.display_name)
-        .bind(input.endpoint.as_str())
-        .bind(input.tls_policy.storage_key())
-        .bind(scope_kind)
-        .bind(scope_ref)
-        .bind(secret_ref)
-        .bind(secret_provider_ref)
-        .bind(secret_account_ref)
-        .bind(now)
-        .bind(now)
-        .execute(&self.pool)
-        .await;
-
-        match result {
-            Ok(_) => self
-                .get(&id)
-                .await?
-                .ok_or(ProviderConnectionError::NotFound(id)),
-            Err(error) => Err(map_sql_error(error)),
-        }
     }
 
     pub async fn get(
@@ -1163,66 +1194,6 @@ impl ProviderConnectionStore {
             connection.state = ProviderConnectionState::from_storage_key(&state)?;
         }
         Ok(connection)
-    }
-
-    pub async fn update(
-        &self,
-        id: &ProviderConnectionId,
-        expected_revision: u64,
-        update: ProviderConnectionUpdate,
-    ) -> Result<ProviderConnection, ProviderConnectionError> {
-        update.validate()?;
-        if let Some(current) = self.get(id).await? {
-            if matches!(
-                current.state,
-                ProviderConnectionState::Tombstoned
-                    | ProviderConnectionState::Error
-                    | ProviderConnectionState::Stale
-                    | ProviderConnectionState::ProvisioningRotating
-            ) {
-                return Err(ProviderConnectionError::InvalidTransition {
-                    from: current.state,
-                    to: current.state,
-                });
-            }
-        }
-        let (scope_kind, scope_ref) = update.scope.storage_parts();
-        let provider_kind = update.provider_kind.storage_key()?;
-        let (secret_ref, secret_provider_ref, secret_account_ref) =
-            secret_columns(update.secret_binding.as_ref());
-        let now = now_millis();
-        let result = sqlx::query(
-            r#"
-            UPDATE provider_connections SET
-                provider_kind = ?, display_name = ?, endpoint = ?, tls_policy = ?,
-                scope_kind = ?, scope_ref = ?, secret_ref = ?, secret_provider_ref = ?,
-                secret_account_ref = ?, revision = revision + 1, time_updated = ?
-            WHERE id = ? AND revision = ?
-            "#,
-        )
-        .bind(provider_kind)
-        .bind(&update.display_name)
-        .bind(update.endpoint.as_str())
-        .bind(update.tls_policy.storage_key())
-        .bind(scope_kind)
-        .bind(scope_ref)
-        .bind(secret_ref)
-        .bind(secret_provider_ref)
-        .bind(secret_account_ref)
-        .bind(now)
-        .bind(id.as_str())
-        .bind(expected_revision as i64)
-        .execute(&self.pool)
-        .await;
-
-        match result {
-            Ok(result) if result.rows_affected() == 1 => self
-                .get(id)
-                .await?
-                .ok_or_else(|| ProviderConnectionError::NotFound(id.clone())),
-            Ok(_) => self.revision_conflict(id, expected_revision).await,
-            Err(error) => Err(map_sql_error(error)),
-        }
     }
 
     pub async fn transition(
@@ -1818,6 +1789,148 @@ fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// The legacy definition authors, available only to tests.
+///
+/// A row that carries no `config:materialized` audit event is exactly what
+/// the one-time import looks for, so a fixture that needs a legacy row needs
+/// the legacy authoring SQL. Rewriting those fixtures through
+/// `materialize_declaration` would change what they test rather than how they
+/// are arranged: the materializer writes the ownership marker, and the
+/// absence of that marker is the candidate rule.
+///
+/// The gate is the point. Under resolver 2 a dev-dependency feature is absent
+/// from `cargo build` and from the shipped binary, so this SQL is not merely
+/// unreferenced in production -- it is not compiled into the product at all.
+/// `scripts/check_provider_connection_definition_authority.py` proves the same
+/// property statically.
+#[cfg(any(test, feature = "test-support"))]
+mod legacy_authors {
+    use super::*;
+
+    // The update payload is validated where the legacy author that consumes
+    // it lives: a production build has no caller for either.
+    impl ProviderConnectionUpdate {
+        fn validate(&self) -> Result<(), ProviderConnectionError> {
+            NewProviderConnection {
+                provider_kind: self.provider_kind.clone(),
+                display_name: self.display_name.clone(),
+                endpoint: self.endpoint.clone(),
+                tls_policy: self.tls_policy,
+                scope: self.scope.clone(),
+                secret_binding: self.secret_binding.clone(),
+            }
+            .validate()
+        }
+    }
+
+    impl ProviderConnectionStore {
+        pub async fn create(
+            &self,
+            input: NewProviderConnection,
+        ) -> Result<ProviderConnection, ProviderConnectionError> {
+            input.validate()?;
+            let id = ProviderConnectionId::new();
+            let now = now_millis();
+            let (scope_kind, scope_ref) = input.scope.storage_parts();
+            let provider_kind = input.provider_kind.storage_key()?;
+            let (secret_ref, secret_provider_ref, secret_account_ref) =
+                secret_columns(input.secret_binding.as_ref());
+
+            let result = sqlx::query(
+                r#"
+                INSERT INTO provider_connections (
+                    id, provider_kind, display_name, endpoint, tls_policy,
+                    scope_kind, scope_ref, secret_ref, secret_provider_ref,
+                    secret_account_ref, state, revision, time_created, time_updated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)
+                "#,
+            )
+            .bind(id.as_str())
+            .bind(provider_kind)
+            .bind(&input.display_name)
+            .bind(input.endpoint.as_str())
+            .bind(input.tls_policy.storage_key())
+            .bind(scope_kind)
+            .bind(scope_ref)
+            .bind(secret_ref)
+            .bind(secret_provider_ref)
+            .bind(secret_account_ref)
+            .bind(now)
+            .bind(now)
+            .execute(&self.pool)
+            .await;
+
+            match result {
+                Ok(_) => self
+                    .get(&id)
+                    .await?
+                    .ok_or(ProviderConnectionError::NotFound(id)),
+                Err(error) => Err(map_sql_error(error)),
+            }
+        }
+
+        pub async fn update(
+            &self,
+            id: &ProviderConnectionId,
+            expected_revision: u64,
+            update: ProviderConnectionUpdate,
+        ) -> Result<ProviderConnection, ProviderConnectionError> {
+            update.validate()?;
+            if let Some(current) = self.get(id).await? {
+                if matches!(
+                    current.state,
+                    ProviderConnectionState::Tombstoned
+                        | ProviderConnectionState::Error
+                        | ProviderConnectionState::Stale
+                        | ProviderConnectionState::ProvisioningRotating
+                ) {
+                    return Err(ProviderConnectionError::InvalidTransition {
+                        from: current.state,
+                        to: current.state,
+                    });
+                }
+            }
+            let (scope_kind, scope_ref) = update.scope.storage_parts();
+            let provider_kind = update.provider_kind.storage_key()?;
+            let (secret_ref, secret_provider_ref, secret_account_ref) =
+                secret_columns(update.secret_binding.as_ref());
+            let now = now_millis();
+            let result = sqlx::query(
+                r#"
+                UPDATE provider_connections SET
+                    provider_kind = ?, display_name = ?, endpoint = ?, tls_policy = ?,
+                    scope_kind = ?, scope_ref = ?, secret_ref = ?, secret_provider_ref = ?,
+                    secret_account_ref = ?, revision = revision + 1, time_updated = ?
+                WHERE id = ? AND revision = ?
+                "#,
+            )
+            .bind(provider_kind)
+            .bind(&update.display_name)
+            .bind(update.endpoint.as_str())
+            .bind(update.tls_policy.storage_key())
+            .bind(scope_kind)
+            .bind(scope_ref)
+            .bind(secret_ref)
+            .bind(secret_provider_ref)
+            .bind(secret_account_ref)
+            .bind(now)
+            .bind(id.as_str())
+            .bind(expected_revision as i64)
+            .execute(&self.pool)
+            .await;
+
+            match result {
+                Ok(result) if result.rows_affected() == 1 => self
+                    .get(id)
+                    .await?
+                    .ok_or_else(|| ProviderConnectionError::NotFound(id.clone())),
+                Ok(_) => self.revision_conflict(id, expected_revision).await,
+                Err(error) => Err(map_sql_error(error)),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

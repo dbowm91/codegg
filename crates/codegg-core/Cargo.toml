@@ -12,6 +12,14 @@ build = "build.rs"
 [lints]
 workspace = true
 
+[features]
+# The legacy provider-connection definition authors, which the configuration
+# file replaced. They exist for the fixtures that need a row the file has
+# never described, and they are compiled out of every build that does not ask
+# for them, so the shipped catalog cannot author a definition column outside
+# the materializer.
+test-support = []
+
 [dependencies]
 codegg-config.workspace = true
 codegg-git.workspace = true

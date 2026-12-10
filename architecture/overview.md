@@ -729,10 +729,37 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 19156 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,044 · `src/` 5,543 · `crates/` 9,569, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 19161 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,044 · `src/` 5,547 · `crates/` 9,570, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 306 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
-| Guard scripts (all) | 138 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 138 |
-| CI guard scripts | 118 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+| Guard scripts (all) | 139 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 139 |
+| CI guard scripts | 119 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+
+### Count reconciliation — the definition authorship (2026-12-10)
+
+C005's retirement of the definition authorship added one guard and five test
+functions and changed no protocol variant, no authorized operation and no
+storage table. Each row was re-measured with
+`python3 scripts/measure_overview_counts.py` and
+`python3 scripts/measure_test_portfolio.py` rather than incremented:
+
+- *Test functions* is **19161** (`tests/` 4,044 · `src/` 5,547 · `crates/`
+  9,570) — two rotation functions and the two catalog-endpoint functions in
+  `src/core/eggpool.rs`, and the endpoint requirement in
+  `crates/codegg-config/src/schema.rs`. The count is six above the C004 tip's
+  because the C004 milestone's second repair added the shipped example
+  config's validation in `crates/codegg-cli/src/main.rs`, which this tree
+  carries.
+- *Guard scripts (all)* is **139** — the new
+  `scripts/check_provider_connection_definition_authority.py`, which
+  `scripts/verify.sh::run_guards` names as well.
+- *CI guard scripts* is **119** — the same guard's two workflow steps name
+  one script, so the CI row moved by the one the tree moved.
+
+Every other row was **confirmed unchanged** by measurement: *`CoreRequest`
+variants* **295**, *`CoreResponse` variants* **201**, *Authorized operations*
+**290**, *Integration test files* **306** and *Database tables* **125 tables /
+226 indexes**. The retirement moved no table and no index: the definition
+columns stay, and only their authorship changed.
 
 ### Count reconciliation — the config-declared connection import (2026-12-10)
 
@@ -762,12 +789,11 @@ scripts. Every other row was **confirmed unchanged** by measurement.
 ### Count reconciliation — the removal semantics (2026-12-10)
 
 C004's removal work package added three test functions and changed no row but
-one. *Test functions* is **19156** (`tests/` 4,044 · `src/` 5,543 · `crates/`
-9,569), measured with `python3 scripts/measure_test_portfolio.py` rather than
+one. *Test functions* is **19155** (`tests/` 4,044 · `src/` 5,543 · `crates/`
+9,568), measured with `python3 scripts/measure_test_portfolio.py` rather than
 incremented: the journal reconstruction and the credential dropped with a
 removed row in `src/core/eggpool.rs`, and the removed-connection turn refusal
-in `src/core/daemon_turns.rs`. The milestone's second repair added one more:
-the shipped example config's own validation in `crates/codegg-cli/src/main.rs`.
+in `src/core/daemon_turns.rs`.
 
 Every other row was **confirmed unchanged** by measurement: *`CoreRequest`
 variants* **295**, *`CoreResponse` variants* **201**, *Authorized operations*

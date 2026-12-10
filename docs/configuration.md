@@ -119,6 +119,12 @@ global config before storing the secret; its `account_id` is declared with
 Removing a declared connection removes its entry and uses the provisioner for
 credential cleanup; disabling is represented by `enabled: false`.
 
+The declaration is the authority for the connection's definition. The
+connection's row in the catalog database is its projection: the daemon
+writes it from the file, and nothing else writes it. Health, discovered
+model catalogs, in-flight references, the deletion journal and the audit trail
+stay in the database, because no configuration file can express them.
+
 `auth.value` accepts an inline credential, but a literal value in a project
 config produces a warning because it is stored in the checkout. Prefer
 `auth.env` or the credential store. A `${VAR}` reference is not treated as a
@@ -303,5 +309,9 @@ Verified 2026-12-09 against `resolve_config_layer_paths`, `find_project_config_f
 Verified 2026-12-09 against `config_write::apply_delta`, `apply_deltas`, `parse_document`, `verify_documents`, and `apply_to_path` in `crates/codegg-config/src/config_write.rs`; `load_config_document` and `parse_config_document` in `crates/codegg-config/src/paths.rs`; and `persist_theme_selection`, `persist_panel_hotkeys`, `persist_panel_placement`, `commit_status_line`, and `commit_session_panel_sections` in the TUI sources. Confirmed that preference writes are deltas on the global layer and preserve existing raw `${VAR}` references rather than persisting expanded values.
 
 Checked 2026-11-23 against `crates/codegg-config/src/paths.rs`, `crates/codegg-config/src/schema.rs`, `src/agent/semantic_router.rs`, and `src/scheduler/config.rs`. Confirmed config precedence, the documented key shapes, model-router behavior, skill paths, and scheduler quota settings.
+
+Verified 2026-12-10 for the two-store split against `apply_definition` in
+`crates/codegg-core/src/provider_connections.rs` and `reconcile_once` in
+`src/core/eggpool.rs`.
 
 Corrected: `deny_unknown_fields` applies to the nested `ReasoningCapabilityRecord`, not to the top-level config.

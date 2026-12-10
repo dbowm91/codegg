@@ -277,6 +277,13 @@ history in `/connections`, its sessions are repointed at the replacement, and
 its declaration leaves the configuration file. The old credential is dropped,
 so the replacement is the only one that can authenticate.
 
+Rotating a connection's credential rewrites its declaration in the
+configuration file first and publishes the new endpoint and credential to the
+row second. The file is the authority for a connection's definition, so a
+rotation that changed only the row would be undone by the next reconciliation.
+A rotation whose display name the file cannot carry is refused with
+`declaration_invalid` rather than written in a form the file would reject.
+
 Removing a connection is different from rotating it. A removal leaves the
 session's own selection pointing at it: the session keeps its choice, the
 connection behind it is gone, and the next turn is refused with
@@ -399,6 +406,12 @@ Verified 2026-12-10 for the one-time import against `import_declarations`,
 `crates/codegg-config/src/config_write.rs`, the `provider_connection_import`
 descriptor in `crates/codegg-core/src/authorization/policy.rs`, and the
 `connections import` command in `crates/codegg-cli/src/main.rs`.
+
+Verified 2026-12-10 for the rotation contract against `rotate_transaction`,
+`declaration_for_rotation` and `rotation_declaration_error` in
+`src/core/eggpool.rs`, `apply_definition` in
+`crates/codegg-core/src/provider_connections.rs`, and
+`ConnectionDeclaration::resolve` in `crates/codegg-config/src/schema.rs`.
 
 Verified 2026-12-09 for connection naming and rotation against
 `EggpoolProvisioner::create_connection` and `display_name_for` in

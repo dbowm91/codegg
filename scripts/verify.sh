@@ -343,6 +343,8 @@ self-test python3 scripts/check_projection_transport_isolation.py --self-test
 plain python3 scripts/check_projection_transport_isolation.py
 self-test python3 scripts/check_projection_transport_lifecycle.py --self-test
 plain python3 scripts/check_projection_transport_lifecycle.py
+self-test python3 scripts/check_provider_connection_definition_authority.py --self-test
+plain python3 scripts/check_provider_connection_definition_authority.py
 self-test ./scripts/check_provider_connections_m4_coverage.sh --self-test
 plain ./scripts/check_provider_connections_m4_coverage.sh
 self-test ./scripts/check_provider_connections_tombstone_compat.sh --self-test

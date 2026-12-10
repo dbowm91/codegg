@@ -845,6 +845,12 @@ jobs:
       - name: Projection transport lifecycle guard
         run: python3 scripts/check_projection_transport_lifecycle.py
 
+      - name: Provider-connection definition authority guard (self-test)
+        run: python3 scripts/check_provider_connection_definition_authority.py --self-test
+
+      - name: Provider-connection definition authority guard
+        run: python3 scripts/check_provider_connection_definition_authority.py
+
       - name: Provider-connections lifecycle coverage guard (self-test)
         run: ./scripts/check_provider_connections_m4_coverage.sh --self-test
 
