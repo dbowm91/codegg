@@ -1,0 +1,45 @@
+┌───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┌ Session ───────────────────┐
+│                                                                                         ┌ INFO ────────────────────────────────────────────────────┐
+│                                                        codegg                           │Restored runtime policy: approval=interactive             │
+│                                                                                         │sandbox=workspace_write (revision 0). workspace_write     │
+│                                                Type a prompt to begin                   │requested; filesystem enforced (landlock); network        │
+│                                                                                         │unrestricted (no OS isolation) No last-used model         │
+│                                  /new new session · Ctrl+L change model · /help help    │preference stored.                                        │
+│                                                                                         └──────────────────────────────────────────────────────────┘
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Connect to OpenAI ─────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             │Review and press Enter to connect:                                                      ││ Skills                     │
+│                             │                                                                                        ││  Skills unavailable        │
+│                             │Or set OPENAI_API_KEY environment variable                                              ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │Provider: OpenAI                                                                        ││  No snippets               │
+│                             │Endpoint: http://127.0.0.1:53433/v1                                                     ││                            │
+│                             │Credential: API key                                                                     ││                            │
+│                             │Display name: alpha                                                                     ││                            │
+│                             │                                                                                        ││                            │
+│                             │> submit                                                                                ││                            │
+│                             │                                                                                        ││                            │
+│                             │Error: API key is invalid — remove any line breaks (a pasted key often carries a        ││                            │
+│                             │trailing newline)                                                                       ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc back · Enter continue · Backspace delete ──────────────────────────────────────────┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ bg 1   workspace  build  default  interactive · workspace-write  tasks 1                                        ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

@@ -1,6 +1,6 @@
 # ADR-0087 — Cross-session notifications are attention-scoped and on by default
 
-Status: **proposed**
+Status: **accepted** — 2026-12-10, on the repository owner's instruction in the session-independent-surface work order ("accept any ADRs and promote plans from proposed") and the owner's answer "On by default, attention events only" to the design question this ADR decides. The instruction is the owner's acceptance, recorded here with that attribution; it was not self-accepted by this document's author.
 
 Date: 2026-12-10
 

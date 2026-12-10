@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 001 — No action waits for a session
 
-Status: proposed
+Status: ready for handoff
 Repository baseline: `f930830ae` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md#7-milestones`

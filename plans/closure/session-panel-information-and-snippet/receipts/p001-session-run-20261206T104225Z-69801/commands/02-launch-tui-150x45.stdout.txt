@@ -1,0 +1,7 @@
+{
+  "pid": 69804,
+  "ready": false,
+  "recording": "",
+  "session": "p001-session-20261206T104225Z-69801",
+  "shell_pid": 69809
+}

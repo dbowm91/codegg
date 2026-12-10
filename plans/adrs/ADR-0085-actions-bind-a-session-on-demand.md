@@ -1,6 +1,6 @@
 # ADR-0085 — An action that needs a session binds one on demand
 
-Status: **proposed**
+Status: **accepted** — 2026-12-10, on the repository owner's instruction in the session-independent-surface work order ("accept any ADRs and promote plans from proposed") and the owner's answer "Create a session on demand" to the design question this ADR decides. The instruction is the owner's acceptance, recorded here with that attribution; it was not self-accepted by this document's author.
 
 Date: 2026-12-10
 

@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 002 — Project identity and agent trust
 
-Status: proposed
+Status: blocked — hard dependency on S001 (the on-demand session seam of ADR-0085)
 Repository baseline: `f930830ae` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md#7-milestones`

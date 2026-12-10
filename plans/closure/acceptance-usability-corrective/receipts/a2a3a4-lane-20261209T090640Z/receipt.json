@@ -1,0 +1,219 @@
+{
+  "assertions": [
+    {
+      "assertion": "the connect notice names the connection",
+      "detail": "                                                                   \u2502                            \u2502\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                                 \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+      "ok": true
+    },
+    {
+      "assertion": "the notice paints no escape debris",
+      "detail": 0,
+      "ok": true
+    },
+    {
+      "assertion": "the notice paints its endpoint once",
+      "detail": 1,
+      "ok": true
+    },
+    {
+      "assertion": "the notice is clean at 240x45",
+      "detail": "                      \u21930 \u21910 \u2502                            \u2502\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518\n",
+      "ok": true
+    },
+    {
+      "assertion": "two same-kind connections are named apart",
+      "detail": "\u2502                             \u250c Models \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510\u2502  MCP servers unavailable   \u2502\n\u2502                             \u2502[ Select Model ]|  Configure                                                            \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502 Skills                     \u2502\n\u2502                             \u2502filter: (press i to filter)                                                         NOR \u2502\u2502  Skills unavailable        \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502openai                                                                                  \u2502\u2502 Snippets                   \u2502\n\u2502                             \u2502\u2713 gpt-4o-mini  reasoning capabilities unavailable: no active session                    \u2502\u2502  No snippets               \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2502                                                                                        \u2502\u2502                            \u2502\n\u2502                             \u2514 Esc close \u00b7 i filter \u00b7 \u2191/\u2193 navigate \u00b7 Ctrl+\u2191/\u2193 page \u00b7 Enter select \u00b7 Tab configure \u2500\u2500\u2500\u2500\u2518\u2502                            \u2502",
+      "ok": false
+    },
+    {
+      "assertion": "the picker names both at 240x45",
+      "detail": "\u2502                                               \u250c Models \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510        \n\u2502                                               \u2502[ Select Model ]|  Configure                                                                                                                  \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502filter: (press i to filter)                                                                                                               NOR \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502openai \u00b7 alpha                                                                                                                                \u2502        \n\u2502                                               \u2502\u2713 gpt-4o-mini  reasoning capabilities unavailable: no active session                                                                          \u2502        \n\u2502                                               \u2502openai \u00b7 beta                                                                                                                                 \u2502        \n\u2502                                               \u2502\u2713 gpt-4o-mini  reasoning capabilities unavailable: no active session                                                                          \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2502                                                                                                                                              \u2502        \n\u2502                                               \u2514 Esc close \u00b7 i filter \u00b7 \u2191/\u2193 navigate \u00b7 Ctrl+\u2191/\u2193 page \u00b7 Enter select \u00b7 Tab configure \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518        ",
+      "ok": true
+    },
+    {
+      "assertion": "two active connections of one kind exist",
+      "detail": [
+        {
+          "display_name": "alpha",
+          "id": "927be6e2-d87d-489c-b709-7398d43cf328",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        },
+        {
+          "display_name": "beta",
+          "id": "e779d74a-8a39-4123-aecd-9bae65c4266b",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the first turn completes",
+      "detail": " anything\u2026                                                                                                          \u2502[project] documentation     \u2551\n\u2502                                                                                                                       \u2502    Keeping AGENTS.md, READ\u2026\u2551\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                              \u21935 \u21912 0% \u2502[project] git               \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551\n",
+      "ok": true
+    },
+    {
+      "assertion": "the turn pins the session to a connection",
+      "detail": [
+        {
+          "id": "2e7987d7-ad97-447c-b66e-9cc3285b504f",
+          "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+          "provider_connection_id": "927be6e2-d87d-489c-b709-7398d43cf328",
+          "provider_connection_revision": 1
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the re-key notice names alpha",
+      "detail": "                                                                   \u2502    Keeping AGENTS.md, READ\u2026\u2551\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                              \u21935 \u21912 0% \u2502[project] git               \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551\n",
+      "ok": true
+    },
+    {
+      "assertion": "the pinned session runs again after a re-key",
+      "detail": "              \u2502[project] core              \u2551\n\u2502[INS] [build][LLM]  \u276f                                                                                                  \u2502    Core facade and transpo\u2026\u2551\n\u2502Reply with the marker                                                                                                  \u2502[project] documentation     \u2551\n\u2502                                                                                                                       \u2502    Keeping AGENTS.md, READ\u2026\u2551\n\u2502 idle   workspace  build  default  interactive \u00b7 workspace-write                                              \u21935 \u21912 0% \u2502[project] git               \u2551\n\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2551\n",
+      "ok": true
+    },
+    {
+      "assertion": "the superseded row is retired",
+      "detail": [
+        {
+          "display_name": "alpha",
+          "id": "927be6e2-d87d-489c-b709-7398d43cf328",
+          "provider_kind": "openai",
+          "revision": 2,
+          "state": "disabled"
+        },
+        {
+          "display_name": "beta",
+          "id": "e779d74a-8a39-4123-aecd-9bae65c4266b",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        },
+        {
+          "display_name": "alpha",
+          "id": "70661749-e481-422d-aa22-1ba7da7cb6f8",
+          "provider_kind": "openai",
+          "revision": 1,
+          "state": "active"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the pin moved to the replacement",
+      "detail": [
+        {
+          "id": "2e7987d7-ad97-447c-b66e-9cc3285b504f",
+          "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+          "provider_connection_id": "70661749-e481-422d-aa22-1ba7da7cb6f8",
+          "provider_connection_revision": 1
+        }
+      ],
+      "ok": true
+    },
+    {
+      "assertion": "the post-rotation turn spent the replacement credential",
+      "detail": [
+        "Bearer alpha-lane-key",
+        "Bearer alpha-lane-key"
+      ],
+      "ok": false
+    },
+    {
+      "assertion": "the pre-rotation turn spent the original credential",
+      "detail": [
+        "Bearer alpha-lane-key",
+        "Bearer alpha-lane-key"
+      ],
+      "ok": true
+    }
+  ],
+  "binary": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg",
+  "binary_mtime": "2026-12-09T08:49:11.535814+00:00",
+  "captured_at": "2026-12-09T09:07:06.653220+00:00",
+  "connections_after": [
+    {
+      "display_name": "alpha",
+      "id": "927be6e2-d87d-489c-b709-7398d43cf328",
+      "provider_kind": "openai",
+      "revision": 2,
+      "state": "disabled"
+    },
+    {
+      "display_name": "beta",
+      "id": "e779d74a-8a39-4123-aecd-9bae65c4266b",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    },
+    {
+      "display_name": "alpha",
+      "id": "70661749-e481-422d-aa22-1ba7da7cb6f8",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    }
+  ],
+  "connections_before": [
+    {
+      "display_name": "alpha",
+      "id": "927be6e2-d87d-489c-b709-7398d43cf328",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    },
+    {
+      "display_name": "beta",
+      "id": "e779d74a-8a39-4123-aecd-9bae65c4266b",
+      "provider_kind": "openai",
+      "revision": 1,
+      "state": "active"
+    }
+  ],
+  "frames": [
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T090640Z/a4-connect-alpha-150x45.png",
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T090640Z/a4-connect-beta-240x45.png",
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T090640Z/a4-models-150x45.png",
+    "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T090640Z/a4-models-240x45.png"
+  ],
+  "lane": "A002/A003/A004 acceptance",
+  "pins_after": [
+    {
+      "id": "2e7987d7-ad97-447c-b66e-9cc3285b504f",
+      "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+      "provider_connection_id": "70661749-e481-422d-aa22-1ba7da7cb6f8",
+      "provider_connection_revision": 1
+    }
+  ],
+  "pins_before": [
+    {
+      "id": "2e7987d7-ad97-447c-b66e-9cc3285b504f",
+      "model_catalog_revision": "c66377de901291029ff416c8a08074461afad17fea24622c314a7ac2694c18a3",
+      "provider_connection_id": "927be6e2-d87d-489c-b709-7398d43cf328",
+      "provider_connection_revision": 1
+    }
+  ],
+  "provider": "127.0.0.1 loopback OpenAI-compatible deterministic stub",
+  "run_dir": "/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/acceptance-usability-corrective/receipts/a2a3a4-lane-20261209T090640Z",
+  "stub_requests": [
+    {
+      "at": "2026-12-09T09:07:01.459299+00:00",
+      "authorization": "Bearer alpha-lane-key",
+      "event": "completion",
+      "index": 1,
+      "model": "gpt-4o-mini"
+    },
+    {
+      "at": "2026-12-09T09:07:01.694937+00:00",
+      "authorization": "Bearer alpha-lane-key",
+      "event": "completion",
+      "index": 2,
+      "model": "gpt-4o-mini"
+    }
+  ]
+}

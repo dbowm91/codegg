@@ -1,0 +1,17 @@
+OpenAI [openai:alpha]:
+  gpt-4o-mini (gpt-4o-mini)
+OpenAI [openai:beta]:
+  gpt-4o-mini (gpt-4o-mini)
+[2m2026-12-09T09:44:06.676548Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_api_key_provider: NO KEY for provider 'opencode_zen', env_var='OPENCODE_ZEN_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676578Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'mistral', env_var='MISTRAL_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676588Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'groq', env_var='GROQ_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676598Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'deepinfra', env_var='DEEPINFRA_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676605Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'cerebras', env_var='CEREBRAS_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676614Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'cohere', env_var='COHERE_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676620Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'together', env_var='TOGETHERAI_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676628Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'perplexity', env_var='PERPLEXITY_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676636Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'xai', env_var='XAI_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676645Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'venice', env_var='VENICE_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676652Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_api_key_provider: NO KEY for provider 'minimax', env_var='MINIMAX_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676659Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'opencode_go', env_var='OPENCODE_GO_API_KEY' (no credential configured)
+[2m2026-12-09T09:44:06.676665Z[0m [33m WARN[0m [2mcodegg_providers::provider_core[0m[2m:[0m register_credential_provider: NO KEY for provider 'generalcompute', env_var='GENERALCOMPUTE_API_KEY' (no credential configured)
