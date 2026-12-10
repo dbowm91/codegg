@@ -8590,6 +8590,35 @@ directory locator the initial-session path uses. It is deliberately not
 a template picker, none of which belong in a launch with nothing to clear.
 Gated on `!cli.no_session`.
 
+### An action that needs a session binds one (`session_seam`)
+
+No surface refuses an action because a session is absent (ADR-0085). A session is an identity the
+daemon mints, not a permission it grants, so a control that says "no active session" is reporting the
+absence of a name as though it were the absence of a right.
+
+`commands::session_seam::with_session(app, action)` returns `true` and runs the action immediately
+when a non-empty session is bound, and otherwise `true` after queueing it. The queue is bounded at
+`MAX_DEFERRED_ACTIONS` (8) and drained in order once the create lands, so the second of two
+immediate presses does not mint a second session. `DeferredAction` names what was asked for
+(`OpenConnectionSelection`, `OpenGoalPanel`, `OpenControlPanel`, and the control and task verbs);
+a variant is a verb, never a place.
+
+Three properties are load-bearing:
+
+- **The refusal vocabulary names causes, not sessions.** `SessionCreateRefusal` covers
+  `CoreClientUnavailable`, `CommandChannelUnavailable`, `ProjectTabUnavailable` and
+  `ProjectContextUnavailable(reason)`. A user reading one learns what is actually missing.
+- **The scope is captured at arm time and re-validated at completion.** A tab switch during the
+  round trip refuses the queued actions instead of applying them to the project the user moved to.
+- **`false` means the action did not happen, and always comes with a rendered reason.** The seam
+  never returns `false` silently; a full queue and a failed create both report, because a dropped
+  control that looks identical to a working one is the defect this module exists to remove.
+
+What the seam deliberately does not do: it does not make an effect session-independent, and it does
+not weaken a daemon-side `NeedsSession` answer. The frontend supplies an identity; the daemon still
+judges whether the request is well formed. Proved by `commands::session_seam::tests`, including
+`two_immediate_actions_share_one_session_create` and `daemon_failure_is_reported_and_clears_the_queue`.
+
 ### Stopping a turn and carrying on (`/stop`, `/start`, `x`)
 
 `CoreRequest::TurnCancel` is addressed by `(session_id, turn_id)` and the
@@ -9202,6 +9231,12 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Verified 2026-12-10 the `session_seam` contract against
+`crates/codegg-tui/src/commands/session_seam.rs` (`with_session`,
+`DeferredAction`, `SessionCreateRefusal`, `MAX_DEFERRED_ACTIONS`) and its
+test module, together with the three call sites in `commands/panels.rs` and
+`app/mod.rs` that bind instead of refusing.
 
 Verified 2026-12-09 that the assistant-prose link builder emits no OSC-8
 against `crates/codegg-tui/src/components/messages.rs` and the buffer
