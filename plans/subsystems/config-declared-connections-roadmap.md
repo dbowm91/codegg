@@ -1,7 +1,8 @@
 # Config-Declared Provider Connections Roadmap
 
-Status: **active — commissioned 2026-12-09. C001, C002 and C003 are closed;
-C004 is ready for handoff and its plan is written.**
+Status: **active — commissioned 2026-12-09. C001, C002 and C003 closed
+2026-12-09; C004 closed 2026-12-10; C005 is ready for handoff and its plan is
+written.**
 
 Long-term references:
 
@@ -221,8 +222,8 @@ import twice.
 
 ### C005 — The definition columns lose their authorship
 
-Class: **infrastructure**. Depends on: **C004** (hard). Plan: written when C004
-closes.
+Class: **infrastructure**. Depends on: **C004** (hard). Plan:
+`plans/implementation/config-declared-connections/005-retire-the-definition-authorship.md`.
 
 Objective: make the projection the only writer of the definition columns, revise
 the two connection guards and the storage catalog deliberately, and document the
@@ -292,8 +293,8 @@ move a connection between checkouts with a file copy.
 | C001 config write authority | closed 2026-12-09 | `plans/implementation/config-declared-connections/001-config-write-authority.md` | `plans/closure/config-declared-connections/c001-write-authority.md` | — |
 | C002 YAML layer and declaration schema | closed 2026-12-09 | `plans/implementation/config-declared-connections/002-yaml-config-layer.md` | `plans/closure/config-declared-connections/c002-yaml-config-layer.md` | — |
 | C003 `/connect` writes the declaration | closed 2026-12-09 | `plans/implementation/config-declared-connections/003-connect-writes-the-config.md` | `plans/closure/config-declared-connections/c003-connect-writes-the-config.md` | — |
-| C004 import, reconciliation, delete | ready for handoff | `plans/implementation/config-declared-connections/004-import-reconciliation-and-the-delete-journal.md` | — | — |
-| C005 retire the definition authorship | blocked | written when C004 closes | — | C004 |
+| C004 import, reconciliation, delete | closed 2026-12-10 | `plans/implementation/config-declared-connections/004-import-reconciliation-and-the-delete-journal.md` | `plans/closure/config-declared-connections/c004-import-reconciliation-and-the-delete-journal.md` | — |
+| C005 retire the definition authorship | ready | `plans/implementation/config-declared-connections/005-retire-the-definition-authorship.md` | — | — |
 
 ## Source verification
 
