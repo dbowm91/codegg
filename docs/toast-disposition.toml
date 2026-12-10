@@ -1152,15 +1152,6 @@ rule = "All 23 unavailable branches call one helper, preserving when the same av
 messages = ["\"LSP not available\""]
 
 [[site]]
-path = "crates/codegg-tui/src/commands/manifest_restore.rs"
-symbol = "record_launch_override"
-constructor = "warning"
-count = 1
-disposition = "alert"
-rule = "The restore diagnostic is recorded in diagnostics and retained in toast history; keep the missable warning."
-messages = ["&message"]
-
-[[site]]
 path = "crates/codegg-tui/src/commands/memory.rs"
 symbol = "apply_habit_result"
 constructor = "error"

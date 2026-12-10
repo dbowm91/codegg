@@ -177,3 +177,78 @@ startup receipt showing no warning, and the two-session receipt.
 WP-A and WP-B are independent and can start in parallel. WP-C must precede WP-D's render work because
 the manifest is the audit's record. WP-E is last and is the only acceptance evidence that cannot be
 substituted by unit tests.
+
+## 17. WP-C audit worklist (measured, 2026-12-10)
+
+Measured against the tree, not estimated: `docs/toast-disposition.toml` holds 521 live calls in 314
+groups — 288 `alert`, 11 `result`, 13 `repeated`, 1 `echo` — plus 312 tombstones. The
+`record_launch_override` site was retired before this measurement (an operator diagnostic already
+recorded the same fact), so the live call count is 520.
+
+The audit rule this worklist established: **a toast may state a condition and must not append a key,
+a next step, or a reminder of another action.** Nearly every non-compliant site in both classes breaks
+the same way — a legitimate condition with a guidance tail welded onto it — so most rows are a
+truncation, not a deletion.
+
+### 17.1 `echo` and `result` sites
+
+| Site | Copy | Verdict |
+|---|---|---|
+| `app/mod.rs::cancel` | "Shell question cancelled" | Retire: echoes the user's own cancel. |
+| `components/dialogs/modal.rs::show_short_or_info` | `&joined` | Inspect at implementation; a short-info box already carries it. |
+| `commands/presence.rs::report_missing_project` | "No active project — open a project tab first" | Retire: guidance, and S002 makes the state unreachable. |
+| `commands/chat.rs::show_chat` | "No active project — open a project tab first" | Retire: the same copy in a second surface. |
+| `commands/sessions.rs::start_empty_cleanup` | "Press C again to delete N empty session(s)" | Move to the destructive-confirm affordance: the arm belongs where the key is read. |
+| `commands/turn_control.rs::toggle_stop_or_resume` | "press {key} again to stop agent" | Move to the prompt affordance, same reason. |
+| `commands/shell.rs::handle_shell_list` | "The daemon's shell command list is unavailable" | Keep as an `alert`: a real failure. |
+| `app/mod.rs::run_composer_claim` | "Undid/Redid the composer's last edit", "Nothing to undo/redo" | Retire: four echoes of a keystroke, and the buffer shows the result. |
+| `commands/agent_editor.rs::apply_agent_selection` | "Removed the {} override for `{}`…" | Retire: echo; the row states the new state. |
+| `commands/agent_editor.rs::disable_or_delete_agent` | "Disabled the default … press `d` again to re-enable" | Retire: echo plus a key reminder. |
+| `commands/agent_editor.rs::re_enable_agent` | "Re-enabled `{}` — removed the {} disable override" | Retire: echo. |
+| `commands/agent_editor.rs::move_agent_file` | "`{}` already lives at {} scope — nothing to move" | Retire: the result of the user's own command, already visible in the row. |
+| `commands/panels.rs::dock_open_box` | "{} moved to the {}; the {} is now {}" | Retire: echo of a dock change the panel geometry already shows. |
+
+### 17.2 `repeated` sites
+
+| Site | Copy | Verdict |
+|---|---|---|
+| `commands/lsp.rs::show_lsp_unavailable` | "LSP not available" | Keep, re-dispose `alert`: capability absence reaches the reader once; the `repeated` class is what made it a log line. |
+| `commands/control.rs::report_control_unavailable` | "Session control is unavailable for this session (not found or not authorized)" | Keep as `alert`; S001 converts the session condition, the copy then names the data state. |
+| `commands/observe.rs::report_observation_denied` | "Session not found or not authorized for observation" | Keep as `alert`: an authorization refusal. |
+| `commands/panels.rs::report_hotkey_save_failure` | "Hotkey not saved: {error}" | Keep as `alert`: a write failed. |
+| `commands/panels.rs::report_layout_save_failure` | "Layout not saved: {error}" | Keep as `alert`: a write failed. |
+| `commands/queue.rs::report_queue_unavailable` | "Prompt queue unavailable: no core connection" | Keep as `alert`: a real failure with its cause. |
+| `commands/research.rs::report_section_failure` | `message` | Keep as `alert`. |
+| `commands/memory.rs::start_memory_forget` | "Usage: /memory-forget <id>" | Retire: usage text is not a notification; the composer already shows the command. |
+| `commands/memory.rs::start_memory_remember` | "Usage: /memory-remember <text>" | Retire: same. |
+| `commands/memory.rs::start_memory_search` | "Usage: /memory-search <query>" | Retire: same. |
+| `commands/sessions.rs::dispatch_export` | "No active session" | S001 retires the condition; the site goes with it. |
+| `commands/sessions.rs::dispatch_unshare` | "No active session" | S001 retires the condition; the site goes with it. |
+
+### 17.3 `alert` sites carrying a guidance tail (the review §6 asks for)
+
+Twelve sites match a key-mapping or next-step shape inside the `alert` class. All twelve keep their
+condition and lose their tail:
+
+| Site | Tail to remove |
+|---|---|
+| `app/mod.rs::open_subagent_tab` | "— close a tab with Shift+X to open another" |
+| `commands/project_session.rs::invalidate_pending_session_submit` (two literals) | "; review the prompt and press Enter to retry" |
+| `commands/agent_editor.rs::apply_agent_selection` | "— press `e` to write an override" |
+| `commands/editor.rs::open_document_as_tab` | "- close a tab with Shift+X" |
+| `interactive_terminal.rs::focus_terminal_panel` | "— press i for a new shell" |
+| `commands/shell.rs::begin_shell_ask` | The whole toast: a prompting state belongs to the prompt affordance. |
+| `commands/work_orders.rs::apply_trigger_created` (two literals) | "; press t in the Task view to retry", "press T to rotate" |
+
+Two sites match the shape but are kept, because the "use" enumerates the valid values of the user's
+own input rather than a keystroke: `commands/shell.rs::handle_shell_expand` ("Use stdout, stderr, or
+combined") and `commands/subagent_steer.rs::dispatch_addressee_command` ("Use the task id so the
+address is exact"). `commands/turn_control.rs::stop` keeps its condition and drops "Try again in a
+moment."
+
+### 17.4 What this worklist does not settle
+
+`components/dialogs/modal.rs::show_short_or_info` needs its call sites read before a verdict, because
+the literal is a parameter rather than a sentence. The destructive-confirmation rows (§17.1) are a
+surface move, not a deletion, and are the only rows where removing the toast would remove an
+affordance — they are the reason WP-C must not be executed as a pure deletion pass.

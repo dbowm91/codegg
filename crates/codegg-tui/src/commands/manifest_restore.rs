@@ -239,22 +239,22 @@ fn spawn_restore_project_gets(
     }
 }
 
-/// Surface a restore that disagreed with the launch directory.
+/// Record a restore that disagreed with the launch directory.
 ///
-/// A warning, never a silent correction: the user may have *meant* to resume
-/// the older project, and silently discarding their restored tabs would be the
-/// opposite mistake. What is never acceptable is the two disagreeing invisibly.
+/// An operator diagnostic and a log line, never a toast: the user did not
+/// perform this action, the software reconciled its own restored state, and
+/// the tab bar already shows which project is active. Never silent either —
+/// the diagnostic is the record that the two disagreed.
 fn record_launch_override(app: &mut App, root: &std::path::Path) {
     let message = format!(
-        "restored tabs did not include the directory you launched in ({}); kept the launch workspace instead",
+        "restored tabs did not include the directory you launched in ({}); kept the launch project instead",
         root.display()
     );
     tracing::info!(
         target: "codegg::tui::manifest",
-        "launch workspace root not present in restore plan; launch binding preserved"
+        "launch project root not present in restore plan; launch binding preserved"
     );
     app.ui_state.diagnostics.record_restore_diagnostic(&message);
-    app.messages_state.toasts.warning(&message);
 }
 
 pub(crate) fn maybe_restore_editor(app: &mut App) {
@@ -522,7 +522,7 @@ mod launch_override_tests {
     }
 
     #[test]
-    fn replaying_one_plan_keeps_one_live_warning_and_both_diagnostics() {
+    fn a_relaunched_plan_records_its_override_without_a_toast() {
         let mut app = App::new_for_testing("/tmp".to_string());
         let mut launch = ProjectTabState::empty(ProjectTabId::new(), "launch".into());
         launch.project_id = Some("launch-project".into());
@@ -540,44 +540,24 @@ mod launch_override_tests {
         );
         assert_eq!(
             app.messages_state.toasts.len(),
-            1,
-            "the same launch override has one live toast across plan replays"
+            0,
+            "a reconciled restore plan raises no live toast"
         );
         assert_eq!(
             app.messages_state.toasts.history_len(),
-            2,
-            "toast history retains both replay records"
+            0,
+            "a reconciled restore plan never enters searchable toast history"
         );
 
-        for width in [150u16, 240] {
-            app.ui_state.theme = std::sync::Arc::new(crate::theme::Theme::dark());
-            let mut terminal =
-                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 45))
-                    .expect("test terminal");
-            terminal
-                .draw(|frame| app.render(frame))
-                .expect("render restored warning");
-
-            let toast = app
-                .frame_plan
-                .toast
-                .expect("the restored warning has a planned toast region");
-            let prompt = app.frame_plan.prompt;
-            assert!(
-                toast.y + toast.height <= prompt.y || prompt.y + prompt.height <= toast.y,
-                "{width}x45: the restored warning must not overlap the prompt"
-            );
-            let buffer = terminal.backend().buffer();
-            let warning_visible = (toast.y..toast.y + toast.height).any(|y| {
-                (toast.x..toast.x + toast.width)
-                    .map(|x| buffer[(x, y)].symbol().chars().next().unwrap_or(' '))
-                    .collect::<String>()
-                    .contains("restored tabs did not include")
-            });
-            assert!(
-                warning_visible,
-                "{width}x45: the owner's one restored warning must be painted in its toast region"
-            );
-        }
+        app.ui_state.theme = std::sync::Arc::new(crate::theme::Theme::dark());
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(150, 45))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render a restore that raised no toast");
+        assert!(
+            app.frame_plan.toast.is_none(),
+            "a restore diagnostic plans no toast region"
+        );
     }
 }
