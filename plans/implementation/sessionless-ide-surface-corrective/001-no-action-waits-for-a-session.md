@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 001 — No action waits for a session
 
-Status: corrective pass required — closure record `plans/closure/sessionless-ide-surface-corrective/001-status.md` (receipt `s001-sessionless-actions-20261211T1745`); ADR-0085 §4 rule 4 unimplemented, finding F1 of that record
+Status: corrective pass required — closure record `plans/closure/sessionless-ide-surface-corrective/001-status.md` (receipt `s001-sessionless-actions-20261211T1745`); F1 (ADR-0085 §4 rule 4) is closed by S005; F2 and the seven residual refusal literals are scheduled as milestone 006 (`006-session-refusals-name-data.md`)
 Repository baseline: `f930830ae` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md#7-milestones`

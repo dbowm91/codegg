@@ -1,6 +1,6 @@
 # Sessionless IDE surface corrective Milestone S005 — An action-created session stays unlisted
 
-Status: ready for handoff
+Status: implemented — closed by `plans/closure/sessionless-ide-surface-corrective/005-status.md`
 Repository baseline: `ad20cdd04` on `feat/auto-20261128-eff72923` (2026-12-11)
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` §2 (I1), §7 and §12

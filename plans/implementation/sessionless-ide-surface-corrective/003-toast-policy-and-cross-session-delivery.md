@@ -1,7 +1,7 @@
 # Sessionless IDE Surface Milestone 003 — Toast policy and cross-session delivery
 
 Status: ready for handoff
-Repository baseline: `f930830ae` on `feat/auto-20261128-eff72923`
+Repository baseline: `f930830ae` on `feat/auto-20261128-eff72923`; the §17 worklist is re-measured at `58a98df44` in §17.5
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md#7-milestones`
 Long-term requirements: `plans/000-long-term-specification.md`, `plans/001-terminology-and-domain-model.md`
@@ -252,3 +252,24 @@ moment."
 the literal is a parameter rather than a sentence. The destructive-confirmation rows (§17.1) are a
 surface move, not a deletion, and are the only rows where removing the toast would remove an
 affordance — they are the reason WP-C must not be executed as a pure deletion pass.
+
+### 17.5 Re-measurement at `58a98df44` (2026-12-11)
+
+This worklist was measured at `f930830ae`. Re-measured at the current baseline with
+`python3 scripts/check_toast_disposition.py --report`:
+
+- 312 production groups (was 314), disposed as 287 `alert` (was 288), 11 `result`, 13 `repeated`
+  and 1 `echo`; 317 tombstones; 629 entries in total.
+- The non-compliant classes are unchanged in kind: 25 live groups still carry `result`, `repeated`
+  or `echo`, and §17.1–17.2's rows are still the worklist.
+- The §17.3 tails still ship at this baseline: `app/mod.rs` (close a tab with Shift+X),
+  `commands/editor.rs`, `commands/interactive_terminal.rs`, `commands/agent_editor.rs`,
+  `commands/project_session.rs` (two literals), `commands/work_orders.rs` (two literals,
+  `apply_trigger_created`), `commands/turn_control.rs` ("Try again in a moment.") and
+  `commands/shell.rs::begin_shell_ask` (the whole guidance toast).
+- §17.1's `app/mod.rs::cancel` ("Shell question cancelled") still echoes, and the two project-tab
+  guidance sites in `commands/presence.rs` and `commands/chat.rs` are now joined by
+  `commands/observe.rs`.
+
+Re-derive the row set with `--report` at handoff; this note records the drift, it does not replace
+the worklist.
