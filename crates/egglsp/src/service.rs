@@ -5349,8 +5349,24 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::{watch, Barrier, Notify};
 
+    /// A marker-free root that exists; a test factory is only reached past it.
+    fn probe_root() -> &'static Path {
+        static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        ROOT.get_or_init(|| tempfile::tempdir().expect("create the probe root"))
+            .path()
+    }
+
+    fn probe_file(name: &str) -> std::path::PathBuf {
+        let file = probe_root().join(name);
+        if !file.exists() {
+            std::fs::write(&file, "fn main() {}\n").expect("write the probe file");
+        }
+        file
+    }
+
     fn rust_file() -> &'static Path {
-        Path::new("/tmp/test.rs")
+        static FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        FILE.get_or_init(|| probe_file("test.rs")).as_path()
     }
 
     fn pause_gate() -> (std::sync::Arc<TestPauseGate>, watch::Receiver<bool>) {
@@ -6340,9 +6356,7 @@ mod tests {
         );
     }
 
-    /// Test: cooperative shutdown resolves waiters — the task body
-    /// exits cooperatively and the future is dropped before shutdown
-    /// returns.
+    /// Cooperative shutdown resolves waiters and drops the factory body.
     #[tokio::test(flavor = "current_thread")]
     async fn cooperative_shutdown_resolves_waiters() {
         // Factory that blocks on `release.notified().await`,
@@ -6547,8 +6561,7 @@ mod tests {
 
             // Use a unique file path per iteration to avoid
             // cache-style reuse.
-            let file_path = format!("/tmp/test_{i}.rs");
-            let file = Path::new(&file_path).to_path_buf();
+            let file = probe_file(&format!("test_{i}.rs"));
             let handle = tokio::spawn({
                 let svc = svc.clone();
                 let file = file.clone();
@@ -6724,7 +6737,7 @@ mod tests {
             for _ in 0..5 {
                 let svc = svc.clone();
                 let barrier = barrier.clone();
-                let file = Path::new(&format!("/tmp/contention_{i}.rs")).to_path_buf();
+                let file = probe_file(&format!("contention_{i}.rs"));
                 handles.push(tokio::spawn(async move {
                     barrier.wait().await;
                     svc.get_or_create_client(&file).await
