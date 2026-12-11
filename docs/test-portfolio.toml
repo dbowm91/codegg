@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19212
+ceiling = 19216
 banked_on = "2026-12-11"
-banked_at = "064fab7426074148b4be228607b7fb2420a9de18"
-reason = "A blocked project must be readable from the situational row and not only from a transient event; the test states the row's copy and that an allowed project says nothing."
+banked_at = "e58f60f87632bc282da9d055aad3b2290b3d8040"
+reason = "four assertions for ADR-0088: a project locator alone validates, three empty locators name no scope, a project-scoped completion validates, and an editor scope resolves with no session; each asserts property no existing test covers"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -475,6 +475,8 @@ pub enum LspReadInvalid {
     MissingNewName,
     /// The proposed rename exceeded [`MAX_LSP_NEW_NAME_BYTES`].
     NewNameTooLong,
+    /// The request named no locator at all (ADR-0088).
+    InvalidLocator,
 }
 
 /// A zero-based line range for a semantic-token viewport. `end_line` is
@@ -485,15 +487,20 @@ pub struct LspSemanticTokenRangeDto {
     pub end_line: u32,
 }
 
-/// Authorized request for one bounded LSP read.
-///
-/// `session_id` is a locator only. It authorizes through the owning session's
-/// project and carries no authority material of its own, mirroring
-/// `LspPreviewApplyRequestDto`.
+/// Authorized request for one bounded LSP read. The locators carry no
+/// authority of their own (ADR-0088): a read is a project fact, named by
+/// `project_id` and `workspace_id`, or by a session for a turn-scoped caller.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspReadRequestDto {
     pub operation: LspReadOperation,
+    #[serde(default)]
     pub session_id: String,
+    /// Direct project locator: the read is authorized against it, with no session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Exact workspace locator, preferred over the project's catalogue fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     /// Workspace-relative path. Required for point operations.
     pub path: String,
     /// Zero-based line, required for point operations that take a position.
@@ -506,19 +513,9 @@ pub struct LspReadRequestDto {
     #[serde(default)]
     pub query: Option<String>,
     /// Optional server id to select among the warm clients rooted at this
-    /// session's workspace.
-    ///
-    /// Absent (or empty) means "let the daemon resolve it". The daemon tries
-    /// an extension/language match against the target first and falls back to
-    /// the single warm client; when neither is unambiguous it answers
-    /// [`LspReadStatus::Ambiguous`] rather than guessing. An id that is
-    /// present but not warm is [`LspReadStatus::NotReady`]: no server for
-    /// what was asked for.
-    ///
-    /// Additive and `#[serde(default)]`, so an older daemon ignores it and an
-    /// older client omits it. It grants nothing: it only picks *which*
-    /// already-warm server answers, and never authorizes a read that would
-    /// otherwise be refused.
+    /// read's workspace. Absent means "let the daemon resolve it", which
+    /// answers [`LspReadStatus::Ambiguous`] rather than guessing. It grants
+    /// nothing: it only picks *which* already-warm server answers.
     #[serde(default)]
     pub server_id: Option<String>,
     /// The proposed identifier, required for and only for
@@ -537,11 +534,22 @@ pub struct LspReadRequestDto {
 }
 
 impl LspReadRequestDto {
+    /// Whether a direct locator is present; an empty string is absent and
+    /// names no scope.
+    pub fn direct_locator(&self) -> Option<(&str, Option<&str>)> {
+        let project = self.project_id.as_deref().filter(|id| !id.is_empty())?;
+        let workspace = self.workspace_id.as_deref().filter(|id| !id.is_empty());
+        Some((project, workspace))
+    }
+
     /// Whether this request is coherent for its operation.
     ///
-    /// Validation happens before any service call so a malformed request can
-    /// never reach a language server.
+    /// Validation happens before any service call so a malformed request
+    /// can never reach a language server.
     pub fn validate(&self) -> Result<(), LspReadInvalid> {
+        if self.session_id.is_empty() && self.direct_locator().is_none() {
+            return Err(LspReadInvalid::InvalidLocator);
+        }
         if self.operation.is_workspace() {
             if self.line.is_some()
                 || self.column.is_some()
@@ -1237,16 +1245,19 @@ pub const MAX_LSP_COMPLETION_TRIGGER_CHARS: usize = 8;
 
 /// Authorized request for one bounded inert LSP completion read.
 ///
-/// `session_id`, `path` and `document_id` are locators only, mirroring
-/// [`LspReadRequestDto`]: the daemon resolves the session's project and
-/// workspace, then checks the attachment against them. `revision` is a
-/// precondition, not authority: the daemon answers `Ready` only when it
-/// equals the daemon's current revision for the attachment, and `Stale`
-/// otherwise. Positions are zero-based UTF-16 offsets, matching the language
-/// server's view of the document.
+/// The locators mirror [`LspReadRequestDto`] (ADR-0088). `revision` is a
+/// precondition, not authority: the daemon answers `Ready` only when it equals
+/// its current revision for the attachment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LspCompletionRequestDto {
+    #[serde(default)]
     pub session_id: String,
+    /// Direct project locator (ADR-0088), exactly as the read DTO carries it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Exact workspace locator, preferred over the catalogue fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     /// Workspace-relative path. Must agree with the attachment's path; the
     /// two locators disagreeing is a client bug, rejected outright.
     pub path: String,
@@ -1269,9 +1280,19 @@ pub struct LspCompletionRequestDto {
 }
 
 impl LspCompletionRequestDto {
+    /// Whether a direct project or workspace locator is present.
+    pub fn direct_locator(&self) -> Option<(&str, Option<&str>)> {
+        let project = self.project_id.as_deref().filter(|id| !id.is_empty())?;
+        let workspace = self.workspace_id.as_deref().filter(|id| !id.is_empty());
+        Some((project, workspace))
+    }
+
     /// Validate before any service call so a malformed request can never
     /// reach a language server.
     pub fn validate(&self) -> Result<(), LspReadInvalid> {
+        if self.session_id.is_empty() && self.direct_locator().is_none() {
+            return Err(LspReadInvalid::InvalidLocator);
+        }
         if self.path.is_empty() {
             return Err(LspReadInvalid::InvalidPath);
         }
@@ -1500,6 +1521,8 @@ mod tests {
         LspReadRequestDto {
             operation,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: "src/lib.rs".to_string(),
             line: Some(3),
             column: Some(7),
@@ -1616,6 +1639,26 @@ mod tests {
     }
 
     #[test]
+    fn a_project_locator_alone_validates_with_no_session() {
+        // ADR-0088: the project locator is the scope, with no session.
+        let mut request = point(LspReadOperation::Hover);
+        request.session_id = String::new();
+        request.project_id = Some("project-1".to_string());
+        assert_eq!(request.direct_locator(), Some(("project-1", None)));
+        assert_eq!(request.validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_request_with_no_locator_is_rejected() {
+        // Three empty locators name no scope, so no server is reached.
+        let mut request = point(LspReadOperation::Hover);
+        request.session_id = String::new();
+        request.project_id = Some(String::new());
+        request.workspace_id = Some(String::new());
+        assert_eq!(request.validate(), Err(LspReadInvalid::InvalidLocator));
+    }
+
+    #[test]
     fn a_coherent_point_request_validates() {
         for operation in [
             LspReadOperation::Hover,
@@ -1650,6 +1693,8 @@ mod tests {
         let request = LspReadRequestDto {
             operation: LspReadOperation::WorkspaceSymbols,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: String::new(),
             line: Some(1),
             column: Some(1),
@@ -1666,6 +1711,8 @@ mod tests {
         let request = LspReadRequestDto {
             operation: LspReadOperation::WorkspaceSymbols,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: String::new(),
             line: None,
             column: None,
@@ -1682,6 +1729,8 @@ mod tests {
         let request = LspReadRequestDto {
             operation: LspReadOperation::WorkspaceSymbols,
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: String::new(),
             line: None,
             column: None,
@@ -1718,9 +1767,24 @@ mod tests {
 
     // ---- Completion read surface ----
 
+    #[test]
+    fn a_completion_with_a_project_and_no_session_validates() {
+        let mut request = completion_request();
+        request.session_id = String::new();
+        request.project_id = Some("project-1".to_string());
+        request.workspace_id = Some("workspace-1".to_string());
+        assert_eq!(
+            request.direct_locator(),
+            Some(("project-1", Some("workspace-1")))
+        );
+        assert_eq!(request.validate(), Ok(()));
+    }
+
     fn completion_request() -> LspCompletionRequestDto {
         LspCompletionRequestDto {
             session_id: "session-1".to_string(),
+            project_id: None,
+            workspace_id: None,
             path: "src/lib.rs".to_string(),
             document_id: "doc-1".to_string(),
             revision: 4,

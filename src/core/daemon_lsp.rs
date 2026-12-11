@@ -66,6 +66,8 @@ pub enum LspReadDenial {
     OutsideWorkspace,
     /// No session row bound this locator to a workspace.
     SessionNotFound,
+    /// No project or workspace row bound this locator to a workspace.
+    LocatorNotFound,
     /// The daemon has no `LspService` in this process.
     ServiceUnavailable,
     /// The document attachment id is unknown, or the attachment does
@@ -98,6 +100,7 @@ impl LspReadDenial {
             Self::OutsideWorkspace | Self::SessionNotFound | Self::AttachmentNotFound => {
                 "the requested path is not available"
             }
+            Self::LocatorNotFound => "the requested path is not available",
             Self::ServiceUnavailable => "LSP is unavailable for this request",
             Self::ServerRestarted => "the language server restarted during the request",
             Self::ServerTimedOut => "the language server request timed out",
@@ -112,6 +115,7 @@ impl LspReadDenial {
             Self::OutsideWorkspace | Self::SessionNotFound | Self::AttachmentNotFound => {
                 "lsp_read_not_found"
             }
+            Self::LocatorNotFound => "lsp_read_not_found",
             Self::ServiceUnavailable => "lsp_unavailable",
             Self::ServerRestarted => "lsp_server_restarted",
             Self::ServerTimedOut => "lsp_server_timeout",
@@ -1000,6 +1004,28 @@ impl CoreDaemon {
             .map(|(_, root)| root)
     }
 
+    /// The workspace root one read names (ADR-0088): the exact workspace, else the project's bound root, else the session row.
+    pub(crate) async fn lsp_read_root(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Result<PathBuf, LspReadDenial> {
+        if let Some(workspace_id) = workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return self
+                .workspace_root_for(workspace_id)
+                .await
+                .ok_or(LspReadDenial::LocatorNotFound);
+        }
+        if let Some(project_id) = project_id.map(str::trim).filter(|id| !id.is_empty()) {
+            return self
+                .resolve_project_workspace_root(project_id)
+                .await
+                .map_err(|_| LspReadDenial::LocatorNotFound);
+        }
+        self.lsp_workspace_root(session_id).await
+    }
+
     /// The daemon-owned workspace binding for a session locator: the
     /// workspace id and the root come from the session row together.
     pub(crate) async fn lsp_workspace_binding(
@@ -1070,7 +1096,13 @@ impl CoreDaemon {
         request
             .validate()
             .map_err(|_| LspReadDenial::IncoherentRequest)?;
-        let root = self.lsp_workspace_root(&request.session_id).await?;
+        let root = self
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
         let service = self.lsp_service()?;
 
         let operation = request.operation;
@@ -2333,9 +2365,7 @@ impl CoreDaemon {
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(DIAGNOSTICS_POLL_INTERVAL);
             // `interval` fires its first tick immediately. Discard it: at
-            // construction no session is resolved yet, and an immediate pass
-            // would walk an empty registry and look like a live one that did
-            // nothing.
+            // construction a pass would walk an empty registry.
             interval.tick().await;
             loop {
                 interval.tick().await;

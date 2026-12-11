@@ -978,7 +978,7 @@ pub(crate) fn apply_editor_lsp_sync_settled(
 
 pub(crate) fn current_lsp_scope(app: &App) -> Option<EditorLspScope> {
     let context = app.project_execution_context().ok()?;
-    let session_id = context.session_id?;
+    let session_id = context.session_id.clone().unwrap_or_default();
     let project_id = context.project_id?;
     let workspace_id = context.workspace_id?;
     let path = app.editor_state.path.clone()?;
@@ -1441,7 +1441,7 @@ fn start_editor_lsp_read(
     let Some(scope) = current_lsp_scope(app) else {
         app.messages_state
             .toasts
-            .warning("LSP is unavailable: select a session-bound workspace document first");
+            .warning("LSP is unavailable: open a project document first");
         return;
     };
     // A read result panel takes the centered surface; see above.
@@ -1495,6 +1495,8 @@ fn start_editor_lsp_read(
     let request = LspReadRequestDto {
         operation,
         session_id: scope.session_id.clone(),
+        project_id: Some(scope.project_id.clone()),
+        workspace_id: Some(scope.workspace_id.clone()),
         path: if operation == LspReadOperation::WorkspaceSymbols {
             String::new()
         } else {
@@ -2116,7 +2118,7 @@ pub(crate) fn start_editor_completion(app: &mut App) {
         Err(CompletionScopeError::Unavailable) => {
             app.messages_state
                 .toasts
-                .warning("Completion needs a session-bound workspace document — open a file first");
+                .warning("Completion needs an open project document — open a file first");
             return;
         }
     };
@@ -2126,6 +2128,8 @@ pub(crate) fn start_editor_completion(app: &mut App) {
     };
     let request = LspCompletionRequestDto {
         session_id: scope.read_scope.session_id.clone(),
+        project_id: Some(scope.read_scope.project_id.clone()),
+        workspace_id: Some(scope.read_scope.workspace_id.clone()),
         path: scope.read_scope.path.clone(),
         document_id: scope.document_id.clone(),
         revision: scope.revision,
@@ -16967,6 +16971,30 @@ mod tests {
         let (reads_tx, reads_rx) = tokio::sync::mpsc::unbounded_channel();
         app.core_client = Some(std::sync::Arc::new(RecordingLspClient { reads: reads_tx }));
         (app, reads_rx)
+    }
+
+    #[tokio::test]
+    async fn a_project_scope_resolves_with_no_session() {
+        let (state, _daemon) = opened_writer("fn main() {}\n").await;
+        let (mut app, mut reads) = app_with_a_lsp_scope(state).await;
+        app.project_tabs.set_active_identities(
+            Some("project-1".to_string()),
+            Some("workspace-1".to_string()),
+            None,
+        );
+        let scope = current_lsp_scope(&app).expect("a project scope needs no session");
+        assert_eq!(scope.session_id, "");
+        assert_eq!(scope.project_id, "project-1");
+        assert_eq!(scope.workspace_id, "workspace-1");
+        assert!(handle_editor_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT),
+        ));
+        let request = next_read(&mut reads).await;
+        assert_eq!(request.session_id, "");
+        assert_eq!(request.project_id.as_deref(), Some("project-1"));
+        assert_eq!(request.workspace_id.as_deref(), Some("workspace-1"));
+        assert_eq!(request.validate(), Ok(()));
     }
 
     #[tokio::test]

@@ -64,7 +64,7 @@ Canonical direction remains in:
 
 | CLI session surface corrective | proposed — L001 ready for handoff; L002 blocked on D1 | `plans/subsystems/cli-session-surface-corrective-addendum.md` | L001 the CLI's session reads answer from the daemon |
 
-| Sessionless IDE surface corrective | **active — S001 implemented with its live receipt outstanding; S002 unblocked (the seam landed) and mid-milestone; S003 in progress; ADR-0085, ADR-0086 and ADR-0087 accepted 2026-12-10; four owner decisions answered** | `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` | S001 no action waits for a session; S002 project identity and agent trust; S003 toast policy and cross-session delivery |
+| Sessionless IDE surface corrective | **active — S001 implemented with its live receipt outstanding; S001's LSP work package (plan 001 §18) landed against ADR-0088, accepted 2026-12-11 on the owner's answer "Project-scoped LSP", with its own receipt outstanding; S002 unblocked (the seam landed) and mid-milestone; S003 in progress; ADR-0085, ADR-0086, ADR-0087 and ADR-0088 accepted 2026-12-11; five owner decisions answered** | `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` | S001 no action waits for a session; S002 project identity and agent trust; S003 toast policy and cross-session delivery |
 
 ## Active subsystem roadmaps
 

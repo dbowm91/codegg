@@ -84,6 +84,18 @@ self-test): 2 daemon-owned production sites (`configured_service` and M004),
 effect-catalog probe), and 140 test sites. The guard reports any additional
 production call site as unapproved; test-only construction remains allowed.
 
+A **read** is not gated on a session (ADR-0088). `LspReadGet` and
+`LspCompletionGet` carry `project_id` and `workspace_id` direct locators, and
+`CoreDaemon::lsp_read_root` resolves the root in this order: the exact
+workspace through `workspace_root_for`, else the project's bound workspace
+root, else the session row for a turn-scoped caller. An empty `session_id`
+names no session and never resolves to a scope named `""`. Reads stay
+warm-only, and the warm-up is the daemon's document publication:
+`DocumentOpen` schedules `didOpen` under the interactive policy, and that
+publication starts the client for the root. Authorization resolves the direct
+project, the same `direct_project` scope `LspDiagnosticsGet` already uses. A
+constrained Linux turn is unchanged: it keeps its session and its M004 scope.
+
 `lsp_process_admission.max_live_servers` optionally sets a daemon-wide count
 budget shared by FullHost and constrained LSP service scopes. It defaults to
 `null` (unbounded, preserving existing behavior); zero is invalid. Each child
@@ -5111,3 +5123,14 @@ migrated in the TUI. The consequence is named rather than left implicit —
 **the daemon serves two forms the TUI does not use**, and the desktop
 palette dispatches both because they are published as served. The closure
 record is `plans/closure/desktop-frontend-ide-foundation/014-status.md` §10.2.
+
+## Source verification
+
+Verified 2026-12-11 against `e58f60f87` plus this change: the read and
+completion DTOs in `crates/codegg-protocol/src/lsp.rs`, `lsp_read_root` and
+`lsp_read_get` in `src/core/daemon_lsp.rs`, `lsp_completion_get` in
+`src/core/daemon_lsp_completion.rs`, `resolve_authorization_project` in
+`src/core/daemon.rs`, `current_lsp_scope` in `src/commands/editor.rs`, and
+`schedule_managed_publication` in `src/core/daemon_documents.rs`. The service
+identity table above was checked against `configured_service` and the
+`LspService` key format `"{project_root}:{server_id}"`.

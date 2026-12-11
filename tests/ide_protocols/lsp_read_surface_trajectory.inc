@@ -99,6 +99,8 @@ fn a_malformed_request_is_rejected_before_any_service_call() {
     let incoherent = LspReadRequestDto {
         operation: LspReadOperation::Hover,
         session_id: "session-1".to_string(),
+        project_id: None,
+        workspace_id: None,
         path: "src/lib.rs".to_string(),
         line: Some(3),
         column: Some(7),
@@ -112,6 +114,8 @@ fn a_malformed_request_is_rejected_before_any_service_call() {
     let escaping = LspReadRequestDto {
         operation: LspReadOperation::Hover,
         session_id: "session-1".to_string(),
+        project_id: None,
+        workspace_id: None,
         path: "../../etc/passwd".to_string(),
         line: Some(1),
         column: Some(1),
@@ -330,6 +334,8 @@ fn the_point_reads_are_gated_at_file_read_too() {
             request: codegg_protocol::lsp::LspReadRequestDto {
                 operation: LspReadOperation::Hover,
                 session_id: "session-1".to_string(),
+                project_id: None,
+                workspace_id: None,
                 path: "src/lib.rs".to_string(),
                 line: Some(1),
                 column: Some(1),

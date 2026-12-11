@@ -13,6 +13,12 @@ capability-gated requests. Keep the TUI and other frontends as consumers of
 typed CodeGG operations rather than adding direct language-server processes
 or transport-specific parsing to a renderer.
 
+**A read is a project fact (ADR-0088).** The read and completion DTOs carry
+`project_id` and `workspace_id`; the daemon resolves the exact workspace,
+then the project's bound root, then a turn-scoped caller's session row. Do
+not reintroduce a session requirement, and never make a read start a server:
+the warm-up is `DocumentOpen`'s publication.
+
 Language-to-server resolution is derived from the server definitions' declared
 languages; add support in that registry rather than maintaining a parallel map.
 For files with extensions, the daemon uses server extension claims and preserves
@@ -142,4 +148,4 @@ separately planned edit contract authorizes mutation.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-11 against `e58f60f87` plus this change: the read and completion DTOs, `lsp_read_root`, `resolve_authorization_project`, `current_lsp_scope`, and `schedule_managed_publication`; re-verify before relying on a line number.

@@ -201,7 +201,13 @@ impl CoreDaemon {
             LspReadInvalid::InvalidPath => LspReadDenial::InvalidPath,
             _ => LspReadDenial::IncoherentRequest,
         })?;
-        let root = self.lsp_workspace_root(&request.session_id).await?;
+        let root = self
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
         let target = Self::resolve_target(&root, &request.path)?;
         let binding = self
             .documents

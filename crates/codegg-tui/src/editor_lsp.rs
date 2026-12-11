@@ -28,6 +28,7 @@ pub const MAX_EDITOR_QUERY_ERROR_CHARS: usize = 512;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorLspScope {
     pub generation: u64,
+
     pub session_id: String,
     pub project_id: String,
     pub workspace_id: String,

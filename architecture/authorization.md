@@ -71,7 +71,9 @@ in-memory daemons without a pool decide under the same broad policy.
 ## Scope kinds
 
 - `global` — no project data; any active principal may proceed.
-- `direct_project` — `project_id` locator in the DTO.
+- `direct_project` — `project_id` locator in the DTO. A project-scoped LSP
+  read and completion resolve here when their DTO carries one (ADR-0088), as
+  `LspDiagnosticsGet` already does.
 - `via_session` — `session_id` locator resolved through the session row
   (includes `JobSubmit`/`ScheduleCreate`/`RunRerun` when they carry a
   session). `lsp_preview_apply` uses this scope so team authorization

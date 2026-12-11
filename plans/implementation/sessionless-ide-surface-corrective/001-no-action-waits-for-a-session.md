@@ -266,3 +266,55 @@ Two findings worth recording rather than burying in the diff:
 
 `ApplyRefusal::WorkspaceUnavailable` still says "requires an active workspace"; it is rendered copy and
 belongs to S002 WP-F, not to this milestone's conversion.
+
+## 18. The LSP gate (measured 2026-12-11)
+
+§3 missed one class, and the guard cannot see it: LSP reads and completion are `ViaSession`, so
+hover, definition, references, symbols, semantic tokens and completion all refuse before a session.
+
+| Site | Says, before any session |
+|---|---|
+| `commands/editor.rs:1444` (`start_editor_lsp_read`) | "LSP is unavailable: select a session-bound workspace document first" |
+| `commands/editor.rs:2119` (`start_editor_completion`) | "Completion needs a session-bound workspace document — open a file first" |
+| `commands/editor.rs:981` (`current_lsp_scope`) | nothing: `context.session_id?` returns `None`, so every read above is gated |
+
+Neither literal matches the guard's seven fragments, which is why `check_no_session_named_refusals.py`
+reports zero sites while these actions cannot run. The class is the same one Goal 1 names: an action
+that is impossible before a session.
+
+The shape is settled by **ADR-0088**: an LSP read is a project fact, so the DTO carries `project_id`
+and `workspace_id`, authorization resolves the direct project, and the daemon resolves the exact
+workspace root. The session locator is retained for turn-scoped callers (the model-facing `lsp` tool)
+and is an empty string when absent. Reads stay warm-only; a server already warms with no session
+because `DocumentOpen` publishes `didOpen` through the daemon-owned managed publication.
+
+### Work packages
+
+**WP-G — protocol and authority.** `LspReadRequestDto` and `LspCompletionRequestDto` gain optional
+`project_id` and `workspace_id`; `session_id` becomes `#[serde(default)]`; `validate()` accepts
+exactly one locator. `resolve_authorization_project` reads the direct locator, and
+`session_id_for_request` returns `None` for an empty id instead of `Some("")`. Acceptance: a
+team-principal test denies for the missing grant rather than for a missing scope, and the
+`LspReadGet` `ViaSession` comment is replaced by the direct-project rule it now states.
+
+**WP-H — daemon root and warm reads.** One resolution order — exact `workspace_id`, else the
+project's bound root, else the session row — shared by the read and the completion paths. Acceptance:
+a read with a workspace locator and no session answers from the warm client; a project locator alone
+names the catalogue fallback it used.
+
+**WP-I — editor scope and copy.** `EditorLspScope` keeps an optional session and still requires the
+attached document, project and workspace; `current_lsp_scope` stops returning `None` for a missing
+session; both warnings are rewritten without a session precondition. Acceptance: a unit test builds a
+scope with no session, and `check_no_session_named_refusals.py` gains the `session-bound` fragment
+with its self-test.
+
+**WP-J — live receipt.** One launch in a never-seen directory: open a file, ask for hover and for
+completion, and capture the frame. Acceptance: no frame says `session-bound`, and the status row
+reports the server's state — a warm result, or the typed not-ready answer — rather than a refusal
+for want of a session.
+
+### What this milestone does not change
+
+Preview apply stays ADR-0008's `via_session` + `file.modify` write, and its frontend path already
+uses the S001 seam. Diagnostics stay project-authorized and unchanged. A constrained Linux turn
+keeps its session and its M004 scope; a project locator never routes a turn around it.

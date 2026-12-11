@@ -164,7 +164,7 @@ impl CoreDaemon {
     /// The root comes from the durable `workspace` table, reached through
     /// the binding that names the project. The catalog's own order is
     /// deterministic, so one project always resolves to the same root.
-    async fn resolve_project_workspace_root(
+    pub(crate) async fn resolve_project_workspace_root(
         &self,
         project_id: &str,
     ) -> Result<PathBuf, &'static str> {

@@ -1789,6 +1789,14 @@ impl CoreDaemon {
             } => Some(project_id),
             CoreRequest::ProjectionArtifactRead { project_id, .. }
             | CoreRequest::ProjectionArtifactList { project_id } => Some(project_id),
+            // A direct project locator is the scope (ADR-0088); `None` for a
+            // turn-scoped read so it still resolves through its session row.
+            CoreRequest::LspReadGet { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspCompletionGet { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
             // The gated LSP diagnostics subscription resolves its
             // project directly, exactly as the generic project-scoped
             // operations above do.
@@ -4155,13 +4163,12 @@ impl CoreDaemon {
             CoreRequest::LspPreviewRead { request } => Some(request.session_id.as_str()),
             CoreRequest::SecurityReviewStart { request } => Some(request.session_id.as_str()),
             CoreRequest::SecurityReviewRead { request } => Some(request.session_id.as_str()),
-            // `LspReadGet` is `ViaSession + FileRead`, so with no
-            // locator the daemon resolved no project and every read from a
-            // team principal failed closed with `authorization_scope_required`
-            // — invisible because its own tests ran as LocalOwner.
-            // Deliberately *not* widened beyond `ViaSession`: the project is
-            // resolved server-side from the session row.
-            CoreRequest::LspReadGet { request } => Some(request.session_id.as_str()),
+            // A project-scoped read (ADR-0088). An empty session must not
+            // become `Some("")`: that denies a team principal for a missing
+            // scope instead of for its missing grant.
+            CoreRequest::LspReadGet { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
             CoreRequest::LspWorkflowExecute { request } => Some(request.session_id.as_str()),
             CoreRequest::LspServerStatusGet { request } => Some(request.session_id.as_str()),
             CoreRequest::LspControl { request } => Some(request.session_id.as_str()),
@@ -4169,11 +4176,10 @@ impl CoreDaemon {
             // their project through the session exactly like the LSP
             // controls above.
             CoreRequest::PluginManage { request } => Some(request.session_id.as_str()),
-            // The completion read resolves its session exactly like the
-            // preview-apply write, so a team principal with `file.read` on
-            // the session's project passes and one without is denied — never
-            // `NotReady`, never `MissingScope` for a bound session.
-            CoreRequest::LspCompletionGet { request } => Some(request.session_id.as_str()),
+            // The same direct-project scope as the read above (ADR-0088).
+            CoreRequest::LspCompletionGet { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
             CoreRequest::SessionSelectionUpdate { request } => Some(request.session_id.as_str()),
             CoreRequest::GoalSet { session_id, .. }
             | CoreRequest::GoalFromFile { session_id, .. }

@@ -3084,6 +3084,8 @@ fn dummy_lsp_read_get() -> codegg_protocol::lsp::LspReadRequestDto {
     codegg_protocol::lsp::LspReadRequestDto {
         operation: codegg_protocol::lsp::LspReadOperation::Hover,
         session_id: String::new(),
+        project_id: None,
+        workspace_id: None,
         path: String::new(),
         line: None,
         column: None,
@@ -3097,6 +3099,8 @@ fn dummy_lsp_read_get() -> codegg_protocol::lsp::LspReadRequestDto {
 fn dummy_lsp_completion_get() -> codegg_protocol::lsp::LspCompletionRequestDto {
     codegg_protocol::lsp::LspCompletionRequestDto {
         session_id: String::new(),
+        project_id: None,
+        workspace_id: None,
         path: String::new(),
         document_id: String::new(),
         revision: 0,

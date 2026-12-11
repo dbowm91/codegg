@@ -53,6 +53,9 @@ FORBIDDEN = (
     "open a session tab",
     "open or create one before",
     "there is no active session",
+    # A precondition phrased as "session-bound" is the same refusal, and it
+    # is how two editor reads (LSP and completion) escaped this guard.
+    "session-bound",
 )
 
 WHITESPACE = re.compile(r"\s+")
