@@ -136,7 +136,8 @@ embedded text, so no frame is cited for a sentence it does not contain.
 
 ## 4. Verification executed
 
-Run on 2026-12-11 in the milestone's worktree, against the final source change `4e6d576b6`.
+Run on 2026-12-11 in the milestone's worktree. The source is final at `4e6d576b6`; every later
+commit in the line changes documentation only.
 
 - `cargo test -p codegg-core --test core_session` — 29 passed, 0 failed (includes the seven
   `session_listing` members: `an_action_session_with_no_content_is_absent_from_the_project_list`,
@@ -155,32 +156,86 @@ Run on 2026-12-11 in the milestone's worktree, against the final source change `
 - `python3 scripts/check_no_session_named_refusals.py` — "no session-named refusal in production
   source", exit 0.
 - `python3 scripts/check_no_session_named_refusals.py --self-test` — passed.
-- `bash scripts/verify.sh guards plain` — **148 passed, 0 failed** (79.5 s).
-- `bash scripts/verify.sh scoped` — guards 148 passed; the sweep selection widened to the workspace, and
-  the run reached 1304 tests with 1302 passed and 2 failed before nextest's fail-fast stopped it
-  (`§4.1`).
+- `bash scripts/verify.sh guards plain` — **148 passed, 0 failed in 82.1 s**, re-run after
+  `4e6d576b6` rather than carried over from an earlier tree.
+- `CARGO_BUILD_JOBS=2 cargo nextest run --workspace --locked --profile ci --no-fail-fast`, with
+  `codegg-sandbox-helper` built and copied into `target/debug/deps` where `verify.sh full` puts it —
+  **18721 tests run: 18714 passed, 7 failed, 12 skipped** in 497.1 s. The selection is the whole
+  workspace because this change touches files outside every member mapping, which makes this run the
+  scoped tier's own surface carried to completion instead of to the first failure (`§4.1`).
+- `bash scripts/verify.sh scoped` — the guard tier passed inside it; its test stage is that same
+  workspace pass **without** `--no-fail-fast`, so it stops on the first long-standing red member
+  (`§4.2`).
 
-### 4.1 The two scoped-tier failures are pre-existing
+### 4.1 The first sweep's 58 failures, in four classes
 
-Both were reproduced at the milestone's base commit `d087bfb49` with the identical messages, in a
-detached checkout of that commit in the same worktree:
+The first workspace sweep of this tree reported 58 failures. None is left unexplained, and the clean
+sweep above is the same tree after the first two classes were removed.
 
-| Test | Failure | At `d087bfb49` |
+| Class | Members | Why it was red | Disposition |
+|---|---|---|---|
+| **this milestone's own defect** | 5 | v103's bare `ALTER TABLE session ADD COLUMN origin` re-runs over a database already created at the current schema (`§7.1`) | fixed in `4e6d576b6`; all five pass |
+| **a method error — the helper was not staged** | 42 | `verify.sh full` builds `codegg-sandbox-helper` and copies it into `target/debug/deps`; a local sweep that skips that step is not the same sweep | staged; all 42 pass |
+| **load-sensitive** | 4 | timing assertions under a sweep already failing 58 tests | pass at `d087bfb49` and at HEAD on a quiet machine |
+| **long-standing red members** | 7 | reproduced at `d087bfb49` with the same selection (`§4.2`) | not this milestone's; reported, not worked around |
+
+The 42 are exactly the families that drive a contained subprocess: `sandbox_containment` (22),
+`python_script::executor` (11), `managed_process` (2), `identity_live_execution_audit` (2),
+`contained_worktree_c008` (2), `test_runner` (1), `macos_native_shared_checkout_containment` (1) and
+`agent_loop_harness` (1).
+
+The four load-sensitive members were measured on their own rather than inferred from the class:
+`core::daemon::tests::poolless_standalone_human_shell_uses_registered_workspace`,
+`codegg::tool_programs python_scheduler_execution::structured_python_route_runs_with_accepted_workspace_profile`,
+`codegg-cli::cli_protocols node::proxy_auto_start_private_node_runs_lifecycle_and_survives_proxy_death`
+and `codegg-cli::cli_protocols node::proxy_recovers_stale_socket_after_daemon_crash`. Each asserts a
+delivery or socket window; each passed at base and at HEAD once the machine was idle.
+
+### 4.2 The seven red members are the base commit's seven
+
+`d087bfb49` was checked out detached in this worktree and the same selection run there on the same
+machine:
+
+```text
+Summary [  10.614s] 51 tests run: 44 passed, 7 failed, 18670 skipped
+```
+
+The seven are the same seven, by name and by message:
+
+| Test | At `d087bfb49` | Message, where the run captured it |
 |---|---|---|
-| `core::daemon::tests::session_prompt_submit_duplicate_while_active_rejected` | `agent_trust_unanswered` for a temp directory | same failure, same code |
-| `core::daemon::tests::poolless_standalone_human_shell_uses_registered_workspace` | "standalone shell output was not delivered" after 24 s | same failure, same message |
+| `core::daemon::tests::session_prompt_submit_duplicate_while_active_rejected` | fails | `agent_trust_unanswered` for a temp directory |
+| `core::daemon::tests::session_prompt_submit_resolves_selection_and_submits` | fails | not captured |
+| `core::daemon::tests::the_start_command_is_dispatched_into_a_turn_admission` | fails | not captured |
+| `core::daemon::tests::turn_started_emitted_on_submit` | fails | not captured |
+| `core::daemon::tests::turn_submit_uses_injected_runtime` | fails | not captured |
+| `codegg-tui command_route::command_route_tests::the_models_fold_gives_each_form_its_own_kind` | fails | `the bare form is a frontend effect and must not reach the daemon`, left `Some(("models", "refresh", ""))` |
+| `codegg-tui::tui_render tui_main_buffer::an_error_outranks_a_running_phase_so_the_reason_is_never_buried` | fails | `reason must show:` |
 
-Neither is caused by this milestone: the trust gate that refuses the first test
-(`agent_trust_unanswered`, `src/core/daemon_projects.rs`) and the delivery path the second exercises are
-both present and unchanged at `d087bfb49`, and this milestone adds one additive field plus one `WHERE`
+The four `not captured` rows are a limit of the run, not a claim: the selection was run through a
+40-line tail, so only the last two failures printed their message. What is measured for those four is
+that they fail at `d087bfb49` and fail again at HEAD, under the same test name.
+
+The other 44 of the 51 selected members pass at both commits. The tree is red in exactly the places its
+base commit is red, with the messages it already had: the trust gate that refuses the five
+(`agent_trust_unanswered`, `src/core/daemon_projects.rs`), the `models` route fold and the error row are
+present and unchanged at `d087bfb49`, and this milestone adds one additive field and one `WHERE`
 fragment. They are reported rather than worked around.
 
-### 4.2 What was not run
+**Correction.** An earlier draft of this record named
+`poolless_standalone_human_shell_uses_registered_workspace` as the second base-reproduced failure,
+because that is the second member the scoped tier stopped on. The quiet base run shows it passing there:
+its assertion is a 24-second delivery window and it expires under a sweep that is already failing, not
+under this change. The claim is corrected here rather than left standing.
+
+### 4.3 What was not run
 
 `scripts/verify.sh full` was not run, by the plan's own instruction (§11). No test was skipped to make a
-claim here; the two failures above were run at base instead of being explained away.
+claim here; the seven above were run at base instead of being explained away, and the workspace pass in
+`§4` is the nextest stage alone — not `full`'s clippy `-D warnings`, guard self-tests or bounded feature
+pass, none of which this milestone claims.
 
-### 4.3 The receipt environment, and its one discarded run
+### 4.4 The receipt environment, and its one discarded run
 
 The first attempt answered the project-agent-trust dialog with `Escape` (dismiss) instead of `Yes`. The
 daemon refused the turn — `agent trust refused the turn: the directory may not run agents` — and
@@ -253,8 +308,9 @@ The fix is the helper this repository already keeps for exactly this case:
 database that already has the column — the same column, with the same default — migrates as a no-op
 while a genuine failure still fails. All five tests pass after the change.
 
-The scoped tier did not find this: it stopped on its first two failures, both pre-existing. The widened
-sweep did, which is the argument for running one before claiming a tree is green.
+The scoped tier did not find this: it is fail-fast, so it stopped on the base commit's red members
+before it reached a test this change touches (`§4.2`). The widened sweep did, which is the argument for
+running one before claiming a tree is green.
 
 ## 8. Budgets
 
