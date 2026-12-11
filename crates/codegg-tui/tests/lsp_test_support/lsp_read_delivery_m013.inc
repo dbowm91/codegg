@@ -1,24 +1,13 @@
 //! Trajectory: LSP **read delivery** correctness (ADR-0012).
 //!
-//! Exists because a read surface shipped whose delivery was
-//! wrong in ways no unit test could see. Two of them are proven here, and a
-//! test for each exists because both were invisible before:
-//!
-//! 1. **The publisher had no caller.** `publish_changed_diagnostics` was
-//!    correct and had zero callers, so `LspDiagnosticsUpdated` was never
-//!    emitted, the resync authority had nothing to be authoritative about,
-//!    and every client read the stream as permanently cold. Proven by
-//!    [`a_warm_sessions_diagnostics_reach_the_stream_without_a_frontend_asking`].
-//! 2. **"Several warm servers" was reported as "no warm server".** The
-//!    resolver's every error was mapped to `NotReady`, so a polyglot
-//!    workspace with two healthy servers was indistinguishable from a cold
-//!    one. Proven by
-//!    [`several_warm_servers_are_ambiguous_not_not_ready`].
-//!
-//! A third property is load-bearing enough to pin here even though it was
-//! not a separate defect: a read against a cold root must start no process.
-//! That is ADR-0012, and it is a property of the call graph
-//! rather than of a check someone remembered to write first.
+//! Three properties no unit test could see, each named by the test that pins
+//! it: the publisher had no caller, so the diagnostics stream read as
+//! permanently cold
+//! ([`a_warm_sessions_diagnostics_reach_the_stream_without_a_frontend_asking`]);
+//! a polyglot workspace holding two healthy servers reported "no warm server"
+//! ([`several_warm_servers_are_ambiguous_not_not_ready`]); and a read against
+//! a cold root must start no process, which is a property of the call graph
+//! rather than a check someone remembered to write.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -63,11 +52,9 @@ const SERVER_BINARY: &str = "codegg-lsp-test-server";
 
 /// Locate the fake LSP server this family drives.
 ///
-/// `CARGO_BIN_EXE_<name>` is set only for a package's **own** integration
-/// tests. The bin belongs to the root package and this family to
-/// `codegg-tui`, so the variable is absent here and the server is found the
-/// way a maintainer would find it: an explicit override, a previously built
-/// target, then the compile-time value where cargo does provide it.
+/// `CARGO_BIN_EXE_<name>` is set only for the package that declares the bin,
+/// and the bin is the root package's: resolve an override, then a built
+/// artefact, then the compile-time value where cargo does provide one.
 fn fake_server() -> PathBuf {
     if let Some(explicit) = std::env::var_os("CODEGG_LSP_TEST_SERVER") {
         let explicit = PathBuf::from(explicit);
@@ -117,9 +104,6 @@ fn initialized_step(then: Vec<Value>) -> Value {
     json!({"type": "ExpectNotification", "method": "initialized", "then": then})
 }
 
-/// Push one diagnostic for `uri`, so the collector has something for the
-/// publisher to find.
-///
 /// The URI is literal: `__SOURCE_URI__` is a token of the *production* test
 /// harness, not of this scenario engine, and a scenario that leaves it
 /// unsubstituted sends a notification for a file that does not exist.
@@ -148,10 +132,8 @@ fn hover_step(result: Value) -> Value {
     })
 }
 
-/// A scenario that only cares that the server came up and answered. Not
-/// strict: these tests assert on the **daemon's** resolution, and an
-/// unexpected message ordering would fail a strict script for a reason that
-/// has nothing to do with the property under test.
+/// A scenario that only cares that the server came up and answered: these
+/// tests assert on the **daemon's** resolution, not on message ordering.
 fn scenario(name: &str, steps: Vec<Value>) -> Value {
     json!({
         "name": name,
@@ -238,9 +220,7 @@ impl Fixture {
             other => panic!("document open failed: {other:?}"),
         }
         // ADR-0065: an interactive open answers `Pending` and publishes on
-        // its own task, so the response is not the point a server is warm.
-        // The wait is on the publication the open scheduled, and it is
-        // bounded so a publication that never lands fails here by name.
+        // its own task, so wait — bounded — for the publication it scheduled.
         let deadline = Instant::now() + Duration::from_secs(10);
         while self.service.client_keys().await.is_empty() {
             assert!(
@@ -625,13 +605,9 @@ async fn two_authorized_clients_keep_independent_diagnostics_subscriptions() {
     ));
 }
 
-/// One shared in-memory database, not one database per pooled connection.
-///
-/// A plain `sqlite::memory:` pool hands each connection its own empty
-/// database, so a second concurrent acquisition — a spawned publication, the
-/// context resolver behind a command — reads a schema with none of the
-/// fixture's rows. The named shared cache makes every connection see the one
-/// database the fixture wrote.
+/// One shared in-memory database: a plain `sqlite::memory:` pool gives each
+/// connection its own empty one, which a spawned publication or the context
+/// resolver behind a command would read as missing rows.
 async fn test_pool() -> sqlx::SqlitePool {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
@@ -762,10 +738,8 @@ async fn fixture(behaviour: RustBehaviour, go_steps: Vec<Value>) -> Fixture {
     .execute(&pool)
     .await
     .unwrap();
-    // The session row above is the legacy projection. The daemon's command
-    // path resolves a session through its canonical
-    // `session_project_binding`, so an unbound session is refused with
-    // "session binding was not found" before any command runs.
+    // The daemon resolves a command's session through `session_project_binding`,
+    // not the `session` row above.
     codegg_core::project_storage::ProjectStorage::new(pool.clone())
         .bind_session(
             &session_id,
@@ -2037,4 +2011,3 @@ async fn m002_records_cold_warm_and_cpu_loaded_lsp_request_latency() {
         percentile_ms(&mut warm_loaded_coordinated, 95),
     );
 }
-
