@@ -11,9 +11,11 @@ Long-term references:
 
 Related ADRs:
 
-- `plans/adrs/ADR-0085-actions-bind-a-session-on-demand.md` — proposed.
-- `plans/adrs/ADR-0086-project-agent-trust-is-a-directory-grant.md` — proposed.
-- `plans/adrs/ADR-0087-cross-session-notifications-are-attention-scoped.md` — proposed.
+- `plans/adrs/ADR-0085-actions-bind-a-session-on-demand.md` — accepted 2026-12-10.
+- `plans/adrs/ADR-0086-project-agent-trust-is-a-directory-grant.md` — accepted 2026-12-10.
+- `plans/adrs/ADR-0087-cross-session-notifications-are-attention-scoped.md` — accepted 2026-12-10.
+- `plans/adrs/ADR-0088-lsp-reads-are-project-scoped.md` — accepted 2026-12-11.
+- `plans/adrs/ADR-0089-a-preview-handle-is-project-scoped.md` — accepted 2026-12-11.
 
 Originating directive: the repository owner's work order at
 `/Users/davidbowman/projects/screenshots/noactivesession/work_order.md` (2026-12-10). It states the
@@ -232,4 +234,4 @@ notification arriving in a frontend attached to a different session.
 | S001 No action waits for a session | active — LSP packages G–L landed; live receipt outstanding | `plans/implementation/sessionless-ide-surface-corrective/001-no-action-waits-for-a-session.md` | — | — |
 | S002 Project identity and agent trust | active | `plans/implementation/sessionless-ide-surface-corrective/002-project-identity-and-agent-trust.md` | — | S001 |
 | S003 Toast policy and cross-session delivery | active | `plans/implementation/sessionless-ide-surface-corrective/003-toast-policy-and-cross-session-delivery.md` | — | — |
-| S004 LSP project-scope corrective | ready — ADR-0089 accepted; all packages handoff-ready | `plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` | — | S001 packages G–L |
+| S004 LSP project-scope corrective | active — WP-A, WP-C and WP-D landed; WP-E, WP-F and WP-B outstanding | `plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` | — | S001 packages G–L |

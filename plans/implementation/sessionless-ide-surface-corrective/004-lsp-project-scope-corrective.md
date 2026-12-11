@@ -1,6 +1,6 @@
 # Sessionless IDE surface corrective Milestone S004 — LSP project-scope corrective
 
-Status: ready for handoff
+Status: active — WP-A, WP-C and WP-D landed; WP-E, WP-F and WP-B outstanding
 Repository baseline: `4c8c5bcec` (branch `feat/auto-20261128-eff72923`)
 
 Source roadmap:
