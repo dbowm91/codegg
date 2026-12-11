@@ -1,16 +1,7 @@
-//! An action-created session is absent from every session list until it
-//! holds content, and an explicit one is listed exactly as it always was.
-//!
-//! The rule is derived from content rows, never stamped onto the session: no
-//! writer has to remember to promote a session, so no future content path can
-//! forget to.
-
 use chrono::Utc;
 use codegg_core::goal::GoalStore;
 use codegg_core::session::schema;
-use codegg_core::session::{
-    CreateSession, MessageStore, Session, SessionOrigin, SessionStore,
-};
+use codegg_core::session::{CreateSession, MessageStore, Session, SessionOrigin, SessionStore};
 use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::SqlitePool;
 
@@ -111,9 +102,6 @@ async fn an_action_session_appears_once_it_holds_a_queued_prompt() {
     let action = create_action(&sessions, project, "Held for a queued prompt").await;
     assert_still_hidden(&sessions, project, &action.id).await;
 
-    // One content row is what the predicate reads. The queue writer also
-    // resolves an owner principal, which has nothing to do with the listing
-    // rule; enqueueing through it is exercised by the queue's own tests.
     let now = Utc::now().timestamp_millis();
     sqlx::query(
         "INSERT INTO user_prompt_queue_entry \

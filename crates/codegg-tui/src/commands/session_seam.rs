@@ -148,8 +148,6 @@ pub(crate) fn start_pending_session_create(app: &mut App) {
                     title: None,
                     project_id: context.project_id.clone(),
                     workspace_id: context.workspace_id.clone(),
-                    // The session exists because an action asked for one; it
-                    // stays out of every session list until it holds content.
                     origin: codegg::protocol::core::SessionOrigin::Action,
                 },
             );
@@ -608,9 +606,6 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
-    /// The seam is the one place an `Action` origin is minted. If it regressed
-    /// to the default, every deferred action would put an empty
-    /// `Untitled 0msgs` row back in the list — the defect S001 photographed.
     #[tokio::test]
     async fn the_seam_arms_an_action_origin_create() {
         let mut app = App::new_for_testing("/tmp".to_string());
@@ -632,10 +627,7 @@ mod tests {
             .expect("the recording client is not poisoned");
         assert_eq!(payloads.len(), 1, "one action mints one create");
         let CoreRequest::SessionCreate { origin, .. } = &payloads[0] else {
-            panic!(
-                "the seam must create a session, saw {:?}",
-                payloads[0]
-            );
+            panic!("the seam must create a session, saw {:?}", payloads[0]);
         };
         assert_eq!(
             *origin,

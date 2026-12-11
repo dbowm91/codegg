@@ -2392,18 +2392,9 @@ mod checkout_surface_tests {
         );
     }
 
-    /// The receipt's frame, on the built buffer. `/queue` binds a session
-    /// through the seam; that session holds no content, so the daemon's list
-    /// does not carry it and the painted `/sessions` frame shows no row.
-    ///
-    /// The active-session exception only ever *keeps* a row the list
-    /// delivered. It cannot fabricate one, so S001's `Untitled 0msgs` cannot
-    /// come back from the frontend side once the list stops sending it.
     #[test]
     fn an_active_session_the_list_did_not_deliver_paints_no_row() {
         let mut d = SessionDialog::new(Arc::new(Theme::default()));
-        // S001's shape: the count is known to be zero and the session is the
-        // one the reader is sitting in.
         d.set_message_count("seam-bound", 0);
         d.set_active_scope(None, Some("seam-bound".to_string()));
         d.load_sessions(Vec::new());
@@ -2418,9 +2409,6 @@ mod checkout_surface_tests {
             "a session the list did not deliver paints no row: {text}"
         );
 
-        // The other half of the same property: the row does paint once the
-        // list carries it, so the assertion above is about the source of the
-        // rows, not about a dialog that cannot draw at all.
         d.load_sessions(vec![session("seam-bound", "/repo")]);
         let text = rendered(&mut d);
         assert!(

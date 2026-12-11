@@ -51,18 +51,6 @@ pub fn escape_sql_like(s: &str) -> String {
         .replace('_', "\\_")
 }
 
-/// The listing rule, as one SQL fragment.
-///
-/// A session an action minted is absent from every session list until it
-/// holds content: a message, a queued prompt, a goal or a share. Content is
-/// **derived** from those rows on every read, never stamped onto the session,
-/// so a writer that records a new kind of content cannot forget to promote it,
-/// and a session that loses its last content row stops being listed without a
-/// second write.
-///
-/// `alias` is the session table's name in the calling query. Every list query
-/// ANDs this in before its `LIMIT`, so a page fills from rows the reader may
-/// see instead of filtering after the fact.
 fn listed_session(alias: &str) -> String {
     format!(
         "({alias}.origin <> 'action' \
@@ -116,16 +104,11 @@ impl SessionStore {
         self.pool.clone()
     }
 
-    /// Create a session the user asked for.
     pub async fn create(&self, input: CreateSession) -> Result<Session, StorageError> {
-        self.create_with_origin(input, SessionOrigin::Explicit).await
+        self.create_with_origin(input, SessionOrigin::Explicit)
+            .await
     }
 
-    /// Create a session and record why it exists.
-    ///
-    /// Only the on-demand seam passes [`SessionOrigin::Action`]: a session it
-    /// mints stays out of every session list until it holds content. Nothing
-    /// promotes it later — the lists derive that from the content rows.
     pub async fn create_with_origin(
         &self,
         input: CreateSession,
@@ -146,8 +129,6 @@ impl SessionStore {
             .await
     }
 
-    /// The one insert. `origin` is bound here, so no create path can write a
-    /// row without saying why it exists.
     pub async fn create_with_id_and_origin(
         &self,
         id: &str,
@@ -1020,8 +1001,6 @@ impl SessionStore {
             selected_model_id: None,
             agent: None,
             model: None,
-            // An import restores sessions the user already had; none of them
-            // was minted by an action.
             origin: SessionOrigin::Explicit,
             time_created: now,
             time_updated: now,
@@ -1508,8 +1487,6 @@ impl SessionStore {
             selected_model_id: parent.selected_model_id,
             agent: parent.agent.clone(),
             model: parent.model.clone(),
-            // A fork is the user asking for a second session, not an action
-            // minting one; and it carries the parent's transcript from birth.
             origin: SessionOrigin::Explicit,
             time_created: now,
             time_updated: now,

@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19230
+ceiling = 19242
 banked_on = "2026-12-11"
-banked_at = "aec9e7132410ace2e785dd542f3d2d0c3e2be3b7"
-reason = "S004 WP-B: the project-scoped preview handle (protocol/store/daemon/policy) and its visibility test"
+banked_at = "57e83eff2d70ec2af53c1d61f521931fd3b124f8"
+reason = "S005 adds the twelve tests its plan requires: seven listing members, the v103 upgrade, the seam origin, two launch cases and the painted-frame assertion"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

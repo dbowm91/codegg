@@ -2,11 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Why a session exists, as recorded at creation.
-///
-/// Defined with the request that carries it so the wire value and the durable
-/// value are one type; re-exported here because the store is its only writer
-/// and every reader resolves it through [`Session`].
 pub use codegg_protocol::core::SessionOrigin;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -58,9 +53,6 @@ pub struct Session {
     /// authoritative selection lives in `provider_connection_id` +
     /// `selected_model_id`.
     pub model: Option<String>,
-    /// Why the session was created. `Action` sessions are minted by the
-    /// on-demand seam and are absent from every session list until they hold
-    /// content; the lists derive that from rows, never from a stamped flag.
     #[serde(default)]
     pub origin: SessionOrigin,
     pub time_created: i64,

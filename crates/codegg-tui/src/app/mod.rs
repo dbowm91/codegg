@@ -14483,10 +14483,6 @@ mod remote_core_loader_tests {
         );
     }
 
-    /// A launch reads a bounded list (`limit: 1`). An action session with no
-    /// content must not consume that one slot: if the predicate ran after
-    /// `LIMIT`, this launch would open nothing at all even though the project
-    /// holds an explicit session.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn load_initial_session_continue_skips_a_newer_action_session_with_no_content() {
         let client = build_inproc_client().await;

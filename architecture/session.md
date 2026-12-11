@@ -514,6 +514,43 @@ The `SESSION_COLUMNS` constant (`session/mod.rs:64`) lists all 27
 session columns including the v27 provider connection selection fields.
 Qualified queries use `SESSION_COLUMNS_QUALIFIED` (`session/mod.rs:71`).
 
+### Session listing visibility
+
+A session records why it exists. `session.origin` (migration **v103**) is
+`explicit` or `action`, defaults to `explicit`, and is written once at
+create time — never inferred on read. `SessionOrigin` is defined in
+`crates/codegg-protocol/src/core.rs` and rides `CoreRequest::SessionCreate`
+as an additive, serde-defaulted field.
+
+The list rule (ADR-0085 §4 rule 4):
+
+- **A list shows** every `explicit` session, plus any session that holds
+  content — a message (`message.session_id`), a queued prompt
+  (`user_prompt_queue_entry.session_id`), a goal (`goal.session_id`) or a
+  share (`session_share.session_id`).
+- **It does not show** an `action` session holding none of those. Such a
+  session belongs to the window that minted it through the on-demand seam and
+  stays reachable by id.
+
+Content is **derived from those rows, never stamped**. No writer promotes a
+session, so no future content path can forget to. `listed_session(alias)` in
+`crates/codegg-core/src/session/store.rs` is the one predicate, applied before
+`LIMIT`/`OFFSET` in `list_with_offset`, `list_by_canonical_project`,
+`list_all_with_offset`, `search`, `search_all` and `find_by_tag`.
+
+Three reads deliberately do not filter:
+
+- **By-id reads** — `get`, attach, `messages_load` and `message_count(s)` —
+  must keep answering for a session the list omits, or the window holding it
+  would lose its own conversation.
+- **`list_all_sessions`** scans for legacy import; filtering it would silently
+  drop rows from the import.
+
+The frontend never filters this. `/sessions` paints exactly what the daemon
+lists, and the active-session exception in
+`crates/codegg-tui/src/components/dialogs/session.rs` only *keeps* a row it was
+given — it cannot fabricate one.
+
 ### Session Lifecycle
 
 1. **Creation**: `SessionStore::create()` generates a UUID, creates
@@ -999,6 +1036,13 @@ re-resolved enforcement.
 - `crates/codegg-core/src/workspace.rs` — Workspace registry
 
 ## Source verification
+
+Verified 2026-12-11 for the listing rule against `listed_session`,
+`list_with_offset`, `list_by_canonical_project`, `list_all_with_offset`,
+`search`, `search_all`, `find_by_tag` and `list_all_sessions` in
+`crates/codegg-core/src/session/store.rs`, `migrate_v103` in
+`crates/codegg-core/src/session/schema.rs`, and `SessionOrigin` in
+`crates/codegg-protocol/src/core.rs`.
 
 Verified 2026-12-09 for the rotation re-point against
 `EggpoolProvisioner::finalize` and `display_name_for` in `src/core/eggpool.rs`,

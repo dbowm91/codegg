@@ -28,7 +28,6 @@ pub struct SessionRow {
     pub selected_model_id: Option<String>,
     pub agent: Option<String>,
     pub model: Option<String>,
-    /// Durable `explicit` / `action` marker written at creation.
     pub origin: String,
     pub time_created: i64,
     pub time_updated: i64,

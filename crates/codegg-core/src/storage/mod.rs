@@ -69,8 +69,7 @@ use crate::error::StorageError;
 ///
 /// Adds **v94**, the daemon's durable skill-promotion record, keyed on
 /// the canonical `WorkspaceId`.
-/// Migration markers: R001 v96, v97, v98, v99, v100; snippets v101; project agent trust v102;
-/// session origin v103.
+/// Migration markers: v96–v100; snippets v101; project agent trust v102; session origin v103.
 pub const STORAGE_LAYOUT_VERSION: u32 = 103;
 
 pub struct Database {

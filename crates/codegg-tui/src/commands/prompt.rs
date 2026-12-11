@@ -72,7 +72,6 @@ pub(crate) fn start_session_create_for_prompt(app: &mut App) {
                     title: None,
                     project_id: context.project_id.clone(),
                     workspace_id: context.workspace_id.clone(),
-                    // A submitted prompt is the user asking for a session.
                     origin: codegg::protocol::core::SessionOrigin::Explicit,
                 },
             );

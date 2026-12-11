@@ -772,12 +772,6 @@ async fn migrate_v102(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
     Ok(())
 }
 
-/// The create's origin, written once and never inferred.
-///
-/// Additive and defaulted: a row written before this migration is `explicit`,
-/// so every existing session — including an empty one — keeps listing exactly
-/// as it did. A default of `action` would make pre-existing empty sessions
-/// vanish from every user's list on upgrade.
 async fn migrate_v103(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
     sqlx::query("ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT 'explicit'")
         .execute(&mut **tx)
@@ -4519,7 +4513,6 @@ mod migration_upgrade_tests {
         }
     }
 
-    /// A database written before the origin column existed.
     async fn apply_through_v102(pool: &SqlitePool) {
         sqlx::query(
             "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
@@ -4534,9 +4527,6 @@ mod migration_upgrade_tests {
         }
     }
 
-    /// The one default that can silently hide real rows: a session written
-    /// before the origin column must read back as `explicit` and stay listed,
-    /// empty or not.
     #[tokio::test]
     async fn v103_defaults_an_existing_empty_session_to_explicit() {
         let directory = tempfile::tempdir().expect("tempdir");

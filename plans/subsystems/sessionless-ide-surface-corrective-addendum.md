@@ -232,8 +232,8 @@ notification arriving in a frontend attached to a different session.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| S001 No action waits for a session | corrective pass required — receipt `s001-sessionless-actions-20261211T1745`; ADR-0085 §4 rule 4 (the listing rule) unimplemented | `plans/implementation/sessionless-ide-surface-corrective/001-no-action-waits-for-a-session.md` | `plans/closure/sessionless-ide-surface-corrective/001-status.md` | — |
+| S001 No action waits for a session | corrective pass in progress — receipt `s001-sessionless-actions-20261211T1745`; its finding F1 (ADR-0085 §4 rule 4, the listing rule) is **closed by S005**; F2 (the Goal panel placeholder) remains open | `plans/implementation/sessionless-ide-surface-corrective/001-no-action-waits-for-a-session.md` | `plans/closure/sessionless-ide-surface-corrective/001-status.md` | — |
 | S002 Project identity and agent trust | active | `plans/implementation/sessionless-ide-surface-corrective/002-project-identity-and-agent-trust.md` | — | S001 |
 | S003 Toast policy and cross-session delivery | active | `plans/implementation/sessionless-ide-surface-corrective/003-toast-policy-and-cross-session-delivery.md` | — | — |
 | S004 LSP project-scope corrective | closed — all six packages landed; receipt `s004-sessionless-lsp-20261211T1626` | `plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` | `plans/closure/sessionless-ide-surface-corrective/004-status.md` | S001 packages G–L |
-| S005 An action-created session stays unlisted | ready — implements ADR-0085 §4 rule 4 (S001 finding F1) | `plans/implementation/sessionless-ide-surface-corrective/005-action-sessions-stay-unlisted.md` | — | — |
+| S005 An action-created session stays unlisted | **closed 2026-12-11** — all six packages landed; receipt `s005-action-session-unlisted-20261211T1851` | `plans/implementation/sessionless-ide-surface-corrective/005-action-sessions-stay-unlisted.md` | `plans/closure/sessionless-ide-surface-corrective/005-status.md` | — |

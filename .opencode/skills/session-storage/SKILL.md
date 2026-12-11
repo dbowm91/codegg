@@ -119,6 +119,12 @@ into a second source of truth.
      than clamping is the point: clamping schedules an entry for its expiry,
      where it is due only once it has already expired.
 
+10. **A session list's rule is derived, never stamped.** `listed_session()` in
+    `session/store.rs` hides an `action`-origin session (v103) until it holds
+    content: add new content behind that predicate, never a `listed` flag a
+    writer must flip, and keep it before `LIMIT`. By-id reads and
+    `list_all_sessions` stay unfiltered.
+
 ## Static Guards
 
 ```bash
@@ -152,4 +158,4 @@ concurrency/subprocesses.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-11 against `listed_session` in `session/store.rs`, `migrate_v103` in `session/schema.rs`, and the seam's `SessionCreate`; re-verify the symbols this skill names before relying on a line number.

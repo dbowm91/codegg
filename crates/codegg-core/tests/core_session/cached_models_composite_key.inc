@@ -115,9 +115,6 @@ async fn upgrading_from_the_single_key_shape_preserves_rows_and_lifts_the_constr
     .execute(&pool)
     .await
     .expect("create v69 todo table");
-    // v69 already includes the session table: v103 adds its `origin` column, so
-    // the fixture must carry it rather than let the migration run against a
-    // table a real v69 database already has.
     sqlx::query("CREATE TABLE session (id TEXT PRIMARY KEY)")
         .execute(&pool)
         .await
