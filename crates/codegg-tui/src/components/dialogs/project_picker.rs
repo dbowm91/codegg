@@ -175,7 +175,7 @@ pub fn render_picker_body(
 ) {
     let phase_label = match picker.phase {
         PickerPhase::Catalog => "Projects",
-        PickerPhase::WorkspaceSelection => "Choose Workspace",
+        PickerPhase::WorkspaceSelection => "Choose Project",
         PickerPhase::RegistrationInput => "Register Local Project",
         PickerPhase::RegistrationConfirm => "Confirm Registration",
         PickerPhase::DestroyLoading => "Prepare Project Destroy",

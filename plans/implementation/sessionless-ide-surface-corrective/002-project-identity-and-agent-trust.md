@@ -273,12 +273,15 @@ the composer stays empty, at full width, at every sample from t+1s to t+12s. Thr
 
 - the allowed control proves that row is fed by a daemon-published `AppEvent::Error`, and that the
   submit completion alone does not fill it;
-- a probe that tagged the refused message never saw the tag, so the tagged publish itself did not run
-  on that submission — the gate is not on the path the live prompt took;
+- a probe that tagged the refused message with a distinctive marker never rendered the marker, so the
+  message does not reach that row even when the daemon publishes it — the loss is between the publish
+  and the row, not in the wording;
 - after the refused submit, later prompts also fail silently and the composer keeps the restored text,
   which is the shape of a blocked `pending_send` rather than a refused turn.
 
-So live *enforcement* is still unproven; unit tests prove the gate, not the receipt. The next step is
-to instrument the frontend's prompt path for the sessionless case and find which request it actually
-sends, because `SessionPromptSubmit` recursing into `TurnSubmit` is the only route the plan knew, and
-the tag says the live route is not that one.
+So live *enforcement* is still unproven; unit tests prove the gate, not the receipt. The denial path
+logs nothing of its own — only an absent pool or an unreadable store warn — so the daemon log cannot
+confirm or deny that the gate ran, and no receipt yet shows a refused turn in its own words. The next
+step is a receipt-visible record of the denial (a log line the Logs panel shows, or the frontend row),
+then the same probe again; until that exists the honest statement is that the gate is correct in
+tests and the frontend's silence is unexplained.
