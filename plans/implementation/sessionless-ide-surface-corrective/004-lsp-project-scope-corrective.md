@@ -1,6 +1,6 @@
 # Sessionless IDE surface corrective Milestone S004 — LSP project-scope corrective
 
-Status: active — WP-A, WP-C and WP-D landed; WP-E, WP-F and WP-B outstanding
+Status: closed — all six packages landed; closure record `plans/closure/sessionless-ide-surface-corrective/004-status.md`
 Repository baseline: `4c8c5bcec` (branch `feat/auto-20261128-eff72923`)
 
 Source roadmap:
@@ -77,7 +77,7 @@ The audit recorded **seven** gaps. Items 1–5 are their evidence — item 5 car
 
 ## 7. Ordered work packages
 
-**WP-A — the read-delivery family runs.** Give the family a server it can find without a foreign package's build variable: read `CODEGG_LSP_TEST_SERVER` first, then `target/<profile>/codegg-lsp-test-server` relative to `CARGO_MANIFEST_DIR`, and only then the `option_env!` value. `tests/lsp_test_support/lsp_composite_stdio.inc` already resolves optionally and `tests/core_daemon/single_daemon_lifecycle.inc` already falls back through `env::var`; follow those shapes rather than inventing a third. Acceptance: `cargo test -p codegg-tui --features lsp-test-support --test lsp_test_support` runs **21/21 green**, and a missing binary produces one actionable message naming the two ways to provide it.
+**WP-A — the read-delivery family runs.** Give the family a server it can find without a foreign package's build variable: read `CODEGG_LSP_TEST_SERVER` first, then `target/<profile>/codegg-lsp-test-server` relative to `CARGO_MANIFEST_DIR`, and only then the `option_env!` value. `tests/lsp_test_support/lsp_composite_stdio.inc` already resolves optionally and `tests/core_daemon/single_daemon_lifecycle.inc` already falls back through `env::var`; follow those shapes rather than inventing a third. Acceptance: `cargo test -p codegg-tui --features lsp-test-support --test lsp_test_support` runs green — the plan's 21 was a stale count; the family is **25 tests, measured green** at closure (`plans/closure/sessionless-ide-surface-corrective/004-status.md` §2) — and a missing binary produces one actionable message naming the two ways to provide it.
 
 **WP-C — the command proves itself.** Add a table-driven test beside `the_effect_table_is_closed` that builds every `lsp` form with `session_id: None` and asserts `CommandEffect::Ready` plus the request carrying `project_id`/`workspace_id`; assert the plugin forms still refuse in the same test so the two directions are read together. Acceptance: reverting the `daemon_commands.rs` LSP arms to `NeedsSession` fails this test and nothing else.
 
@@ -101,7 +101,7 @@ WP-B's fields are additive and optional. A caller that sends only `session_id` �
 
 ## 10. Required tests
 
-- `crates/codegg-tui/tests/lsp_test_support` — the whole family, 21 tests, runnable and green (WP-A).
+- `crates/codegg-tui/tests/lsp_test_support` — the whole family, runnable and green (WP-A). It held 22 runnable members after WP-A and **25** after WP-B added three; the 21 this plan recorded was never measured with the family running.
 - `daemon_commands` — the sessionless `lsp` form table and the unchanged plugin refusal (WP-C).
 - `codegg-core` — the descriptor scope kinds and the empty-session `None` (WP-D).
 - WP-B (ADR-0089): a sessionless mint readable by the same locators; a foreign project denied before the store is consulted; apply still refused without a session while the frontend seam defers it; a session-only caller still resolves; and a second session of the same project resolving a preview the first one minted, which is the visibility change stated deliberately rather than discovered.
@@ -130,7 +130,7 @@ python3 scripts/check_no_session_named_refusals.py --self-test
 
 ## 13. Acceptance criteria
 
-1. `cargo test -p codegg-tui --features lsp-test-support --test lsp_test_support` is green (21/21).
+1. `cargo test -p codegg-tui --features lsp-test-support --test lsp_test_support` is green — measured **25/25**, not 21/21; see the closure record §2.
 2. A sessionless `/lsp` form is proved by a test that fails when the arm goes back to `NeedsSession`.
 3. No direct-project LSP descriptor reads `ViaSession`: the five after WP-D, and `lsp_preview_read` after WP-B, which is when its request first carries the locators that make the claim true.
 4. A preview minted without a session is readable by the project that minted it, and a foreign project is denied (ADR-0089, accepted).
