@@ -10179,6 +10179,11 @@ impl App {
         if let Some(error) = self.session_state.last_error.as_deref() {
             parts.push(format!("✗ {error}"));
         }
+        if self.dialog_state.project_agent_trust_state
+            == Some(codegg::protocol::core::ProjectAgentTrustState::Denied)
+        {
+            parts.push("agents blocked in this project (allow in Agent access)".to_string());
+        }
         // Keep queued prompts on the existing row; do not add a row or reflow
         // the transcript.
         let queued = self.session_state.user_prompt_queue.len();

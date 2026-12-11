@@ -353,6 +353,14 @@ impl CoreDaemon {
                     super::daemon_projects::agent_execution_refusal(self, &runtime.workspace_root)
                         .await
                 {
+                    // A refused turn that leaves no trace is indistinguishable
+                    // from one that never happened, so the denial is recorded
+                    // where the user can read it later.
+                    tracing::warn!(
+                        directory = %runtime.workspace_root.display(),
+                        session_id = %session_id,
+                        "agent trust refused the turn: the directory may not run agents"
+                    );
                     // A refusal is a turn failure and the frontend's error row
                     // is fed by this event, not by the response.
                     if let CoreResponse::Error { message, .. } = &refusal {

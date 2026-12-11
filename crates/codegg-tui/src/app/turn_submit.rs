@@ -392,6 +392,27 @@ mod tests {
 
     /// An app mid-turn: a live `active_turn_id`, a working clock, a running
     /// thinking indicator, and a composer that was optimistically cleared.
+    #[test]
+    fn a_blocked_project_is_named_on_the_situational_row() {
+        let mut app = App::new_for_testing("/tmp".into());
+        assert!(
+            !app.situational_hints()
+                .unwrap_or_default()
+                .contains("agents blocked"),
+            "an allowed project says nothing about agents"
+        );
+        app.dialog_state.project_agent_trust_state =
+            Some(codegg::protocol::core::ProjectAgentTrustState::Denied);
+        let hint = app
+            .situational_hints()
+            .expect("a blocked project is stated on the row");
+        assert!(hint.contains("agents blocked in this project"), "{hint}");
+        assert!(
+            hint.contains("Agent access"),
+            "the row names where to change it: {hint}"
+        );
+    }
+
     fn app_with_live_turn() -> App {
         let mut app = App::new_for_testing("/tmp".into());
         app.session_state.session = Some(codegg::session::Session {

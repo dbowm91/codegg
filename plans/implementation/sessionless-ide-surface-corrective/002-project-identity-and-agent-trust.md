@@ -279,9 +279,26 @@ the composer stays empty, at full width, at every sample from t+1s to t+12s. Thr
 - after the refused submit, later prompts also fail silently and the composer keeps the restored text,
   which is the shape of a blocked `pending_send` rather than a refused turn.
 
-So live *enforcement* is still unproven; unit tests prove the gate, not the receipt. The denial path
-logs nothing of its own — only an absent pool or an unreadable store warn — so the daemon log cannot
-confirm or deny that the gate ran, and no receipt yet shows a refused turn in its own words. The next
-step is a receipt-visible record of the denial (a log line the Logs panel shows, or the frontend row),
-then the same probe again; until that exists the honest statement is that the gate is correct in
-tests and the frontend's silence is unexplained.
+**The gate runs — that is now settled.** A refusal records
+`agent trust refused the turn: the directory may not run agents` with the directory and session, and a
+receipt caught it: `directory=/private/tmp/cgdl-proj-WwOkey`. So the daemon refuses, and the loss is
+downstream of it. The denial is a warning rather than a toast on purpose — Goal 3 puts a fact like this
+in the log, and the Logs panel reads that log.
+
+**The frontend never states the refusal.** Neither the response nor the published event fills the row,
+and the frontend's own `tracing` output is not observable in an isolated run, so the exact drop point is
+still unknown. What is known: the daemon answers, the row stays blank for twenty seconds, and the
+composer keeps the restored text.
+
+**What now states the block.** The row above the composer derives it from the project's trust state
+(`App::situational_hints`), so a blocked project says
+`agents blocked in this project (allow in Agent access)`. Receipt `trust2-20261211T032105` proves it at
+both moments that matter: immediately after answering No, and **on relaunch before any answer**, which
+is what makes it a state rather than an echo of the last thing the user did. Answering Yes clears it.
+
+**Open: the block is forgotten after a refused submit.** The row is blank for the full twenty seconds
+sampled in `after-20261211T032238`. The trust state goes to `None` and no read completes:
+`request_project_agent_trust_read` runs only when the launch project context is established, and
+`retry_deferred_project_agent_trust_read` only when the command channel becomes ready — nothing
+re-reads trust after a submit re-binds the project. That is the next fix, and it is a state-lifecycle
+bug rather than a copy one.

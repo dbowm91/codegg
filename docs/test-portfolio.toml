@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19211
+ceiling = 19212
 banked_on = "2026-12-11"
-banked_at = "f93114ac2925d2fc70d288217ae626d5daf8931c"
-reason = "A blocked directory's refusal must be ordered ahead of every later admission precondition, and an error published before the frontend adopts a session must still reach the user; each new test was shown to fail without its fix."
+banked_at = "064fab7426074148b4be228607b7fb2420a9de18"
+reason = "A blocked project must be readable from the situational row and not only from a transient event; the test states the row's copy and that an allowed project says nothing."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
