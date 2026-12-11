@@ -293,6 +293,8 @@ impl DaemonRequestFamily {
             CoreRequest::WorkspaceRegister { .. } => Self::Projects,
             CoreRequest::WorkspaceServicesSnapshot => Self::Projects,
             CoreRequest::WorkspaceSnapshotRequest { .. } => Self::Projects,
+            CoreRequest::ProjectAgentTrustRead { .. } => Self::Projects,
+            CoreRequest::ProjectAgentTrustRecord { .. } => Self::Projects,
             CoreRequest::WorktreeList { .. } => Self::Projects,
             CoreRequest::ActiveGoalLoad { .. } => Self::Goals,
             CoreRequest::EditCheckpointGet { .. } => Self::Goals,

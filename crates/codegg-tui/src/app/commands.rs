@@ -113,6 +113,27 @@ pub enum TuiCommand {
         workspace_id: String,
         error: Option<String>,
     },
+    ProjectAgentTrustRead {
+        request_id: u64,
+        workspace_id: String,
+    },
+    ProjectAgentTrustLoaded {
+        request_id: u64,
+        workspace_id: String,
+        state: Option<codegg::protocol::core::ProjectAgentTrustState>,
+        error: Option<String>,
+    },
+    ProjectAgentTrustRecord {
+        request_id: u64,
+        workspace_id: String,
+        allowed: bool,
+    },
+    ProjectAgentTrustRecorded {
+        request_id: u64,
+        workspace_id: String,
+        state: Option<codegg::protocol::core::ProjectAgentTrustState>,
+        error: Option<String>,
+    },
     AssetRefreshFinished {
         report: Option<codegg::protocol::core::AssetRefreshReportDto>,
         error: Option<String>,

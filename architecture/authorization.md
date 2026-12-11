@@ -466,26 +466,13 @@ scope resolvers — never a duplicated role expansion:
 Source of truth is `operation_descriptor` in
 `crates/codegg-core/src/authorization/policy.rs`, re-exported by the
 canonical `codegg_core::authorization` facade
-(`scripts/check_authorization_matrix.py` enforces coverage). Current
-rendering: **264 native operations** — 264 match arms carrying 264
-distinct operation names, covering all **270 `CoreRequest` variants**
-(244 struct-bodied + 26 unit). The three numbers are different
-things and are not interchangeable:
+(`scripts/check_authorization_matrix.py` enforces coverage). The table below
+is the exhaustive operation-name matrix from `operation_descriptor`; multiple
+`CoreRequest` variants may share one operation name. The authoritative counts
+live only in [the overview's verified-count table](overview.md#verified-counts).
 
-- **270** — `CoreRequest` variants in `crates/codegg-protocol/src/core.rs`.
-- **264** — distinct operation names, one per `operation_descriptor`
-  arm. Several variants share one operation name (for example
-  `document_read` covers `DocumentOpen`, `DocumentSnapshotGet`,
-  `DocumentStatusGet`, and `DocumentClose`), so 264 names cover 270
-  variants.
-- **250** — entries in `representative_requests()`. That list is a
-  **sample**, not the operation set: it carries one request per
-  operation for 250 of the 260 operations, and **10 operations have no
-  representative request at all** — `document_read`, `document_create`,
-  `document_delete`, `document_modify`, `document_capabilities`,
-  `project_delete`, `project_init_draft`, `project_init_publish`,
-  `user_prompt_queue_send_now`, and `workspace_directory_list`. Do not
-  read the list as a 1:1 map over the operation set.
+`representative_requests()` is a test sample, not an inventory of authorized
+operations. Check coverage against the exhaustive descriptor, not the sample.
 
 Group provenance of the rows below: repository initialization adds
 `project_init_draft` and `project_init_publish`; M004 adds
@@ -636,6 +623,8 @@ approval preferences and never project-keyed):
 | `presence_capabilities` | global | `none` |
 | `presence_heartbeat` | direct_project | `project.observe` |
 | `presence_snapshot_get` | direct_project | `project.observe` |
+| `project_agent_trust_read` | opaque | `project.read` |
+| `project_agent_trust_record` | opaque | `project.configure` |
 | `project_archive` | direct_project | `project.configure` |
 | `project_catalog_capabilities` | global | `none` |
 | `project_delete` | direct_project | `project.configure` |
@@ -910,6 +899,15 @@ scripts/verify.sh quick
 ```
 
 ## Source verification
+
+**2026-12-10 re-verification (S002 WP-D).** Checked the trust request variants in
+`crates/codegg-protocol/src/core.rs` against `operation_descriptor` in
+`crates/codegg-core/src/authorization/policy.rs` and the `ScopeKind::Opaque`
+contract. `project_agent_trust_read` is `opaque` / `project.read`;
+`project_agent_trust_record` is `opaque` / `project.configure`. Both requests
+carry workspace scope without a project or session locator, so team-principal
+authority remains fail-closed; no project grant was added for these operations.
+The matrix guard verifies the table against the source descriptor.
 
 Verified 2026-10-23 against `crates/codegg-core/src/authorization/policy.rs`
 (`operation_descriptor`, `representative_requests`),

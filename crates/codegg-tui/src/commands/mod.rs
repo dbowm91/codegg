@@ -1,4 +1,5 @@
 pub(super) mod agent_editor;
+pub(super) mod agent_trust;
 pub(super) mod agents;
 pub mod appearance;
 pub(super) mod change_review;

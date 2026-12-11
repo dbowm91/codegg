@@ -833,6 +833,13 @@ impl CoreDaemon {
                     }),
                 }
             }
+            CoreRequest::ProjectAgentTrustRead { workspace_id } => {
+                Ok(handle_project_agent_trust_request(self, workspace_id, None).await)
+            }
+            CoreRequest::ProjectAgentTrustRecord {
+                workspace_id,
+                allowed,
+            } => Ok(handle_project_agent_trust_request(self, workspace_id, Some(allowed)).await),
             CoreRequest::WorkspaceSnapshotRequest { workspace_id } => {
                 let id = codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id);
                 match self.workspaces.resolve(&id).await {
@@ -889,6 +896,162 @@ impl CoreDaemon {
                 })
             }
         }
+    }
+}
+
+async fn handle_project_agent_trust_request(
+    daemon: &CoreDaemon,
+    workspace_id: String,
+    allowed: Option<bool>,
+) -> CoreResponse {
+    let id = match codegg_core::workspace::WorkspaceId::parse(&workspace_id) {
+        Ok(id) => id,
+        Err(error) => {
+            return CoreResponse::Error {
+                code: "invalid_workspace_id".into(),
+                message: error.to_string(),
+            }
+        }
+    };
+    let Some(workspace) = daemon.workspaces.resolve(&id).await else {
+        return CoreResponse::Error {
+            code: "workspace_not_found".into(),
+            message: format!("workspace {} not found", id),
+        };
+    };
+    if !workspace.target.is_local() {
+        return CoreResponse::Error {
+            code: "project_agent_trust_unsupported_target".into(),
+            message: "agent trust is available only for local project directories".into(),
+        };
+    }
+    let Some(canonical_root) = workspace.canonical_root.to_str() else {
+        return CoreResponse::Error {
+            code: "project_agent_trust_invalid_path".into(),
+            message: "project directory cannot be represented as text".into(),
+        };
+    };
+    let git_common_dir = resolve_git_common_dir(&workspace.canonical_root)
+        .and_then(|path| path.to_str().map(str::to_owned));
+    let Some(pool) = daemon.pool.clone() else {
+        return CoreResponse::Error {
+            code: "project_agent_trust_unavailable".into(),
+            message: "agent trust storage is unavailable".into(),
+        };
+    };
+    let store = codegg_core::ProjectAgentTrustStore::new(pool);
+    match allowed {
+        Some(allowed) => {
+            let state = if allowed {
+                codegg_core::AgentTrustState::Allowed
+            } else {
+                codegg_core::AgentTrustState::Denied
+            };
+            match store
+                .record(canonical_root, git_common_dir.as_deref(), state)
+                .await
+            {
+                Ok(()) => CoreResponse::ProjectAgentTrust {
+                    state: protocol_trust_state(state),
+                },
+                Err(error) => CoreResponse::Error {
+                    code: "project_agent_trust_record_failed".into(),
+                    message: error.to_string(),
+                },
+            }
+        }
+        None => match store
+            .resolve(canonical_root, git_common_dir.as_deref())
+            .await
+        {
+            Ok(resolution) => CoreResponse::ProjectAgentTrust {
+                state: match resolution {
+                    codegg_core::AgentTrustResolution::Exact(state) => protocol_trust_state(state),
+                    codegg_core::AgentTrustResolution::InheritedFromAllowedRepository => {
+                        crate::protocol::core::ProjectAgentTrustState::Allowed
+                    }
+                    codegg_core::AgentTrustResolution::Unanswered => {
+                        crate::protocol::core::ProjectAgentTrustState::Unanswered
+                    }
+                },
+            },
+            Err(error) => CoreResponse::Error {
+                code: "project_agent_trust_read_failed".into(),
+                message: error.to_string(),
+            },
+        },
+    }
+}
+
+fn protocol_trust_state(
+    state: codegg_core::AgentTrustState,
+) -> crate::protocol::core::ProjectAgentTrustState {
+    match state {
+        codegg_core::AgentTrustState::Unanswered => {
+            crate::protocol::core::ProjectAgentTrustState::Unanswered
+        }
+        codegg_core::AgentTrustState::Allowed => {
+            crate::protocol::core::ProjectAgentTrustState::Allowed
+        }
+        codegg_core::AgentTrustState::Denied => {
+            crate::protocol::core::ProjectAgentTrustState::Denied
+        }
+    }
+}
+
+fn resolve_git_common_dir(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    const GIT_POINTER_MAX_BYTES: u64 = 8 * 1024;
+    const COMMON_DIR_MAX_BYTES: u64 = 4 * 1024;
+
+    let root = std::fs::canonicalize(root).ok()?;
+    let dot_git = root.join(".git");
+    let metadata = std::fs::symlink_metadata(&dot_git).ok()?;
+    let git_dir = if metadata.is_dir() {
+        dot_git
+    } else if metadata.is_file() && metadata.len() <= GIT_POINTER_MAX_BYTES {
+        let pointer = std::fs::read_to_string(&dot_git).ok()?;
+        let mut lines = pointer.lines();
+        let target = lines.next()?.strip_prefix("gitdir: ")?.trim();
+        if target.is_empty() || lines.next().is_some() {
+            return None;
+        }
+        let target = std::path::Path::new(target);
+        if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            root.join(target)
+        }
+    } else {
+        return None;
+    };
+    let git_dir_metadata = std::fs::symlink_metadata(&git_dir).ok()?;
+    if !git_dir_metadata.is_dir() {
+        return None;
+    }
+    let git_dir = std::fs::canonicalize(git_dir).ok()?;
+    let common_file = git_dir.join("commondir");
+    match std::fs::symlink_metadata(&common_file) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= COMMON_DIR_MAX_BYTES => {
+            let contents = std::fs::read_to_string(&common_file).ok()?;
+            let mut lines = contents.lines();
+            let target = lines.next()?.trim();
+            if target.is_empty() || lines.next().is_some() {
+                return None;
+            }
+            let target = std::path::Path::new(target);
+            let target = if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                git_dir.join(target)
+            };
+            let metadata = std::fs::symlink_metadata(&target).ok()?;
+            if !metadata.is_dir() {
+                return None;
+            }
+            std::fs::canonicalize(target).ok()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(git_dir),
+        _ => None,
     }
 }
 
@@ -954,6 +1117,146 @@ mod tests {
             q_tx,
         );
         (perm_rx, q_rx)
+    }
+
+    async fn isolated_project_agent_trust_pool() -> sqlx::SqlitePool {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("connect isolated SQLite pool");
+        codegg_core::session::schema::migrate(&pool)
+            .await
+            .expect("migrations run in the helper");
+        pool
+    }
+
+    async fn project_agent_trust_request(
+        daemon: &CoreDaemon,
+        request: CoreRequest,
+    ) -> CoreResponse {
+        daemon
+            .handle_request(crate::core::new_request(
+                uuid::Uuid::new_v4().to_string(),
+                request,
+            ))
+            .await
+            .expect("daemon request succeeds")
+    }
+
+    #[tokio::test]
+    async fn project_agent_trust_read_and_record_are_directory_scoped_without_a_session() {
+        let mut daemon = post_commit_daemon().await;
+        daemon.pool = Some(isolated_project_agent_trust_pool().await);
+        let root = tempfile::tempdir().expect("temporary project directory");
+        let workspace = daemon
+            .workspaces
+            .get_or_register(root.path())
+            .await
+            .expect("register project directory");
+        let workspace_id = workspace.id.to_string();
+
+        let read = project_agent_trust_request(
+            &daemon,
+            CoreRequest::ProjectAgentTrustRead {
+                workspace_id: workspace_id.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            read,
+            CoreResponse::ProjectAgentTrust {
+                state: crate::protocol::core::ProjectAgentTrustState::Unanswered
+            }
+        ));
+        let recorded = project_agent_trust_request(
+            &daemon,
+            CoreRequest::ProjectAgentTrustRecord {
+                workspace_id: workspace_id.clone(),
+                allowed: false,
+            },
+        )
+        .await;
+        assert!(matches!(
+            recorded,
+            CoreResponse::ProjectAgentTrust {
+                state: crate::protocol::core::ProjectAgentTrustState::Denied
+            }
+        ));
+        let reread = project_agent_trust_request(
+            &daemon,
+            CoreRequest::ProjectAgentTrustRead { workspace_id },
+        )
+        .await;
+        assert!(matches!(
+            reread,
+            CoreResponse::ProjectAgentTrust {
+                state: crate::protocol::core::ProjectAgentTrustState::Denied
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn project_agent_trust_inherits_allow_from_git_common_directory() {
+        let mut daemon = post_commit_daemon().await;
+        daemon.pool = Some(isolated_project_agent_trust_pool().await);
+        let parent = tempfile::tempdir().expect("temporary Git family");
+        let primary = parent.path().join("primary");
+        let linked = parent.path().join("linked");
+        let common = primary.join(".git");
+        let linked_git = common.join("worktrees/linked");
+        std::fs::create_dir_all(&common).expect("create common Git directory");
+        std::fs::create_dir_all(&linked).expect("create linked checkout");
+        std::fs::create_dir_all(&linked_git).expect("create linked Git directory");
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", linked_git.display()),
+        )
+        .expect("write linked worktree pointer");
+        std::fs::write(linked_git.join("commondir"), "../..\n")
+            .expect("write shared Git directory pointer");
+
+        let primary_workspace = daemon
+            .workspaces
+            .get_or_register(&primary)
+            .await
+            .expect("register primary checkout");
+        let linked_workspace = daemon
+            .workspaces
+            .get_or_register(&linked)
+            .await
+            .expect("register linked checkout");
+        let recorded = project_agent_trust_request(
+            &daemon,
+            CoreRequest::ProjectAgentTrustRecord {
+                workspace_id: primary_workspace.id.to_string(),
+                allowed: true,
+            },
+        )
+        .await;
+        assert!(matches!(
+            recorded,
+            CoreResponse::ProjectAgentTrust {
+                state: crate::protocol::core::ProjectAgentTrustState::Allowed
+            }
+        ));
+
+        let inherited = project_agent_trust_request(
+            &daemon,
+            CoreRequest::ProjectAgentTrustRead {
+                workspace_id: linked_workspace.id.to_string(),
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                inherited,
+                CoreResponse::ProjectAgentTrust {
+                    state: crate::protocol::core::ProjectAgentTrustState::Allowed
+                }
+            ),
+            "an allowed launch directory lends its grant to a linked worktree through the shared Git directory"
+        );
     }
 
     #[tokio::test]

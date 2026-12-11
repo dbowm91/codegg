@@ -1584,6 +1584,14 @@ pub struct McpServerListDto {
     pub total_count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectAgentTrustState {
+    Unanswered,
+    Allowed,
+    Denied,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 // Snapshot variants carry bounded session/message payloads by design;
@@ -1827,6 +1835,9 @@ pub enum CoreResponse {
     /// Phase 2: snapshot of a single registered workspace.
     WorkspaceSnapshot {
         workspace: crate::dto::WorkspaceSnapshot,
+    },
+    ProjectAgentTrust {
+        state: ProjectAgentTrustState,
     },
     /// Phase 3: workspace service health snapshots for every active
     /// bundle.
@@ -3520,6 +3531,13 @@ pub enum CoreRequest {
     /// Phase 2: snapshot a single workspace by id.
     WorkspaceSnapshotRequest {
         workspace_id: String,
+    },
+    ProjectAgentTrustRead {
+        workspace_id: String,
+    },
+    ProjectAgentTrustRecord {
+        workspace_id: String,
+        allowed: bool,
     },
     /// Phase 3: snapshot of every active workspace service bundle.
     /// Used by remote/socket TUIs to render health indicators and by

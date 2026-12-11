@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19196
+ceiling = 19202
 banked_on = "2026-12-10"
-banked_at = "32e28b46d86ead65a56819cb8b6c8d896d20e341"
-reason = "sessionless-surface milestone: one test per converted refusal site, the session seam's reuse/create/refusal cases, and the agent-trust resolver's inheritance rules, including denial-never-inherited"
+banked_at = "212803227f65a9b4292c2a93845efb26f184a546"
+reason = "S002 WP-D adds the agent trust box: two render tests for its two wordings, the deferred-read retry, the deny path's effect on every panel, and the daemon's directory-scoped read/record plus allow-only worktree inheritance. Each is its own test so a failure names the property that broke."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

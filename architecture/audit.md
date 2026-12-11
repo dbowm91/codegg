@@ -228,16 +228,13 @@ and whether the action is live in this milestone.
 Coverage has four distinct categories (M004):
 
 - daemon request operation mappings (`INSTRUMENTED_OPERATIONS`): the
-  control-plane seam emits these live after the M003 gate. The table
-  holds **121** entries. Two of them are **not** `CoreRequest`
-  operation names and therefore have no `operation_descriptor` row:
-  `provider_connection_use` (the synthetic provider-scope decision
-  from `authorize_provider_use`) and `user_prompt_queue_deliver` (the
-  daemon-internal queue delivery). Every one of the **290** real
-  operations is classified in exactly one of the two lists — **119**
-  instrumented operations and **171** uninstrumented operations — and
-  `scripts/check_audit_coverage.py` fails closed if any operation is
-  classified in neither;
+  control-plane seam emits these live after the M003 gate. The mapping list
+  also includes names that are not `CoreRequest` operation names and therefore
+  have no `operation_descriptor` row: `provider_connection_use` (the
+  synthetic provider-scope decision from `authorize_provider_use`) and
+  `user_prompt_queue_deliver` (the daemon-internal queue delivery).
+  `scripts/check_audit_coverage.py` fails closed if an operation is classified
+  in neither list;
 - executor-owned live hooks (`EXECUTOR_LIVE_AUDIT_HOOKS`):
   `command_execute` at the canonical tool dispatch, `git_operation` at
   `GitMutationExecutor`, `job_complete` at the scheduler terminal
@@ -248,7 +245,7 @@ Coverage has four distinct categories (M004):
   (`FUTURE_DISTRIBUTED_AUDIT_ACTIONS`): `node_enrollment`,
   `remote_execute` — builders landed, no live single-host emission;
 - intentionally content-free/high-volume domains
-  (`UNINSTRUMENTED_OPERATIONS`, **173** entries): bounded
+  (`UNINSTRUMENTED_OPERATIONS`): bounded
   reads/listings plus the ten `interactive_process_*` daemon
   operations, whose live evidence is the
   interactive `command_execute` hook below rather than a daemon mapping.
@@ -613,6 +610,14 @@ scripts/verify.sh quick
 
 ## Source verification
 
+**2026-12-10 re-verification (S002 WP-D).** Confirmed the project trust
+classification in `crates/codegg-core/src/audit_instrumentation.rs`: the durable
+`project_agent_trust_record` mutation maps to `config_change`, while the
+metadata-only `project_agent_trust_read` is explicitly uninstrumented. Any
+authorization denial remains covered by the canonical authorization audit
+path. `python3 scripts/check_audit_coverage.py --verbose` verified the current
+operation and audit-action classifications.
+
 **2026-12-10 re-verification (C004 WP-C).** The connection import added one
 daemon operation, `provider_connection_import`, and it is **instrumented**,
 not uninstrumented: it rewrites the owner's global configuration file, so it
@@ -624,9 +629,8 @@ handler change was needed. The classification was re-measured against the
 same source: `INSTRUMENTED_OPERATIONS` holds **121** entries,
 `UNINSTRUMENTED_OPERATIONS` holds **173**, the union covers all **290**
 operations with zero overlap, and `REQUIRED_AUDIT_COVERAGE` still holds
-exactly **31** rows — one per `AuditAction::ALL`. The figures the coverage
-paragraph above states were **stale on this branch and are corrected rather
-than incremented**: they read 113, 148 and 264.
+exactly **31** rows — one per `AuditAction::ALL`. This historical measurement
+superseded the previous published totals, which were stale at that point.
 
 **2026-10-31 re-verification (C002, ADR-0060).** C002 added the
 `session_compact` action and the `session_compact` operation mapping. The

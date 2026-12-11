@@ -1183,6 +1183,11 @@ impl App {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 run_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 logs_tail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                project_agent_trust_read_request: crate::app::state::AsyncUiRequestState::new(),
+                project_agent_trust_record_request: crate::app::state::AsyncUiRequestState::new(),
+                project_agent_trust_workspace_id: None,
+                project_agent_trust_state: None,
+                project_agent_trust_read_deferred: false,
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
@@ -1784,6 +1789,11 @@ impl App {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 run_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 logs_tail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                project_agent_trust_read_request: crate::app::state::AsyncUiRequestState::new(),
+                project_agent_trust_record_request: crate::app::state::AsyncUiRequestState::new(),
+                project_agent_trust_workspace_id: None,
+                project_agent_trust_state: None,
+                project_agent_trust_read_deferred: false,
                 project_init_draft: None,
                 model_dialog: ModelDialog::new(Arc::clone(&theme)),
                 session_dialog: SessionDialog::new(Arc::clone(&theme)),
@@ -2913,6 +2923,7 @@ impl App {
         }
         self.ensure_current_model_capability();
         self.resume_pending_model_refresh();
+        crate::commands::agent_trust::retry_deferred_project_agent_trust_read(self);
     }
 
     pub(crate) fn mark_tui_cmd_channel_ready(&mut self) {
@@ -2928,6 +2939,7 @@ impl App {
         }
         self.ensure_current_model_capability();
         self.resume_pending_model_refresh();
+        crate::commands::agent_trust::retry_deferred_project_agent_trust_read(self);
     }
 
     /// Create the frontend command channel if it does not exist yet.
@@ -11297,6 +11309,7 @@ impl App {
             Some(workspace_id.clone()),
             session_id,
         );
+        crate::commands::agent_trust::request_project_agent_trust_read(self);
 
         Ok(LaunchProjectContext {
             project_id,

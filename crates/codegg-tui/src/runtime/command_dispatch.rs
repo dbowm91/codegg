@@ -69,6 +69,56 @@ use codegg::protocol::core::{CoreRequest, CoreResponse};
 
 pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
     match cmd {
+        TuiCommand::ProjectAgentTrustRead {
+            request_id,
+            workspace_id,
+        } => {
+            super::super::commands::agent_trust::start_project_agent_trust_read(
+                app,
+                request_id,
+                workspace_id,
+            );
+        }
+        TuiCommand::ProjectAgentTrustLoaded {
+            request_id,
+            workspace_id,
+            state,
+            error,
+        } => {
+            super::super::commands::agent_trust::apply_project_agent_trust_loaded(
+                app,
+                request_id,
+                workspace_id,
+                state,
+                error,
+            );
+        }
+        TuiCommand::ProjectAgentTrustRecord {
+            request_id,
+            workspace_id,
+            allowed,
+        } => {
+            super::super::commands::agent_trust::start_project_agent_trust_record_request(
+                app,
+                request_id,
+                workspace_id,
+                allowed,
+            );
+        }
+        TuiCommand::ProjectAgentTrustRecorded {
+            request_id,
+            workspace_id,
+            state,
+            error,
+        } => {
+            super::super::commands::agent_trust::apply_project_agent_trust_recorded(
+                app,
+                request_id,
+                workspace_id,
+                state,
+                error,
+            );
+        }
         TuiCommand::ProjectInitDraft => {
             start_project_init_draft(app);
         }

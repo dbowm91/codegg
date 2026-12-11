@@ -21,6 +21,7 @@ pub mod permission;
 pub mod plan;
 pub mod plugin;
 pub mod policy_selector;
+pub mod project_agent_trust;
 pub mod project_picker;
 pub mod question;
 pub mod queue;

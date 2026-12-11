@@ -653,6 +653,7 @@ impl App {
                     "Are you sure?".to_string(),
                 )));
             }
+            Dialog::ProjectAgentTrust => {}
             Dialog::ResearchBrowser => {
                 if self.dialog_state.research_browser.is_none() {
                     self.dialog_state.research_browser =

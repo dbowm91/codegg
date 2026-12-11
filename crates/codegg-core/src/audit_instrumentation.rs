@@ -773,6 +773,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("audit_query", "audit_query"),
     ("session_share", "membership_change"),
     ("session_unshare", "membership_change"),
+    ("project_agent_trust_record", "config_change"),
     ("project_archive", "config_change"),
     ("project_restore", "config_change"),
     ("project_delete", "config_change"),
@@ -978,6 +979,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "notification_speak",
     "notification_stop",
     "project_catalog_capabilities",
+    "project_agent_trust_read",
     "project_get",
     "project_health",
     "project_list",
@@ -2336,6 +2338,7 @@ mod tests {
             "work_order_trigger_revoke",
             "chat_project_policy_set",
             "chat_channel_policy_set",
+            "project_agent_trust_record",
         ] {
             assert!(
                 operation_to_audit_action(operation).is_some(),
@@ -2424,6 +2427,7 @@ mod tests {
             "mcp_servers_get",
             "lsp_cache_status_get",
             "lsp_workflow_execute",
+            "project_agent_trust_read",
         ] {
             assert!(
                 uninstrumented.contains(operation),

@@ -189,6 +189,11 @@ pub struct DialogState {
     /// In-flight send-now request. Its own generation, so a slow steer
     /// cannot be completed by — or overwrite — a later one.
     pub queue_send_request: crate::app::state::AsyncUiRequestState,
+    pub project_agent_trust_read_request: crate::app::state::AsyncUiRequestState,
+    pub project_agent_trust_record_request: crate::app::state::AsyncUiRequestState,
+    pub project_agent_trust_workspace_id: Option<String>,
+    pub project_agent_trust_state: Option<codegg::protocol::core::ProjectAgentTrustState>,
+    pub project_agent_trust_read_deferred: bool,
 }
 
 /// An approval the user has not answered yet, held so a later request cannot

@@ -277,6 +277,9 @@ impl App {
                     self.close_dialog();
                 }
             }
+            TuiMsg::ProjectAgentTrustAnswer { allowed } => {
+                crate::commands::agent_trust::start_project_agent_trust_record(self, allowed);
+            }
             TuiMsg::ConfirmResult(confirmed) => {
                 self.close_dialog();
                 if confirmed == Some(true) {

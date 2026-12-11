@@ -695,6 +695,16 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::ProjectRead),
         ),
+        R::ProjectAgentTrustRead { .. } => OperationDescriptor::new(
+            "project_agent_trust_read",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectRead),
+        ),
+        R::ProjectAgentTrustRecord { .. } => OperationDescriptor::new(
+            "project_agent_trust_record",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
         R::WorkspaceServicesSnapshot => {
             OperationDescriptor::new("workspace_services_snapshot", ScopeKind::Global, None)
         }
@@ -2012,6 +2022,13 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::WorkspaceSnapshotRequest {
             workspace_id: String::new(),
+        },
+        R::ProjectAgentTrustRead {
+            workspace_id: String::new(),
+        },
+        R::ProjectAgentTrustRecord {
+            workspace_id: String::new(),
+            allowed: false,
         },
         R::WorkspaceServicesSnapshot,
         R::McpServersGet,

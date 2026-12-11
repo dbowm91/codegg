@@ -41,6 +41,7 @@ pub enum Dialog {
     Plan,
     Diff,
     Confirm,
+    ProjectAgentTrust,
     Review,
     ResearchBrowser,
     SecurityReview,
@@ -137,6 +138,7 @@ impl Dialog {
                 | Self::Plan
                 | Self::Diff
                 | Self::Confirm
+                | Self::ProjectAgentTrust
                 | Self::Review
                 | Self::ResearchBrowser
                 | Self::SecurityReview
@@ -234,6 +236,9 @@ pub enum TuiMsg {
     },
     CloseDialog,
     ProjectInitApprove,
+    ProjectAgentTrustAnswer {
+        allowed: bool,
+    },
     ToggleSidebar,
     /// A directional pane gesture, resolved contextually.
     MoveDirection(crate::panels::PanelDirection),
