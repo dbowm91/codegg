@@ -383,3 +383,26 @@ to that cross-branch check. Acceptance is recorded by starting M001 of
 `plans/subsystems/tui-editor-ide-presence-roadmap.md`, which implements the
 Decision and no other option. This decision does not amend ADR-0011, ADR-0012,
 ADR-0021, ADR-0034, or ADR-0064.
+
+## ADR-0089 preview handles are project-scoped (accepted 2026-12-11)
+
+`ADR-0089-a-preview-handle-is-project-scoped.md` was **accepted** by the repository owner
+(David Bowman) on 2026-12-11, choosing **Option B**: a preview handle is keyed on the project and
+workspace that minted it, while `LspPreviewApply` stays `ViaSession` + `FileModify` under ADR-0008
+and the frontend's seam binds a session when the operator applies. Option A (keep handles
+session-bound and never read one back) was rejected as the defect merely moved; Option C
+(project-scope the write too) was rejected as a wider decision than the defect requires.
+
+Acceptance authorizes **S004 WP-B** at
+`plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` and
+nothing else. It does not widen `FileRead`, does not make a preview durable across a daemon
+restart, and does not authorize Option C. The ADR's own Acceptance record states the review that
+preceded it, including the corrections it made: the preview id is a process-global counter rather
+than a UUID, the store is a bounded linear list rather than a map, and `lsp_preview_read` becomes a
+**sixth** direct-project descriptor.
+
+ADR-0088 (LSP reads are project-scoped) is accepted on the same date and has no separate entry in
+this index. This worktree's maximum allocation at acceptance was ADR-0089, so the next free number
+is **ADR-0090**, subject to the cross-branch check that ADR-0065's note records. Other branches
+were not exhaustively searched; if one has already allocated ADR-0089 or ADR-0090, renumber rather
+than merging two decisions into one file.

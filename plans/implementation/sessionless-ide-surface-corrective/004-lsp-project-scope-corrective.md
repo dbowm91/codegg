@@ -15,21 +15,21 @@ Long-term requirements:
 Applicable ADRs:
 
 - `plans/adrs/ADR-0088-lsp-reads-are-project-scoped.md` (accepted) — a read is a project fact
-- `plans/adrs/ADR-0089-a-preview-handle-is-project-scoped.md` (proposed) — gates WP-B only
+- `plans/adrs/ADR-0089-a-preview-handle-is-project-scoped.md` (accepted 2026-12-11, Option B) — authorizes WP-B; the apply stays a session write
 - `plans/adrs/ADR-0008-lsp-preview-apply-authorization-and-runtime-ownership.md` (accepted) — the apply stays a session write
 
 Primary class: invariant (the sessionless read contract) with one capability package (preview handles)
 
 ## 1. Objective
 
-Close the gaps left by S001 WP-G–L so that the project-scoped LSP surface is **provable, tested, and statusable**: its read-delivery family can run, its command family has a test of its own property, its authorization metadata matches its runtime, and its one still-session-keyed artifact (a preview handle) has a decided identity.
+Close the gaps left by S001 WP-G–L so that the project-scoped LSP surface is **provable, tested, and statusable**: its read-delivery family can run, its command family has a test of its own property, its authorization metadata matches its runtime, and its one still-session-keyed artifact (a preview handle) has an accepted identity.
 
 ## 2. Why this milestone is ready
 
 - ADR-0088 is accepted and landed: `LspReadRequestDto`, `LspCompletionRequestDto`, `LspServerStatusGetRequestDto`, `LspControlRequestDto` and `LspWorkflowRequestDto` carry optional `project_id`/`workspace_id`; `resolve_authorization_project` resolves their direct project; `lsp_read_root` resolves one root.
 - The publication and the read agree on one root (S001 WP-K), so a warm client is reachable by the read that follows it.
 - `cargo nextest run -p egglsp --lib --profile ci` is green at the baseline: 1033 run, 1033 passed, 1 skipped. S001 WP-K's fixture regression was repaired in `4c8c5bcec`.
-- **WP-B alone is blocked** on ADR-0089, which is proposed and awaits the owner. Every other package is handoff-ready.
+- **Every package is handoff-ready.** ADR-0089 was accepted 2026-12-11 as Option B, so WP-B is authorized; it is still the last package to take, because it depends on the read surface the others prove.
 
 ## 3. Current implementation evidence
 
@@ -48,7 +48,7 @@ The audit recorded **seven** gaps. Items 1–5 are their evidence — item 5 car
 
 - A read never starts a language server; the warm-up stays the daemon's document publication.
 - The publication and the read resolve one root; no caller re-derives a second one.
-- `LspPreviewApply` remains `ViaSession` + `file.modify` (ADR-0008) whatever WP-B decides.
+- `LspPreviewApply` remains `ViaSession` + `file.modify` (ADR-0008); ADR-0089 project-scopes the handle, not the write.
 - A test fixture that names a path must create it: `find_project_root` refuses a path that does not exist, and four fixtures broke on exactly that in `4c8c5bcec`.
 - The refusal guard's fragments and `--self-test` stay green; a fix never removes a fragment to pass.
 
@@ -57,7 +57,7 @@ The audit recorded **seven** gaps. Items 1–5 are their evidence — item 5 car
 ### In scope
 
 - Making `crates/codegg-tui/tests/lsp_test_support` runnable, and keeping it so.
-- The preview-handle identity **if and only if** ADR-0089 is accepted.
+- The preview-handle identity, authorized by ADR-0089 (accepted 2026-12-11).
 - A test that proves a sessionless `/lsp` command builds a request rather than a refusal.
 - `ScopeKind` and the tests that read it.
 - Reconciling the status and verification surfaces this milestone touches.
@@ -73,7 +73,7 @@ The audit recorded **seven** gaps. Items 1–5 are their evidence — item 5 car
 ## 6. Required production changes
 
 - **Tests only** for WP-A, WP-C, WP-D and WP-F — with one exception: WP-D changes `ScopeKind` constants in `crates/codegg-core/src/authorization/policy.rs` and the assertion in `lsp_cache_inspection_and_mutation_have_separate_authority`.
-- **WP-B** changes `crates/codegg-protocol/src/lsp.rs` (two optional locators on the preview read), `src/core/lsp_preview_store.rs` (project-keyed entries with session provenance), `src/core/daemon_lsp.rs` (`register_preview_candidate`, `lsp_preview_read`), and `crates/codegg-tui/src/commands/change_review.rs` (the read-back request shape). No write path changes.
+- **WP-B** changes `crates/codegg-protocol/src/lsp.rs` (two optional locators on the preview read), `src/core/lsp_preview_store.rs` (project-keyed entries with session provenance), `src/core/daemon_lsp.rs` (`register_preview_candidate`, `lsp_preview_read`), `crates/codegg-core/src/authorization/policy.rs` (`lsp_preview_read` joins the direct-project set — a **sixth** descriptor, which WP-D does not cover), and `crates/codegg-tui/src/commands/change_review.rs` (the read-back request shape). No write path changes; `lsp_preview_apply` stays `ViaSession` + `FileModify`.
 
 ## 7. Ordered work packages
 
@@ -81,13 +81,13 @@ The audit recorded **seven** gaps. Items 1–5 are their evidence — item 5 car
 
 **WP-C — the command proves itself.** Add a table-driven test beside `the_effect_table_is_closed` that builds every `lsp` form with `session_id: None` and asserts `CommandEffect::Ready` plus the request carrying `project_id`/`workspace_id`; assert the plugin forms still refuse in the same test so the two directions are read together. Acceptance: reverting the `daemon_commands.rs` LSP arms to `NeedsSession` fails this test and nothing else.
 
-**WP-D — metadata matches runtime.** Set the five descriptors to `DirectProject`; update `lsp_cache_inspection_and_mutation_have_separate_authority` to assert the scope kind the runtime now applies; add a test that a direct-project LSP request resolves a project with no session and an empty session yields `None` rather than `Some("")`. Acceptance: no descriptor for a direct-project LSP request still reads `ViaSession`.
+**WP-D — metadata matches runtime.** Set the five descriptors to `DirectProject`; update `lsp_cache_inspection_and_mutation_have_separate_authority` to assert the scope kind the runtime now applies; add a test that a direct-project LSP request resolves a project with no session and an empty session yields `None` rather than `Some("")`. Acceptance: none of the five reads `ViaSession`. `lsp_preview_read` is deliberately **not** in this package: its request carries no locators until WP-B adds them, so a direct-project descriptor now would assert a scope the request cannot supply — the same drift in the other direction.
 
 **WP-E — status reconciled.** Update `plans/registry.md` (S001 and S004 rows), the subsystem addendum's status, dependency graph, protocol note and milestone table, and each `## Source verification` note touched by this milestone so it cites the commit it was actually checked against. Acceptance: `check_docs`-class guards green, and no row claims "no daemon request shape changes".
 
 **WP-F — one receipt at head.** In a never-seen directory: hover at a cursor, then `/lsp status`, with no session. Record the frame for each. Acceptance: the hover panel shows the server's own text, `/lsp status` lists the project's servers, and no frame in either contains a session precondition.
 
-**WP-B — preview handle identity (blocked on ADR-0089).** If accepted as Option B: mint under `(project_id, workspace_id, preview_id)` from the locators the read resolved; give `LspPreviewReadRequestDto` the read's optional locators with `#[serde(default)]`; resolve them with `lsp_read_root`'s order; keep `LspPreviewApply` `ViaSession` unchanged. Do **not** start this package before the ADR is accepted.
+**WP-B — preview handle identity (authorized by ADR-0089, accepted 2026-12-11 as Option B).** Key an entry on the project and workspace the read resolved, keeping the minting session as provenance; give `LspPreviewReadRequestDto` the read's optional locators with `#[serde(default)]`; resolve them with `lsp_read_root`'s order so the read-back cannot resolve a different root than the read; stop refusing an empty `session_id` when a locator is present, and refuse only a request naming neither; move `lsp_preview_read` to the direct-project descriptors; keep `LspPreviewApply` `ViaSession` unchanged. The store is a bounded 64-entry linear list, so only the match predicate changes — do not replace it with a map to make the key look tidier. Acceptance: the four ADR-0089 verifications, plus the visibility claim stated in the ADR's Security section holding under test.
 
 ## 8. Failure, cancellation, restart, contention semantics
 
@@ -97,14 +97,14 @@ The audit recorded **seven** gaps. Items 1–5 are their evidence — item 5 car
 
 ## 9. Compatibility and migration
 
-WP-B's fields are additive and optional. A caller that sends only `session_id` — the model-facing `lsp` tool and every pre-change client — resolves through its session row exactly as before. WP-A changes how a test finds a binary, not any wire shape. WP-D changes static metadata and one test's premise. No stored data migrates.
+WP-B's fields are additive and optional. A caller that sends only `session_id` — the model-facing `lsp` tool and every pre-change client — resolves through its session row exactly as before. WP-B does widen one thing deliberately: a preview becomes readable by any caller authorized for the same project and workspace, not only the session that minted it (ADR-0089, Security). WP-A changes how a test finds a binary, not any wire shape. WP-D changes static metadata and one test's premise. No stored data migrates.
 
 ## 10. Required tests
 
 - `crates/codegg-tui/tests/lsp_test_support` — the whole family, 21 tests, runnable and green (WP-A).
 - `daemon_commands` — the sessionless `lsp` form table and the unchanged plugin refusal (WP-C).
 - `codegg-core` — the descriptor scope kinds and the empty-session `None` (WP-D).
-- WP-B only if the ADR is accepted: a sessionless mint readable by the same locators; a foreign project denied; apply still refused without a session; a session-only caller still resolves.
+- WP-B (ADR-0089): a sessionless mint readable by the same locators; a foreign project denied before the store is consulted; apply still refused without a session while the frontend seam defers it; a session-only caller still resolves; and a second session of the same project resolving a preview the first one minted, which is the visibility change stated deliberately rather than discovered.
 - No test may claim a run it did not perform; a skipped or unrun family is stated as such.
 
 ## 11. Required verification commands
@@ -123,23 +123,24 @@ python3 scripts/check_no_session_named_refusals.py --self-test
 
 ## 12. Documentation updates
 
-- `architecture/lsp.md` — the preview-handle contract if WP-B lands; the `ScopeKind` statement WP-D makes true.
+- `architecture/lsp.md` — the preview-handle contract WP-B lands; the `ScopeKind` statement WP-D makes true, and the sixth descriptor WP-B adds to it.
 - `.opencode/skills/lsp-ide/SKILL.md` — the same two facts, and the family's real run command.
-- `plans/adrs/ADR-0089-a-preview-handle-is-project-scoped.md` — status and, if accepted, the decision record.
+- `plans/adrs/ADR-0089-a-preview-handle-is-project-scoped.md` — accepted 2026-12-11; the plan cites its Decision and its Acceptance record rather than restating them.
 - `plans/registry.md` and the subsystem addendum — status only, never a duplicate of this plan's requirements.
 
 ## 13. Acceptance criteria
 
 1. `cargo test -p codegg-tui --features lsp-test-support --test lsp_test_support` is green (21/21).
 2. A sessionless `/lsp` form is proved by a test that fails when the arm goes back to `NeedsSession`.
-3. No direct-project LSP descriptor reads `ViaSession`.
-4. Either a preview minted without a session is readable by the project that minted it, **or** ADR-0089 records a different decision and this milestone states the gap it leaves.
+3. No direct-project LSP descriptor reads `ViaSession`: the five after WP-D, and `lsp_preview_read` after WP-B, which is when its request first carries the locators that make the claim true.
+4. A preview minted without a session is readable by the project that minted it, and a foreign project is denied (ADR-0089, accepted).
 5. One `tui-test` receipt at head shows hover and `/lsp status` with no session.
 6. The registry and addendum name this milestone's status truthfully, with no superseded claim.
 
 ## 14. Stop conditions
 
-- WP-B is started before ADR-0089 is accepted → stop.
+- WP-B widens `LspPreviewApply` past `ViaSession`, or makes the read-back resolvable by a caller with no locator and no session → stop; those are Option C and a new dangle respectively.
+- WP-B replaces the bounded preview store with a map, or changes its eviction, to accommodate the new key → stop; ADR-0089 changes the predicate only.
 - Making the family run would require weakening `check_test_assertion_quality`'s skip exceptions, or marking 21 tests `#[ignore]` → stop; an ignored family is not a passing one.
 - The `/lsp` test can only pass by changing `serves_form`'s contract → stop and report; the probe context is the harness, not the property.
 - A descriptor change requires weakening an authorization test rather than correcting its premise → stop.
@@ -147,11 +148,12 @@ python3 scripts/check_no_session_named_refusals.py --self-test
 
 ## 15. Closure evidence required
 
-A closure record at `plans/closure/sessionless-ide-surface-corrective/004-status.md` containing: the 21/21 run; the command test's failure when the arm is reverted (injection, not assertion alone); the descriptor test; the receipt identifier and the two frames; ADR-0089's status; and a registry-updates section stating what was unblocked and what was not.
+A closure record at `plans/closure/sessionless-ide-surface-corrective/004-status.md` containing: the 21/21 run; the command test's failure when the arm is reverted (injection, not assertion alone); the descriptor test; the receipt identifier and the two frames; ADR-0089's Decision as implemented, including the sixth descriptor and the visibility test; and a registry-updates section stating what was unblocked and what was not.
 
 ## 16. Handoff notes
 
 - WP-A is the smallest and unblocks the most; take it first.
 - WP-A, WP-C, WP-D, WP-E and WP-F are independent of one another except that all four touch files the others' guards read — run `scripts/verify.sh guards plain` once at the end of each package, not only at the end.
-- WP-B is written but not authorized. If the owner has not answered ADR-0089, complete everything else and report the milestone as `closing` with WP-B outstanding.
+- WP-B is authorized (ADR-0089) but still goes last: it consumes the locators the read surface carries, so taking it before WP-D leaves the descriptor set half-moved and the guard tests reading two conventions.
+- The sixth descriptor is the one count in this plan that must not drift: WP-D moves five, WP-B moves `lsp_preview_read`, and a closure that reports "five" is reporting a milestone that did not finish WP-B.
 - `cargo test -p egglsp --lib` must be run whole after any `find_project_root` or fixture change; the WP-K regression was invisible to targeted subsets.

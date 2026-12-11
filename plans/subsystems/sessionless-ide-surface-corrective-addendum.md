@@ -166,8 +166,8 @@ generic notification variant.
   `EventLog::publish`.
 - S004 → S001 packages G–L (interface, stable): the read, completion, server-status, control and
   workflow DTOs carry the locators, so a preview handle can inherit them.
-- S004 WP-B → ADR-0089 (decision, **proposed**): the preview-handle identity waits on the owner.
-  Every other S004 package is handoff-ready.
+- S004 WP-B → ADR-0089 (decision, **accepted 2026-12-11 as Option B**): the preview handle is
+  project-scoped and the apply stays session-bound, so nothing in S004 is blocked.
 
 ## 7. Milestones
 
@@ -185,7 +185,8 @@ generic notification variant.
   (G–L, ADR-0088) changed request shapes — the read, completion, server-status, control and workflow
   DTOs gained optional `project_id`/`workspace_id` with `#[serde(default)]`, so the change is
   additive for an old client. S003 adds one notification event variant and one config key. S004
-  makes no shape change unless ADR-0089 is accepted, and then only on the preview read.
+  adds two optional locators to the preview read under ADR-0089 (accepted 2026-12-11), and changes no
+  other shape.
 - **Security.** A denied project must not be able to start an agent run through any path — direct
   prompt, subagent, schedule, or on-demand session. S003 must not leak another session's transcript
   or credentials through a notification.
@@ -231,4 +232,4 @@ notification arriving in a frontend attached to a different session.
 | S001 No action waits for a session | active — LSP packages G–L landed; live receipt outstanding | `plans/implementation/sessionless-ide-surface-corrective/001-no-action-waits-for-a-session.md` | — | — |
 | S002 Project identity and agent trust | active | `plans/implementation/sessionless-ide-surface-corrective/002-project-identity-and-agent-trust.md` | — | S001 |
 | S003 Toast policy and cross-session delivery | active | `plans/implementation/sessionless-ide-surface-corrective/003-toast-policy-and-cross-session-delivery.md` | — | — |
-| S004 LSP project-scope corrective | ready — WP-B blocked on ADR-0089 (proposed) | `plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` | — | S001 packages G–L; ADR-0089 for WP-B only |
+| S004 LSP project-scope corrective | ready — ADR-0089 accepted; all packages handoff-ready | `plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` | — | S001 packages G–L |
