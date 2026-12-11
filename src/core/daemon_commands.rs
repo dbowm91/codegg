@@ -372,10 +372,8 @@ pub fn build_inner_request(
 
         // ── sessions ──
         //
-        // The session a share, an unshare or
-        // an export acts on is the one the **caller** named, so the session id
-        // travels as the argument — the same place the turn id travels for
-        // `stop`. A call that names no session is refused with `no_session`.
+        // A share, an unshare or an export acts on the session the **caller**
+        // named, so the id travels as the argument; naming none is refused.
         ("share", "") => {
             if first.is_empty() {
                 return Some(CommandEffect::NeedsSession);
@@ -1426,12 +1424,8 @@ fn plugin_manage_shape(session_id: &str, action: &str, target: &str) -> serde_js
     })
 }
 
-/// Whether the daemon serves this command's effect.
-///
-/// The check asks whether the effect table has a row for the form at all,
-/// independently of the caller's scope and argument. A row whose effect
-/// needs a session still counts as served — the daemon refuses *that*
-/// call, with `no_session` or `argument_unreadable`.
+/// Whether the daemon serves this command's effect: a form with a row is
+/// served even when the caller's scope makes this particular call a refusal.
 pub fn serves_form(command_id: &str, form: &str) -> bool {
     let ctx = CommandContext {
         project_id: "probe",
@@ -2556,9 +2550,7 @@ impl CoreDaemon {
     }
 
     /// Missing identity is distinct from an identity the resolver cannot
-    /// validate. Lookup is catalog-only: it never registers a path or consults
-    /// the daemon process working directory. An attached session is included
-    /// in the resolver request so its durable binding is checked as well.
+    /// validate. Lookup is catalog-only: it never registers a path.
     async fn command_workspace_root(
         &self,
         scope: &crate::protocol::core::CommandCatalogScopeDto,
@@ -3493,6 +3485,88 @@ mod tests {
             EFFECT_TABLE.len() + NON_READY_SERVED.len(),
             "the served daemon-effect forms and the listed rows must agree"
         );
+    }
+
+    /// The locators a request carries, when it is one of the three LSP shapes.
+    fn lsp_locators(request: &CoreRequest) -> Option<(Option<&str>, Option<&str>, &str)> {
+        match request {
+            CoreRequest::LspServerStatusGet { request } => Some((
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+                &request.session_id,
+            )),
+            CoreRequest::LspControl { request } => Some((
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+                &request.session_id,
+            )),
+            CoreRequest::LspWorkflowExecute { request } => Some((
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+                &request.session_id,
+            )),
+            _ => None,
+        }
+    }
+
+    /// Every `/lsp` form builds a project-scoped request with no session —
+    /// which `serves_form`'s always-bound probe context cannot see — while
+    /// every mutating plugin form still refuses a call that names none.
+    #[test]
+    fn every_lsp_form_builds_a_project_scoped_request_without_a_session() {
+        let forms: Vec<(&str, &str)> = EFFECT_TABLE
+            .iter()
+            .filter(|(command_id, _, _)| *command_id == "lsp")
+            .map(|(_, form, argument)| (*form, *argument))
+            .collect();
+        assert!(
+            !forms.is_empty(),
+            "the effect table must list the /lsp rows this test proves"
+        );
+        for (form, argument) in forms {
+            let ctx = CommandContext {
+                project_id: "project",
+                workspace_id: "workspace",
+                session_id: None,
+                argument,
+                authority: None,
+                turn_id: None,
+            };
+            let effect = build_inner_request("lsp", form, &ctx)
+                .unwrap_or_else(|| panic!("lsp/{form} must have a row"));
+            let CommandEffect::Ready(request) = effect else {
+                panic!("lsp/{form} must build a request with no session attached");
+            };
+            let (project, workspace, session) = lsp_locators(&request)
+                .unwrap_or_else(|| panic!("lsp/{form} must build an LSP request"));
+            assert_eq!(project, Some("project"), "lsp/{form} must name the project");
+            assert_eq!(
+                workspace,
+                Some("workspace"),
+                "lsp/{form} must name the workspace"
+            );
+            assert_eq!(
+                session, "",
+                "lsp/{form} names the session it has, and it has none"
+            );
+        }
+
+        for form in ["enable", "disable", "remove", "install"] {
+            let ctx = CommandContext {
+                project_id: "project",
+                workspace_id: "workspace",
+                session_id: None,
+                argument: "probe-plugin",
+                authority: None,
+                turn_id: None,
+            };
+            let refused = build_inner_request("plugin", form, &ctx)
+                .unwrap_or_else(|| panic!("plugin/{form} must have a row"));
+            assert!(
+                matches!(refused, CommandEffect::NeedsSession),
+                "plugin/{form} still acts on a session and must refuse one that names none"
+            );
+        }
     }
 
     #[test]

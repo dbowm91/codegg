@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19221
+ceiling = 19222
 banked_on = "2026-12-11"
-banked_at = "665efbcbbec5255bcfb4d3d6e457893c0480231f"
-reason = "the root-explicit publication needs its own test: a marker above the nested root must not own the client, which no existing test asserts"
+banked_at = "20b7ef167c7496068fe30303124ed2e827a1cb88"
+reason = "S004 WP-C adds the sessionless /lsp form table. serves_form probes with a bound session, so no existing test can prove an /lsp form builds without one; the plugin refusal is asserted in the same body."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
