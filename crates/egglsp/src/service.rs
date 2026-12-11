@@ -4429,6 +4429,33 @@ async fn transition_operational_state(
     }
 }
 
+async fn resolve_configured_command(command: &str) -> Result<PathBuf, LspError> {
+    resolve_configured_command_with_path(command, std::env::var("PATH").ok()).await
+}
+
+async fn resolve_configured_command_with_path(
+    command: &str,
+    path_var: Option<String>,
+) -> Result<PathBuf, LspError> {
+    let configured = PathBuf::from(command);
+    let mut components = configured.components();
+    let is_bare_name = matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !is_bare_name {
+        return Ok(configured);
+    }
+    super::download::find_in_path_for_path(command, path_var)
+        .await
+        .ok_or_else(|| {
+            LspError::ServerNotFound(format!(
+                "'{command}' is not on PATH; install it or set an absolute path \
+                 in the LSP server configuration"
+            ))
+        })
+}
+
 async fn resolve_launch_spec(
     server: &'static LspServerDef,
     config: &LspConfig,
@@ -4447,7 +4474,7 @@ async fn resolve_launch_spec(
                         server.id
                     )));
                 }
-                let command = PathBuf::from(&command_parts[0]);
+                let command = resolve_configured_command(&command_parts[0]).await?;
                 let args = command_parts.iter().skip(1).cloned().collect::<Vec<_>>();
                 let env = env
                     .as_ref()
@@ -4480,6 +4507,57 @@ async fn resolve_launch_spec(
         server.languages.iter().map(|s| s.to_string()).collect(),
         server.extensions.iter().map(|s| s.to_string()).collect(),
     ))
+}
+
+#[cfg(test)]
+mod configured_command_tests {
+    use super::resolve_configured_command_with_path;
+    use crate::error::LspError;
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn a_configured_path_is_used_as_written() {
+        for command in ["/opt/tools/rust-analyzer", "./scripts/lsp.sh"] {
+            let resolved = resolve_configured_command_with_path(command, None)
+                .await
+                .expect("path as written");
+            assert_eq!(resolved, PathBuf::from(command), "{command}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_configured_name_resolves_through_path() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let binary = dir.path().join("configured-lsp");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&binary).expect("metadata").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&binary, perms).expect("chmod");
+        }
+
+        let resolved = resolve_configured_command_with_path(
+            "configured-lsp",
+            Some(dir.path().display().to_string()),
+        )
+        .await
+        .expect("resolved through PATH");
+        assert_eq!(resolved, binary);
+    }
+
+    #[tokio::test]
+    async fn an_unresolvable_name_names_the_command_and_the_fix() {
+        match resolve_configured_command_with_path("definitely-not-a-real-lsp", None).await {
+            Err(LspError::ServerNotFound(message)) => {
+                assert!(message.contains("definitely-not-a-real-lsp"), "{message}");
+                assert!(message.contains("PATH"), "{message}");
+            }
+            Ok(path) => panic!("expected ServerNotFound, resolved {path:?}"),
+            Err(other) => panic!("expected ServerNotFound, got {other:?}"),
+        }
+    }
 }
 
 /// Await a set of `InitTaskControl` completion receivers concurrently

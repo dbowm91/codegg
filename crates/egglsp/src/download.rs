@@ -56,7 +56,12 @@ async fn find_in_path(cmd: &str) -> Option<std::path::PathBuf> {
     find_in_path_for_path(cmd, std::env::var("PATH").ok()).await
 }
 
-async fn find_in_path_for_path(cmd: &str, path_var: Option<String>) -> Option<std::path::PathBuf> {
+/// Find `cmd` on `path_var`, for a profile's command and a configured
+/// one: a configured name is found the same way.
+pub(crate) async fn find_in_path_for_path(
+    cmd: &str,
+    path_var: Option<String>,
+) -> Option<std::path::PathBuf> {
     let key = (cmd.to_owned(), path_var.clone());
     let lookup = {
         let mut lookups = path_lookup_cache().lock().await;

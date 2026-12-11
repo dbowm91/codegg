@@ -367,6 +367,20 @@ impl ManagedPublisher {
                     snapshot.revision,
                     false,
                 );
+                match &error {
+                    egglsp::LspError::UnsupportedLanguage(_)
+                    | egglsp::LspError::ServerNotFound(_) => tracing::debug!(
+                        document_id = %snapshot.document_id,
+                        error = %error,
+                        "no language server claims this document"
+                    ),
+                    _ => tracing::warn!(
+                        document_id = %snapshot.document_id,
+                        workspace = %snapshot.workspace_id,
+                        error = %error,
+                        "language-server publication failed"
+                    ),
+                }
                 match error {
                     // No server claims this document. That is the server's
                     // absence, not a failed push, and it must not read as

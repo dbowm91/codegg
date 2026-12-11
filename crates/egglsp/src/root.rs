@@ -3,10 +3,22 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 
 pub fn find_project_root(start: &Path) -> Option<PathBuf> {
-    let mut current = start
+    let canonical = start
         .canonicalize()
         .ok()
         .unwrap_or_else(|| start.to_path_buf());
+
+    // A file is never a root: the key is `{root}:{server_id}`, and a
+    // read resolves its root from the workspace.
+    let directory = if canonical.is_dir() {
+        canonical.clone()
+    } else {
+        canonical
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| canonical.clone())
+    };
+    let mut current = directory.clone();
 
     loop {
         if is_project_root(&current) {
@@ -19,15 +31,10 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
         }
     }
 
-    let fallback = start
-        .canonicalize()
-        .ok()
-        .unwrap_or_else(|| start.to_path_buf());
-    info!(path = ?fallback, "using directory as project root");
-    Some(fallback)
+    info!(path = ?directory, "using directory as project root");
+    Some(directory)
 }
 
-/// Root markers used by `is_project_root` and `collect_root_markers`.
 const ROOT_MARKERS: &[&str] = &[
     ".git",
     "Cargo.toml",
@@ -166,7 +173,6 @@ pub fn diagnose_root(input_path: &Path, allowed_root: Option<&Path>) -> RootDiag
     }
 }
 
-/// Result of root diagnosis.
 #[derive(Debug, Clone)]
 pub struct RootDiagnosisResult {
     pub input_path: String,
@@ -383,6 +389,17 @@ mod tests {
         // which then walks up looking for markers; this either
         // succeeds or reports a clean diagnostic.
         let _ = diagnose_root(&rel_file, None);
+    }
+
+    #[test]
+    fn test_find_project_root_never_returns_the_file() {
+        let tmp = marker_free_tempdir();
+        let file = tmp.path().join("main.rs");
+        fs::write(&file, "fn main() {}\n").unwrap();
+
+        let root = find_project_root(&file).expect("fallback root");
+        assert!(root.is_dir(), "root must be a directory: {root:?}");
+        assert_eq!(root, file.parent().unwrap().canonicalize().unwrap());
     }
 
     #[test]
