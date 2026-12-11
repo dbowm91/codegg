@@ -16,7 +16,8 @@ or transport-specific parsing to a renderer.
 **A read is a project fact (ADR-0088).** The read and completion DTOs carry
 `project_id` and `workspace_id`; the daemon resolves the exact workspace,
 then the project's bound root, then a turn-scoped caller's session row. Do
-not reintroduce a session requirement, and never make a read start a server:
+not reintroduce a session requirement — the `/lsp` commands carry the same
+locators — and never make a read start a server:
 the warm-up is `DocumentOpen`'s publication.
 
 Publish on the root the read will resolve. The client key is

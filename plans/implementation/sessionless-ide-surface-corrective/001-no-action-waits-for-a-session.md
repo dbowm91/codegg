@@ -347,6 +347,16 @@ root must not own the client (`an_interactive_publication_keys_on_the_root_it_is
 live receipt shows the situational row reading `synced` / `[project]` with no session while the
 result panel shows rust-analyzer's own `let value: i32` (`lsp-project6-20261211T093922`).
 
+**WP-L — the command family is project-scoped.** The `/lsp` commands were the last LSP
+surface that needed a session: `("lsp","status"|"servers"|"capabilities"|"errors")`, `restart`/`stop`,
+`cache status`/`cache clear` and the eight workflow forms each answered `CommandEffect::NeedsSession`
+with no session bound, though the command context already carried `project_id` and `workspace_id`.
+The three DTOs gained the read's optional locators, `resolve_authorization_project` resolves their
+direct project, and the daemon resolves their root through `lsp_read_root`, so a command and a read
+cannot disagree about which clients exist. The 21 `crates/codegg-tui/tests/lsp_test_support`
+tests still need `lsp-real-server-tests` to run, and three `LspReadRequestDto` literals there had
+never compiled — fixed here so the family builds again.
+
 ### What this milestone does not change
 
 Preview apply stays ADR-0008's `via_session` + `file.modify` write, and its frontend path already

@@ -46,6 +46,8 @@ pub(crate) fn refresh_lsp_status(app: &mut App) {
                     uuid::Uuid::new_v4().to_string(),
                     codegg::protocol::core::CoreRequest::LspServerStatusGet {
                         request: codegg::protocol::lsp::LspServerStatusGetRequestDto {
+                            project_id: None,
+                            workspace_id: None,
                             session_id: scope.session_id.unwrap_or_default(),
                             server_id: None,
                         },

@@ -1006,11 +1006,7 @@ pub fn build_inner_request(
             "data_b64": rest,
         }),
 
-        // ── the language server ──
         ("lsp", "status") | ("lsp", "servers") | ("lsp", "capabilities") | ("lsp", "errors") => {
-            let Some(session_id) = session else {
-                return Some(CommandEffect::NeedsSession);
-            };
             let selected_server = matches!(form, "capabilities" | "errors");
             if selected_server && ctx.argument.trim().is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
@@ -1018,35 +1014,35 @@ pub fn build_inner_request(
             json!({
                 "type": "lsp_server_status_get",
                 "request": {
-                    "session_id": session_id,
+                    "session_id": session.unwrap_or_default(),
+                    "project_id": project_id,
+                    "workspace_id": workspace_id,
                     "server_id": if selected_server { Some(ctx.argument.trim()) } else { None },
                 },
             })
         }
         ("lsp", "restart") | ("lsp", "stop") => {
-            let Some(session_id) = session else {
-                return Some(CommandEffect::NeedsSession);
-            };
             if argument.trim().is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
             }
             json!({
                 "type": "lsp_control",
                 "request": {
-                    "session_id": session_id,
+                    "session_id": session.unwrap_or_default(),
+                    "project_id": project_id,
+                    "workspace_id": workspace_id,
                     "server_id": argument.trim(),
                     "action": if form == "stop" { "stop" } else { "restart" },
                 },
             })
         }
         ("lsp", "cache status") | ("lsp", "cache clear") => {
-            let Some(session_id) = session else {
-                return Some(CommandEffect::NeedsSession);
-            };
             json!({
                 "type": "lsp_control",
                 "request": {
-                    "session_id": session_id,
+                    "session_id": session.unwrap_or_default(),
+                    "project_id": project_id,
+                    "workspace_id": workspace_id,
                     "server_id": "",
                     "action": if form == "cache clear" { "cache_clear" } else { "cache_status" },
                 },
@@ -1061,15 +1057,14 @@ pub fn build_inner_request(
         | ("lsp", "interface")
         | ("lsp", "repair cross")
         | ("lsp", "call-neighbors") => {
-            let Some(session_id) = session else {
-                return Some(CommandEffect::NeedsSession);
-            };
             let argument = argument.trim();
             if argument.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
             }
             let mut request = serde_json::Map::new();
-            request.insert("session_id".into(), json!(session_id));
+            request.insert("session_id".into(), json!(session.unwrap_or_default()));
+            request.insert("project_id".into(), json!(project_id));
+            request.insert("workspace_id".into(), json!(workspace_id));
             let mut primary_path = argument;
             let mut related_paths: Vec<&str> = Vec::new();
             let mut line = None;

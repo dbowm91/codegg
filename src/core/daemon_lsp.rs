@@ -508,7 +508,13 @@ impl CoreDaemon {
         &self,
         request: LspServerStatusGetRequestDto,
     ) -> Result<LspServerStatusResultDto, LspReadDenial> {
-        let root = self.lsp_workspace_root(&request.session_id).await?;
+        let root = self
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
         let service = self.lsp_service()?;
         let mut keys = service.existing_client_keys_for_root(&root).await;
         if let Some(wanted) = request
@@ -644,7 +650,11 @@ impl CoreDaemon {
             ));
         }
         let root = self
-            .lsp_workspace_root(&request.session_id)
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
             .await
             .map_err(|denial| (denial.code().into(), denial.message().into()))?;
         let service = self
@@ -821,7 +831,11 @@ impl CoreDaemon {
         }
 
         let root = self
-            .lsp_workspace_root(&request.session_id)
+            .lsp_read_root(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
             .await
             .map_err(|denial| (denial.code().into(), denial.message().into()))?;
         if request.workflow == Kind::RootDiagnosis {

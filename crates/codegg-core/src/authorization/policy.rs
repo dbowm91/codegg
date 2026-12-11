@@ -2325,12 +2325,16 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::LspServerStatusGet {
             request: codegg_protocol::lsp::LspServerStatusGetRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 server_id: None,
             },
         },
         R::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::Restart,
@@ -2338,6 +2342,8 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::CacheStatus,
@@ -2345,6 +2351,8 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::LspWorkflowExecute {
             request: codegg_protocol::lsp::LspWorkflowRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
                 workflow: codegg_protocol::lsp::LspWorkflowKindDto::ReviewFile,
                 primary_path: String::new(),
@@ -3222,6 +3230,8 @@ mod tests {
     fn lsp_cache_inspection_and_mutation_have_separate_authority() {
         let status = operation_descriptor(&CoreRequest::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: "session-1".to_owned(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::CacheStatus,
@@ -3233,6 +3243,8 @@ mod tests {
 
         let clear = operation_descriptor(&CoreRequest::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: "session-1".to_owned(),
                 server_id: String::new(),
                 action: codegg_protocol::lsp::LspControlActionDto::CacheClear,

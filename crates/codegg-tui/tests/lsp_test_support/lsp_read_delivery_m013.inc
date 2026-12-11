@@ -1039,6 +1039,8 @@ async fn server_status_is_session_scoped_and_control_needs_maintainer_capability
         MEMBER,
         CoreRequest::LspServerStatusGet {
             request: LspServerStatusGetRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: None,
             },
@@ -1064,6 +1066,8 @@ async fn server_status_is_session_scoped_and_control_needs_maintainer_capability
         PEER,
         CoreRequest::LspServerStatusGet {
             request: LspServerStatusGetRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: None,
             },
@@ -1096,6 +1100,8 @@ async fn server_status_is_session_scoped_and_control_needs_maintainer_capability
         MEMBER,
         CoreRequest::LspControl {
             request: LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: SERVER.to_owned(),
                 action: LspControlActionDto::Restart,
@@ -1136,6 +1142,8 @@ async fn maintainer_control_stops_only_the_selected_warm_server_and_scopes_cache
         MEMBER,
         CoreRequest::LspControl {
             request: LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: SERVER.to_owned(),
                 action: LspControlActionDto::Stop,
@@ -1156,6 +1164,8 @@ async fn maintainer_control_stops_only_the_selected_warm_server_and_scopes_cache
         MAINTAINER,
         CoreRequest::LspControl {
             request: LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: SERVER.to_owned(),
                 action: LspControlActionDto::Stop,
@@ -1184,6 +1194,8 @@ async fn maintainer_control_stops_only_the_selected_warm_server_and_scopes_cache
         MEMBER,
         CoreRequest::LspControl {
             request: LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: String::new(),
                 action: LspControlActionDto::CacheStatus,
@@ -1204,6 +1216,8 @@ async fn maintainer_control_stops_only_the_selected_warm_server_and_scopes_cache
         MEMBER,
         CoreRequest::LspControl {
             request: LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: String::new(),
                 action: LspControlActionDto::CacheClear,
@@ -1221,6 +1235,8 @@ async fn maintainer_control_stops_only_the_selected_warm_server_and_scopes_cache
         MAINTAINER,
         CoreRequest::LspControl {
             request: LspControlRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 server_id: String::new(),
                 action: LspControlActionDto::CacheClear,
@@ -1245,6 +1261,8 @@ async fn daemon_lsp_root_diagnosis_is_session_scoped_and_rejects_escape() {
         MEMBER,
         CoreRequest::LspWorkflowExecute {
             request: LspWorkflowRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 workflow: LspWorkflowKindDto::RootDiagnosis,
                 primary_path: "src/lib.rs".to_owned(),
@@ -1272,6 +1290,8 @@ async fn daemon_lsp_root_diagnosis_is_session_scoped_and_rejects_escape() {
         MEMBER,
         CoreRequest::LspWorkflowExecute {
             request: LspWorkflowRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 workflow: LspWorkflowKindDto::RootDiagnosis,
                 primary_path: "../outside.rs".to_owned(),
@@ -1307,6 +1327,8 @@ async fn daemon_lsp_root_diagnosis_rejects_symlink_escape() {
         MEMBER,
         CoreRequest::LspWorkflowExecute {
             request: LspWorkflowRequestDto {
+                project_id: None,
+                workspace_id: None,
                 session_id: fixture.session_id.clone(),
                 workflow: LspWorkflowKindDto::RootDiagnosis,
                 primary_path: "src/escape.rs".to_owned(),
@@ -1401,6 +1423,8 @@ fn read_request(fixture: &Fixture, server_id: Option<&str>) -> LspReadRequestDto
     LspReadRequestDto {
         operation: LspReadOperation::Hover,
         session_id: fixture.session_id.clone(),
+        project_id: None,
+        workspace_id: None,
         path: "src/lib.rs".to_string(),
         line: Some(0),
         column: Some(8),
@@ -1567,11 +1591,14 @@ async fn several_warm_servers_are_ambiguous_not_not_ready() {
                 request: LspReadRequestDto {
                     operation: LspReadOperation::WorkspaceSymbols,
                     session_id: fixture.session_id.clone(),
+                    project_id: None,
+                    workspace_id: None,
                     path: String::new(),
                     line: None,
                     column: None,
                     query: Some("alpha".to_string()),
                     server_id: None,
+                    range: None,
                     new_name: None,
                 },
             },
@@ -1756,11 +1783,14 @@ async fn a_cold_root_still_answers_not_ready_and_starts_no_process() {
             request: LspReadRequestDto {
                 operation: LspReadOperation::Hover,
                 session_id: session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: "src/lib.rs".to_string(),
                 line: Some(0),
                 column: Some(8),
                 query: None,
                 server_id: None,
+                range: None,
                 new_name: None,
             },
         },

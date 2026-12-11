@@ -627,6 +627,14 @@ for a caller that holds a file and no workspace, and each calls
 swallowed: `warn!` for a launch or protocol failure, and `debug!` when no
 server claims the document, because that absence is not a failed push.
 
+**A command on the LSP surface is a project fact too** (ADR-0088 §4). The status, control and
+workflow DTOs carry the same optional locators as the read, and `resolve_authorization_project`
+resolves their direct project the same way: `/lsp status` reports the servers of the project the
+caller is looking at, not of whichever session happens to be selected. The daemon resolves their
+root through `lsp_read_root` — exact workspace, then the project's bound root, then the session row
+— so the command and the read can never disagree about which clients exist. A session locator stays
+for a turn-scoped caller, and an empty one is absent rather than `Some("")`.
+
 **Managed `didChange` is debounced; `didOpen` is not** (TUI editor IDE presence
 M006). `LspService::schedule_managed_document_change(root, path, ...)` is the
 only debounced entry point, and only a document the server has already opened

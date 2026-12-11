@@ -1797,6 +1797,15 @@ impl CoreDaemon {
             CoreRequest::LspCompletionGet { request } => {
                 request.project_id.as_deref().filter(|id| !id.is_empty())
             }
+            CoreRequest::LspServerStatusGet { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspControl { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspWorkflowExecute { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
             // The gated LSP diagnostics subscription resolves its
             // project directly, exactly as the generic project-scoped
             // operations above do.
@@ -4169,9 +4178,15 @@ impl CoreDaemon {
             CoreRequest::LspReadGet { request } => {
                 Some(request.session_id.as_str()).filter(|id| !id.is_empty())
             }
-            CoreRequest::LspWorkflowExecute { request } => Some(request.session_id.as_str()),
-            CoreRequest::LspServerStatusGet { request } => Some(request.session_id.as_str()),
-            CoreRequest::LspControl { request } => Some(request.session_id.as_str()),
+            CoreRequest::LspWorkflowExecute { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspServerStatusGet { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspControl { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
             // The four mutating plugin forms resolve
             // their project through the session exactly like the LSP
             // controls above.
