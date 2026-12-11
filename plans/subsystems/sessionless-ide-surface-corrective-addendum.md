@@ -1,6 +1,6 @@
 # Session-Independent IDE Surface Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 
@@ -164,6 +164,10 @@ generic notification variant.
   miss.
 - S003 → event bus and socket fan-out (interface, stable): `GlobalEventBus`, `CoreEvent`,
   `EventLog::publish`.
+- S004 → S001 packages G–L (interface, stable): the read, completion, server-status, control and
+  workflow DTOs carry the locators, so a preview handle can inherit them.
+- S004 WP-B → ADR-0089 (decision, **proposed**): the preview-handle identity waits on the owner.
+  Every other S004 package is handoff-ready.
 
 ## 7. Milestones
 
@@ -177,8 +181,11 @@ generic notification variant.
 
 - **Storage.** S002 adds a durable grant. It must be additive, default-denied for an unseen
   directory, and readable without a session.
-- **Protocol.** S001 changes no daemon request shape; it changes which path the frontend calls.
-  S003 adds one notification event variant and one config key.
+- **Protocol.** S001's first packages changed which path the frontend calls; its LSP packages
+  (G–L, ADR-0088) changed request shapes — the read, completion, server-status, control and workflow
+  DTOs gained optional `project_id`/`workspace_id` with `#[serde(default)]`, so the change is
+  additive for an old client. S003 adds one notification event variant and one config key. S004
+  makes no shape change unless ADR-0089 is accepted, and then only on the preview read.
 - **Security.** A denied project must not be able to start an agent run through any path — direct
   prompt, subagent, schedule, or on-demand session. S003 must not leak another session's transcript
   or credentials through a notification.
@@ -221,6 +228,7 @@ notification arriving in a frontend attached to a different session.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| S001 No action waits for a session | not started | `plans/implementation/sessionless-ide-surface-corrective/001-no-action-waits-for-a-session.md` | — | — |
-| S002 Project identity and agent trust | not started | `plans/implementation/sessionless-ide-surface-corrective/002-project-identity-and-agent-trust.md` | — | S001 |
-| S003 Toast policy and cross-session delivery | not started | `plans/implementation/sessionless-ide-surface-corrective/003-toast-policy-and-cross-session-delivery.md` | — | — |
+| S001 No action waits for a session | active — LSP packages G–L landed; live receipt outstanding | `plans/implementation/sessionless-ide-surface-corrective/001-no-action-waits-for-a-session.md` | — | — |
+| S002 Project identity and agent trust | active | `plans/implementation/sessionless-ide-surface-corrective/002-project-identity-and-agent-trust.md` | — | S001 |
+| S003 Toast policy and cross-session delivery | active | `plans/implementation/sessionless-ide-surface-corrective/003-toast-policy-and-cross-session-delivery.md` | — | — |
+| S004 LSP project-scope corrective | ready — WP-B blocked on ADR-0089 (proposed) | `plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` | — | S001 packages G–L; ADR-0089 for WP-B only |
