@@ -129,7 +129,13 @@ was changed to make either frame.**
    `/open src/main.rs` opens the editor, whose situational row reads
    `NOR src/main.rs   synced lsp… [project] writable`.
 2. Hover: the cursor moves onto `VALUE` and `F3` opens the `LSP result` panel with
-   rust-analyzer's own text, `const VALUE: i32 = 1` — `receipts/s004-hover.svg`.
+   rust-analyzer's own text — a `rust`-fenced block naming the crate (`s004`, the
+   fixture's package name) and a second block carrying the item,
+   `const VALUE: i32 = 1` — `receipts/s004-hover.svg`. **The `s004` in that row is the
+   crate name, not a session id**: the fixture's `Cargo.toml` sets `name="s004"`, and a
+   control capture of the same hover in a package named `rcpt` reads `rustrcpt` there.
+   The panel pushes the hover text as one line, so the server's newlines between the
+   fences do not appear.
 3. `/lsp status` shows the `INFO` dialog `rust-analyzer: ready gen=1 pending=0
    documents=0` — the project's server, listed with no session —
    `receipts/s004-lsp-status.svg`.
@@ -305,6 +311,7 @@ the members were unrunnable. Each is a fixture correction:
 | low | The family cannot run from a cold `target/`: `CARGO_BIN_EXE_` is set only for the package that declares the bin | A fresh clone's first `-p codegg-tui` run fails wholesale | Documented in the skill as a prerequisite; the panic names the fix. A build-script arrangement would remove the step and is out of this milestone's scope |
 | low | Every receipt frame is macOS at 130x40 in one directory | No Linux or Windows evidence for the same two actions | None required by the plan; a future receipt on another platform would extend it |
 | low | `lsp_control`'s cache-clear arm and `lsp_preview_apply` still answer `NeedsSession` without a session | By design — a mutation is a session act — but a sessionless `/lsp` mutation is still a refusal | None: out of scope by §5 and owned by S001's remaining packages |
+| low | The `LSP result` panel pushes the hover text as one line, so a fenced block loses its newlines and reads as one row — which is why the hover frame shows `rusts004``````rustconst VALUE: i32 = 1` instead of three lines | Cosmetic: the text is complete and verbatim, but a fenced answer is harder to read | None required here; the panel's line rendering is a separate surface from this milestone's scope |
 
 No medium, high or critical finding remains open.
 
