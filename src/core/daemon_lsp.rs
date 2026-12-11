@@ -48,6 +48,7 @@ use codegg_protocol::lsp::{
 };
 
 use crate::core::daemon::CoreDaemon;
+use crate::core::lsp_preview_store::PreviewScope;
 use crate::error::AppError;
 use crate::lsp::service::LspService;
 use crate::protocol::core::{CoreEvent, CoreRequest, CoreResponse};
@@ -486,22 +487,96 @@ impl CoreDaemon {
         }
     }
 
-    /// Read one preview candidate the daemon minted, bound to the session
-    /// that minted it.
+    /// Read one minted candidate by the project and workspace it belongs to.
     async fn lsp_preview_read(
         &self,
         request: LspPreviewReadDto,
     ) -> Result<Option<LspPreviewCandidateDto>, LspReadDenial> {
-        if request.preview_id.is_empty() || request.session_id.is_empty() {
+        let names_locator = [
+            request.project_id.as_deref(),
+            request.workspace_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| !id.trim().is_empty());
+        if request.preview_id.is_empty() || (request.session_id.is_empty() && !names_locator) {
             return Err(LspReadDenial::IncoherentRequest);
         }
-        let (workspace_id, _root) = self.lsp_workspace_binding(&request.session_id).await?;
-        if workspace_id != request.workspace_id {
-            return Err(LspReadDenial::SessionNotFound);
+        let scope = self
+            .lsp_preview_scope(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await?;
+        Ok(self.lsp_previews.get(&scope, &request.preview_id))
+    }
+
+    /// The scope a preview read resolved, in `lsp_read_root` order — exact
+    /// workspace, the project's bound workspace, then the session row.
+    async fn lsp_preview_scope(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+        workspace_id: Option<&str>,
+    ) -> Result<PreviewScope, LspReadDenial> {
+        if let Some(workspace_id) = workspace_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let project_id = self
+                .workspace_project_id(workspace_id)
+                .await
+                .ok_or(LspReadDenial::LocatorNotFound)?;
+            return Ok(PreviewScope {
+                project_id,
+                workspace_id: workspace_id.to_owned(),
+                session_id: session_id.to_owned(),
+            });
         }
-        Ok(self
-            .lsp_previews
-            .get(&request.session_id, &request.preview_id))
+        if let Some(project_id) = project_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let workspace_id = self
+                .project_workspace_id(project_id)
+                .await
+                .ok_or(LspReadDenial::LocatorNotFound)?;
+            return Ok(PreviewScope {
+                project_id: project_id.to_owned(),
+                workspace_id,
+                session_id: session_id.to_owned(),
+            });
+        }
+        let (workspace_id, _root) = self.lsp_workspace_binding(session_id).await?;
+        let project_id = self
+            .workspace_project_id(&workspace_id)
+            .await
+            .ok_or(LspReadDenial::SessionNotFound)?;
+        Ok(PreviewScope {
+            project_id,
+            workspace_id,
+            session_id: session_id.to_owned(),
+        })
+    }
+
+    async fn workspace_project_id(&self, workspace_id: &str) -> Option<String> {
+        let pool = self.pool.clone()?;
+        let workspace_id =
+            codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id.to_owned());
+        let binding = codegg_core::project_storage::ProjectStorage::new(pool)
+            .workspace_binding(&workspace_id)
+            .await
+            .ok()??;
+        Some(binding.project_id.as_str().to_owned())
+    }
+
+    /// The first workspace bound to a project, as the root resolver takes it.
+    async fn project_workspace_id(&self, project_id: &str) -> Option<String> {
+        let pool = self.pool.clone()?;
+        let project_id = codegg_core::identity::ProjectId::parse(project_id).ok()?;
+        let catalog = codegg_core::project_catalog::ProjectCatalog::new(pool);
+        catalog
+            .list_workspaces_for_project(&project_id)
+            .await
+            .ok()?
+            .into_iter()
+            .next()
+            .map(|workspace| workspace.workspace_id.as_str().to_owned())
     }
 
     async fn lsp_server_status_get(
@@ -1206,21 +1281,36 @@ impl CoreDaemon {
 
     /// Reads that name a target file, whether or not they take a position.
     ///
-    /// Named `anchored` rather than `point` because half of these are
-    /// file-scoped (document symbols, semantic tokens, format preview): a
-    /// whole-document formatting request has no cursor to anchor to. The old
-    /// name would have papered over exactly the distinction that made the
-    /// original shape confusing.
-    fn register_preview_candidate(
+    /// Record the candidate a read just minted under the scope it resolved.
+    /// A scope that does not resolve mints nothing: a handle the caller
+    /// cannot read back is worse than no handle.
+    async fn register_preview_candidate(
         &self,
-        session_id: &str,
+        request: &LspReadRequestDto,
         candidate: Option<&LspPreviewCandidateDto>,
     ) {
-        if let Some(candidate) = candidate {
-            self.lsp_previews.register(session_id, candidate.clone());
+        let Some(candidate) = candidate else {
+            return;
+        };
+        match self
+            .lsp_preview_scope(
+                &request.session_id,
+                request.project_id.as_deref(),
+                request.workspace_id.as_deref(),
+            )
+            .await
+        {
+            Ok(scope) => self.lsp_previews.register(scope, candidate.clone()),
+            Err(denial) => tracing::warn!(
+                preview_id = %candidate.preview_id,
+                denial = ?denial,
+                "a minted preview candidate has no resolvable project scope"
+            ),
         }
     }
 
+    /// Named `anchored` rather than `point` because half of these are
+    /// file-scoped: a whole-document formatting request has no cursor.
     async fn lsp_anchored_read(
         &self,
         service: &Arc<LspService>,
@@ -1550,11 +1640,8 @@ impl CoreDaemon {
                     Err(err) => return Self::read_operation_error(operation, &err),
                 }
             }
-            // The two preview reads. They return what *would* change, and —
-            // as well — the material the apply path needs when the preview
-            // is complete enough to become a candidate. The write path itself
-            // is ADR-0008's, in `daemon_goals.rs`; a preview never applies
-            // anything.
+            // The two preview reads: what *would* change, plus the material the
+            // apply path needs. The write is ADR-0008's; a preview never applies.
             LspReadOperation::FormatPreview => {
                 match operations
                     .format_preview_for_warm_client(key, target, Some(root))
@@ -1562,9 +1649,7 @@ impl CoreDaemon {
                 {
                     Ok(preview) => {
                         let path = workspace_relative_target(root, target).unwrap_or_default();
-                        // A truncated diff, an empty diff, or a file the
-                        // daemon could not name relative to the workspace
-                        // leaves the preview a preview.
+                        // A truncated, empty or unnameable diff stays a preview.
                         let candidate =
                             if preview.truncated || preview.diff.is_empty() || path.is_empty() {
                                 None
@@ -1580,7 +1665,8 @@ impl CoreDaemon {
                                     )],
                                 )
                             };
-                        self.register_preview_candidate(&request.session_id, candidate.as_ref());
+                        self.register_preview_candidate(request, candidate.as_ref())
+                            .await;
                         LspReadPayloadDto::FormatPreview(LspFormatPreviewDto {
                             path,
                             edit_count: preview.edit_count,
@@ -1635,7 +1721,8 @@ impl CoreDaemon {
                         // preview, or a file whose patch was omitted, leaves
                         // the preview a preview.
                         let candidate = mint_rename_candidate(root, &preview, truncated);
-                        self.register_preview_candidate(&request.session_id, candidate.as_ref());
+                        self.register_preview_candidate(request, candidate.as_ref())
+                            .await;
                         LspReadPayloadDto::RenamePreview(LspRenamePreviewDto {
                             old_name: preview.old_name,
                             new_name: preview.new_name,
@@ -1692,10 +1779,8 @@ impl CoreDaemon {
                             MAX_LSP_READ_CANDIDATE_BYTES,
                         );
                         for action in &actions {
-                            self.register_preview_candidate(
-                                &request.session_id,
-                                action.candidate.as_ref(),
-                            );
+                            self.register_preview_candidate(request, action.candidate.as_ref())
+                                .await;
                         }
                         LspReadPayloadDto::CodeActions { actions, truncated }
                     }

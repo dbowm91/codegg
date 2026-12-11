@@ -837,10 +837,8 @@ pub fn build_inner_request(
                 "text": argument,
             })
         }
+        // The read-back is project-scoped like the read (ADR-0089).
         ("review", "") => {
-            let Some(session_id) = session else {
-                return Some(CommandEffect::NeedsSession);
-            };
             if first.is_empty() {
                 return Some(CommandEffect::UnreadableArgument);
             }
@@ -848,8 +846,9 @@ pub fn build_inner_request(
                 "type": "lsp_preview_read",
                 "request": {
                     "preview_id": first,
+                    "project_id": project_id,
                     "workspace_id": workspace_id,
-                    "session_id": session_id,
+                    "session_id": session.unwrap_or_default(),
                 }
             })
         }
@@ -3567,6 +3566,42 @@ mod tests {
                 "plugin/{form} still acts on a session and must refuse one that names none"
             );
         }
+    }
+
+    /// The preview read-back names the project and workspace and still builds
+    /// with no session (ADR-0089), which `serves_form`'s probe cannot see.
+    #[test]
+    fn the_preview_read_back_builds_without_a_session() {
+        let ctx = CommandContext {
+            project_id: "project",
+            workspace_id: "workspace",
+            session_id: None,
+            argument: "editor-preview-1",
+            authority: None,
+            turn_id: None,
+        };
+        let Some(CommandEffect::Ready(inner)) = build_inner_request("review", "", &ctx) else {
+            panic!("the preview read-back must build with no session attached");
+        };
+        let CoreRequest::LspPreviewRead { request } = *inner else {
+            panic!("the read-back must build a preview read");
+        };
+        assert_eq!(request.preview_id, "editor-preview-1");
+        assert_eq!(request.project_id.as_deref(), Some("project"));
+        assert_eq!(request.workspace_id.as_deref(), Some("workspace"));
+        assert_eq!(request.session_id, "", "the caller has no session");
+
+        let empty = CommandContext {
+            argument: "",
+            ..ctx
+        };
+        assert!(
+            matches!(
+                build_inner_request("review", "", &empty),
+                Some(CommandEffect::UnreadableArgument)
+            ),
+            "a read-back that names no preview is unreadable, not sessionless"
+        );
     }
 
     #[test]

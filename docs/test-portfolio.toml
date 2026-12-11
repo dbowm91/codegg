@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19223
+ceiling = 19230
 banked_on = "2026-12-11"
-banked_at = "0d7aefdfb15968b1b5071d3f0bfcb7f60f2b409f"
-reason = "S004 WP-D adds the direct-project resolver test for LSP reads: no existing test calls resolve_authorization_project, so the premise the five DirectProject descriptors now rest on was unproved."
+banked_at = "aec9e7132410ace2e785dd542f3d2d0c3e2be3b7"
+reason = "S004 WP-B: the project-scoped preview handle (protocol/store/daemon/policy) and its visibility test"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

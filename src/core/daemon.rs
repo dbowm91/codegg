@@ -1801,6 +1801,11 @@ impl CoreDaemon {
             CoreRequest::LspWorkflowExecute { request } => {
                 request.project_id.as_deref().filter(|id| !id.is_empty())
             }
+            // The preview handle is the project's (ADR-0089): its read-back
+            // resolves a direct locator, falling to the session row only.
+            CoreRequest::LspPreviewRead { request } => {
+                request.project_id.as_deref().filter(|id| !id.is_empty())
+            }
             // The gated LSP diagnostics subscription resolves its
             // project directly, exactly as the generic project-scoped
             // operations above do.
@@ -4162,15 +4167,16 @@ impl CoreDaemon {
             | CoreRequest::EditCheckpointReapply { session_id, .. }
             | CoreRequest::EditCheckpointReapplyLatest { session_id, .. } => Some(session_id),
             CoreRequest::LspPreviewApply { request } => Some(request.session_id.as_str()),
-            // The three session-scoped reads resolve their session
-            // exactly like the preview-apply write does.
-            CoreRequest::LspPreviewRead { request } => Some(request.session_id.as_str()),
+            // The two session-scoped reads resolve their session exactly like
+            // the preview-apply write does.
             CoreRequest::SecurityReviewStart { request } => Some(request.session_id.as_str()),
             CoreRequest::SecurityReviewRead { request } => Some(request.session_id.as_str()),
-            // A project-scoped read (ADR-0088). An empty session must not
-            // become `Some("")`: that denies a team principal for a missing
-            // scope instead of for its missing grant.
+            // A project-scoped read (ADR-0088), and the preview read-back with
+            // it (ADR-0089): an empty session must not become `Some("")`.
             CoreRequest::LspReadGet { request } => {
+                Some(request.session_id.as_str()).filter(|id| !id.is_empty())
+            }
+            CoreRequest::LspPreviewRead { request } => {
                 Some(request.session_id.as_str()).filter(|id| !id.is_empty())
             }
             CoreRequest::LspWorkflowExecute { request } => {

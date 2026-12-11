@@ -79,30 +79,19 @@ away. Warm-only is structural, not a pre-gate check: every daemon read path
 goes through a `*_for_warm_client` entry point, and any new operation must have
 one, or it will resolve a client of its own and can start a server.
 
-The native TUI editor uses F2 for diagnostics, F3 for hover, F4 for
-definition, F5 for references, F6 for document symbols, and F7 for workspace
-symbol search. These are existing `LspDiagnosticsGet`/`LspReadGet` operations;
-bind results to the active editor identity and generation. M013 added the
-Helix leaves on top: `space k` hover, `space s` document symbols, `space S`
-workspace symbols, `space d` diagnostics, `space h` and `gr` references,
-`gd` definition, `gi` implementation. A leaf that cannot run says so in the
-status row rather than doing nothing. M015 added the two **preview** leaves:
-`space r` previews renaming the symbol under the cursor — the new name is
-collected on the `:` line, the same line the editor's other argument-taking
-commands use — and `=` previews what formatting would change. M016 gave both
-previews a way to become an edit: a complete preview carries the material the
-apply path consumes, and the chord opens the **change review** on it, where
-`[a]pply` writes it and `Esc` rejects it. A preview that cannot be applied
-(truncated, empty, too large) stays a preview and says so. M017 added the third
-preview leaf, `space a`: it asks the server what code actions it would offer
-at the cursor, **once**, and works out each action's own diff locally. A code
-action is a *choice*, so the LSP panel is the picker — `j`/`k` move and `Enter`
-opens the change review on the selected action. An action the server attached
-a **command** to is never applied here, even one that also carries an edit:
-the LSP specification applies an action's edit *and then* its command, and
-applying half of an action is not applying it. The panel says which actions
-cannot be applied and why; the reason is per action, because one action in a
-list can be command-only while the one beside it is perfectly applicable.
+The native TUI editor uses F2 diagnostics, F3 hover, F4 definition, F5
+references, F6 document symbols and F7 workspace symbols — existing
+`LspDiagnosticsGet`/`LspReadGet` operations, bound to the active editor
+identity and generation. Helix leaves: `space k` hover, `space s` document
+symbols, `space S` workspace symbols, `space d` diagnostics, `space h`/`gr`
+references, `gd` definition, `gi` implementation, `space r` rename preview
+(the new name comes from the `:` line), `=` format preview, `space a` code
+actions. A leaf that cannot run says so in the status row. A complete preview
+opens the **change review** on its chord (`[a]pply` writes, `Esc` rejects); a
+truncated, empty or oversized one stays a preview. Code actions are a
+*choice*, so the panel is the picker. An action carrying a **command** is
+never applied here, even with an edit: the specification applies the edit
+*and then* the command.
 
 **The write path is the daemon's, and it is ADR-0008's.** ADR-0008 is accepted
 and owns it: `CoreRequest::LspPreviewApply` is authorized `via_session` +
@@ -115,6 +104,11 @@ constructed (`scripts/check_tui_editor_apply_path.py` enforces that). Nothing
 is registered: `apply_preview` recomputes the digest over the request's own
 patches, so a candidate altered in transit fails the check. Do not describe
 this as a missing ADR, and do not add a second apply path.
+The **read-back** is the project's (ADR-0089): the session is provenance and
+`preview_id` is guessable, so the scope authorization resolves is the
+isolation. `CoreRequest::LspPreviewRead` is `direct_project` + `file.read`
+(the sixth descriptor there); `/review <preview-id>` builds it. Never key the
+handle on the session or read it back on id alone.
 Semantic tokens are only a presentation overlay for the exact controller
 revision that was queried; malformed UTF-16 ranges, overlap, unsupported types,
 or revision changes fall back to plain text.
@@ -138,6 +132,10 @@ fails. Never accept profile selection from an LSP client payload.
 
 Use the root package's `lsp-test-support` feature and its
 `codegg-lsp-test-server` harness for deterministic integration scenarios.
+The read-delivery family needs its fake server built first:
+`cargo build -p codegg --features lsp-test-support --bin codegg-lsp-test-server`,
+then `cargo test -p codegg-tui --features lsp-test-support --test lsp_test_support`
+(one member: `-- lsp_read_delivery_m013`).
 The `egglsp` crate also builds a separate `egglsp-test-server` binary; they
 are distinct targets. Real-server tests require separately installed servers
 and are excluded from default workspace sweeps; follow the exact feature
@@ -162,4 +160,4 @@ separately planned edit contract authorizes mutation.
 
 ## Source verification
 
-Verified 2026-12-11 against `665efbcbb` plus this change: the read and completion DTOs, `lsp_read_root`, `resolve_authorization_project`, `current_lsp_scope`, `ManagedPublisher::publish`, `find_project_root` and `resolve_configured_command`; re-verify before relying on a line number.
+Verified 2026-12-11 against `aec9e7132` plus this change: `LspPreviewReadDto`, `lsp_read_root`, `lsp_preview_scope`, `register_preview_candidate` and `lsp_preview_read`, `PreviewScope` with `LspPreviewStore::{register, get}`, `resolve_authorization_project`, the `LspPreviewRead` and `LspPreviewApply` descriptors, the `("review", "")` command row, and the `lsp_test_support` family; re-verify before relying on a line number.

@@ -1194,6 +1194,28 @@ builds the one request: `build_apply_request` in
 conventional: the variant may appear in one file, with one construction,
 inside that one function.
 
+**The handle the daemon mints is the project's, not the session's
+(ADR-0089).** A candidate is registered in `LspPreviewStore`
+(`src/core/lsp_preview_store.rs`) under the `PreviewScope` the minting read
+resolved — project and workspace. The session that happened to be attached is
+recorded as provenance and is **not** part of the lookup: another session of
+the same project reads the handle, and a caller authorized for neither the
+project nor the workspace reads nothing. `preview_id` is a guessable
+`editor-preview-<n>`, so the isolation is the scope authorization resolves
+**before** the store is consulted, never the difficulty of naming an id. The
+store stays a bounded linear list (`MAX_ENTRIES`, oldest evicted first), and a
+read that cannot resolve a scope mints nothing rather than a handle the caller
+cannot read back.
+
+The read-back is `CoreRequest::LspPreviewRead`, authorized `direct_project` +
+`file.read` — the **sixth** LSP descriptor at that scope, beside
+`lsp_read_get`, `lsp_completion_get`, `lsp_server_status_get`,
+`lsp_cache_status_get` and `lsp_workflow_execute`. `lsp_preview_apply` is
+unchanged: `via_session` + `file.modify`, so a request naming no session has
+no project scope to resolve and never reaches the applier. The `/review
+<preview-id>` command row builds the read-back, carrying the project and
+workspace locators and the caller's session when it has one.
+
 **The preview/apply transition landed, and it was registered before it did.**
 M015 recorded the change of meaning while the preview was still what a reader
 learned: *"When the bridge is built — when the editor's preview becomes a
@@ -5160,14 +5182,15 @@ record is `plans/closure/desktop-frontend-ide-foundation/014-status.md` §10.2.
 
 ## Source verification
 
-Verified 2026-12-11 against `665efbcbb` plus this change: the read and
-completion DTOs in `crates/codegg-protocol/src/lsp.rs`, `lsp_read_root` and
-`lsp_read_get` in `src/core/daemon_lsp.rs`, `lsp_completion_get` in
-`src/core/daemon_lsp_completion.rs`, `resolve_authorization_project` in
-`src/core/daemon.rs`, `current_lsp_scope` in `src/commands/editor.rs`,
-`ManagedPublisher::publish` and `schedule_managed_change_publication` in
-`src/core/daemon_documents.rs`, and `find_project_root` in
-`crates/egglsp/src/root.rs` with the `_at_root` entry points and
-`resolve_configured_command` in `crates/egglsp/src/service.rs`. The service
-identity table above was checked against `configured_service` and the
-`LspService` key format `"{project_root}:{server_id}"`.
+Verified 2026-12-11 against `aec9e7132` plus this change: `LspReadRequestDto`
+and `LspPreviewReadDto` in `crates/codegg-protocol/src/lsp.rs`,
+`lsp_read_root`, `lsp_preview_scope`, `lsp_preview_read` and
+`register_preview_candidate` in `src/core/daemon_lsp.rs`, `PreviewScope` with
+`LspPreviewStore::{register, get}` in `src/core/lsp_preview_store.rs`,
+`resolve_authorization_project` in `src/core/daemon.rs`, the `LspReadGet`,
+`LspCompletionGet`, `LspPreviewRead` and `LspPreviewApply` descriptors in
+`crates/codegg-core/src/authorization/policy.rs`, the `("review", "")`
+command row in `src/core/daemon_commands.rs`, and `apply_preview` with
+`validate_request_shape` in `src/lsp/mutation.rs`. The service identity table
+above was checked against `configured_service` and the `LspService` key format
+`"{project_root}:{server_id}"`.

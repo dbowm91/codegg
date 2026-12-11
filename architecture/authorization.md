@@ -604,6 +604,7 @@ approval preferences and never project-keyed):
 | `lsp_diagnostics_get` | direct_project | `file.read` |
 | `lsp_diagnostics_subscribe` | direct_project | `file.read` |
 | `lsp_preview_apply` | via_session | `file.modify` |
+| `lsp_preview_read` | direct_project | `file.read` |
 | `lsp_read_get` | direct_project | `file.read` |
 | `lsp_server_status_get` | direct_project | `file.read` |
 | `lsp_workflow_execute` | direct_project | `file.read` |

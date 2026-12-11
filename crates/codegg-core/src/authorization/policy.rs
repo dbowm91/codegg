@@ -1068,16 +1068,16 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::FileModify),
         ),
-        // A preview carries code, so the read mirrors
-        // `lsp_preview_apply`'s scope and takes `FileRead`.
+        // A preview carries code, so the read takes `FileRead`; and the
+        // handle it names is the project's, so it resolves the direct
+        // project (ADR-0089). The apply stays `ViaSession`.
         R::LspPreviewRead { .. } => OperationDescriptor::new(
             "lsp_preview_read",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
-        // An LSP read is a project fact (ADR-0088): these take `DirectProject`.
-        // `lsp_preview_apply` stays `ViaSession` + `FileModify` (ADR-0008), and
-        // `lsp_preview_read` follows once its request carries the locators.
+        // An LSP read is a project fact (ADR-0088): these take `DirectProject`,
+        // while `lsp_preview_apply` stays `ViaSession` + `FileModify` (ADR-0008).
         R::LspReadGet { .. } => OperationDescriptor::new(
             "lsp_read_get",
             ScopeKind::DirectProject,
@@ -2451,7 +2451,8 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         R::LspPreviewRead {
             request: codegg_protocol::lsp::LspPreviewReadDto {
                 preview_id: String::new(),
-                workspace_id: String::new(),
+                project_id: None,
+                workspace_id: None,
                 session_id: String::new(),
             },
         },
@@ -3252,5 +3253,28 @@ mod tests {
         // The mutation is not a read: it keeps the session scope it has
         // always had, so the two directions of this split are both stated.
         assert_eq!(clear.scope_kind, ScopeKind::ViaSession);
+    }
+
+    /// The preview pair on opposite scopes: the project's handle (ADR-0089), the session's write (ADR-0008).
+    #[test]
+    fn the_preview_read_is_the_projects_and_the_apply_is_the_sessions() {
+        let read = operation_descriptor(&CoreRequest::LspPreviewRead {
+            request: codegg_protocol::lsp::LspPreviewReadDto {
+                preview_id: "editor-preview-1".to_owned(),
+                project_id: Some("project-1".to_owned()),
+                workspace_id: Some("workspace-1".to_owned()),
+                session_id: String::new(),
+            },
+        });
+        assert_eq!(read.operation, "lsp_preview_read");
+        assert_eq!(read.scope_kind, ScopeKind::DirectProject);
+        assert_eq!(read.capability_name(), "file.read");
+
+        let apply = operation_descriptor(&CoreRequest::LspPreviewApply {
+            request: dummy_lsp_preview_apply(),
+        });
+        assert_eq!(apply.operation, "lsp_preview_apply");
+        assert_eq!(apply.scope_kind, ScopeKind::ViaSession);
+        assert_eq!(apply.capability_name(), "file.modify");
     }
 }

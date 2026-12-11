@@ -69,6 +69,41 @@ async fn seed_session(
     .expect("seed the session");
 }
 
+/// Register a project over `workspace`, with the durable workspace binding.
+async fn register_project(
+    pool: &sqlx::SqlitePool,
+    workspace: &codegg_core::workspace::WorkspaceId,
+    name: &str,
+) -> String {
+    codegg_core::project_catalog::ProjectCatalog::new(pool.clone())
+        .register_local_project(
+            codegg_core::project_catalog::RegisterLocalProject {
+                display_name: name.to_owned(),
+                description: None,
+                tags: Vec::new(),
+                primary_repository_id: None,
+            },
+            workspace,
+            "m007h",
+        )
+        .await
+        .expect("register the project")
+        .project_id
+        .as_str()
+        .to_owned()
+}
+
+/// The candidate a preview read answered, or `None`.
+async fn read_candidate(
+    daemon: &CoreDaemon,
+    payload: CoreRequest,
+) -> Option<LspPreviewCandidateDto> {
+    match request(daemon, payload).await {
+        CoreResponse::LspPreviewRead { candidate } => candidate,
+        other => panic!("expected a preview read, got {other:?}"),
+    }
+}
+
 fn candidate(preview_id: &str) -> LspPreviewCandidateDto {
     LspPreviewCandidateDto {
         preview_id: preview_id.to_owned(),
@@ -81,10 +116,11 @@ fn candidate(preview_id: &str) -> LspPreviewCandidateDto {
     }
 }
 
-/// A minted preview is readable by the session that minted it and by
-/// no other session, even when both sessions share the workspace.
+/// A minted preview is readable by the project and workspace that minted it.
+/// The minting session is provenance (ADR-0089), so a second session of the
+/// same project reads it and another project does not, on either locator.
 #[tokio::test(flavor = "current_thread")]
-async fn the_lsp_preview_read_answers_only_for_the_session_that_minted_it() {
+async fn the_lsp_preview_read_is_shared_by_the_project_that_minted_it() {
     let pool = common::pool::isolated_pool().await;
     let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
     register_local_client(&daemon);
@@ -95,35 +131,84 @@ async fn the_lsp_preview_read_answers_only_for_the_session_that_minted_it() {
         .await
         .expect("register the workspace");
     let workspace_id = workspace.id.as_str().to_owned();
-    seed_session(&pool, "m007h-project", &workspace_id, "m007h-session-a").await;
-    seed_session(&pool, "m007h-project", &workspace_id, "m007h-session-b").await;
-    daemon
-        .lsp_previews
-        .register("m007h-session-a", candidate("preview-a"));
+    let project_id = register_project(&pool, &workspace.id, "m007h").await;
+    seed_session(&pool, &project_id, &workspace_id, "m007h-session-a").await;
+    seed_session(&pool, &project_id, &workspace_id, "m007h-session-b").await;
+    let other_root = tempfile::tempdir().expect("a second workspace root");
+    let other_workspace = daemon
+        .workspaces
+        .get_or_register(other_root.path())
+        .await
+        .expect("register the other workspace");
+    let other_project = register_project(&pool, &other_workspace.id, "m007h-other").await;
+    seed_session(
+        &pool,
+        &other_project,
+        other_workspace.id.as_str(),
+        "m007h-session-c",
+    )
+    .await;
 
-    let read = |session_id: &str| CoreRequest::LspPreviewRead {
+    daemon.lsp_previews.register(
+        codegg::core::lsp_preview_store::PreviewScope {
+            project_id: project_id.clone(),
+            workspace_id: workspace_id.clone(),
+            session_id: "m007h-session-a".to_owned(),
+        },
+        candidate("preview-a"),
+    );
+
+    let by_workspace = |session_id: &str, workspace: &str| CoreRequest::LspPreviewRead {
         request: LspPreviewReadDto {
             preview_id: "preview-a".to_owned(),
-            workspace_id: workspace_id.clone(),
+            project_id: None,
+            workspace_id: Some(workspace.to_owned()),
             session_id: session_id.to_owned(),
         },
     };
-    match request(&daemon, read("m007h-session-a")).await {
-        CoreResponse::LspPreviewRead { candidate } => {
-            let candidate = candidate.expect("the minting session reads its own candidate");
-            assert_eq!(candidate.preview_id, "preview-a");
-        }
-        other => panic!("expected a preview read, got {other:?}"),
-    }
-    match request(&daemon, read("m007h-session-b")).await {
-        CoreResponse::LspPreviewRead { candidate } => {
-            assert!(
-                candidate.is_none(),
-                "another session must not read a preview it did not mint"
-            );
-        }
-        other => panic!("expected a preview read, got {other:?}"),
-    }
+    let by_session = |session_id: &str| CoreRequest::LspPreviewRead {
+        request: LspPreviewReadDto {
+            preview_id: "preview-a".to_owned(),
+            project_id: None,
+            workspace_id: None,
+            session_id: session_id.to_owned(),
+        },
+    };
+    assert_eq!(
+        read_candidate(&daemon, by_workspace("m007h-session-a", &workspace_id))
+            .await
+            .map(|candidate| candidate.preview_id),
+        Some("preview-a".to_owned()),
+        "the minting session reads its own candidate"
+    );
+    assert_eq!(
+        read_candidate(&daemon, by_workspace("m007h-session-b", &workspace_id))
+            .await
+            .map(|candidate| candidate.preview_id),
+        Some("preview-a".to_owned()),
+        "a second session of the same project is the same reader"
+    );
+    assert_eq!(
+        read_candidate(&daemon, by_session("m007h-session-b"))
+            .await
+            .map(|candidate| candidate.preview_id),
+        Some("preview-a".to_owned()),
+        "a caller that sends only a session still resolves its own project"
+    );
+    assert_eq!(
+        read_candidate(&daemon, by_session("m007h-session-c")).await,
+        None,
+        "a session of another project resolves that project, which holds none"
+    );
+    assert_eq!(
+        read_candidate(
+            &daemon,
+            by_workspace("m007h-session-c", other_workspace.id.as_str())
+        )
+        .await,
+        None,
+        "another project's workspace holds no such candidate"
+    );
 }
 
 /// The security-review run belongs to the daemon and to the session

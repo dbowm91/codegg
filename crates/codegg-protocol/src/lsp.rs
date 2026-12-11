@@ -81,11 +81,15 @@ pub struct LspPreviewApplyRequestDto {
     pub patches: Vec<LspPreviewPatchDto>,
 }
 
-/// Read one reviewable preview candidate the daemon minted.
+/// Read one minted candidate by its project and workspace (ADR-0089).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LspPreviewReadDto {
     pub preview_id: String,
-    pub workspace_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
     pub session_id: String,
 }
 
@@ -103,15 +107,10 @@ pub struct LspPreviewApplyResultDto {
     pub synchronization_errors: Vec<String>,
 }
 
-/// Maximum patches in one reviewable candidate.
-///
-/// Mirrors the apply path's own bound: a candidate with more patches than this
-/// could not be applied, so it is not minted.
+/// Maximum patches in one reviewable candidate — the apply path's own bound.
 pub const MAX_LSP_PREVIEW_CANDIDATE_PATCHES: usize = 100;
 
-/// Maximum bytes in one patch of a reviewable candidate.
-///
-/// Mirrors the apply path's per-patch bound for the same reason.
+/// Maximum bytes in one patch of a reviewable candidate, as the apply path bounds it.
 pub const MAX_LSP_PREVIEW_CANDIDATE_PATCH_BYTES: usize = 50_000;
 
 /// Maximum total patch bytes in one reviewable candidate.

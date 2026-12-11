@@ -1,13 +1,7 @@
 //! Trajectory: LSP **read delivery** correctness (ADR-0012).
 //!
 //! Three properties no unit test could see, each named by the test that pins
-//! it: the publisher had no caller, so the diagnostics stream read as
-//! permanently cold
-//! ([`a_warm_sessions_diagnostics_reach_the_stream_without_a_frontend_asking`]);
-//! a polyglot workspace holding two healthy servers reported "no warm server"
-//! ([`several_warm_servers_are_ambiguous_not_not_ready`]); and a read against
-//! a cold root must start no process, which is a property of the call graph
-//! rather than a check someone remembered to write.
+//! it; the cold-root one is a property of the call graph, not of a check.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,9 +24,9 @@ use codegg_protocol::core::{CoreEvent, CoreRequest, CoreResponse, EventEnvelope,
 use codegg_protocol::document::DocumentScope;
 use codegg_protocol::lsp::{
     LspControlActionDto, LspControlRequestDto, LspDiagnosticsGetRequestDto, LspDiagnosticsStatus,
-    LspDiagnosticsSubscribeRequestDto, LspReadOperation, LspReadPayloadDto, LspReadRequestDto,
-    LspReadResultDto, LspReadStatus, LspServerStatusGetRequestDto, LspWorkflowKindDto,
-    LspWorkflowRequestDto,
+    LspDiagnosticsSubscribeRequestDto, LspPreviewApplyRequestDto, LspPreviewPatchDto,
+    LspPreviewReadDto, LspReadOperation, LspReadPayloadDto, LspReadRequestDto, LspReadResultDto,
+    LspReadStatus, LspServerStatusGetRequestDto, LspWorkflowKindDto, LspWorkflowRequestDto,
 };
 use egglsp::{LspConfig, LspRule};
 use serde_json::{json, Value};
@@ -44,17 +38,15 @@ const M002_LATENCY_SAMPLE_COUNT: usize = 31;
 const MEMBER: &str = "client-member";
 const PEER: &str = "client-peer";
 const MAINTAINER: &str = "client-maintainer";
+const STRANGER: &str = "client-stranger";
 const SERVER: &str = "rust-analyzer";
 const OTHER_SERVER: &str = "gopls";
 
 /// The bin target's file name, shared by the root package and this family.
 const SERVER_BINARY: &str = "codegg-lsp-test-server";
 
-/// Locate the fake LSP server this family drives.
-///
-/// `CARGO_BIN_EXE_<name>` is set only for the package that declares the bin,
-/// and the bin is the root package's: resolve an override, then a built
-/// artefact, then the compile-time value where cargo does provide one.
+/// Locate the fake LSP server this family drives: an override, then a built
+/// artefact, then `CARGO_BIN_EXE_<name>` (set only for the declaring package).
 fn fake_server() -> PathBuf {
     if let Some(explicit) = std::env::var_os("CODEGG_LSP_TEST_SERVER") {
         let explicit = PathBuf::from(explicit);
@@ -104,9 +96,8 @@ fn initialized_step(then: Vec<Value>) -> Value {
     json!({"type": "ExpectNotification", "method": "initialized", "then": then})
 }
 
-/// The URI is literal: `__SOURCE_URI__` is a token of the *production* test
-/// harness, not of this scenario engine, and a scenario that leaves it
-/// unsubstituted sends a notification for a file that does not exist.
+/// The URI is literal: `__SOURCE_URI__` belongs to the production harness, and
+/// leaving it unsubstituted notifies a file that does not exist.
 fn push_diagnostic_step(uri: &str) -> Value {
     json!({
         "type": "SendNotification",
@@ -132,8 +123,8 @@ fn hover_step(result: Value) -> Value {
     })
 }
 
-/// A scenario that only cares that the server came up and answered: these
-/// tests assert on the **daemon's** resolution, not on message ordering.
+/// A scenario that only cares the server came up: these assert on the
+/// **daemon's** resolution, not on message ordering.
 fn scenario(name: &str, steps: Vec<Value>) -> Value {
     json!({
         "name": name,
@@ -172,11 +163,8 @@ fn rule_for(root: &Path, id: &str, extension: &str, steps: Vec<Value>) -> LspRul
     }
 }
 
-/// A service with `rust-analyzer` answering `.rs` and `gopls` answering
-/// `.go`, both rooted at the same workspace.
-///
-/// Two roots would make the polyglot case unrepresentable; one root with two
-/// claims is the case that actually happens.
+/// `rust-analyzer` answering `.rs` and `gopls` answering `.go`, both rooted at
+/// the same workspace — two roots would make the polyglot case unrepresentable.
 fn service_for(root: &Path, rust_steps: Vec<Value>, go_steps: Vec<Value>) -> Arc<LspService> {
     LspService::new_arc(LspConfig::Rules(HashMap::from([
         (SERVER.into(), rule_for(root, SERVER, "rs", rust_steps)),
@@ -198,11 +186,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// Open the Rust document through the daemon.
-    ///
-    /// This does two things the tests need and neither is incidental: it is
-    /// what binds the calling client to the project scope and pushes the
-    /// document to the configured server.
+    /// Open the Rust document: this binds the calling client to the project
+    /// scope and pushes the document to the configured server.
     async fn open_lib(&self) {
         match call(
             &self.daemon,
@@ -605,9 +590,8 @@ async fn two_authorized_clients_keep_independent_diagnostics_subscriptions() {
     ));
 }
 
-/// One shared in-memory database: a plain `sqlite::memory:` pool gives each
-/// connection its own empty one, which a spawned publication or the context
-/// resolver behind a command would read as missing rows.
+/// One shared in-memory database: `sqlite::memory:` gives each connection its
+/// own empty one, which a spawned publication reads as missing rows.
 async fn test_pool() -> sqlx::SqlitePool {
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use std::str::FromStr;
@@ -663,15 +647,13 @@ async fn call(daemon: &CoreDaemon, client: &str, request: CoreRequest) -> CoreRe
     .unwrap()
 }
 
-/// A workspace holding one Rust and one Go source file, a daemon bound to two
-/// fake servers, and a member client entitled to read.
+/// One Rust and one Go source file, two fake servers, one entitled reader.
 async fn fixture(behaviour: RustBehaviour, go_steps: Vec<Value>) -> Fixture {
     let temp = TempDir::new().unwrap();
     let root = temp.path().to_path_buf();
     std::fs::create_dir_all(root.join("src")).unwrap();
-    // Both manifests at one root: `find_project_root` then resolves a `.rs`
-    // and a `.go` file to the *same* project root, which is what puts two
-    // warm clients under one root key prefix.
+    // Both manifests at one root, so a `.rs` and a `.go` file resolve to the
+    // same project root and two warm clients share one key prefix.
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname='m013'\nversion='0.1.0'\nedition='2021'\n",
@@ -806,6 +788,14 @@ async fn fixture(behaviour: RustBehaviour, go_steps: Vec<Value>) -> Fixture {
         None,
         maintainer,
     );
+    // A principal the project never admitted: refused before the store.
+    let stranger = human_token(&team, "Stranger", STRANGER).await;
+    daemon.clients.register_with_principal(
+        STRANGER.to_owned(),
+        format!("{STRANGER}-name"),
+        None,
+        stranger,
+    );
     let peer = human_token(&team, "Peer", PEER).await;
     let peer_principal = team
         .get_principal(peer.principal_id())
@@ -822,8 +812,7 @@ async fn fixture(behaviour: RustBehaviour, go_steps: Vec<Value>) -> Fixture {
     daemon
         .clients
         .register_with_principal(PEER.to_owned(), format!("{PEER}-name"), None, peer);
-    // A live session, as the idle wake and the diagnostics cadence both see
-    // it. The cadence enumerates this registry, not the session table.
+    // A live session: the cadence enumerates this registry, not the table.
     daemon
         .bind_runtime_for_session(&session_id)
         .await
@@ -851,6 +840,8 @@ enum RustBehaviour {
     Workflow,
     /// Answer enough hovers for the bounded latency sample.
     LatencySample,
+    /// Answer one formatting edit, so a complete preview mints a handle.
+    FormatPreview,
     SelectionRange,
     InvalidSelectionRange,
     DeepSelectionRange,
@@ -865,6 +856,14 @@ impl RustBehaviour {
                 "method": "initialize",
                 "then": [{"type": "RespondResult", "result": {"capabilities": {
                     "documentSymbolProvider": true
+                }}}]
+            }),
+            RustBehaviour::FormatPreview => json!({
+                "type": "ExpectRequest",
+                "method": "initialize",
+                "then": [{"type": "RespondResult", "result": {"capabilities": {
+                    "hoverProvider": true,
+                    "documentFormattingProvider": true
                 }}}]
             }),
             RustBehaviour::SelectionRange
@@ -917,6 +916,21 @@ impl RustBehaviour {
                     }));
                 }
             }
+            RustBehaviour::FormatPreview => steps.push(json!({
+                "type": "ExpectRequest",
+                "method": "textDocument/formatting",
+                "then": [{
+                    "type": "RespondResult",
+                    "result": [{
+                        "range": {
+                            "start": {"line": 0, "character": 0},
+                            // 27 = len("pub fn alpha() -> u32 { 1 }").
+                            "end": {"line": 0, "character": 27}
+                        },
+                        "newText": "pub fn alpha() -> u64 { 1 }\n"
+                    }]
+                }]
+            })),
             RustBehaviour::InvalidSelectionRange => steps.push(json!({
                 "type": "ExpectRequest",
                 "method": "textDocument/selectionRange",
@@ -971,6 +985,7 @@ impl RustBehaviour {
             RustBehaviour::Diagnostics => 0,
             RustBehaviour::MultiClientParity => 2,
             RustBehaviour::SelectionRange
+            | RustBehaviour::FormatPreview
             | RustBehaviour::Workflow
             | RustBehaviour::InvalidSelectionRange
             | RustBehaviour::DeepSelectionRange
@@ -1537,19 +1552,16 @@ fn go_only_warming() -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_warm_sessions_diagnostics_reach_the_stream_without_a_frontend_asking() {
-    // W1. Before this milestone nothing called
-    // `publish_changed_diagnostics`, so no amount of waiting produced this
-    // event: the daemon had a correct publisher and no driver.
+    // W1. Nothing called `publish_changed_diagnostics`: a correct publisher
+    // with no driver produced no event however long the test waited.
     let fixture = fixture(RustBehaviour::Diagnostics, go_only_warming()).await;
     let mut events = fixture.daemon.event_log.subscribe();
 
-    // Warm exactly one server, so the driver has one session with a warm
-    // client and nothing else to publish.
+    // Warm exactly one server: one session with a warm client.
     fixture.open_lib().await;
 
-    // Poll the cadence rather than sleeping through the real interval: the
-    // point is that *one pass of the real driver* finds the work, not that
-    // the interval happens to be short.
+    // Poll the cadence: the point is that one pass of the real driver finds
+    // the work, not that the interval happens to be short.
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut seen = None;
     while Instant::now() < deadline && seen.is_none() {
@@ -2010,4 +2022,117 @@ async fn m002_records_cold_warm_and_cpu_loaded_lsp_request_latency() {
         percentile_ms(&mut warm_loaded_coordinated, 50),
         percentile_ms(&mut warm_loaded_coordinated, 95),
     );
+}
+
+/// A read with no session mints a handle its project reads back (ADR-0089).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sessionless_preview_is_readable_by_the_project_that_minted_it() {
+    let fixture = fixture(RustBehaviour::FormatPreview, go_only_warming()).await;
+    fixture.open_lib().await;
+
+    let mut request = read_request(&fixture, Some(SERVER));
+    request.operation = LspReadOperation::FormatPreview;
+    request.session_id = String::new();
+    request.project_id = Some(fixture.project_id.clone());
+    request.workspace_id = Some(fixture.workspace_id.clone());
+    let result = as_read(call(&fixture.daemon, MEMBER, CoreRequest::LspReadGet { request }).await);
+    assert_eq!(result.status, LspReadStatus::Ready);
+    let minted = match result.payload {
+        Some(LspReadPayloadDto::FormatPreview(preview)) => preview
+            .candidate
+            .expect("a complete preview mints a candidate"),
+        other => panic!("expected a format preview, got {other:?}"),
+    };
+
+    let response = call(
+        &fixture.daemon,
+        MEMBER,
+        CoreRequest::LspPreviewRead {
+            request: LspPreviewReadDto {
+                preview_id: minted.preview_id.clone(),
+                project_id: Some(fixture.project_id.clone()),
+                workspace_id: Some(fixture.workspace_id.clone()),
+                session_id: String::new(),
+            },
+        },
+    )
+    .await;
+    match response {
+        CoreResponse::LspPreviewRead {
+            candidate: Some(read_back),
+        } => assert_eq!(read_back.preview_id, minted.preview_id),
+        other => panic!("expected the minted candidate, got {other:?}"),
+    }
+}
+
+/// A caller with no grant is refused before the store: no existence oracle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_read_by_an_unaffiliated_client_is_refused() {
+    let fixture = fixture(RustBehaviour::FormatPreview, go_only_warming()).await;
+    fixture.open_lib().await;
+
+    let response = call(
+        &fixture.daemon,
+        STRANGER,
+        CoreRequest::LspPreviewRead {
+            request: LspPreviewReadDto {
+                preview_id: "editor-preview-1".to_owned(),
+                project_id: Some(fixture.project_id.clone()),
+                workspace_id: Some(fixture.workspace_id.clone()),
+                session_id: String::new(),
+            },
+        },
+    )
+    .await;
+    match response {
+        CoreResponse::Error { code, .. } => assert!(
+            code.starts_with("authorization") || code == "forbidden" || code == "not_found",
+            "an unaffiliated client is refused by authorization, got {code}"
+        ),
+        other => panic!("expected an authorization refusal, got {other:?}"),
+    }
+}
+
+/// The apply still needs a session, and the session resolves its scope.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_preview_apply_still_names_a_session() {
+    let fixture = fixture(RustBehaviour::FormatPreview, go_only_warming()).await;
+    let apply = |session_id: &str| CoreRequest::LspPreviewApply {
+        request: LspPreviewApplyRequestDto {
+            preview_id: "editor-preview-1".to_owned(),
+            preview_revision: 1,
+            preview_digest: "0".repeat(64),
+            kind: "formatting".to_owned(),
+            title: "Format src/lib.rs".to_owned(),
+            provenance: "editor:format:src/lib.rs".to_owned(),
+            workspace_id: fixture.workspace_id.clone(),
+            session_id: session_id.to_owned(),
+            turn_id: None,
+            patches: vec![LspPreviewPatchDto {
+                path: "src/lib.rs".to_owned(),
+                patch: String::new(),
+                original_hash: "0".repeat(64),
+            }],
+        },
+    };
+    match call(&fixture.daemon, MEMBER, apply("")).await {
+        CoreResponse::Error { code, .. } => assert_eq!(
+            code, "authorization_scope_required",
+            "without a session the write resolves no project scope at all"
+        ),
+        other => panic!("expected the sessionless apply to be refused, got {other:?}"),
+    }
+    match call(&fixture.daemon, MEMBER, apply(&fixture.session_id)).await {
+        CoreResponse::Error { code, message } => {
+            assert_eq!(
+                code, "lsp_preview_apply_failed",
+                "naming the session is what gives the write its scope: {message}"
+            );
+            assert!(
+                message.contains("digest"),
+                "the named request reaches the applier, which refuses its candidate: {message}"
+            );
+        }
+        other => panic!("expected the applier to refuse the candidate, got {other:?}"),
+    }
 }
