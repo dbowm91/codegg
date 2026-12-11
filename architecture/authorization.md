@@ -903,6 +903,20 @@ scripts/verify.sh quick
 
 ## Source verification
 
+**2026-12-11 re-verification (S004 WP-D and WP-B).** Six LSP descriptors now
+state `direct_project` + `file.read`: `lsp_read_get`, `lsp_completion_get`,
+`lsp_server_status_get`, `lsp_cache_status_get`, `lsp_workflow_execute` (WP-D)
+and `lsp_preview_read` (WP-B, once its request carried the locators).
+`lsp_preview_apply` stays `via_session` + `file.modify`, and `lsp_control`'s
+mutating arm stays `via_session` + `lsp.control`. Checked at `ecf4ce8cb`
+against `operation_descriptor` in
+`crates/codegg-core/src/authorization/policy.rs` and the runtime that resolves
+each request: `resolve_authorization_project` in `src/core/daemon.rs` reads
+the direct locator, and its `session_id_for_request` boundary treats an empty
+session as no scope rather than as `Some("")`. The matrix guard verifies the
+table against the descriptor; a policy test asserts the preview pair's two
+scope kinds directly.
+
 **2026-12-10 re-verification (S002 WP-D).** Checked the trust request variants in
 `crates/codegg-protocol/src/core.rs` against `operation_descriptor` in
 `crates/codegg-core/src/authorization/policy.rs` and the `ScopeKind::Opaque`
