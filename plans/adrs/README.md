@@ -406,3 +406,43 @@ this index. This worktree's maximum allocation at acceptance was ADR-0089, so th
 is **ADR-0090**, subject to the cross-branch check that ADR-0065's note records. Other branches
 were not exhaustively searched; if one has already allocated ADR-0089 or ADR-0090, renumber rather
 than merging two decisions into one file.
+
+## ADR-0090 Helix-compatible language configuration (accepted 2026-12-11)
+
+`ADR-0090-helix-compatible-language-configuration-contract.md` was **accepted** by the
+repository owner on 2026-12-11, choosing Option A. It exists because a language cannot be added from configuration at all — the
+compiled server definitions and every detection, root and launch path have a `&'static`
+shape — and because `LspRule::Active.extensions` is advertised in `docs/LSP.md`
+and read by no production code.
+
+The decision: language configuration is a Helix-format `languages.toml` in three
+layers — the compiled definitions as the base layer, `<config dir>/codegg/languages.toml`,
+then `.codegg/languages.toml` — merged with Helix's own by-name field-replacement
+semantics, over one catalog that becomes the single authority for detection, server binding
+and root markers. Helix keys CodeGG has no subsystem for are accepted and reported as unused
+rather than rejected, because a grammar that refuses `scope` cannot load a real Helix
+file while still claiming compatibility. A project layer may not state `command`,
+`args`, `environment`, `config`, `timeout` or `required-root-patterns`: such a
+key is refused with a report while the rest of the layer applies. That is narrower than Helix,
+which gates its whole project layer behind workspace trust, and it is stricter because CodeGG
+has no local workspace-trust mechanism today. `extensions` is deleted from both schema
+types rather than revived, because it attaches a file type to a server and would be a second
+declaration place the moment a language file exists.
+
+Three options are recorded and rejected: Helix-shaped keys inside the daemon YAML/JSONC schema,
+whose untagged enums silently discard a whole file on one mistyped field; making `extensions`
+work and adding nothing else, which cannot express a language CodeGG does not know; and a
+shipped TOML asset replacing the compiled table, which the decision defers.
+
+Acceptance on 2026-12-11 authorizes M001 at
+`plans/implementation/config-declared-languages/001-languages-toml-and-the-language-catalog.md`
+and nothing else; M002 and M003 were defined in
+`plans/subsystems/config-declared-languages-roadmap.md`, were not drafted when the
+ADR was accepted, and were drafted on 2026-12-11 at the owner's request as
+`proposed` plans, which is not authorization.
+It does not amend ADR-0056, ADR-0012, ADR-0008, ADR-0034 or ADR-0084, and it moves no
+execution: the node that owns the workspace still runs the server.
+
+ADR-0089 is spent, and this worktree's next free number is **ADR-0091**, subject to the
+cross-branch check that ADR-0065's note records. Other branches were not exhaustively searched;
+if one has already allocated ADR-0090, renumber rather than merging two decisions into one file.
