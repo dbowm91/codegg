@@ -58,10 +58,51 @@ const MAINTAINER: &str = "client-maintainer";
 const SERVER: &str = "rust-analyzer";
 const OTHER_SERVER: &str = "gopls";
 
+/// The bin target's file name, shared by the root package and this family.
+const SERVER_BINARY: &str = "codegg-lsp-test-server";
+
+/// Locate the fake LSP server this family drives.
+///
+/// `CARGO_BIN_EXE_<name>` is set only for a package's **own** integration
+/// tests. The bin belongs to the root package and this family to
+/// `codegg-tui`, so the variable is absent here and the server is found the
+/// way a maintainer would find it: an explicit override, a previously built
+/// target, then the compile-time value where cargo does provide it.
 fn fake_server() -> PathBuf {
-    option_env!("CARGO_BIN_EXE_codegg-lsp-test-server")
-        .map(PathBuf::from)
-        .expect("build with lsp-test-support")
+    if let Some(explicit) = std::env::var_os("CODEGG_LSP_TEST_SERVER") {
+        let explicit = PathBuf::from(explicit);
+        assert!(
+            explicit.is_file(),
+            "CODEGG_LSP_TEST_SERVER names {}, which is not a file",
+            explicit.display()
+        );
+        return explicit;
+    }
+    if let Some(built) = option_env!("CARGO_BIN_EXE_codegg-lsp-test-server") {
+        return PathBuf::from(built);
+    }
+    // A test executable lives at `<target>/<profile>/deps/<family>-<hash>`,
+    // so its grandparent is the profile directory the bin lands in — which
+    // honours CARGO_TARGET_DIR without this file guessing at one.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(profile_dir) = executable.parent().and_then(Path::parent) {
+            candidates.push(profile_dir.join(SERVER_BINARY));
+        }
+    }
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for profile in ["debug", "release"] {
+        candidates.push(workspace.join("target").join(profile).join(SERVER_BINARY));
+    }
+    if let Some(found) = candidates.into_iter().find(|candidate| candidate.is_file()) {
+        return found;
+    }
+    panic!(
+        "could not find the {SERVER_BINARY} binary.\n\
+         Build it once: cargo build -p codegg --features lsp-test-support \\
+         --bin {SERVER_BINARY}\n\
+         Or point this family at one: CODEGG_LSP_TEST_SERVER=/path/to/{SERVER_BINARY}"
+    )
 }
 
 fn init_step() -> Value {
@@ -195,6 +236,18 @@ impl Fixture {
         {
             CoreResponse::DocumentSnapshot { .. } => {}
             other => panic!("document open failed: {other:?}"),
+        }
+        // ADR-0065: an interactive open answers `Pending` and publishes on
+        // its own task, so the response is not the point a server is warm.
+        // The wait is on the publication the open scheduled, and it is
+        // bounded so a publication that never lands fails here by name.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.service.client_keys().await.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the open scheduled no language-server publication within 10s"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 }
@@ -572,10 +625,31 @@ async fn two_authorized_clients_keep_independent_diagnostics_subscriptions() {
     ));
 }
 
+/// One shared in-memory database, not one database per pooled connection.
+///
+/// A plain `sqlite::memory:` pool hands each connection its own empty
+/// database, so a second concurrent acquisition — a spawned publication, the
+/// context resolver behind a command — reads a schema with none of the
+/// fixture's rows. The named shared cache makes every connection see the one
+/// database the fixture wrote.
 async fn test_pool() -> sqlx::SqlitePool {
-    let pool = sqlx::SqlitePool::connect("sqlite::memory:")
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use std::str::FromStr;
+
+    let url = format!(
+        "file:m013_{}?mode=memory&cache=shared",
+        uuid::Uuid::new_v4().simple()
+    );
+    let options = SqliteConnectOptions::from_str(&url)
+        .expect("valid isolated sqlite options")
+        .create_if_missing(true)
+        .busy_timeout(Duration::from_secs(5))
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
         .await
-        .expect("in-memory pool");
+        .expect("connect isolated sqlite pool");
     codegg_core::session::schema::migrate(&pool)
         .await
         .expect("migrate test pool");
@@ -688,6 +762,20 @@ async fn fixture(behaviour: RustBehaviour, go_steps: Vec<Value>) -> Fixture {
     .execute(&pool)
     .await
     .unwrap();
+    // The session row above is the legacy projection. The daemon's command
+    // path resolves a session through its canonical
+    // `session_project_binding`, so an unbound session is refused with
+    // "session binding was not found" before any command runs.
+    codegg_core::project_storage::ProjectStorage::new(pool.clone())
+        .bind_session(
+            &session_id,
+            &ProjectId::parse(&project_id).expect("registered project id parses"),
+            &codegg_core::workspace::WorkspaceId::parse(&workspace_id)
+                .expect("registered workspace id parses"),
+            "test",
+        )
+        .await
+        .expect("bind the fixture session to its project and workspace");
 
     let team = TeamStore::new(pool.clone());
     let member = human_token(&team, "Member", MEMBER).await;
@@ -1413,8 +1501,8 @@ fn review_command(fixture: &Fixture, path: &str) -> CoreRequest {
             workspace_id: fixture.workspace_id.clone(),
             session_id: Some(fixture.session_id.clone()),
         },
-        "lsp_review_file",
-        "",
+        "lsp",
+        "review file",
         path,
     )
 }
@@ -1949,3 +2037,4 @@ async fn m002_records_cold_warm_and_cpu_loaded_lsp_request_latency() {
         percentile_ms(&mut warm_loaded_coordinated, 95),
     );
 }
+
