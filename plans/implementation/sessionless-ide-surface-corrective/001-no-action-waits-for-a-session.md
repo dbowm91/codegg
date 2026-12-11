@@ -306,7 +306,8 @@ names the catalogue fallback it used.
 attached document, project and workspace; `current_lsp_scope` stops returning `None` for a missing
 session; both warnings are rewritten without a session precondition. Acceptance: a unit test builds a
 scope with no session, and `check_no_session_named_refusals.py` gains the `session-bound` fragment
-with its self-test.
+with its self-test — plus the sibling shape `session has no bound`, because the editor's document
+open carried it while the scope it needed came from the active tab.
 
 **WP-J — live receipt.** One launch in a never-seen directory: open a file, ask for hover and for
 completion, and capture the frame. Acceptance: no frame says `session-bound`, and the status row

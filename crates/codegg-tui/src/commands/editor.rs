@@ -332,7 +332,7 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
     if scope.project_id.is_empty() || scope.workspace_id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Cannot open document: the attached session has no bound project/workspace.");
+            .warning("Cannot open document: the active tab has no bound project/workspace.");
         return;
     }
     let Some(core_client) = app.core_client.clone() else {

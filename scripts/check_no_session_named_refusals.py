@@ -56,6 +56,10 @@ FORBIDDEN = (
     # A precondition phrased as "session-bound" is the same refusal, and it
     # is how two editor reads (LSP and completion) escaped this guard.
     "session-bound",
+    # The editor's document open said "the attached session has no bound
+    # project/workspace" while the scope it needed came from the active tab;
+    # neither fragment above matches that shape.
+    "session has no bound",
 )
 
 WHITESPACE = re.compile(r"\s+")
@@ -148,8 +152,18 @@ def self_test() -> int:
             "}\n",
             encoding="utf-8",
         )
+        bound = root / "bound.rs"
+        bound.write_text(
+            "pub fn refuse() -> String {\n"
+            "    \"Cannot open document: the attached session has no bound project/workspace.\"\n"
+            "        .to_string()\n"
+            "}\n",
+            encoding="utf-8",
+        )
         if not scan_file(bad):
             failures.append("the injected production refusal was not detected")
+        if not scan_file(bound):
+            failures.append("the injected \"session has no bound\" refusal was not detected")
         if scan_file(good):
             failures.append("a cfg(test) assertion was reported as shipped copy")
     if failures:
