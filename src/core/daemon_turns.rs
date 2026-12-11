@@ -824,6 +824,14 @@ impl CoreDaemon {
                     }
                 };
 
+                // Agent trust: the one gate every agent run passes through.
+                if let Some(refusal) =
+                    super::daemon_projects::agent_execution_refusal(self, &runtime.workspace_root)
+                        .await
+                {
+                    return Ok(refusal);
+                }
+
                 // Session-open and manual refreshes converge here as the
                 // final correctness gate: the turn captures the currently
                 // published immutable generation before runtime assembly.
@@ -3598,13 +3606,28 @@ mod tests {
         (daemon, runtime)
     }
 
-    /// Create a session bound to a real workspace root, the same way the
-    /// existing daemon turn tests do, and return its id.
     async fn create_session(daemon: &CoreDaemon) -> String {
         let workspace_dir = tempfile::tempdir().expect("workspace temp dir");
+        // Keep the temp dir alive for the lifetime of the session row.
+        let path = workspace_dir.path().to_path_buf();
+        std::mem::forget(workspace_dir);
+        let session_id = create_session_at(daemon, &path).await;
+        let workspace = session_workspace(daemon, &session_id).await;
+        record_trust(
+            daemon,
+            &workspace.canonical_root,
+            codegg_core::AgentTrustState::Allowed,
+            None,
+        )
+        .await;
+        session_id
+    }
+
+    /// Create a session bound to `root`, which the caller keeps alive.
+    async fn create_session_at(daemon: &CoreDaemon, root: &std::path::Path) -> String {
         let workspace = daemon
             .workspaces
-            .get_or_register(workspace_dir.path())
+            .get_or_register(root)
             .await
             .expect("register workspace");
         let project = codegg_core::project_catalog::ProjectCatalog::new(
@@ -3622,13 +3645,10 @@ mod tests {
         )
         .await
         .expect("register project");
-        // Keep the temp dir alive for the lifetime of the session row.
-        let path = workspace_dir.path().to_path_buf();
-        std::mem::forget(workspace_dir);
         let request = crate::core::new_request(
             "req-create".into(),
             CoreRequest::SessionCreate {
-                directory: path.to_string_lossy().into_owned(),
+                directory: root.to_string_lossy().into_owned(),
                 title: None,
                 project_id: Some(project.project_id.as_str().to_string()),
                 workspace_id: Some(workspace.id.as_str().to_string()),
@@ -3642,6 +3662,266 @@ mod tests {
             CoreResponse::Session { session } => session.id,
             other => panic!("expected Session, got {other:?}"),
         }
+    }
+
+    async fn session_workspace(
+        daemon: &CoreDaemon,
+        session_id: &str,
+    ) -> Arc<codegg_core::workspace::WorkspaceRecord> {
+        let session = SessionStore::new(daemon.pool.clone().expect("daemon pool"))
+            .get(session_id)
+            .await
+            .expect("session row")
+            .expect("session row");
+        let workspace_id = codegg_core::workspace::WorkspaceId::parse(
+            session.workspace_id.expect("session workspace").as_str(),
+        )
+        .expect("workspace id");
+        daemon
+            .workspaces
+            .resolve(&workspace_id)
+            .await
+            .expect("workspace record")
+    }
+
+    async fn record_trust(
+        daemon: &CoreDaemon,
+        canonical_root: &std::path::Path,
+        state: codegg_core::AgentTrustState,
+        git_common_dir: Option<&std::path::Path>,
+    ) {
+        let common = git_common_dir.map(|path| path.to_string_lossy().into_owned());
+        codegg_core::ProjectAgentTrustStore::new(daemon.pool.clone().expect("daemon pool"))
+            .record(&canonical_root.to_string_lossy(), common.as_deref(), state)
+            .await
+            .expect("record the trust decision");
+    }
+
+    async fn record_session_trust(
+        daemon: &CoreDaemon,
+        session_id: &str,
+        state: codegg_core::AgentTrustState,
+    ) {
+        let workspace = session_workspace(daemon, session_id).await;
+        record_trust(daemon, &workspace.canonical_root, state, None).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_blocked_directory_refuses_the_ordinary_turn_before_the_agent_run() {
+        let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
+        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Denied).await;
+        let directory = session_workspace(&daemon, &session_id)
+            .await
+            .canonical_root
+            .to_string_lossy()
+            .into_owned();
+        let response = daemon
+            .handle_request(turn_request(&session_id, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        let (code, message) = match response {
+            CoreResponse::Error { code, message } => (code, message),
+            other => panic!("expected the typed refusal, got {other:?}"),
+        };
+        assert_eq!(code, "agent_trust_denied");
+        assert!(
+            message.contains(&directory),
+            "the refusal must name the directory: {message}"
+        );
+        assert!(
+            message.contains("agents are not permitted"),
+            "the refusal must say what it withholds: {message}"
+        );
+        assert!(
+            !runtime.called.load(Ordering::SeqCst),
+            "no agent run may start in a blocked directory"
+        );
+        let bound = daemon.sessions.get(&session_id).expect("the bound runtime");
+        assert!(
+            bound.active_turn.read().await.is_none(),
+            "a refused turn must not claim the session"
+        );
+        assert_eq!(
+            *bound.status.read().await,
+            crate::core::session_runtime::RuntimeSessionStatus::Idle,
+            "a refused turn must leave the session idle"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unanswered_directory_refuses_the_ordinary_turn() {
+        let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
+        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Unanswered).await;
+        let response = daemon
+            .handle_request(turn_request(&session_id, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        match response {
+            CoreResponse::Error { code, message } => {
+                assert_eq!(code, "agent_trust_unanswered");
+                assert!(
+                    message.contains("no trust decision"),
+                    "the refusal must say why it refuses: {message}"
+                );
+            }
+            other => panic!("expected the typed refusal, got {other:?}"),
+        }
+        assert!(
+            !runtime.called.load(Ordering::SeqCst),
+            "an unanswered directory runs no agent"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_stored_grant_alone_decides_whether_the_turn_runs() {
+        let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
+        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Denied).await;
+        let refused = daemon
+            .handle_request(turn_request(&session_id, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        assert!(
+            matches!(&refused, CoreResponse::Error { code, .. } if code == "agent_trust_denied"),
+            "a blocked directory must refuse, got {refused:?}"
+        );
+        assert!(!runtime.called.load(Ordering::SeqCst));
+        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Allowed).await;
+        let admitted = daemon
+            .handle_request(turn_request(&session_id, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        assert!(
+            !matches!(admitted, CoreResponse::Error { .. }),
+            "the same session must run once its directory is allowed, got {admitted:?}"
+        );
+        assert!(
+            runtime.called.load(Ordering::SeqCst),
+            "the admitted turn reaches the runtime"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_blocked_directory_refuses_a_session_prompt_submit() {
+        let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
+        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Denied).await;
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-session-prompt".into(),
+                CoreRequest::SessionPromptSubmit {
+                    session_id: session_id.clone(),
+                    text: "hello".into(),
+                    plan_mode: false,
+                    human_shell_promotion_ids: vec![],
+                },
+            ))
+            .await
+            .expect("session prompt submit");
+        match response {
+            CoreResponse::Error { code, .. } => assert_eq!(code, "agent_trust_denied"),
+            other => panic!("expected the typed refusal, got {other:?}"),
+        }
+        assert!(
+            !runtime.called.load(Ordering::SeqCst),
+            "the prompt must never reach the runtime"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_linked_worktree_inherits_the_allowed_launch_directory() {
+        let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
+        let repository = session_workspace(&daemon, &session_id)
+            .await
+            .canonical_root
+            .clone();
+        let common = repository.join(".git");
+        let worktree_meta = common.join("worktrees").join("feature");
+        std::fs::create_dir_all(&worktree_meta).expect("worktree metadata");
+        std::fs::write(worktree_meta.join("commondir"), "../..\n").expect("commondir");
+        let allowed = daemon
+            .handle_request(crate::core::new_request(
+                "req-allow".into(),
+                CoreRequest::ProjectAgentTrustRecord {
+                    workspace_id: session_workspace(&daemon, &session_id)
+                        .await
+                        .id
+                        .as_str()
+                        .to_owned(),
+                    allowed: true,
+                },
+            ))
+            .await
+            .expect("record agent trust");
+        assert!(
+            matches!(
+                allowed,
+                CoreResponse::ProjectAgentTrust {
+                    state: crate::protocol::core::ProjectAgentTrustState::Allowed
+                }
+            ),
+            "the launch directory must be allowed, got {allowed:?}"
+        );
+        let worktree = repository.join("feature");
+        std::fs::create_dir_all(&worktree).expect("worktree dir");
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", worktree_meta.display()),
+        )
+        .expect("gitdir pointer");
+        let worktree_session = create_session_at(&daemon, &worktree).await;
+        let response = daemon
+            .handle_request(turn_request(&worktree_session, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        assert!(
+            !matches!(response, CoreResponse::Error { .. }),
+            "an allowed repository's worktree must run, got {response:?}"
+        );
+        assert!(
+            runtime.called.load(Ordering::SeqCst),
+            "the inherited grant admits the turn"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_blocked_directory_leaves_the_project_surfaces_working() {
+        let (_env, daemon, _runtime, _pool, session_id) = daemon_with_selected_model().await;
+        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Denied).await;
+        let projects = daemon
+            .handle_request(crate::core::new_request(
+                "req-projects".into(),
+                CoreRequest::ProjectList {
+                    include_archived: false,
+                    limit: 10,
+                },
+            ))
+            .await
+            .expect("project list");
+        assert!(
+            !matches!(projects, CoreResponse::Error { .. }),
+            "the project list must not depend on the grant, got {projects:?}"
+        );
+        let trust = daemon
+            .handle_request(crate::core::new_request(
+                "req-trust".into(),
+                CoreRequest::ProjectAgentTrustRead {
+                    workspace_id: session_workspace(&daemon, &session_id)
+                        .await
+                        .id
+                        .as_str()
+                        .to_owned(),
+                },
+            ))
+            .await
+            .expect("trust read");
+        assert!(
+            matches!(
+                trust,
+                CoreResponse::ProjectAgentTrust {
+                    state: crate::protocol::core::ProjectAgentTrustState::Denied
+                }
+            ),
+            "the box must keep its recorded answer, got {trust:?}"
+        );
     }
 
     async fn seed_connection(pool: &sqlx::SqlitePool, kind: ProviderKind) -> ProviderConnectionId {

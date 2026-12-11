@@ -94,6 +94,14 @@ instructions into the candidate. See `architecture/agent.md`.
    because `state_changed` needs a drained file-change bus event. A
    `ProgressSignal` variant with no producer is a claim, not a hook.
 
+10. **Agent trust is enforced at one boundary, never in a frontend.**
+   `agent_execution_refusal` (`src/core/daemon_projects.rs`) is consulted by
+   `CoreDaemon::handle_turns_request`'s `TurnSubmit` arm after the runtime binds
+   its canonical root and before any turn state is claimed. Only `allowed` and
+   `InheritedFromAllowedRepository` permit a run; a second check elsewhere is a
+   bypass waiting to diverge, and a frontend check would miss the scheduler and
+   every other client. See `architecture/workspace.md`.
+
 ## Orientation Facts
 
 - **A turn is one `AgentLoop` instance.** `DefaultTurnRuntime::run_turn`

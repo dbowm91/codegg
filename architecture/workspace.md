@@ -235,6 +235,36 @@ so changing the active session cannot retarget an in-flight turn or job. The
 daemon process cwd is never changed. `/sessions` remains project-scoped and
 labels that scope; cross-project navigation uses the authorized project picker.
 
+## Agent trust is a directory grant
+
+An agent run needs its launch directory's permission, stored durably per
+canonical directory in `project_agent_trust`
+(`crates/codegg-core/src/project_agent_trust.rs`). Three states:
+`unanswered` (the absent value), `allowed`, `denied`.
+`ProjectAgentTrustStore::resolve` answers
+`InheritedFromAllowedRepository` when another directory sharing the checkout's
+Git common directory is explicitly allowed, so a **new worktree of an allowed
+launch directory needs no second approval**. Inheritance is allow-only: a
+denied sibling never denies a family, an unresolvable family resolves to
+`unanswered`, and an unreadable store fails closed to `unanswered`.
+
+The grant withholds **agents only**. The shell, the editor, files and chat are
+not gated on it, so a blocked directory still opens, lists and edits.
+
+Enforcement has one owner: `agent_execution_refusal`
+(`src/core/daemon_projects.rs`), consulted from
+`CoreDaemon::handle_turns_request`'s `TurnSubmit` arm
+(`src/core/daemon_turns.rs`) after the session's runtime binds its canonical
+root and before the turn claims any state. Every agent run arrives as that
+submit — the ordinary turn, the prompt submit, the queued-prompt delivery, the
+ACP prompt and the resumed continuation. `denied` and `unanswered` refuse
+alike with distinct typed codes (`agent_trust_denied`,
+`agent_trust_unanswered`) naming the directory, and a refused turn leaves no
+receipt, no controller lease and no active turn. The scheduled `AgentTurn`
+executor admits no turn of its own — it materializes the session this boundary
+then admits — and a delegated subagent run executes inside an
+already-admitted parent turn.
+
 ## Static guard
 
 `scripts/check_daemon_cwd_usage.py` rejects **any** use of

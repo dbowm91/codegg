@@ -201,6 +201,7 @@ async fn race_pool() -> sqlx::SqlitePool {
 }
 
 async fn seed_context(daemon: &CoreDaemon, root: &std::path::Path) -> (String, String) {
+    crate::common::agent_trust::allow_agents(daemon, root).await;
     let workspace = match daemon
         .handle_request(new_request(
             "req-ws-reg".into(),
@@ -470,6 +471,37 @@ async fn wait_intent_state(
             _ = tokio::time::sleep(Duration::from_millis(25)) => {}
         }
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prod_resume_refuses_a_blocked_launch_directory() {
+    let pool = common::pool::isolated_pool().await;
+    let (daemon, stub) = stub_daemon(pool.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (project_id, workspace_id) = seed_context(&daemon, dir.path()).await;
+    let session_id = create_session(&daemon, dir.path(), &project_id, &workspace_id).await;
+    seed_selection(&daemon, &pool, &session_id).await;
+    crate::common::agent_trust::deny_agents(&daemon, dir.path()).await;
+    let created = grant_create(&daemon, "req-grant-blocked", &session_id, "job-c005-blocked").await;
+    let grant_id = grant_id_of(&created);
+    let notice = record_completed(&daemon, "job-c005-blocked", &session_id, "job finished").await;
+    assert_eq!(
+        daemon.maybe_dispatch_idle_continuation(&notice).await,
+        DispatchOutcome::NeedsAttention,
+        "a blocked directory must not accept the delegated turn"
+    );
+    assert_eq!(stub.call_count(), 0, "no agent run may start");
+    let intent = wait_intent_state(
+        &daemon,
+        &notice.notice_id,
+        &grant_id,
+        IdleContinuationState::NeedsAttention,
+    )
+    .await;
+    assert!(
+        intent.turn_id.is_none(),
+        "no turn was admitted, so the intent carries none"
+    );
 }
 
 // ── Grant workflow ─────────────────────────────────────────────────────

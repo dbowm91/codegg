@@ -15,6 +15,7 @@
 //! dead code under `-D warnings`. The families and the standalone targets
 //! alike bind it publicly for that reason.
 
+pub mod agent_trust;
 pub mod blackboard;
 pub mod checkout_reservation;
 pub mod eggwork_node;

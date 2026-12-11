@@ -63,7 +63,7 @@ asset management.
 ### Execution Lifecycle
 
 ```
-TurnSubmit (daemon)
+TurnSubmit (daemon) — agent trust: allowed or inherited, else a typed refusal
   → DefaultTurnRuntime builds TurnRunInput
     → AgentLoop constructed per turn
       → PromptCompiler::compile() assembles system prompt
@@ -85,6 +85,11 @@ TurnSubmit (daemon)
         and budget-intact), projection, goal accounting, follow-ups,
         goal continuation, SessionEnd hooks
 ```
+
+The trust gate is that first step and has no second home: `agent_execution_refusal`
+(`src/core/daemon_projects.rs`) reads the launch directory's grant inside the
+`TurnSubmit` arm, before a loop exists, so a refused directory never starts an
+agent run. `architecture/workspace.md`, "Agent trust is a directory grant".
 
 ### Semantic model routing
 

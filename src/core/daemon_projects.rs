@@ -899,6 +899,70 @@ impl CoreDaemon {
     }
 }
 
+pub(crate) async fn agent_execution_refusal(
+    daemon: &CoreDaemon,
+    canonical_root: &std::path::Path,
+) -> Option<CoreResponse> {
+    let directory = canonical_root.to_string_lossy();
+    let git_common_dir = resolve_git_common_dir(canonical_root)
+        .and_then(|path| path.to_str().map(str::to_owned));
+    let Some(pool) = daemon.pool.clone() else {
+        tracing::warn!(
+            directory = %directory,
+            "agent trust storage is unavailable; refusing the agent run"
+        );
+        return Some(agent_trust_refusal(&directory, None));
+    };
+    let store = codegg_core::ProjectAgentTrustStore::new(pool);
+    match store
+        .resolve(&directory, git_common_dir.as_deref())
+        .await
+    {
+        Ok(codegg_core::AgentTrustResolution::Exact(codegg_core::AgentTrustState::Allowed))
+        | Ok(codegg_core::AgentTrustResolution::InheritedFromAllowedRepository) => None,
+        Ok(codegg_core::AgentTrustResolution::Exact(codegg_core::AgentTrustState::Denied)) => {
+            Some(agent_trust_refusal(
+                &directory,
+                Some(codegg_core::AgentTrustState::Denied),
+            ))
+        }
+        Ok(codegg_core::AgentTrustResolution::Exact(_))
+        | Ok(codegg_core::AgentTrustResolution::Unanswered) => {
+            Some(agent_trust_refusal(&directory, None))
+        }
+        Err(error) => {
+            tracing::warn!(
+                directory = %directory,
+                error = %error,
+                "agent trust could not be read; refusing the agent run"
+            );
+            Some(agent_trust_refusal(&directory, None))
+        }
+    }
+}
+
+fn agent_trust_refusal(
+    directory: &str,
+    state: Option<codegg_core::AgentTrustState>,
+) -> CoreResponse {
+    let (code, reason) = match state {
+        Some(codegg_core::AgentTrustState::Denied) => (
+            "agent_trust_denied",
+            "the directory is blocked",
+        ),
+        _ => (
+            "agent_trust_unanswered",
+            "no trust decision has been made for the directory",
+        ),
+    };
+    CoreResponse::Error {
+        code: code.to_owned(),
+        message: format!(
+            "agents are not permitted in {directory}: {reason}. Allow agents for this project to run a turn."
+        ),
+    }
+}
+
 async fn handle_project_agent_trust_request(
     daemon: &CoreDaemon,
     workspace_id: String,

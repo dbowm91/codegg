@@ -1226,6 +1226,7 @@ async fn turn_submit_atomically_acquires_controller() {
     team.create_membership(&project, &alice_record.id, ProjectRole::Contributor)
         .await
         .unwrap();
+    crate::common::agent_trust::allow_agents(&daemon, &workspace_root).await;
     let session_id = match Box::pin(daemon.handle_request_for_client(
         new_request(
             "req-create-submit".to_string(),
@@ -1370,6 +1371,7 @@ async fn concurrent_submits_converge_on_one_controller() {
             .unwrap();
         register_client(&daemon, client, principal);
     }
+    crate::common::agent_trust::allow_agents(&daemon, &workspace_root).await;
     let session_id = match Box::pin(daemon.handle_request_for_client(
         new_request(
             "req-create-race".to_string(),

@@ -204,3 +204,44 @@ matrix, the ordering test, and the live receipt path.
 
 WP-A and WP-B are independent. WP-C → WP-D → WP-E are sequential. WP-F can run in parallel with C–E
 because it touches copy and its tests only.
+
+## 17. Recorded decisions at implementation (2026-12-11)
+
+**Enforcement point.** One gate: `CoreDaemon::handle_turns_request`'s `TurnSubmit` arm, after
+`bind_runtime_for_session` binds the canonical root and before `refresh_runtime_assets`, the turn id,
+the controller lease or `TurnStarted`. `bind_runtime_for_session` reads storage and binds an
+in-memory runtime; it writes nothing durable, so the gate precedes every side effect.
+
+**Entry paths, as the code actually has them.** §7 named four. The real recursion points into that one
+boundary are five, and the single gate covers all of them:
+
+| §7 name | Real path | Covered by |
+|---|---|---|
+| ordinary turn | wire `CoreRequest::TurnSubmit` → `DaemonRequestFamily::Turns` | the gate |
+| (frontend prompt submit) | `CoreRequest::SessionPromptSubmit` → `submit_prompt_with_human_shell_promotions` | the gate |
+| delegated admission | `deliver_next_queued_prompt` (`daemon_queue_delivery.rs`) | the gate |
+| resumed continuation | `submit_idle_continuation_turn` (`daemon_continuation.rs`) | the gate |
+| ACP prompt | `session/prompt` recursion (`daemon_turns.rs`) | the gate |
+
+A **delegated subagent run** never admits a turn of its own: it executes inside an already-admitted
+parent turn's loop, so a refused directory stops it before it exists. The **scheduled agent turn**
+(`AgentTurnExecutor`) admits nothing either — it materializes the session and leaves it "drivable via
+`TurnSubmit`", which is this same boundary. A frontend check would have covered the first row and
+missed the rest, which is why the plan put it in the daemon.
+
+**Tests as landed** (root package lib, `core::daemon_turns::tests`):
+`a_blocked_directory_refuses_the_ordinary_turn_before_the_agent_run`,
+`an_unanswered_directory_refuses_the_ordinary_turn`,
+`the_stored_grant_alone_decides_whether_the_turn_runs`,
+`a_blocked_directory_refuses_a_session_prompt_submit`,
+`a_linked_worktree_inherits_the_allowed_launch_directory`,
+`a_blocked_directory_leaves_the_project_surfaces_working`.
+
+**Fixture consequence.** `create_session` records `allowed` for its own directory, because admission
+refuses an unanswered one; `create_session_at` records nothing, which is what the worktree inheritance
+test needs. The pre-existing direct-submit, prompt-submit and queued-delivery tests are the `allowed`
+control for three of the five paths.
+
+**Ordering fact worth keeping.** A grant recorded *before* the checkout exists is stored with no
+`git_common_dir`, so it grants nothing by inheritance. That is the real order for a user: the launch
+directory is already a repository when they answer the box.

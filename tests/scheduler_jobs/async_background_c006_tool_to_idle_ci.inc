@@ -331,6 +331,7 @@ async fn seed_owner_context(
     )
     .await
     .expect("register test project");
+    crate::common::agent_trust::allow_agents(daemon, root).await;
     let session_id = match daemon
         .handle_request(new_request(
             "c006-session".into(),

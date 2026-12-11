@@ -35,6 +35,17 @@ you are never asked to open a session first.
 The terminal is part of this: a project gets a shell as soon as the project opens, so the panel is
 never an empty box explaining that nothing is attached.
 
+### Letting agents run in a project
+
+The first time you open a directory, CodeGG asks whether agents may run there and remembers the
+answer for that project. Answering **no** blocks agent turns in that project and nothing else: the
+shell, the editor, the files, the panels and the session list all keep working, and a blocked turn
+says which directory is blocked rather than failing quietly. The question returns on the next launch
+until it is answered, and a directory you blocked says so and offers to allow it.
+
+The answer belongs to the launch directory's repository, so a **new worktree of an allowed project
+does not ask again**. Worktrees of a blocked or unanswered directory do ask.
+
 The TUI uses the daemon's project catalog. For the separate project-local legacy store used by CLI session commands, see [docs/cli.md](cli.md). For the daemon, see [docs/daemon.md](daemon.md).
 
 ## Commands and keybindings

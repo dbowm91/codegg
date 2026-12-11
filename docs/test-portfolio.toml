@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19202
-banked_on = "2026-12-10"
-banked_at = "212803227f65a9b4292c2a93845efb26f184a546"
-reason = "S002 WP-D adds the agent trust box: two render tests for its two wordings, the deferred-read retry, the deny path's effect on every panel, and the daemon's directory-scoped read/record plus allow-only worktree inheritance. Each is its own test so a failure names the property that broke."
+ceiling = 19209
+banked_on = "2026-12-11"
+banked_at = "3a49e3cec30778daa22c20161e6a0fca7228eaaa"
+reason = "S002 WP-E enforcement: six turn-admission refusal tests and one resumed-continuation refusal test are new behaviour, not a rename"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
