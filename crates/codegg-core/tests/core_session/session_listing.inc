@@ -102,6 +102,7 @@ async fn an_action_session_appears_once_it_holds_a_queued_prompt() {
     let action = create_action(&sessions, project, "Held for a queued prompt").await;
     assert_still_hidden(&sessions, project, &action.id).await;
 
+    // The queue writer resolves an owner principal the listing rule never reads.
     let now = Utc::now().timestamp_millis();
     sqlx::query(
         "INSERT INTO user_prompt_queue_entry \
