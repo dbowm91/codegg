@@ -341,12 +341,22 @@ impl ManagedPublisher {
         let result = match policy {
             PublicationPolicy::Awaited => {
                 service
-                    .set_managed_document(&path, &snapshot.text, snapshot.dirty)
+                    .set_managed_document_at_root(
+                        &workspace.canonical_root,
+                        &path,
+                        &snapshot.text,
+                        snapshot.dirty,
+                    )
                     .await
             }
             PublicationPolicy::Interactive => {
                 service
-                    .set_managed_document_interactive(&path, &snapshot.text, snapshot.dirty)
+                    .set_managed_document_interactive_at_root(
+                        &workspace.canonical_root,
+                        &path,
+                        &snapshot.text,
+                        snapshot.dirty,
+                    )
                     .await
             }
         };
@@ -518,7 +528,13 @@ impl CoreDaemon {
                 record_managed_push_outcome(&documents, &document_id, revision, synced);
             };
             if service
-                .schedule_managed_document_change(&path, snapshot.text, snapshot.dirty, on_complete)
+                .schedule_managed_document_change(
+                    &workspace.canonical_root,
+                    &path,
+                    snapshot.text,
+                    snapshot.dirty,
+                    on_complete,
+                )
                 .await
                 .is_err()
             {
@@ -1147,15 +1163,27 @@ impl CoreDaemon {
                                 },
                             )
                             .await;
+                        let workspace_root = self
+                            .workspaces
+                            .resolve(&workspace_id)
+                            .await
+                            .map(|workspace| workspace.canonical_root.clone());
                         let lsp_degraded = if let Some(service) = &self.deps.lsp_service {
-                            if service
-                                .set_managed_document(&save.path, &save.text, false)
-                                .await
-                                .is_err()
-                            {
-                                true
-                            } else {
-                                service.save_file(&save.path, None).await.is_err()
+                            match workspace_root {
+                                Some(root) => {
+                                    if service
+                                        .set_managed_document_at_root(
+                                            &root, &save.path, &save.text, false,
+                                        )
+                                        .await
+                                        .is_err()
+                                    {
+                                        true
+                                    } else {
+                                        service.save_file(&save.path, None).await.is_err()
+                                    }
+                                }
+                                None => true,
                             }
                         } else {
                             false

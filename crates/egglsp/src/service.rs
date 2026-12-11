@@ -1383,6 +1383,19 @@ impl LspService {
         file_path: &Path,
         readiness_override: Option<LspReadinessPolicy>,
     ) -> Result<(String, PathBuf), LspError> {
+        let project_root = root::find_project_root(file_path).ok_or_else(|| {
+            LspError::LaunchFailed("could not determine project root".to_string())
+        })?;
+        self.get_or_create_client_at_root(&project_root, file_path, readiness_override)
+            .await
+    }
+
+    pub async fn get_or_create_client_at_root(
+        &self,
+        project_root: &Path,
+        file_path: &Path,
+        readiness_override: Option<LspReadinessPolicy>,
+    ) -> Result<(String, PathBuf), LspError> {
         // Phase 4: ensure the exit receiver is active before
         // creating any client. No-op if it was already started.
         self.ensure_exit_receiver_started_self().await;
@@ -1416,9 +1429,7 @@ impl LspService {
             LspError::ServerNotFound(format!("server definition not found for '{}'", server_id))
         })?;
 
-        let project_root = root::find_project_root(file_path).ok_or_else(|| {
-            LspError::LaunchFailed("could not determine project root".to_string())
-        })?;
+        let project_root = project_root.to_path_buf();
 
         let key = format!("{}:{}", project_root.display(), server_id);
 
@@ -1699,6 +1710,20 @@ impl LspService {
             .await
     }
 
+    pub async fn set_managed_document_interactive_at_root(
+        &self,
+        root: &Path,
+        file_path: &Path,
+        text: &str,
+        dirty: bool,
+    ) -> Result<(), LspError> {
+        let (key, _) = self
+            .get_or_create_client_at_root(root, file_path, Some(interactive_readiness_policy()))
+            .await?;
+        self.set_managed_document_for_key(&key, file_path, text, dirty)
+            .await
+    }
+
     /// Synchronize canonical text with its authoritative dirty state.
     pub async fn set_managed_document(
         &self,
@@ -1707,6 +1732,20 @@ impl LspService {
         dirty: bool,
     ) -> Result<(), LspError> {
         let (key, _) = self.get_or_create_client(file_path).await?;
+        self.set_managed_document_for_key(&key, file_path, text, dirty)
+            .await
+    }
+
+    pub async fn set_managed_document_at_root(
+        &self,
+        root: &Path,
+        file_path: &Path,
+        text: &str,
+        dirty: bool,
+    ) -> Result<(), LspError> {
+        let (key, _) = self
+            .get_or_create_client_at_root(root, file_path, None)
+            .await?;
         self.set_managed_document_for_key(&key, file_path, text, dirty)
             .await
     }
@@ -1816,6 +1855,7 @@ impl LspService {
     /// completion callback. The callback receives the exact push result.
     pub async fn schedule_managed_document_change<F>(
         &self,
+        root: &Path,
         file_path: &Path,
         text: String,
         dirty: bool,
@@ -1825,7 +1865,7 @@ impl LspService {
         F: FnOnce(bool) + Send + 'static,
     {
         let (key, _) = self
-            .get_or_create_client_with_readiness(file_path, Some(interactive_readiness_policy()))
+            .get_or_create_client_at_root(root, file_path, Some(interactive_readiness_policy()))
             .await?;
         let uri = Url::from_file_path(file_path).map_err(|_| {
             LspError::LaunchFailed(format!("invalid file path: {}", file_path.display()))
@@ -8703,7 +8743,14 @@ mod tests {
     /// resolves it again when it builds the client key.
     async fn debounce_fixture(
         label: &str,
-    ) -> (Arc<LspService>, String, PathBuf, Url, tempfile::TempDir) {
+    ) -> (
+        Arc<LspService>,
+        String,
+        PathBuf,
+        Url,
+        PathBuf,
+        tempfile::TempDir,
+    ) {
         let dir = tempfile::tempdir().expect("create the rust-analyzer root");
         let root = std::fs::canonicalize(dir.path()).expect("canonicalize the root");
         std::fs::write(
@@ -8735,7 +8782,7 @@ mod tests {
             .await
             .expect("the fixture document opens");
         let _ = label;
-        (svc, key, file, uri, dir)
+        (svc, key, file, uri, root, dir)
     }
 
     /// Three committed edits inside one interval coalesce to a single push,
@@ -8745,7 +8792,7 @@ mod tests {
     /// path that pushed the first text would leave the registry holding it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_burst_of_committed_edits_pushes_the_latest_text_once() {
-        let (svc, key, file, uri, _root) = debounce_fixture("burst").await;
+        let (svc, key, file, uri, root, _dir) = debounce_fixture("burst").await;
         let pushes = Arc::new(AtomicUsize::new(0));
         for text in [
             "fn main() { let a = 1; }\n",
@@ -8753,7 +8800,7 @@ mod tests {
             "fn main() { let a = 3; }\n",
         ] {
             let counter = pushes.clone();
-            svc.schedule_managed_document_change(&file, text.to_owned(), true, move |_ok| {
+            svc.schedule_managed_document_change(&root, &file, text.to_owned(), true, move |_ok| {
                 counter.fetch_add(1, Ordering::SeqCst);
             })
             .await
@@ -8784,12 +8831,13 @@ mod tests {
     /// is never parked behind the debounce timer.
     #[tokio::test(flavor = "current_thread")]
     async fn an_unopened_document_is_pushed_immediately_and_not_put_on_the_timer() {
-        let (svc, _key, file, uri, _root) = debounce_fixture("immediate").await;
+        let (svc, _key, file, uri, root, _dir) = debounce_fixture("immediate").await;
         svc.document_owners.write().await.remove(uri.as_str());
 
         let delivered = Arc::new(AtomicBool::new(false));
         let flag = delivered.clone();
         svc.schedule_managed_document_change(
+            &root,
             &file,
             "fn main() {}\n".to_owned(),
             false,
@@ -8811,10 +8859,11 @@ mod tests {
     /// delivery: the witness must never advance for text that never left.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_a_document_cancels_its_pending_push() {
-        let (svc, _key, file, _uri, _root) = debounce_fixture("close").await;
+        let (svc, _key, file, _uri, root, _dir) = debounce_fixture("close").await;
         let completions = Arc::new(AtomicUsize::new(0));
         let counter = completions.clone();
         svc.schedule_managed_document_change(
+            &root,
             &file,
             "fn main() { let a = 1; }\n".to_owned(),
             true,
@@ -8845,10 +8894,11 @@ mod tests {
     /// satisfied by a delayed notification.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn save_cancels_the_pending_timer_and_does_not_ride_it() {
-        let (svc, _key, file, _uri, _root) = debounce_fixture("save").await;
+        let (svc, _key, file, _uri, root, _dir) = debounce_fixture("save").await;
         let completions = Arc::new(AtomicUsize::new(0));
         let counter = completions.clone();
         svc.schedule_managed_document_change(
+            &root,
             &file,
             "fn main() { let a = 1; }\n".to_owned(),
             true,

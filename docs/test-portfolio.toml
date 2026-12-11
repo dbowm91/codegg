@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19220
+ceiling = 19221
 banked_on = "2026-12-11"
-banked_at = "67487d72bb1bd13a600e59450821882f88135e89"
-reason = "An LSP root is a project fact and a configured command is a name: one test proves a file is never a project root, three prove a configured command's shape, its PATH resolution, and the refusal that names the fix. No existing test asserts any of the four."
+banked_at = "665efbcbbec5255bcfb4d3d6e457893c0480231f"
+reason = "the root-explicit publication needs its own test: a marker above the nested root must not own the client, which no existing test asserts"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

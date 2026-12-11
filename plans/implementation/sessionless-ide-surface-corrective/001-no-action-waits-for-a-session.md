@@ -313,6 +313,39 @@ completion, and capture the frame. Acceptance: no frame says `session-bound`, an
 reports the server's state — a warm result, or the typed not-ready answer — rather than a refusal
 for want of a session.
 
+### What WP-J measured, and the two defects it closed
+
+The receipt answered, and it also showed why the answer was blank before. The server does warm with no
+session — the key is `{workspace root}:rust-analyzer` — but two defects stood between the warm
+client and its answer, and neither reported itself as an error:
+
+- **The root fallback returned the file.** `find_project_root` walked up from the file, so a
+  marker-free tree handed back the file and not its directory; `{file}:rust-analyzer` is a key no
+  read resolves. It now starts the walk at the file's directory, and it returns `None` for a path
+  that does not exist, so `/nonexistent.rs` no longer resolves to `/` and spawns a server there.
+  Two `evidence_adapter` tests were failing on exactly that (`diagnostics_with_no_clients_returns_error`,
+  `adapter_records_provenance_after_diagnostics_failure`) and are green with the guard;
+  `test_find_project_root_never_returns_the_file` pins the other half.
+- **A configured command was spawned unqualified.** The launcher clears the child's environment, so a
+  bare `rust-analyzer` in a user config was not found on the daemon's PATH; the failure surfaced as
+  "server not found" with nothing naming the command. `resolve_configured_command` now resolves a
+  name on PATH before the spawn and refuses an unresolvable one with the command and the fix named.
+  Three `configured_command_tests` cover a path as written, a name resolved through PATH, and the
+  refusal's message.
+
+**WP-K — the publication keys on the root it was resolved from.** The publication and the read must
+agree on one root, and only the workspace row can provide it. `ManagedPublisher::publish`,
+`schedule_managed_change_publication` and the save path now pass
+`workspace.canonical_root` to root-explicit service entry points
+(`get_or_create_client_at_root`, `set_managed_document_at_root`,
+`set_managed_document_interactive_at_root`, `schedule_managed_document_change(root, …)`); the
+path-only forms stay for callers that hold a file and no workspace. A failed publication is logged —
+`warn!` for launch and protocol failures, `debug!` when no server claims the document — so a warm
+client that never published is no longer silent. Acceptance: a `Cargo.toml` above a nested project
+root must not own the client (`an_interactive_publication_keys_on_the_root_it_is_given`), and the
+live receipt shows the situational row reading `synced` / `[project]` with no session while the
+result panel shows rust-analyzer's own `let value: i32` (`lsp-project6-20261211T093922`).
+
 ### What this milestone does not change
 
 Preview apply stays ADR-0008's `via_session` + `file.modify` write, and its frontend path already

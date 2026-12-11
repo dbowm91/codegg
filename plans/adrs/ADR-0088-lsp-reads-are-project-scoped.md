@@ -65,9 +65,14 @@ exact defect Goal 1 names.
 4. Reads stay warm-only. The warm-up stays the daemon's document publication on open, and the
    model-facing `lsp` tool keeps its session locator and keeps starting servers through
    `get_or_create_client_for_file`.
-5. `EditorLspScope` no longer requires a session. It still requires an attached document, project and
+5. The warm-up keys on the workspace root, because that is the root a read resolves. A client key is
+   `{root}:{server_id}`, so a publication keyed on anything else can never answer a read: the root a
+   file's marker walk falls back to is the file's own directory, never the file.
+6. A configured `command` is a name, resolved on PATH before the spawn, because the launcher clears
+   the child's environment. An unresolvable name is refused with the command and the fix named.
+7. `EditorLspScope` no longer requires a session. It still requires an attached document, project and
    workspace, because those are what a read is about.
-6. No user-facing copy names a session as a precondition for an LSP read or for completion.
+8. No user-facing copy names a session as a precondition for an LSP read or for completion.
 
 ## 5. Consequences
 
@@ -76,6 +81,13 @@ locator could not: the catalogue's first root is the documented fallback and sta
 callers that carry no workspace. Constrained Linux turns are unchanged — they keep their session and
 their M004 scope, and a project locator never routes a constrained turn around it. Preview apply
 stays ADR-0008's `via_session` + `file.modify` write; this ADR does not widen it.
+
+The publication and the read must agree on one root, and only the workspace row can provide it. A
+marker walk is a guess about a directory, so a project with no marker gets the directory that holds
+the file, and a project whose root marker sits above the file still gets the marker's directory —
+which is why the publication takes the root it already resolved instead of deriving a second one. A
+configured command that is not on PATH is refused with the command named, rather than spawned and
+then reported as a server that failed.
 
 ## 6. Compatibility and migration
 
@@ -97,8 +109,11 @@ missing scope rather than admitted.
 `scripts/check_no_session_named_refusals.py` gains the `session-bound` fragment with its
 `--self-test`; `scripts/check_lsp_service_identity.py --self-test` still passes, because no service
 is constructed by this change. Daemon tests cover the locator order, the empty-session fallback and a
-team-principal denial. A `tui-test` receipt in a never-seen directory shows hover and completion
-reaching the daemon with no session, and the two old warnings absent from every frame.
+team-principal denial. A `tui-test` receipt in a never-seen directory shows the server warming at
+`<workspace root>:rust-analyzer`, F3 returning rust-analyzer's own `let value: i32` with no session,
+and no frame stating a session precondition (`lsp-project6-20261211T093922`). Two defects blocked
+that receipt and are covered by their own tests: the root fallback returned the file, and a
+configured command was spawned without PATH resolution.
 
 ## 9. Supersession
 
@@ -107,10 +122,11 @@ or ADR-0065 (managed document publication); it cites them.
 
 ## Source verification
 
-Verified 2026-12-11 against `e58f60f87`: `src/core/daemon.rs` (the `ViaSession` comment and
-`resolve_authorization_project`), `src/core/daemon_lsp.rs` (`lsp_read_get`, `lsp_workspace_binding`,
-`lsp_control`), `crates/codegg-protocol/src/lsp.rs` (`LspReadRequestDto`),
-`crates/codegg-client/src/lsp.rs` (`LspRequestScope`), `crates/codegg-tui/src/editor_lsp.rs`
-(`EditorLspScope`), `crates/codegg-tui/src/commands/editor.rs` (`current_lsp_scope`), and
-`src/core/daemon_documents.rs` (`schedule_managed_publication`). Re-verify these symbols before
-relying on a line number.
+Verified 2026-12-11 against `665efbcbb` plus this change: `src/core/daemon.rs` (`resolve_authorization_project`),
+`src/core/daemon_lsp.rs` (`lsp_read_get`, `lsp_workspace_binding`, `lsp_read_root`),
+`crates/codegg-protocol/src/lsp.rs` (`LspReadRequestDto`), `crates/codegg-client/src/lsp.rs`
+(`LspRequestScope`), `crates/codegg-tui/src/editor_lsp.rs` (`EditorLspScope`),
+`crates/codegg-tui/src/commands/editor.rs` (`current_lsp_scope`),
+`src/core/daemon_documents.rs` (`ManagedPublisher::publish`), and `crates/egglsp/src/root.rs`
+(`find_project_root`) with `crates/egglsp/src/service.rs` (`resolve_launch_spec`). Re-verify these
+symbols before relying on a line number.

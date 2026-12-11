@@ -100,3 +100,53 @@ async fn managed_document_replay_and_disk_refresh_keep_unsaved_text() {
     );
     assert!(transcript.contains("unsaved_editor_text"), "{transcript}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_interactive_publication_keys_on_the_root_it_is_given() {
+    let temp = TempDir::new().unwrap();
+    let outer = temp.path();
+    std::fs::write(
+        outer.join("Cargo.toml"),
+        "[package]\nname='outer'\nversion='0.1.0'\nedition='2021'\n",
+    )
+    .unwrap();
+    let nested = outer.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let file = nested.join("main.rs");
+    std::fs::write(&file, INITIAL).unwrap();
+
+    let scenario_path = outer.join("scenario.json");
+    let transcript = outer.join("transcript.jsonl");
+    std::fs::write(&scenario_path, serde_json::to_vec(&json!({
+        "name": "publication_root_key",
+        "steps": [
+            {"type":"ExpectRequest","method":"initialize","id":{"type":"Number"},"params":{"type":"ObjectContains","value":{"processId":{"type":"Number"},"rootUri":{"type":"String"}}},"then":[{"type":"RespondResult","result":{"capabilities":{"hoverProvider":true}}}]},
+            {"type":"ExpectNotification","method":"initialized","then":[]},
+            {"type":"ExpectNotification","method":"textDocument/didOpen","then":[]},
+            {"type":"ExpectRequest","method":"shutdown","then":[{"type":"RespondResult","result":null}]},
+            {"type":"ExpectNotification","method":"exit","then":[]}
+        ],
+        "exit":{"type":"ExitCode","code":0},
+        "strict":false
+    })).unwrap()).unwrap();
+
+    let service = LspService::new_arc(config(&scenario_path, &transcript));
+    service
+        .set_managed_document_interactive_at_root(&nested, &file, INITIAL, false)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        service.existing_client_keys_for_root(&nested).await,
+        vec![format!("{}:rust-analyzer", nested.display())],
+        "the publication must key on the root it was given"
+    );
+    assert!(
+        service
+            .existing_client_keys_for_root(outer)
+            .await
+            .is_empty(),
+        "the marker above the project root must not own the client"
+    );
+    service.shutdown_all().await;
+}

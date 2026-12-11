@@ -597,8 +597,9 @@ Per-client generation is tracked in `generation_map: Arc<Mutex<HashMap<String, u
 `LspClient` tracks `ProgressState` (active `$/progress` tokens + last progress timestamp) and exposes `progress_snapshot()`, `wait_for_progress_end(timeout)`, `wait_for_first_diagnostics(timeout)`, and `operational_summary()`. These back the `WaitForProgressEndOrTimeout` and `WaitForDiagnosticsOrTimeout` policies.
 
 **The interactive open path does not use the profile wait** (ADR-0065 §3).
-`LspService::set_managed_document_interactive` acquires its client through
-`get_or_create_client_with_readiness(path, Some(InitializedIsReady))`, so the
+`LspService::set_managed_document_interactive_at_root(root, path, ...)` acquires
+its client through `get_or_create_client_at_root(root, path,
+Some(InitializedIsReady))`, so the
 requested file's `didOpen` is not sequenced behind a `publishDiagnostics` that
 only that `didOpen` could cause. The override is applied to the attempt's
 `LspClientDescriptor` by `apply_readiness_override`, which replaces the
@@ -609,9 +610,27 @@ observe the profile policy calls `wait_for_readiness` after publication, the
 same post-publish gate restart uses. Every profile constant above is
 unchanged; this is a caller-side policy, not a profile edit.
 
+**A publication keys on the workspace root, and never derives a second one**
+(ADR-0088 §4.5). The client key is `{root}:{server_id}`, so the publisher must
+pass the root it already resolved instead of letting the service guess again:
+`ManagedPublisher::publish` passes `workspace.canonical_root`,
+`schedule_managed_change_publication` passes it too, and the save path resolves
+the row before publishing. A second guess can disagree with the read that
+follows the publication, and the disagreement is silent — the publication warms
+`{guess}:rust-analyzer` while the read resolves
+`{workspace root}:rust-analyzer` and finds it cold. The root-explicit entry
+points are `get_or_create_client_at_root`,
+`set_managed_document_at_root`, `set_managed_document_interactive_at_root`,
+and `schedule_managed_document_change(root, ...)`; the path-only forms remain
+for a caller that holds a file and no workspace, and each calls
+`find_project_root` once. A failed publication is logged rather than
+swallowed: `warn!` for a launch or protocol failure, and `debug!` when no
+server claims the document, because that absence is not a failed push.
+
 **Managed `didChange` is debounced; `didOpen` is not** (TUI editor IDE presence
-M006). `LspService::schedule_managed_document_change` is the only debounced
-entry point, and only a document the server has already opened reaches it: an
+M006). `LspService::schedule_managed_document_change(root, path, ...)` is the
+only debounced entry point, and only a document the server has already opened
+reaches it: an
 unopened document takes the immediate `set_managed_document_for_key` path, so
 an interactive open's `didOpen` is never parked behind a timer. An opened
 document's push is coalesced for `MANAGED_DID_CHANGE_DEBOUNCE_INTERVAL`
@@ -714,11 +733,13 @@ impl LspService {
     pub async fn ensure_exit_receiver_started(self: &Arc<Self>)
     pub async fn get_or_create_client(&self, file_path: &Path) -> Result<(String, PathBuf), LspError>
     pub async fn get_or_create_client_for_file(&self, file_path: &Path) -> Result<(String, PathBuf), LspError>
+    pub async fn get_or_create_client_at_root(&self, root: &Path, file_path: &Path, readiness: Option<LspReadinessPolicy>) -> Result<(String, PathBuf), LspError>
     pub async fn ensure_file_open_from_disk(&self, file_path: &Path) -> Result<(String, PathBuf), LspError>
     pub async fn find_existing_client_for_root_hint(&self, root_hint: Option<&Path>, server_id: Option<&str>) -> Result<(String, PathBuf), LspError>
     pub async fn open_file(&self, file_path: &Path, text: &str) -> Result<(), LspError>
     pub async fn open_file_managed(&self, file_path: &Path, text: &str) -> Result<(), LspError>
-    pub async fn set_managed_document(&self, file_path: &Path, text: &str) -> Result<(), LspError>
+    pub async fn set_managed_document(&self, file_path: &Path, text: &str, dirty: bool) -> Result<(), LspError>
+    pub async fn set_managed_document_at_root(&self, root: &Path, file_path: &Path, text: &str, dirty: bool) -> Result<(), LspError>
     pub async fn is_managed_document_dirty(&self, file_path: &Path) -> bool
     pub async fn update_file(&self, file_path: &Path, text: &str) -> Result<(), LspError>
     pub async fn update_file_managed(&self, file_path: &Path, text: &str) -> Result<(), LspError>
@@ -1534,6 +1555,11 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf>
 ```
 
 Detects project roots by looking for marker files like `.git`, `Cargo.toml`, `package.json`, etc.
+The walk starts at the file's **directory**, because a file is never a root: the key is
+`{root}:{server_id}`, so a file used as a root keys a client nothing can find. A marker-free tree
+falls back to that directory, and only when the path really exists — a path that does not exist has no
+directory to trust, so it returns `None` and the caller refuses with `could not determine project
+root` rather than launching a server somewhere unrelated.
 
 ### server.rs - Server Definitions
 
@@ -5126,11 +5152,14 @@ record is `plans/closure/desktop-frontend-ide-foundation/014-status.md` §10.2.
 
 ## Source verification
 
-Verified 2026-12-11 against `e58f60f87` plus this change: the read and
+Verified 2026-12-11 against `665efbcbb` plus this change: the read and
 completion DTOs in `crates/codegg-protocol/src/lsp.rs`, `lsp_read_root` and
 `lsp_read_get` in `src/core/daemon_lsp.rs`, `lsp_completion_get` in
 `src/core/daemon_lsp_completion.rs`, `resolve_authorization_project` in
-`src/core/daemon.rs`, `current_lsp_scope` in `src/commands/editor.rs`, and
-`schedule_managed_publication` in `src/core/daemon_documents.rs`. The service
+`src/core/daemon.rs`, `current_lsp_scope` in `src/commands/editor.rs`,
+`ManagedPublisher::publish` and `schedule_managed_change_publication` in
+`src/core/daemon_documents.rs`, and `find_project_root` in
+`crates/egglsp/src/root.rs` with the `_at_root` entry points and
+`resolve_configured_command` in `crates/egglsp/src/service.rs`. The service
 identity table above was checked against `configured_service` and the
 `LspService` key format `"{project_root}:{server_id}"`.

@@ -336,6 +336,8 @@ async fn complete(
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: fixture.session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: path.to_string(),
                 document_id: document_id.to_string(),
                 revision,
@@ -820,6 +822,8 @@ async fn a_cold_read_is_not_ready_and_starts_no_process() {
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: "src/lib.rs".to_string(),
                 document_id: snapshot.document_id.clone(),
                 revision: snapshot.revision,
@@ -1113,6 +1117,8 @@ async fn scope_confusion_and_denied_callers_fail_closed() {
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: fixture.session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: String::new(),
                 document_id: snapshot.document_id.clone(),
                 revision: snapshot.revision,
@@ -1131,6 +1137,8 @@ async fn scope_confusion_and_denied_callers_fail_closed() {
         CoreRequest::LspCompletionGet {
             request: LspCompletionRequestDto {
                 session_id: fixture.session_id.clone(),
+                project_id: None,
+                workspace_id: None,
                 path: "src/lib.rs".to_string(),
                 document_id: snapshot.document_id.clone(),
                 revision: snapshot.revision,
@@ -1353,6 +1361,8 @@ async fn a_cross_workspace_attachment_is_not_found() {
 fn the_completion_variant_has_its_own_wire_tag() {
     let request = LspCompletionRequestDto {
         session_id: "session-1".to_string(),
+        project_id: None,
+        workspace_id: None,
         path: "src/lib.rs".to_string(),
         document_id: "doc-1".to_string(),
         revision: 4,

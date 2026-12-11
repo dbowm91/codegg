@@ -19,6 +19,19 @@ then the project's bound root, then a turn-scoped caller's session row. Do
 not reintroduce a session requirement, and never make a read start a server:
 the warm-up is `DocumentOpen`'s publication.
 
+Publish on the root the read will resolve. The client key is
+`{root}:{server_id}`, so pass the workspace's canonical root to
+`get_or_create_client_at_root` / `set_managed_document_at_root` /
+`set_managed_document_interactive_at_root` / `schedule_managed_document_change(root, …)`
+rather than letting the service derive a second root: a second guess warms one
+key and the read resolves another, and the read finds the server cold with no
+error to point at. The path-only forms stay for a caller that holds a file and
+no workspace. `find_project_root` starts at the file's directory (a file is
+never a root) and returns `None` for a path that does not exist, so a caller
+refuses instead of launching a server somewhere unrelated. A configured
+`command` is a name: resolve it on PATH before the spawn, and refuse an
+unresolvable one with the command and the fix named.
+
 Language-to-server resolution is derived from the server definitions' declared
 languages; add support in that registry rather than maintaining a parallel map.
 For files with extensions, the daemon uses server extension claims and preserves
@@ -148,4 +161,4 @@ separately planned edit contract authorizes mutation.
 
 ## Source verification
 
-Verified 2026-12-11 against `e58f60f87` plus this change: the read and completion DTOs, `lsp_read_root`, `resolve_authorization_project`, `current_lsp_scope`, and `schedule_managed_publication`; re-verify before relying on a line number.
+Verified 2026-12-11 against `665efbcbb` plus this change: the read and completion DTOs, `lsp_read_root`, `resolve_authorization_project`, `current_lsp_scope`, `ManagedPublisher::publish`, `find_project_root` and `resolve_configured_command`; re-verify before relying on a line number.

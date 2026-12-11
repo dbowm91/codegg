@@ -31,6 +31,10 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
         }
     }
 
+    // A missing path has no directory to trust, so it is refused.
+    if !canonical.exists() {
+        return None;
+    }
     info!(path = ?directory, "using directory as project root");
     Some(directory)
 }
@@ -100,11 +104,7 @@ fn is_project_root(dir: &Path) -> bool {
     ROOT_MARKERS.iter().any(|m| dir.join(m).exists())
 }
 
-/// Diagnose the root detection for a given file path.
-///
-/// This is a pure function that does not start any LSP server.
-/// It walks up from `input_path` looking for root markers and
-/// reports what it finds.
+/// Report root detection for `input_path`; starts no server.
 pub fn diagnose_root(input_path: &Path, allowed_root: Option<&Path>) -> RootDiagnosisResult {
     let canonical = input_path
         .canonicalize()
