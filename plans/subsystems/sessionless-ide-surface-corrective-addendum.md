@@ -178,6 +178,7 @@ generic notification variant.
 | S001 No action waits for a session | capability + invariant | Every refusal that names a session is replaced by an on-demand binding or a sessionless read | TUI action layer, model picker, panel fills, and the daemon requests they use | I1, I2, C1, C2 proved by test and a live tui-test receipt |
 | S002 Project identity and agent trust | capability + invariant | A launch directory always resolves to a project, and agent trust is the only thing a prompt withholds | Project catalog grant, startup trust box, session-creation gate, project vocabulary | I3, I4, C3, P1, P2 proved by test and a live receipt |
 | S003 Toast policy and cross-session delivery | capability + invariant | Toasts have a codified policy, a compliant corpus, and attention-scoped cross-session delivery | Policy text, disposition manifest and guard, startup toast removal, notification event, config gate | I5, C4 proved by test and a live receipt |
+| S005 An action-created session stays unlisted | invariant | A session the on-demand seam created stays invisible in every session list until it holds a turn, a queue entry, a goal or a share | Protocol origin field, the `session.origin` migration, one store predicate over derived content, the seam's origin, launch selection | A seam-bound empty session is absent from every list and still attachable by id; an explicit empty session still lists; a content-bearing session always lists; a live receipt |
 
 ## 8. Cross-cutting requirements
 
@@ -235,3 +236,4 @@ notification arriving in a frontend attached to a different session.
 | S002 Project identity and agent trust | active | `plans/implementation/sessionless-ide-surface-corrective/002-project-identity-and-agent-trust.md` | — | S001 |
 | S003 Toast policy and cross-session delivery | active | `plans/implementation/sessionless-ide-surface-corrective/003-toast-policy-and-cross-session-delivery.md` | — | — |
 | S004 LSP project-scope corrective | closed — all six packages landed; receipt `s004-sessionless-lsp-20261211T1626` | `plans/implementation/sessionless-ide-surface-corrective/004-lsp-project-scope-corrective.md` | `plans/closure/sessionless-ide-surface-corrective/004-status.md` | S001 packages G–L |
+| S005 An action-created session stays unlisted | ready — implements ADR-0085 §4 rule 4 (S001 finding F1) | `plans/implementation/sessionless-ide-surface-corrective/005-action-sessions-stay-unlisted.md` | — | — |
