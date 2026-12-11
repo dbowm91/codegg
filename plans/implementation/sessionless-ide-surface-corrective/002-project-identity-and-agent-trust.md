@@ -207,10 +207,20 @@ because it touches copy and its tests only.
 
 ## 17. Recorded decisions at implementation (2026-12-11)
 
-**Enforcement point.** One gate: `CoreDaemon::handle_turns_request`'s `TurnSubmit` arm, after
-`bind_runtime_for_session` binds the canonical root and before `refresh_runtime_assets`, the turn id,
-the controller lease or `TurnStarted`. `bind_runtime_for_session` reads storage and binds an
-in-memory runtime; it writes nothing durable, so the gate precedes every side effect.
+**Enforcement point.** One gate: `CoreDaemon::handle_turns_request`'s `TurnSubmit` arm, opening the
+arm. It runs before the turn-receipt lookup, the reasoning vocabulary and capability checks, the model
+registry and provider resolution, and long before `refresh_runtime_assets`, the turn id, the
+controller lease or `TurnStarted`. It sits *after* `bind_runtime_for_session`, which reads storage and
+binds an in-memory runtime; it writes nothing durable.
+
+A first placement put the gate after provider resolution, and a live receipt in a never-seen directory
+proved that placement worthless: the directory was blocked, the provider was unconfigured, the
+unresolvable provider answered `provider_not_found`, and the refusal never ran. **A gate behind any
+other precondition is indistinguishable from no gate** — the other precondition reports its own reason
+and the blocked directory is never consulted. Trust is the first decision, which is what
+`a_blocked_directory_refuses_before_every_other_admission_check` pins: it carries a reasoning label
+outside the enumerated vocabulary, so without the gate the turn is *admitted*, and with it the trust
+code answers.
 
 **Entry paths, as the code actually has them.** §7 named four. The real recursion points into that one
 boundary are five, and the single gate covers all of them:
@@ -245,3 +255,30 @@ control for three of the five paths.
 **Ordering fact worth keeping.** A grant recorded *before* the checkout exists is stored with no
 `git_common_dir`, so it grants nothing by inheritance. That is the real order for a user: the launch
 directory is already a repository when they answer the box.
+
+## 18. What the live receipts established, and what is still open (2026-12-11)
+
+Receipts live outside the tree, under `screenshots/noactivesession/receipts/`: `trust-*` (two launches
+in one never-seen directory) and `probe-*` (one launch, the row sampled every second).
+
+**Proven on the real path.** A never-seen directory asks the trust box while the rest of the IDE paints
+normally. Answering *No* closes it. The docked Terminal panel holds a live shell in that directory —
+`pwd` returns the launch path — and the panel manager still opens, so the denial withholds only agents.
+Relaunching in the same directory re-asks with "Agents were previously blocked in this directory.
+Allow them now?", which proves the denial is durable. Answering *Yes* closes it.
+
+**Open: the refusal's copy.** With agents denied the turn now stops before the provider — the status
+turns `error` where the allowed control shows `agent_error: Provider '' not found` — but the row above
+the composer stays empty, at full width, at every sample from t+1s to t+12s. Three facts narrow it:
+
+- the allowed control proves that row is fed by a daemon-published `AppEvent::Error`, and that the
+  submit completion alone does not fill it;
+- a probe that tagged the refused message never saw the tag, so the tagged publish itself did not run
+  on that submission — the gate is not on the path the live prompt took;
+- after the refused submit, later prompts also fail silently and the composer keeps the restored text,
+  which is the shape of a blocked `pending_send` rather than a refused turn.
+
+So live *enforcement* is still unproven; unit tests prove the gate, not the receipt. The next step is
+to instrument the frontend's prompt path for the sessionless case and find which request it actually
+sends, because `SessionPromptSubmit` recursing into `TurnSubmit` is the only route the plan knew, and
+the tag says the live route is not that one.

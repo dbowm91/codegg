@@ -335,6 +335,37 @@ impl CoreDaemon {
                 reasoning,
                 ..
             } => {
+                // Agent trust is the first admission decision: a blocked
+                // directory must not reach any later precondition at all.
+                let runtime = match self.bind_runtime_for_session(&session_id).await {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        return Ok(CoreResponse::Error {
+                            code: "session_unbound".to_string(),
+                            message: format!(
+                                "session {} has no resolvable workspace: {}",
+                                session_id, e
+                            ),
+                        });
+                    }
+                };
+                if let Some(refusal) =
+                    super::daemon_projects::agent_execution_refusal(self, &runtime.workspace_root)
+                        .await
+                {
+                    // A refusal is a turn failure and the frontend's error row
+                    // is fed by this event, not by the response.
+                    if let CoreResponse::Error { message, .. } = &refusal {
+                        crate::bus::global::GlobalEventBus::publish(
+                            crate::bus::events::AppEvent::Error {
+                                session_id: Some(session_id.clone()),
+                                message: message.clone(),
+                            },
+                        );
+                    }
+                    return Ok(refusal);
+                }
+
                 if let Some(store) = self.controller_store() {
                     match store.get_turn_receipt(request_id).await {
                         Ok(Some(receipt)) => {
@@ -358,10 +389,8 @@ impl CoreDaemon {
                         }
                     }
                 }
-                // Refuse a non-enumerated
-                // label before the turn is admitted, so a daemon that has
-                // not advertised the open vocabulary answers with a typed
-                // error instead of mis-decoding the label.
+                // Refuse a non-enumerated label before admission, so an
+                // unadvertised vocabulary answers typed instead of mis-decoding.
                 if let Some(crate::protocol::core::ReasoningOverride::Effort { level }) =
                     reasoning.as_ref()
                 {
@@ -372,18 +401,13 @@ impl CoreDaemon {
                         });
                     }
                 }
-                // Resolve the effective
-                // selection here — the single admission point every turn
-                // passes through. An explicit override wins; otherwise the
-                // persisted principal preference applies; otherwise the
-                // agent / model-profile default stands.
+                // Resolve the effective selection at this one admission point;
+                // `resolve_reasoning_selection` owns the precedence.
                 let reasoning = self
                     .resolve_reasoning_selection(&session_id, reasoning, &authority)
                     .await;
-                // The configuration is loaded once per turn and shared by
-                // the capability check and the turn input, so the operator's
-                // capability override and the turn's profile cannot come
-                // from two different snapshots.
+                // One config snapshot per turn: the capability check and the
+                // turn input cannot read two different operator states.
                 let config = super::load_config_or_default();
                 // Judge the **resolved**
                 // selection against the model's effective reasoning
@@ -756,13 +780,9 @@ impl CoreDaemon {
                     });
                 }
                 if !is_virtual_model {
-                    // The registry check runs against the *resolved* provider.
-                    // With a live durable selection that is the connection's
-                    // own provider kind: a durable model id is
-                    // `<connection-scoped kind>/<model>`, stored as
-                    // `other:opencode_go`, and neither the storage key nor a
-                    // bare string split is a registry id. A session with no
-                    // durable authority falls back to the client segment.
+                    // The check runs against the *resolved* provider: a durable
+                    // selection's own connection kind, which is neither the
+                    // storage key nor a bare string split of the model id.
                     let provider_name = match registry_key.as_deref() {
                         Some(key) => key.to_owned(),
                         None => {
@@ -809,27 +829,6 @@ impl CoreDaemon {
                             message: format!("Provider not found: {}", provider_name),
                         });
                     }
-                }
-
-                let runtime = match self.bind_runtime_for_session(&session_id).await {
-                    Ok(rt) => rt,
-                    Err(e) => {
-                        return Ok(CoreResponse::Error {
-                            code: "session_unbound".to_string(),
-                            message: format!(
-                                "session {} has no resolvable workspace: {}",
-                                session_id, e
-                            ),
-                        });
-                    }
-                };
-
-                // Agent trust: the one gate every agent run passes through.
-                if let Some(refusal) =
-                    super::daemon_projects::agent_execution_refusal(self, &runtime.workspace_root)
-                        .await
-                {
-                    return Ok(refusal);
                 }
 
                 // Session-open and manual refreshes converge here as the
@@ -3828,6 +3827,38 @@ mod tests {
         assert!(
             !runtime.called.load(Ordering::SeqCst),
             "the prompt must never reach the runtime"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_blocked_directory_refuses_before_every_other_admission_check() {
+        let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
+        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Denied).await;
+        // The label is not in the enumerated vocabulary, so the reasoning check
+        // would refuse this turn on its own. Trust is the *first* decision, so
+        // the block has to answer first: a gate placed behind any other
+        // precondition reports that precondition and silently admits the
+        // directory it was supposed to refuse.
+        let response = daemon
+            .handle_request(turn_request_with_reasoning(
+                &session_id,
+                "minimax/minimax-m3",
+                Some(crate::protocol::core::ReasoningOverride::Effort {
+                    level: "not-an-enumerated-level".into(),
+                }),
+            ))
+            .await
+            .expect("turn submit");
+        match response {
+            CoreResponse::Error { code, .. } => assert_eq!(
+                code, "agent_trust_denied",
+                "the trust decision must precede the reasoning vocabulary check"
+            ),
+            other => panic!("expected the typed refusal, got {other:?}"),
+        }
+        assert!(
+            !runtime.called.load(Ordering::SeqCst),
+            "a refused turn never reaches the runtime"
         );
     }
 

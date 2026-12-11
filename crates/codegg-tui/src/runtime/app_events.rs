@@ -538,11 +538,12 @@ fn handle_event_inner(app: &mut App, event: AppEvent) -> bool {
                 .session
                 .as_ref()
                 .map(|session| session.id.as_str());
-            if session_id
-                .as_deref()
-                .is_some_and(|event_session_id| Some(event_session_id) != active_session_id)
+            if let (Some(event_session_id), Some(active)) =
+                (session_id.as_deref(), active_session_id)
             {
-                return false;
+                if event_session_id != active {
+                    return false;
+                }
             }
             tracing::debug!(
                 target: "codegg::tui::events",
@@ -801,6 +802,26 @@ mod tests {
     use crate::app::state::routing::{RouteDecision, RoutingRegistry};
     use crate::app::state::ProjectTabId;
     use crate::bus::events::AppEvent;
+
+    #[test]
+    fn an_error_reaches_the_row_before_any_session_is_adopted() {
+        let mut app = make_app_with_two_tabs();
+        app.session_state.session = None;
+        assert!(
+            handle_event_inner(
+                &mut app,
+                AppEvent::Error {
+                    session_id: Some("still-being-created".into()),
+                    message: "agents are not permitted".into(),
+                },
+            ),
+            "a failure in the window before a session is adopted is still shown"
+        );
+        assert_eq!(
+            app.session_state.last_error.as_deref(),
+            Some("agents are not permitted")
+        );
+    }
 
     fn make_app_with_two_tabs() -> App {
         use crate::app::state::project_tabs::ProjectTabState;
