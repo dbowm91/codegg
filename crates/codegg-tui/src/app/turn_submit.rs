@@ -99,7 +99,7 @@ impl TurnSubmitOutcome {
     ///
     /// Contention is excluded: the turn is still running, so latching an error
     /// on the row above the composer would replace the live turn's status with
-    /// a stale `✗` line (see `App::situational_hints`'s documented
+    /// a stale `✗` line (see `App::situational_facts`'s documented
     /// precedence). The refusal is reported as a toast instead, which is
     /// transient by design and is retained in `/logs`.
     pub fn reports_as_turn_failure(&self) -> bool {
@@ -393,23 +393,40 @@ mod tests {
     /// An app mid-turn: a live `active_turn_id`, a working clock, a running
     /// thinking indicator, and a composer that was optimistically cleared.
     #[test]
-    fn a_blocked_project_is_named_on_the_situational_row() {
+    fn a_blocked_project_is_named_on_the_row_even_under_a_long_failure() {
         let mut app = App::new_for_testing("/tmp".into());
         assert!(
-            !app.situational_hints()
+            !app.composer_hint_text_bounded(120)
                 .unwrap_or_default()
                 .contains("agents blocked"),
             "an allowed project says nothing about agents"
         );
         app.dialog_state.project_agent_trust_state =
             Some(codegg::protocol::core::ProjectAgentTrustState::Denied);
-        let hint = app
-            .situational_hints()
+        let row = app
+            .composer_hint_text_bounded(120)
             .expect("a blocked project is stated on the row");
-        assert!(hint.contains("agents blocked in this project"), "{hint}");
+        assert!(row.contains("agents blocked in this project"), "{row}");
         assert!(
-            hint.contains("Agent access"),
-            "the row names where to change it: {hint}"
+            row.contains("Agent access"),
+            "the row names where to change it: {row}"
+        );
+        app.session_state.last_error = Some(format!(
+            "agents are not permitted in /private/tmp/project: the directory may not run \
+             agents. {}",
+            "Allow agents for this project to run a turn. ".repeat(3)
+        ));
+        let row = app
+            .composer_hint_text_bounded(120)
+            .expect("a blocked project is still stated under a long failure");
+        assert!(row.contains("agents blocked in this project"), "{row}");
+        assert!(
+            !row.contains("not permitted"),
+            "the failure yields to the fact that has no other home: {row}"
+        );
+        assert!(
+            row.contains("Esc normal"),
+            "and it does not take the key hints with it: {row}"
         );
     }
 

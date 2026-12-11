@@ -120,7 +120,7 @@ bare verb keys and keeps the `space help` chord.
 |---|---|
 | the main buffer reserves no status row | `working_strip_rows` and `render_working_strip` are gone |
 | the transcript gains the row | `prompt_height` no longer adds the strip |
-| the latched turn failure is still durable | `situational_hints` carries `✗ {error}` on the row above the input |
+| the latched turn failure is still durable | `situational_facts` carries `✗ {error}` on the row above the input, after the facts that have no other home |
 | the row names the `space help` chord and no verb list | `composer_hint_row` |
 | the `Ctrl+T` overlay still lists todos, active subagents, and live jobs | `src/tui/app/state/tasks.rs` (unchanged) |
 

@@ -291,14 +291,23 @@ still unknown. What is known: the daemon answers, the row stays blank for twenty
 composer keeps the restored text.
 
 **What now states the block.** The row above the composer derives it from the project's trust state
-(`App::situational_hints`), so a blocked project says
+(`App::situational_facts`), so a blocked project says
 `agents blocked in this project (allow in Agent access)`. Receipt `trust2-20261211T032105` proves it at
 both moments that matter: immediately after answering No, and **on relaunch before any answer**, which
 is what makes it a state rather than an echo of the last thing the user did. Answering Yes clears it.
 
-**Open: the block is forgotten after a refused submit.** The row is blank for the full twenty seconds
-sampled in `after-20261211T032238`. The trust state goes to `None` and no read completes:
-`request_project_agent_trust_read` runs only when the launch project context is established, and
-`retry_deferred_project_agent_trust_read` only when the command channel becomes ready — nothing
-re-reads trust after a submit re-binds the project. That is the next fix, and it is a state-lifecycle
-bug rather than a copy one.
+**Resolved: the block was erased, not forgotten.** The row went blank after a refused submit, and the
+earlier reading here — trust reset to `None` with no re-read — was wrong. The state was intact the
+whole time; the row could not render it. `hint_line::fit_parts` returns an **empty** string when its
+first part overflows the budget, and the situational row was built as one joined string whose first part
+was the `✗` line: the refusal's ~150-column copy therefore erased the entire row, blocked-project
+statement included. A probe (`TRUSTSTATE`) that also vanishes confirms the composition, not the state,
+was at fault — the badge kept drawing while the row read as nothing.
+
+The fix is composition. Each fact is its own `fit_parts` part and is bounded with
+`wrap::ellipsize_to_width` first, so a narrow row shortens a fact rather than emptying the row; the
+latched failure is pushed **after** the keys, because it is the one fact with another home (the
+composer's `✗` glyph and the status strip) and has to be what a full row drops. Regression test
+`app::turn_submit::tests::a_long_failure_cannot_erase_the_blocked_project`, verified to fail against
+the pre-fix composition. Receipt `trust2-20261211T034627` is **16/16**, including the check that had
+been failing.

@@ -765,8 +765,20 @@ The task state moved to the **tasks overlay** (`Ctrl+T`), which already unifies
 todos, in-flight subagents, and live jobs and is *on demand*. The situational
 facts that were on the strip's row 0 — a latched turn failure, an armed exit
 confirmation — moved to the **row above the composer**
-(`App::situational_hints`), which is the main buffer's one *situational*
-surface. Nothing is reserved between the transcript and the composer any more,
+(`App::situational_facts`), which is the main buffer's one *situational*
+surface.
+
+**One fact per part, and the failure owns the tail.** `fit_parts` renders an
+empty row when its **first** part exceeds the budget, so a row built as one
+joined string was erased whole by a long latched failure — the blocked-project
+statement vanished from the row even though it was still true. Each fact is now
+a part of its own and is bounded with `wrap::ellipsize_to_width` first, so a
+narrow row shortens a fact instead of emptying the row. The latched failure is
+pushed **after** the keys: it is the one fact with another home (the composer's
+own `✗` glyph and the status strip), so it is what a full row drops, and the
+key hints stay above it. Regression test
+`app::turn_submit::tests::a_long_failure_cannot_erase_the_blocked_project`;
+receipt `trust2-20261211T034627` (16/16). Nothing is reserved between the transcript and the composer any more,
 so the transcript cannot reflow when the turn state changes: there is no row
 that appears or vanishes.
 
@@ -9231,6 +9243,16 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Verified 2026-12-11 the situational row's composition against
+`crates/codegg-tui/src/app/mod.rs` (`situational_facts`,
+`composer_hint_text_bounded`), `crates/codegg-tui/src/components/hint_line.rs`
+(`fit_parts` returns `String::new()` when the first part overflows),
+`crates/codegg-tui/src/wrap.rs` (`ellipsize_to_width`) and
+`crates/codegg-tui/src/app/render.rs` (`render_composer_hints`), with the
+regression test in `app/turn_submit.rs` and receipts
+`trust2-20261211T035830` (16/16) and `narrow-20261211T040110` (80 columns:
+the fact ellipsizes, the failure yields).
 
 Verified 2026-12-10 the `session_seam` contract against
 `crates/codegg-tui/src/commands/session_seam.rs` (`with_session`,

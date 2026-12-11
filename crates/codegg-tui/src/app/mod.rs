@@ -10149,13 +10149,23 @@ impl App {
         // buffer's one place for both, which is why the working strip's own
         // status row could go: a latched turn failure and an armed exit both
         // have a home here.
-        let situational = self.situational_hints();
-        let mut parts: Vec<&str> = Vec::new();
-        if let Some(situational) = situational.as_deref() {
-            parts.push(situational);
-        }
+        let facts: Vec<String> = self
+            .situational_facts()
+            .iter()
+            .map(|fact| crate::wrap::ellipsize_to_width(fact, budget))
+            .collect();
+        // The failure takes the tail: it is the one fact with another home.
+        let failure = self
+            .session_state
+            .last_error
+            .as_deref()
+            .map(|error| crate::wrap::ellipsize_to_width(&format!("✗ {error}"), budget));
+        let mut parts: Vec<&str> = facts.iter().map(String::as_str).collect();
         if let Some(keys) = keys.as_deref() {
             parts.push(keys);
+        }
+        if let Some(failure) = failure.as_deref() {
+            parts.push(failure);
         }
         if parts.is_empty() {
             None
@@ -10164,37 +10174,28 @@ impl App {
         }
     }
 
-    /// What the user must know right now, whoever owns the keyboard.
-    ///
-    /// Retain failures after their toasts expire and name the key for an armed
-    /// exit; these are facts a user cannot recover elsewhere.
-    fn situational_hints(&self) -> Option<String> {
-        let mut parts: Vec<String> = Vec::new();
-        // The armed exit comes **first**: it is the one part with a deadline,
-        // and the row is bounded from the end, so a part that can expire has
+    /// The facts that have no other home, one per part so the row drops a fact
+    /// rather than erasing itself.
+    fn situational_facts(&self) -> Vec<String> {
+        let mut facts: Vec<String> = Vec::new();
+        // The armed exit comes **first**: it is the one fact with a deadline,
+        // and the row is bounded from the end, so a fact that can expire has
         // to be the one that survives.
         if let Some(armed) = crate::commands::exit_control::exit_arm_hint(self) {
-            parts.push(armed);
-        }
-        if let Some(error) = self.session_state.last_error.as_deref() {
-            parts.push(format!("✗ {error}"));
+            facts.push(armed);
         }
         if self.dialog_state.project_agent_trust_state
             == Some(codegg::protocol::core::ProjectAgentTrustState::Denied)
         {
-            parts.push("agents blocked in this project (allow in Agent access)".to_string());
+            facts.push("agents blocked in this project (allow in Agent access)".to_string());
         }
         // Keep queued prompts on the existing row; do not add a row or reflow
         // the transcript.
         let queued = self.session_state.user_prompt_queue.len();
         if queued > 0 {
-            parts.push(format!("{queued} queued"));
+            facts.push(format!("{queued} queued"));
         }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join(" · "))
-        }
+        facts
     }
 
     /// Point to help in Normal and provide text-safe hints in Insert. Keep the row
