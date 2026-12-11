@@ -14483,6 +14483,106 @@ mod remote_core_loader_tests {
         );
     }
 
+    /// A launch reads a bounded list (`limit: 1`). An action session with no
+    /// content must not consume that one slot: if the predicate ran after
+    /// `LIMIT`, this launch would open nothing at all even though the project
+    /// holds an explicit session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn load_initial_session_continue_skips_a_newer_action_session_with_no_content() {
+        let client = build_inproc_client().await;
+        let create = |request_id: &str, origin| {
+            new_request(
+                request_id.into(),
+                CoreRequest::SessionCreate {
+                    directory: "/tmp".into(),
+                    title: None,
+                    project_id: None,
+                    workspace_id: None,
+                    origin,
+                },
+            )
+        };
+
+        let id_explicit = match client
+            .request(create(
+                "create-explicit",
+                codegg::protocol::core::SessionOrigin::Explicit,
+            ))
+            .await
+            .unwrap()
+        {
+            CoreResponse::Session { session } => session.id,
+            other => panic!("expected Session, got {:?}", other),
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let id_action = match client
+            .request(create(
+                "create-action",
+                codegg::protocol::core::SessionOrigin::Action,
+            ))
+            .await
+            .unwrap()
+        {
+            CoreResponse::Session { session } => session.id,
+            other => panic!("expected Session, got {:?}", other),
+        };
+        assert_ne!(id_explicit, id_action);
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.ui_state.mode = AppMode::RemoteCore {
+            endpoint: "unix:///tmp/test.sock".to_string(),
+        };
+        app.set_core_client(client);
+
+        app.load_initial_session_via_core(InitialSessionRequest::Continue {
+            project_dir: "/tmp".to_string(),
+        })
+        .await;
+
+        let sess = app
+            .session_state
+            .session
+            .as_ref()
+            .expect("Continue should still open the explicit session");
+        assert_eq!(sess.id, id_explicit);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn load_initial_session_continue_opens_nothing_when_only_an_action_session_exists() {
+        let client = build_inproc_client().await;
+        let created = client
+            .request(new_request(
+                "create-action-only".into(),
+                CoreRequest::SessionCreate {
+                    directory: "/tmp".into(),
+                    title: None,
+                    project_id: None,
+                    workspace_id: None,
+                    origin: codegg::protocol::core::SessionOrigin::Action,
+                },
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(created, CoreResponse::Session { .. }));
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.ui_state.mode = AppMode::RemoteCore {
+            endpoint: "unix:///tmp/test.sock".to_string(),
+        };
+        app.set_core_client(client);
+
+        app.load_initial_session_via_core(InitialSessionRequest::Continue {
+            project_dir: "/tmp".to_string(),
+        })
+        .await;
+
+        assert!(
+            app.session_state.session.is_none(),
+            "an action session with no content is not what a launch continues"
+        );
+        assert!(app.session_state.last_error.is_none());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn load_initial_session_new_creates_session() {
         let client = build_inproc_client().await;

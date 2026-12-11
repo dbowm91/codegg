@@ -513,6 +513,32 @@ mod tests {
         }
     }
 
+    struct RecordingClient {
+        payloads: Arc<std::sync::Mutex<Vec<CoreRequest>>>,
+    }
+
+    #[async_trait]
+    impl CoreClient for RecordingClient {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            self.payloads
+                .lock()
+                .expect("the recording client is not poisoned")
+                .push(request.payload);
+            Ok(CoreResponse::Error {
+                code: "test_refusal".to_string(),
+                message: "test daemon failure".to_string(),
+            })
+        }
+
+        fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = mpsc::channel(1);
+            rx
+        }
+    }
+
     #[test]
     fn runs_immediately_when_a_nonempty_session_is_bound() {
         let mut app = App::new_for_testing("/tmp".to_string());
@@ -580,6 +606,42 @@ mod tests {
             Some(TuiCommand::SessionSeamCreated { .. })
         ));
         assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
+
+    /// The seam is the one place an `Action` origin is minted. If it regressed
+    /// to the default, every deferred action would put an empty
+    /// `Untitled 0msgs` row back in the list — the defect S001 photographed.
+    #[tokio::test]
+    async fn the_seam_arms_an_action_origin_create() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let payloads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        app.set_core_client(Arc::new(RecordingClient {
+            payloads: payloads.clone(),
+        }));
+        let (tx, mut rx) = mpsc::channel(2);
+        app.tui_cmd_tx = Some(tx);
+
+        assert!(with_session(&mut app, DeferredAction::OpenGoalPanel));
+        assert!(matches!(
+            rx.recv().await,
+            Some(TuiCommand::SessionSeamCreated { .. })
+        ));
+
+        let payloads = payloads
+            .lock()
+            .expect("the recording client is not poisoned");
+        assert_eq!(payloads.len(), 1, "one action mints one create");
+        let CoreRequest::SessionCreate { origin, .. } = &payloads[0] else {
+            panic!(
+                "the seam must create a session, saw {:?}",
+                payloads[0]
+            );
+        };
+        assert_eq!(
+            *origin,
+            codegg::protocol::core::SessionOrigin::Action,
+            "an action-minted session stays unlisted until it holds content"
+        );
     }
 
     #[test]
