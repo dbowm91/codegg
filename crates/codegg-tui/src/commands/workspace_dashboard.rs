@@ -1604,8 +1604,8 @@ mod tests {
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
             })
-            .find(|row| row.contains(" WORKSPACE "))
-            .expect("Workspace title row is rendered");
+            .find(|row| row.contains(" PROJECTS "))
+            .expect("Projects title row is rendered");
         assert!(
             title.contains("type to filter · Enter reveal · Esc back"),
             "filter title: {title}"
@@ -2129,15 +2129,16 @@ mod tests {
         assert!(ActionKey::all().contains(&ActionKey::OpenWorkspaceDashboard));
         let entries = default_help_entries();
         assert!(
-            entries.iter().any(
-                |e| e.action == "Open Workspace view (selected-project chat)" && e.key == "Ctrl+O"
-            ),
+            entries
+                .iter()
+                .any(|e| e.action == "Open Project view (selected-project chat)"
+                    && e.key == "Ctrl+O"),
             "Insert/Normal help must document the Workspace hotkey"
         );
         assert!(
             entries
                 .iter()
-                .any(|e| e.action == "Open Workspace view (selected-project chat)" && e.key == "W"),
+                .any(|e| e.action == "Open Project view (selected-project chat)" && e.key == "W"),
             "Vim help must document the Workspace hotkey"
         );
     }

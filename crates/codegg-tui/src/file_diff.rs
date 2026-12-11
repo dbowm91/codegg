@@ -79,7 +79,7 @@ pub fn spawn_sidebar_diff_stats(
 fn resolve_contained_path(project_dir: &str, path: &str) -> Result<PathBuf, FileDiffStatsResult> {
     let workspace_root =
         std::fs::canonicalize(project_dir).map_err(|error| FileDiffStatsResult::Error {
-            message: format!("workspace canonicalization failed: {error}"),
+            message: format!("project root canonicalization failed: {error}"),
         })?;
     let candidate = if std::path::Path::new(path).is_absolute() {
         PathBuf::from(path)
@@ -92,7 +92,7 @@ fn resolve_contained_path(project_dir: &str, path: &str) -> Result<PathBuf, File
         })?;
     if !canonical_path.starts_with(&workspace_root) {
         return Err(FileDiffStatsResult::Skipped {
-            reason: "outside workspace",
+            reason: "outside project",
         });
     }
     Ok(canonical_path)
@@ -233,7 +233,7 @@ mod tests {
             matches!(
                 result,
                 FileDiffStatsResult::Skipped {
-                    reason: "outside workspace"
+                    reason: "outside project"
                 }
             ),
             "expected outside-workspace skip, got {result:?}"
@@ -254,7 +254,7 @@ mod tests {
             matches!(
                 result,
                 FileDiffStatsResult::Skipped {
-                    reason: "outside workspace"
+                    reason: "outside project"
                 }
             ),
             "expected outside-workspace skip, got {result:?}"
@@ -277,7 +277,7 @@ mod tests {
             matches!(
                 result,
                 FileDiffStatsResult::Skipped {
-                    reason: "outside workspace"
+                    reason: "outside project"
                 }
             ),
             "expected outside-workspace skip, got {result:?}"

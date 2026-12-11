@@ -264,7 +264,7 @@ impl<'a> FileTreeView<'a> {
             .as_ref()
             .and_then(|root| root.file_name())
             .and_then(|name| name.to_str())
-            .unwrap_or("workspace");
+            .unwrap_or("project");
         match self.state.root_prefix() {
             "" => workspace.to_string(),
             scope => format!("{scope} · {workspace}"),
@@ -285,9 +285,9 @@ impl<'a> FileTreeView<'a> {
     fn empty_label(&self) -> String {
         match &self.state.status {
             FileTreeStatus::Error(message) => message.clone(),
-            FileTreeStatus::Loading => "Scanning workspace…".to_string(),
+            FileTreeStatus::Loading => "Scanning project…".to_string(),
             FileTreeStatus::Waiting => "Waiting for prior scan to stop…".to_string(),
-            _ => "Empty workspace".to_string(),
+            _ => "Empty project".to_string(),
         }
     }
 }
@@ -513,7 +513,7 @@ mod tests {
             root.path().to_path_buf(),
             build_tree(root.path()),
         );
-        assert!(render_to_lines(&state, true, 40, 20).contains("Empty workspace"));
+        assert!(render_to_lines(&state, true, 40, 20).contains("Empty project"));
     }
 
     #[test]
@@ -554,6 +554,6 @@ mod tests {
             status: FileTreeStatus::Loading,
             ..FileTreeState::default()
         };
-        assert!(render_to_lines(&state, true, 40, 20).contains("Scanning workspace"));
+        assert!(render_to_lines(&state, true, 40, 20).contains("Scanning project"));
     }
 }

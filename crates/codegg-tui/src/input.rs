@@ -641,7 +641,7 @@ impl ActionKey {
             Self::CloseCenterTab => "Close center tab (Shift+X)",
             Self::RetryTranscriptFollow => "Retry the delegated transcript read (Ctrl+Alt+R)",
             Self::ToggleComposerMode => "Toggle composer mode (Session/Task)",
-            Self::OpenWorkspaceDashboard => "Open Workspace view (selected-project chat)",
+            Self::OpenWorkspaceDashboard => "Open Project view (selected-project chat)",
             Self::ToggleTasksList => "Toggle tasks (todos, subagents, jobs) (Ctrl+T)",
         }
     }
@@ -1574,7 +1574,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Insert,
             key: "Ctrl+O",
-            action: "Open Workspace view (selected-project chat)",
+            action: "Open Project view (selected-project chat)",
             condition: None,
         },
         HelpEntry {
@@ -1745,7 +1745,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Ctrl+O",
-            action: "Open Workspace view (selected-project chat)",
+            action: "Open Project view (selected-project chat)",
             condition: None,
         },
         HelpEntry {
@@ -1757,7 +1757,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Normal,
             key: "W",
-            action: "Open Workspace view (selected-project chat)",
+            action: "Open Project view (selected-project chat)",
             condition: Some("vim mode"),
         },
         HelpEntry {
@@ -2017,7 +2017,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Command,
             key: "/terminal list",
-            action: "List interactive terminals in this workspace",
+            action: "List interactive terminals in this project",
             condition: None,
         },
         HelpEntry {

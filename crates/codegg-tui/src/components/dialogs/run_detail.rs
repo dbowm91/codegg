@@ -191,7 +191,7 @@ impl RunDetailDialog {
                 Span::raw(inv.cwd.display().to_string()),
             ]),
             Line::from(vec![
-                Span::styled("Workspace: ", Style::default().fg(theme.muted)),
+                Span::styled("Project root: ", Style::default().fg(theme.muted)),
                 Span::raw(inv.workspace_root.display().to_string()),
             ]),
             Line::from(vec![

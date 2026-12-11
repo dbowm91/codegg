@@ -93,7 +93,7 @@ impl std::fmt::Display for TuiTaskKind {
             Self::Indexer => write!(f, "Indexer"),
             Self::Other => write!(f, "Other"),
             Self::GitStatus => write!(f, "GitStatus"),
-            Self::Workspace => write!(f, "Workspace"),
+            Self::Workspace => write!(f, "Project"),
             Self::Editor => write!(f, "Editor"),
             Self::FileTree => write!(f, "FileTree"),
             Self::RunDetail => write!(f, "RunDetail"),
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(TuiTaskKind::SecurityReview.to_string(), "SecurityReview");
         assert_eq!(TuiTaskKind::Indexer.to_string(), "Indexer");
         assert_eq!(TuiTaskKind::Other.to_string(), "Other");
-        assert_eq!(TuiTaskKind::Workspace.to_string(), "Workspace");
+        assert_eq!(TuiTaskKind::Workspace.to_string(), "Project");
     }
 
     #[tokio::test]

@@ -16371,7 +16371,7 @@ mod workspace_entry_convergence_tests {
     #[test]
     fn workspace_help_key_resolves_to_the_workspace_action() {
         for entry in crate::input::help_entries_for_mode(crate::input::HelpMode::Normal) {
-            if entry.action != "Open Workspace view (selected-project chat)" {
+            if entry.action != "Open Project view (selected-project chat)" {
                 continue;
             }
             assert_eq!(entry.key, "Ctrl+O");

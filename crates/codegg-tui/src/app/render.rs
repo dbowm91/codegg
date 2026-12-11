@@ -743,7 +743,7 @@ impl App {
                 };
                 Line::from(vec![
                     Span::styled(
-                        " workspace ",
+                        " project ",
                         Style::default()
                             .fg(self.ui_state.theme.primary)
                             .add_modifier(Modifier::BOLD),
@@ -943,7 +943,7 @@ impl App {
             crate::components::file_tree::split_pane(area, self.file_tree_state.visible);
         let shell = |frame: &mut Frame, message: String, style: Style, area: Rect| {
             let block = Block::default()
-                .title(" Editor (/open <workspace-relative path> · Esc leaves) ")
+                .title(" Editor (/open <project-relative path> · Esc leaves) ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(theme.border))
                 .style(Style::default().bg(theme.background));
@@ -1135,7 +1135,7 @@ impl App {
         let snapshot = {
             let Some(dashboard) = self.dialog_state.workspace_dashboard.as_ref() else {
                 frame.render_widget(
-                    Paragraph::new("Workspace closed — /projects to open")
+                    Paragraph::new("Project view closed — /projects to open")
                         .style(Style::default().fg(theme.muted)),
                     area,
                 );
@@ -1201,7 +1201,7 @@ impl App {
                     )));
                     detail_lines.push(Line::from(""));
                     detail_lines.push(Line::from(Span::styled(
-                        " workspaces",
+                        " projects",
                         Style::default().fg(theme.secondary),
                     )));
                     for workspace in detail.workspaces.iter() {
@@ -1321,10 +1321,10 @@ impl App {
                                 .find(|workspace| workspace.workspace_id == workspace_id);
                             lines.push(Line::from(Span::styled(
                                 format!(
-                                    " Workspace: {} ({workspace_id})",
+                                    " Project: {} ({workspace_id})",
                                     workspace
                                         .map(|row| row.display_name.as_str())
-                                        .unwrap_or("workspace")
+                                        .unwrap_or("project")
                                 ),
                                 Style::default()
                                     .fg(theme.primary)
@@ -1422,7 +1422,7 @@ impl App {
         }
         let title = Line::from(vec![
             Span::styled(
-                " WORKSPACE ",
+                " PROJECTS ",
                 Style::default()
                     .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
@@ -1481,7 +1481,7 @@ impl App {
                 .and_then(|dashboard| dashboard.view.launch.as_ref())
                 .expect("launch_open checked");
             let mut lines = vec![Line::from(Span::styled(
-                format!(" {} · workspace {}", launch.project_id, launch.workspace_id),
+                format!(" {} · project {}", launch.project_id, launch.workspace_id),
                 Style::default().fg(theme.muted),
             ))];
             match launch.step {
@@ -1676,14 +1676,14 @@ impl App {
         use crate::app::state::MAX_DASHBOARD_VISIBLE_ROWS;
         let theme = Arc::clone(&self.ui_state.theme);
         let block = Block::default()
-            .title(" Workspace (Esc leaves · Enter descends when prompt empty · Space expands) ")
+            .title(" Project view (Esc leaves · Enter descends when prompt empty · Space expands) ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(theme.border))
             .style(Style::default().bg(theme.background));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let Some(dashboard) = self.dialog_state.workspace_dashboard.as_ref() else {
-            let paragraph = Paragraph::new("Workspace closed — /projects to open")
+            let paragraph = Paragraph::new("Project view closed — /projects to open")
                 .style(Style::default().fg(theme.muted));
             frame.render_widget(paragraph, inner);
             return;
@@ -1691,7 +1691,7 @@ impl App {
         let mut lines: Vec<Line> = Vec::new();
         if dashboard.loading {
             lines.push(Line::from(Span::styled(
-                "Loading workspace…",
+                "Loading projects…",
                 Style::default().fg(theme.muted),
             )));
         }

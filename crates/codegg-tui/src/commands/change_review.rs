@@ -7,11 +7,9 @@
 //! structural fact about the code rather than a convention someone has to
 //! remember.
 //!
-//! Since the editor's own previews reach the same path. A preview read
-//! can return a **candidate** — the patches, their base hashes, and the
-//! digest that binds a request to them — and the editor carries it to the
-//! review. The candidate is *resolved* in two ways (the frontend's registry,
-//! or the carried material), but the request is still built in one place.
+//! A preview read can return a **candidate** — patches, base hashes and the
+//! digest binding a request to them — which the editor carries to the review;
+//! where the candidate is resolved varies, but the request is built in one place.
 //!
 //! ## What this surface does not do
 //!
@@ -45,9 +43,7 @@ impl ApplyRefusal {
             ApplyRefusal::SessionUnavailable => {
                 "the apply request cannot resolve its conversation identity"
             }
-            ApplyRefusal::WorkspaceUnavailable => {
-                "applying this change requires an active workspace"
-            }
+            ApplyRefusal::WorkspaceUnavailable => "applying this change requires an active project",
             ApplyRefusal::CoreClientUnavailable => "the daemon core client is unavailable",
             ApplyRefusal::PreviewUnknown => {
                 "this candidate is unknown or already applied — generate a fresh one"

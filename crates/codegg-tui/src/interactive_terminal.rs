@@ -2147,7 +2147,7 @@ impl InteractiveTerminalController {
         let view = self.views.get(handle)?;
         let mut lines = vec![
             format!("handle:      {}", view.handle),
-            format!("workspace:   {}", view.workspace_id),
+            format!("project:     {}", view.workspace_id),
             format!("command:     {}", view.command),
             format!(
                 "state:       {} ({})",
@@ -2743,7 +2743,7 @@ mod tests {
             full.iter().any(|line| line.contains("handle:")),
             "the dump is what a bug report needs, so it must still carry the handle"
         );
-        assert!(full.iter().any(|line| line.contains("workspace:")));
+        assert!(full.iter().any(|line| line.contains("project:")));
         assert!(full.iter().any(|line| line.contains("focus:")));
 
         assert!(controller.toggle_diagnostics("h"));
