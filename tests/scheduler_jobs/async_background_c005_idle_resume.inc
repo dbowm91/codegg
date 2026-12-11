@@ -482,7 +482,13 @@ async fn prod_resume_refuses_a_blocked_launch_directory() {
     let session_id = create_session(&daemon, dir.path(), &project_id, &workspace_id).await;
     seed_selection(&daemon, &pool, &session_id).await;
     crate::common::agent_trust::deny_agents(&daemon, dir.path()).await;
-    let created = grant_create(&daemon, "req-grant-blocked", &session_id, "job-c005-blocked").await;
+    let created = grant_create(
+        &daemon,
+        "req-grant-blocked",
+        &session_id,
+        "job-c005-blocked",
+    )
+    .await;
     let grant_id = grant_id_of(&created);
     let notice = record_completed(&daemon, "job-c005-blocked", &session_id, "job finished").await;
     assert_eq!(

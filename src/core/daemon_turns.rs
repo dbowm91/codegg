@@ -3751,7 +3751,12 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn an_unanswered_directory_refuses_the_ordinary_turn() {
         let (_env, daemon, runtime, _pool, session_id) = daemon_with_selected_model().await;
-        record_session_trust(&daemon, &session_id, codegg_core::AgentTrustState::Unanswered).await;
+        record_session_trust(
+            &daemon,
+            &session_id,
+            codegg_core::AgentTrustState::Unanswered,
+        )
+        .await;
         let response = daemon
             .handle_request(turn_request(&session_id, "minimax/minimax-m3"))
             .await
