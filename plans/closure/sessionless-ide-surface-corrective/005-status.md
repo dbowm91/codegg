@@ -236,6 +236,26 @@ Two migration-ladder consequences were findings, not regressions:
    `session` table, exactly as the v81 fixture in `tests/core_daemon/storage_migrations.inc` already does,
    because every real v69 database has one.
 
+### 7.1 The defect the widened sweep found
+
+The migration first used a bare `ALTER TABLE session ADD COLUMN origin …`. Five tests re-run the ladder
+over a database created at the *current* schema — they set `migration_version` back and migrate again —
+and v103 then failed with `duplicate column name: origin`:
+
+- `agent_run_transcript::tests::the_migration_applies_to_a_database_that_already_holds_delegated_runs`
+- `agent_convergence::tests::sqlite_store_round_trips_spec_cycles_and_terminal_decision`
+- `core_context work_plan_foundation::pre_migration_database_gains_empty_tables_without_touching_goals`
+- `core_daemon work_orders_m001_foundation::daemon_remigration_is_additive_…`
+- `agent_loop long_horizon_trajectory_qualification::legacy_session_without_…`
+
+The fix is the helper this repository already keeps for exactly this case:
+`add_column_ignore_duplicate` absorbs the duplicate-column error and propagates anything else, so a
+database that already has the column — the same column, with the same default — migrates as a no-op
+while a genuine failure still fails. All five tests pass after the change.
+
+The scoped tier did not find this: it stopped on its first two failures, both pre-existing. The widened
+sweep did, which is the argument for running one before claiming a tree is green.
+
 ## 8. Budgets
 
 - **Comment corpus — trimmed, not banked.** The comment budget is a ratchet that may only fall, so the
