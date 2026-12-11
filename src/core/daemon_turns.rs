@@ -3659,6 +3659,7 @@ mod tests {
                 title: None,
                 project_id: Some(project.project_id.as_str().to_string()),
                 workspace_id: Some(workspace.id.as_str().to_string()),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         match daemon

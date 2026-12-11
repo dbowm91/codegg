@@ -28,6 +28,8 @@ pub struct SessionRow {
     pub selected_model_id: Option<String>,
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// Durable `explicit` / `action` marker written at creation.
+    pub origin: String,
     pub time_created: i64,
     pub time_updated: i64,
     pub time_compacting: Option<i64>,
@@ -90,6 +92,7 @@ impl From<SessionRow> for Session {
             selected_model_id: r.selected_model_id,
             agent: r.agent,
             model: r.model,
+            origin: super::models::SessionOrigin::from_stored(&r.origin),
             time_created: r.time_created,
             time_updated: r.time_updated,
             time_compacting: r.time_compacting,

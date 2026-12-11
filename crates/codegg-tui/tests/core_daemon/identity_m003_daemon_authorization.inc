@@ -187,6 +187,7 @@ async fn request_dtos_carry_no_authority() {
             title: None,
             project_id: Some("project-victim".to_owned()),
             workspace_id: None,
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
         },
         CoreRequest::TurnSubmit {
             reasoning: None,
@@ -457,6 +458,7 @@ async fn daemon_session_lifecycle_captures_origin_attribution() {
             title: Some("attributed session".to_owned()),
             project_id: Some(project_id),
             workspace_id: Some(workspace_id),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
         },
     )))
     .await

@@ -123,6 +123,7 @@ fn session_create(
         title: Some("bootstrap regression".to_owned()),
         project_id,
         workspace_id,
+        origin: codegg::protocol::core::SessionOrigin::Explicit,
     }
 }
 

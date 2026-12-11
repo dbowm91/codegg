@@ -171,6 +171,7 @@ pub async fn create_session(
             &context.project_id,
             &context.workspace_id,
             "server_session_create",
+            crate::protocol::core::SessionOrigin::Explicit,
         )
         .await
         .map_err(|e| context_error("session_binding_failed", e.to_string()))?;

@@ -1137,6 +1137,7 @@ mod async_cmd_tests {
     fn test_session() -> codegg::session::Session {
         codegg::session::Session {
             id: "test-session-1".into(),
+            origin: codegg::session::SessionOrigin::Explicit,
             project_id: "/tmp".into(),
             workspace_id: None,
             parent_id: None,
@@ -1496,6 +1497,7 @@ mod async_cmd_tests {
         let id_b = app.dialog_state.session_messages_request.begin();
         app.session_state.session = Some(codegg::session::Session {
             id: "session-b".into(),
+            origin: codegg::session::SessionOrigin::Explicit,
             project_id: String::new(),
             workspace_id: None,
             parent_id: None,

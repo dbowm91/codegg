@@ -443,6 +443,7 @@ async fn canonical_session_create_and_list_are_atomic_and_identity_backed() {
             &project,
             &workspace.id,
             "context-test-create",
+            codegg_core::session::models::SessionOrigin::Explicit,
         )
         .await
         .expect("canonical session create");

@@ -340,6 +340,7 @@ async fn seed_owner_context(
                 title: Some("C006 lifecycle fixture".to_string()),
                 project_id: Some(project.project_id.as_str().to_string()),
                 workspace_id: Some(workspace_id.clone()),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         ))
         .await

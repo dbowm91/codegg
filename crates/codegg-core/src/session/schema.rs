@@ -332,6 +332,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 102 {
         migrate_and_record(pool, 102).await?;
     }
+    if current_version < 103 {
+        migrate_and_record(pool, 103).await?;
+    }
 
     Ok(())
 }
@@ -449,6 +452,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             100 => migrate_v100(&mut tx).await?,
             101 => migrate_v101(&mut tx).await?,
             102 => migrate_v102(&mut tx).await?,
+            103 => migrate_v103(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -765,6 +769,20 @@ async fn migrate_v102(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
     .execute(&mut **tx)
     .await
     .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+/// The create's origin, written once and never inferred.
+///
+/// Additive and defaulted: a row written before this migration is `explicit`,
+/// so every existing session — including an empty one — keeps listing exactly
+/// as it did. A default of `action` would make pre-existing empty sessions
+/// vanish from every user's list on upgrade.
+async fn migrate_v103(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query("ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT 'explicit'")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
     Ok(())
 }
 
@@ -4499,6 +4517,68 @@ mod migration_upgrade_tests {
                 .await
                 .unwrap_or_else(|error| panic!("apply migration v{}: {}", version, error));
         }
+    }
+
+    /// A database written before the origin column existed.
+    async fn apply_through_v102(pool: &SqlitePool) {
+        sqlx::query(
+            "CREATE TABLE migration_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)",
+        )
+        .execute(pool)
+        .await
+        .expect("create migration marker");
+        for version in 1..=102 {
+            migrate_and_record(pool, version)
+                .await
+                .unwrap_or_else(|error| panic!("apply migration v{version}: {error}"));
+        }
+    }
+
+    /// The one default that can silently hide real rows: a session written
+    /// before the origin column must read back as `explicit` and stay listed,
+    /// empty or not.
+    #[tokio::test]
+    async fn v103_defaults_an_existing_empty_session_to_explicit() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("v103-legacy-empty-session.db");
+        let pool = open_pool(&path).await;
+        apply_through_v102(&pool).await;
+
+        sqlx::query(
+            "INSERT INTO project (id, worktree, sandboxes, time_created, time_updated) \
+             VALUES ('project-legacy', '/tmp/legacy', '[]', 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert legacy project");
+        sqlx::query(
+            "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) \
+             VALUES ('session-legacy', 'project-legacy', 'untitled', '/tmp/legacy', 'Untitled', '1', 1, 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("insert legacy empty session");
+
+        migrate(&pool).await.expect("migrate to the latest schema");
+
+        let origin: String =
+            sqlx::query_scalar("SELECT origin FROM session WHERE id = 'session-legacy'")
+                .fetch_one(&pool)
+                .await
+                .expect("read the defaulted origin");
+        assert_eq!(
+            origin, "explicit",
+            "the migration default must be explicit, or every existing empty session vanishes"
+        );
+
+        let sessions = crate::session::SessionStore::new(pool.clone());
+        let listed = sessions.list("project-legacy", 10).await.expect("list");
+        assert_eq!(
+            listed.len(),
+            1,
+            "an empty session written before the migration must still be listed"
+        );
+        assert_eq!(listed[0].origin, crate::session::SessionOrigin::Explicit);
     }
 
     async fn apply_through_v77(pool: &SqlitePool, with_origin: bool) {

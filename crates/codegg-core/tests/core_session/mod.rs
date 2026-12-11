@@ -6,6 +6,8 @@ mod identity;
 mod message_store_concurrency;
 #[path = "session_launch.inc"]
 mod session_launch;
+#[path = "session_listing.inc"]
+mod session_listing;
 #[path = "session_title_slug.inc"]
 mod session_title_slug;
 #[path = "session_working_directory.inc"]

@@ -148,6 +148,9 @@ pub(crate) fn start_pending_session_create(app: &mut App) {
                     title: None,
                     project_id: context.project_id.clone(),
                     workspace_id: context.workspace_id.clone(),
+                    // The session exists because an action asked for one; it
+                    // stays out of every session list until it holds content.
+                    origin: codegg::protocol::core::SessionOrigin::Action,
                 },
             );
 
@@ -412,6 +415,7 @@ mod tests {
     fn bound_session(id: &str) -> codegg::session::Session {
         codegg::session::Session {
             id: id.into(),
+            origin: codegg::session::SessionOrigin::Explicit,
             project_id: String::new(),
             workspace_id: None,
             parent_id: None,

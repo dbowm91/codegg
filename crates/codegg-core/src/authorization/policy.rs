@@ -1822,6 +1822,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             title: None,
             project_id: None,
             workspace_id: None,
+            origin: codegg_protocol::core::SessionOrigin::Explicit,
         },
         R::SessionAttach {
             session_id: String::new(),

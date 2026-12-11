@@ -269,6 +269,7 @@ fn setting_session_updates_active_tab() {
     let mut app = codegg_tui::app::App::new_for_testing("/tmp/foo".to_string());
     let sess = Session {
         id: "session-x".to_string(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: "project-x".to_string(),
         workspace_id: Some("ws-x".to_string()),
         parent_id: None,

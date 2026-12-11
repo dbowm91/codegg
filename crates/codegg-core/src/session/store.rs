@@ -10,8 +10,8 @@ use uuid::Uuid;
 use super::import::{validate_import_size, SessionImport};
 use super::message;
 use super::models::{
-    CreateSession, PermissionEntry, Session, SessionAnalytics, TodoItem, TodoItemInput,
-    UpdateSession, UsageRecord,
+    CreateSession, PermissionEntry, Session, SessionAnalytics, SessionOrigin, TodoItem,
+    TodoItemInput, UpdateSession, UsageRecord,
 };
 use super::row::{MessageRow, PartRow, SessionRow, TodoRow};
 use super::{
@@ -49,6 +49,29 @@ pub fn escape_sql_like(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// The listing rule, as one SQL fragment.
+///
+/// A session an action minted is absent from every session list until it
+/// holds content: a message, a queued prompt, a goal or a share. Content is
+/// **derived** from those rows on every read, never stamped onto the session,
+/// so a writer that records a new kind of content cannot forget to promote it,
+/// and a session that loses its last content row stops being listed without a
+/// second write.
+///
+/// `alias` is the session table's name in the calling query. Every list query
+/// ANDs this in before its `LIMIT`, so a page fills from rows the reader may
+/// see instead of filtering after the fact.
+fn listed_session(alias: &str) -> String {
+    format!(
+        "({alias}.origin <> 'action' \
+         OR EXISTS (SELECT 1 FROM message WHERE message.session_id = {alias}.id) \
+         OR EXISTS (SELECT 1 FROM user_prompt_queue_entry \
+                    WHERE user_prompt_queue_entry.session_id = {alias}.id) \
+         OR EXISTS (SELECT 1 FROM goal WHERE goal.session_id = {alias}.id) \
+         OR EXISTS (SELECT 1 FROM session_share WHERE session_share.session_id = {alias}.id))"
+    )
 }
 
 pub fn generate_slug(title: &Option<String>) -> String {
@@ -93,9 +116,23 @@ impl SessionStore {
         self.pool.clone()
     }
 
+    /// Create a session the user asked for.
     pub async fn create(&self, input: CreateSession) -> Result<Session, StorageError> {
+        self.create_with_origin(input, SessionOrigin::Explicit).await
+    }
+
+    /// Create a session and record why it exists.
+    ///
+    /// Only the on-demand seam passes [`SessionOrigin::Action`]: a session it
+    /// mints stays out of every session list until it holds content. Nothing
+    /// promotes it later — the lists derive that from the content rows.
+    pub async fn create_with_origin(
+        &self,
+        input: CreateSession,
+        origin: SessionOrigin,
+    ) -> Result<Session, StorageError> {
         let id = Uuid::new_v4().to_string();
-        self.create_with_id(&id, input).await
+        self.create_with_id_and_origin(&id, input, origin).await
     }
 
     /// Create a session with a caller-supplied stable ID for compatibility
@@ -104,6 +141,18 @@ impl SessionStore {
         &self,
         id: &str,
         input: CreateSession,
+    ) -> Result<Session, StorageError> {
+        self.create_with_id_and_origin(id, input, SessionOrigin::Explicit)
+            .await
+    }
+
+    /// The one insert. `origin` is bound here, so no create path can write a
+    /// row without saying why it exists.
+    pub async fn create_with_id_and_origin(
+        &self,
+        id: &str,
+        input: CreateSession,
+        origin: SessionOrigin,
     ) -> Result<Session, StorageError> {
         let slug = generate_slug(&input.title);
         let title = input.title.unwrap_or_else(|| "Untitled".to_string());
@@ -135,9 +184,9 @@ impl SessionStore {
                 title, version, tags,
                 provider_connection_id, provider_connection_revision,
                 model_catalog_revision, selected_model_id,
-                agent, model,
+                agent, model, origin,
                 time_created, time_updated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             "#,
         )
         .bind(id)
@@ -155,6 +204,7 @@ impl SessionStore {
         .bind(input.selected_model_id.as_deref())
         .bind(input.agent.as_deref())
         .bind(input.model.as_deref())
+        .bind(origin.as_str())
         .bind(now)
         .bind(now)
         .execute(&self.pool)
@@ -177,6 +227,7 @@ impl SessionStore {
             selected_model_id: input.selected_model_id,
             agent: input.agent,
             model: input.model,
+            origin,
             time_created: now,
             time_updated: now,
             time_archived: None,
@@ -202,6 +253,7 @@ impl SessionStore {
         project_id: &crate::identity::ProjectId,
         workspace_id: &crate::workspace::WorkspaceId,
         source: &str,
+        origin: SessionOrigin,
     ) -> Result<Session, StorageError> {
         if source.is_empty() || source.len() > 512 || source.chars().any(char::is_control) {
             return Err(StorageError::Database(
@@ -258,8 +310,8 @@ impl SessionStore {
                 id, project_id, workspace_id, parent_id, slug, directory,
                 title, version, tags, provider_connection_id,
                 provider_connection_revision, model_catalog_revision,
-                selected_model_id, agent, model, time_created, time_updated
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
+                selected_model_id, agent, model, origin, time_created, time_updated
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"#,
         )
         .bind(&id)
         .bind(project_id.as_str())
@@ -276,6 +328,7 @@ impl SessionStore {
         .bind(input.selected_model_id.as_deref())
         .bind(input.agent.as_deref())
         .bind(input.model.as_deref())
+        .bind(origin.as_str())
         .bind(now)
         .bind(now)
         .execute(&mut *tx)
@@ -321,6 +374,7 @@ impl SessionStore {
             selected_model_id: input.selected_model_id,
             agent: input.agent,
             model: input.model,
+            origin,
             time_created: now,
             time_updated: now,
             time_compacting: None,
@@ -377,8 +431,9 @@ impl SessionStore {
         limit: Option<usize>,
     ) -> Result<Vec<Session>, StorageError> {
         let mut sql = format!(
-            "SELECT {} FROM session s INNER JOIN session_project_binding b ON b.session_id = s.id WHERE b.project_id = ? AND b.status = 'resolved' AND s.time_deleted IS NULL",
-            SESSION_COLUMNS_QUALIFIED
+            "SELECT {} FROM session s INNER JOIN session_project_binding b ON b.session_id = s.id WHERE b.project_id = ? AND b.status = 'resolved' AND s.time_deleted IS NULL AND {}",
+            SESSION_COLUMNS_QUALIFIED,
+            listed_session("s")
         );
         if limit.is_some() {
             sql.push_str(" AND s.time_archived IS NULL");
@@ -404,8 +459,9 @@ impl SessionStore {
         offset: usize,
     ) -> Result<Vec<Session>, StorageError> {
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT {} FROM session WHERE project_id = ? AND time_archived IS NULL AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ? OFFSET ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND time_archived IS NULL AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ? OFFSET ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         ))
         .bind(project_id)
         .bind(limit as i64)
@@ -503,8 +559,9 @@ impl SessionStore {
             .map(|l| l as i64)
             .unwrap_or(DEFAULT_SESSION_QUERY_LIMIT);
         let sql = format!(
-            "SELECT {} FROM session WHERE project_id = ? AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ? OFFSET ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ? OFFSET ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         );
         sqlx::query_as::<_, SessionRow>(&sql)
             .bind(project_id)
@@ -524,8 +581,9 @@ impl SessionStore {
         let escaped = escape_sql_like(query);
         let pattern = format!("%{}%", escaped);
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT {} FROM session WHERE project_id = ? AND (title LIKE ? OR slug LIKE ? OR directory LIKE ?) AND time_archived IS NULL AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND (title LIKE ? OR slug LIKE ? OR directory LIKE ?) AND time_archived IS NULL AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         ))
         .bind(project_id)
         .bind(&pattern)
@@ -546,8 +604,9 @@ impl SessionStore {
         let escaped = escape_sql_like(query);
         let pattern = format!("%{}%", escaped);
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT DISTINCT {} FROM session s LEFT JOIN message m ON s.id = m.session_id WHERE s.project_id = ? AND (s.title LIKE ? OR s.slug LIKE ? OR s.directory LIKE ? OR m.data LIKE ?) AND s.time_archived IS NULL AND s.time_deleted IS NULL ORDER BY s.time_updated DESC LIMIT ?",
-            SESSION_COLUMNS_QUALIFIED
+            "SELECT DISTINCT {} FROM session s LEFT JOIN message m ON s.id = m.session_id WHERE s.project_id = ? AND (s.title LIKE ? OR s.slug LIKE ? OR s.directory LIKE ? OR m.data LIKE ?) AND s.time_archived IS NULL AND s.time_deleted IS NULL AND {} ORDER BY s.time_updated DESC LIMIT ?",
+            SESSION_COLUMNS_QUALIFIED,
+            listed_session("s")
         ))
         .bind(project_id)
         .bind(&pattern)
@@ -569,8 +628,9 @@ impl SessionStore {
         let escaped = escape_sql_like(tag);
         let pattern = format!("%\"{}%\"", escaped);
         sqlx::query_as::<_, SessionRow>(&format!(
-            "SELECT {} FROM session WHERE project_id = ? AND tags LIKE ? AND time_archived IS NULL AND time_deleted IS NULL ORDER BY time_updated DESC LIMIT ?",
-            SESSION_COLUMNS
+            "SELECT {} FROM session WHERE project_id = ? AND tags LIKE ? AND time_archived IS NULL AND time_deleted IS NULL AND {} ORDER BY time_updated DESC LIMIT ?",
+            SESSION_COLUMNS,
+            listed_session("session")
         ))
         .bind(project_id)
         .bind(&pattern)
@@ -960,6 +1020,9 @@ impl SessionStore {
             selected_model_id: None,
             agent: None,
             model: None,
+            // An import restores sessions the user already had; none of them
+            // was minted by an action.
+            origin: SessionOrigin::Explicit,
             time_created: now,
             time_updated: now,
             time_compacting: None,
@@ -1445,6 +1508,9 @@ impl SessionStore {
             selected_model_id: parent.selected_model_id,
             agent: parent.agent.clone(),
             model: parent.model.clone(),
+            // A fork is the user asking for a second session, not an action
+            // minting one; and it carries the parent's transcript from birth.
+            origin: SessionOrigin::Explicit,
             time_created: now,
             time_updated: now,
             time_compacting: None,

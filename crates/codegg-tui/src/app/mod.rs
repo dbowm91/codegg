@@ -11128,6 +11128,7 @@ impl App {
                         title,
                         project_id: None,
                         workspace_id: None,
+                        origin: codegg::protocol::core::SessionOrigin::Explicit,
                     },
                 );
                 match core_client.request(req).await {
@@ -14396,6 +14397,7 @@ mod remote_core_loader_tests {
                 title: Some("Existing".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match client.request(create_req).await.unwrap() {
@@ -14434,6 +14436,7 @@ mod remote_core_loader_tests {
                 title: Some("A".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         );
         let id_a = match client.request(req_a).await.unwrap() {
@@ -14449,6 +14452,7 @@ mod remote_core_loader_tests {
                 title: Some("B".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         );
         let id_b = match client.request(req_b).await.unwrap() {
@@ -14522,6 +14526,7 @@ mod remote_core_loader_tests {
                 title: Some("Parent".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         );
         let parent_id = match client.request(create_req).await.unwrap() {
@@ -17274,6 +17279,7 @@ mod user_prompt_queue_projection_tests {
     fn bound_session(id: &str) -> codegg::session::Session {
         codegg::session::Session {
             id: id.into(),
+            origin: codegg::session::SessionOrigin::Explicit,
             project_id: String::new(),
             workspace_id: None,
             parent_id: None,

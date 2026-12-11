@@ -6414,6 +6414,7 @@ mod tests {
                 title: Some("Test".into()),
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let resp = daemon.handle_request(req).await.unwrap();
@@ -6541,6 +6542,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(req).await.unwrap() {
@@ -7229,6 +7231,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(create_req).await.unwrap() {
@@ -7302,6 +7305,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(create_req).await.unwrap() {
@@ -8150,6 +8154,7 @@ mod tests {
                 title: None,
                 project_id: Some(project_id),
                 workspace_id: Some(workspace_id),
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match daemon.handle_request(create_req).await.unwrap() {

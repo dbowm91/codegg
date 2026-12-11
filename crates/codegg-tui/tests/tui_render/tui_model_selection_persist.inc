@@ -100,6 +100,7 @@ fn unbound_app(daemon: Arc<FakeSelectionDaemon>) -> (App, mpsc::Receiver<TuiComm
 fn fresh_session(id: &str) -> codegg::session::Session {
     codegg::session::Session {
         id: id.to_string(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: "project-x".to_string(),
         workspace_id: Some("ws-x".to_string()),
         parent_id: None,

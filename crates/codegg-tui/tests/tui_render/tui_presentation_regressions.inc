@@ -231,6 +231,7 @@ fn todo_updates_are_session_scoped_and_revision_monotonic() {
 fn bound_session(id: &str) -> codegg::session::Session {
     codegg::session::Session {
         id: id.into(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: String::new(),
         workspace_id: None,
         parent_id: None,

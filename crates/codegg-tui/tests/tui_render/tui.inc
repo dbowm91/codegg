@@ -1855,6 +1855,7 @@ fn test_session_dialog_delete_requires_empty_filter() {
     // Create a mock session
     let session = Session {
         id: "test-session-1".to_string(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: "project-1".to_string(),
         workspace_id: None,
         parent_id: None,
@@ -1911,6 +1912,7 @@ fn test_session_dialog_archive_requires_empty_filter() {
     // Create a mock session
     let session = Session {
         id: "test-session-2".to_string(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: "project-1".to_string(),
         workspace_id: None,
         parent_id: None,

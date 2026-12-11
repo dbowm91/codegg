@@ -125,6 +125,7 @@ async fn create_bound_session(
             title: Some("command scope test".to_string()),
             project_id: Some(project_id.to_string()),
             workspace_id: Some(workspace_id.to_string()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
         },
     )
     .await

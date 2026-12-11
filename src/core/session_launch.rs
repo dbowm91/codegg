@@ -433,6 +433,7 @@ impl SessionLaunchService {
                         &context.project_id,
                         &workspace.id,
                         "session_launch",
+                        codegg_protocol::core::SessionOrigin::Explicit,
                     )
                     .await
                     .map_err(|error| SessionLaunchError::Session(error.to_string()))?,

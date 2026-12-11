@@ -226,6 +226,7 @@ pub async fn run(
                         };
                         let response = client.request(new_request(uuid::Uuid::new_v4().to_string(), CoreRequest::SessionCreate {
                             directory: cwd.to_string_lossy().into_owned(), title, project_id: Some(project_id), workspace_id: Some(workspace_id),
+                            origin: crate::protocol::core::SessionOrigin::Explicit,
                         })).await?;
                         match response {
                             CoreResponse::Session { session } => {

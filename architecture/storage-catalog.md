@@ -13,8 +13,8 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **102**
-- Migrations: **102**
+- Layout version: **103**
+- Migrations: **103**
 - Tables: **126**
 - Indexes: **227**
 
@@ -124,6 +124,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v100 | 1 table |
 | v101 | 1 table, 1 index |
 | v102 | 1 table, 1 index |
+| v103 | none |
 
 ## Tables
 
@@ -2335,6 +2336,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `id` | TEXT | NULL | 1 | - |
 | `model` | TEXT | NULL | 0 | - |
 | `model_catalog_revision` | TEXT | NULL | 0 | - |
+| `origin` | TEXT | NOT NULL | 0 | - |
 | `parent_id` | TEXT | NULL | 0 | - |
 | `permission` | TEXT | NULL | 0 | - |
 | `project_id` | TEXT | NOT NULL | 0 | - |

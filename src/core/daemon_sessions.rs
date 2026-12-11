@@ -307,6 +307,7 @@ impl CoreDaemon {
                 title,
                 project_id,
                 workspace_id,
+                origin,
             } => {
                 let Some(pool) = self.pool.clone() else {
                     return Ok(CoreResponse::Error {
@@ -350,6 +351,7 @@ impl CoreDaemon {
                         &context.project_id,
                         &context.workspace_id,
                         "daemon_session_create",
+                        origin,
                     )
                     .await
                 {
@@ -1119,6 +1121,7 @@ impl CoreDaemon {
                         &context.project_id,
                         &context.workspace_id,
                         "daemon_template_create",
+                        codegg_protocol::core::SessionOrigin::Explicit,
                     )
                     .await
                 {

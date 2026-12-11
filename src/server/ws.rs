@@ -1792,6 +1792,7 @@ async fn handle_rpc_direct(
                     &context.project_id,
                     &context.workspace_id,
                     "server_ws_session_create",
+                    crate::protocol::core::SessionOrigin::Explicit,
                 )
                 .await
             {

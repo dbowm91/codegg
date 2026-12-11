@@ -754,6 +754,7 @@ async fn late_socket_tui_attaches_to_held_real_scheduled_subagent() {
                 title: Some("M006 held worker session".into()),
                 project_id: Some(project.project_id.as_str().into()),
                 workspace_id: Some(workspace.id.as_str().into()),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         ))
         .await
@@ -1095,6 +1096,7 @@ async fn default_tui_socket_path_installs_authorized_session_snapshot_and_live_j
                 title: Some("primary projection session".into()),
                 project_id: Some(project.project_id.as_str().into()),
                 workspace_id: Some(workspace.id.as_str().into()),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         ))
         .await
@@ -1489,6 +1491,7 @@ async fn default_tui_socket_path_installs_authorized_session_snapshot_and_live_j
                 title: Some("other projection session".into()),
                 project_id: Some(project.project_id.as_str().into()),
                 workspace_id: Some(workspace.id.as_str().into()),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         ))
         .await

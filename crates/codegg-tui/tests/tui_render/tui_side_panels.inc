@@ -1150,6 +1150,7 @@ async fn the_chat_panel_binds_the_session_project_without_an_active_tab_project(
 fn session_with_project(id: &str, project: &str) -> codegg::session::Session {
     codegg::session::Session {
         id: id.to_string(),
+        origin: codegg::session::SessionOrigin::Explicit,
         project_id: project.to_string(),
         workspace_id: Some("ws-session".to_string()),
         parent_id: None,

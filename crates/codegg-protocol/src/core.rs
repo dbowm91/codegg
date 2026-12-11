@@ -2840,6 +2840,43 @@ pub enum SessionLaunchPlacementDto {
     ExistingManagedWorktree { worktree_id: String },
 }
 
+/// Why a session is being created.
+///
+/// The daemon records this at creation; it never infers it later. A session
+/// the on-demand seam minted to carry one action is `Action` and stays out of
+/// every session list until it holds content. `Explicit` is the default, so
+/// every caller that does not say why keeps the meaning it has today, and
+/// every row written before the field existed reads back as `Explicit`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOrigin {
+    /// The user asked for this session: `/new`, a launch, an import, a fork.
+    #[default]
+    Explicit,
+    /// A session-scoped action minted the session through the on-demand seam.
+    Action,
+}
+
+impl SessionOrigin {
+    /// The durable representation stored in `session.origin`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Action => "action",
+        }
+    }
+
+    /// Read a stored value. A value this build does not know reads as
+    /// [`Self::Explicit`]: a row written by a newer daemon is listed rather
+    /// than silently hidden.
+    pub fn from_stored(value: &str) -> Self {
+        match value {
+            "action" => Self::Action,
+            _ => Self::Explicit,
+        }
+    }
+}
+
 // Request variants carry bounded request payloads by design: `JobSubmit`
 // embeds the job spec (which carries the explicit remote target), and
 // `WorkOrderCreate` embeds its request. The enum's largest variant is
@@ -3163,6 +3200,9 @@ pub enum CoreRequest {
         /// Optional canonical workspace for identity-aware clients.
         #[serde(default)]
         workspace_id: Option<String>,
+        /// Why the session is being created. Absent means the user asked.
+        #[serde(default)]
+        origin: SessionOrigin,
     },
     SessionAttach {
         session_id: String,
@@ -6566,6 +6606,7 @@ mod tests {
                 title: Some("Test".to_string()),
                 project_id: None,
                 workspace_id: None,
+                origin: SessionOrigin::Explicit,
             },
         };
         let json = serde_json::to_string(&req).unwrap();
@@ -6586,11 +6627,17 @@ mod tests {
                 title,
                 project_id,
                 workspace_id,
+                origin,
             } => {
                 assert_eq!(directory, "/tmp/legacy");
                 assert_eq!(title, None);
                 assert_eq!(project_id, None);
                 assert_eq!(workspace_id, None);
+                assert_eq!(
+                    origin,
+                    SessionOrigin::Explicit,
+                    "an absent origin keeps the meaning every old caller had"
+                );
             }
             other => panic!("expected legacy SessionCreate, got {other:?}"),
         }
@@ -6603,6 +6650,7 @@ mod tests {
             title: Some("Identity-aware".to_string()),
             project_id: Some("project-1".to_string()),
             workspace_id: Some("workspace-1".to_string()),
+            origin: SessionOrigin::Action,
         };
 
         let json = serde_json::to_string(&request).unwrap();

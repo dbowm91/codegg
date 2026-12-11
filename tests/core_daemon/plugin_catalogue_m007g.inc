@@ -117,6 +117,7 @@ async fn register_project_binding(
                 title: Some("plugin catalogue test".to_string()),
                 project_id: Some(project_id.clone()),
                 workspace_id: Some(workspace_id.clone()),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         },
         LOCAL_CLIENT,

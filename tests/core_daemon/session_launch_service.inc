@@ -321,6 +321,7 @@ impl Fixture {
                 &self.project_id,
                 &self.source_workspace_id,
                 "session_launch_test",
+                codegg::protocol::core::SessionOrigin::Explicit,
             )
             .await
             .expect("create a session in the source workspace")

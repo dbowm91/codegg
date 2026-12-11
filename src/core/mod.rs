@@ -1131,6 +1131,7 @@ mod tests {
                 title: Some("Test Session".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let resp = client.request(req).await.unwrap();
@@ -1154,6 +1155,7 @@ mod tests {
                 title: Some("Load Me".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match client.request(create_req).await.unwrap() {
@@ -1205,6 +1207,7 @@ mod tests {
                 title: Some("Msg Test".into()),
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let session_id = match client.request(create_req).await.unwrap() {
@@ -1293,6 +1296,7 @@ mod tests {
                 title: None,
                 project_id: None,
                 workspace_id: None,
+                origin: crate::protocol::core::SessionOrigin::Explicit,
             },
         );
         let resp = client.request(req).await.unwrap();

@@ -247,6 +247,7 @@ async fn create_session(
                 title: None,
                 project_id: Some(project_id.to_owned()),
                 workspace_id: Some(workspace_id.to_owned()),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
             },
         ))
         .await

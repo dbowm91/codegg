@@ -620,6 +620,7 @@ async fn session_for_project(
             title: Some("target boundary".to_owned()),
             project_id: Some(project_id.to_owned()),
             workspace_id: Some(workspace_id.to_owned()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
         },
     )
     .await
