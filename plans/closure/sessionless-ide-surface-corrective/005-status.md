@@ -163,9 +163,12 @@ commit in the line changes documentation only.
   **18721 tests run: 18714 passed, 7 failed, 12 skipped** in 497.1 s. The selection is the whole
   workspace because this change touches files outside every member mapping, which makes this run the
   scoped tier's own surface carried to completion instead of to the first failure (`§4.1`).
-- `bash scripts/verify.sh scoped` — the guard tier passed inside it; its test stage is that same
-  workspace pass **without** `--no-fail-fast`, so it stops on the first long-standing red member
-  (`§4.2`).
+- `bash scripts/verify.sh scoped` — the guard tier passed inside it (the run reaches the test stage
+  only past it), and its test stage is that same workspace pass **without** `--no-fail-fast`, so it
+  stopped at 1306 of 18721 tests: **1305 passed, 1 failed, 12 skipped, 17415 not run**. The failure is
+  `core::daemon::tests::session_prompt_submit_duplicate_while_active_rejected` with
+  `agent_trust_unanswered` (`§4.2`). `poolless_standalone_human_shell_uses_registered_workspace`
+  passed inside that same run — the load-sensitivity `§4.1` records, seen a second time.
 
 ### 4.1 The first sweep's 58 failures, in four classes
 
