@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19222
+ceiling = 19223
 banked_on = "2026-12-11"
-banked_at = "20b7ef167c7496068fe30303124ed2e827a1cb88"
-reason = "S004 WP-C adds the sessionless /lsp form table. serves_form probes with a bound session, so no existing test can prove an /lsp form builds without one; the plugin refusal is asserted in the same body."
+banked_at = "0d7aefdfb15968b1b5071d3f0bfcb7f60f2b409f"
+reason = "S004 WP-D adds the direct-project resolver test for LSP reads: no existing test calls resolve_authorization_project, so the premise the five DirectProject descriptors now rest on was unproved."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -1752,19 +1752,14 @@ impl CoreDaemon {
             // The listing carries its locator nested in the DTO,
             // exactly like the human-shell and LSP DTO-carrying reads.
             CoreRequest::WorkspaceDirectoryList { request } => Some(request.project_id.as_str()),
-            // Phase 3: the read-only git read and the skill catalogue both
-            // name their project directly, exactly as the listing above
-            // does. Their `DirectProject` scope resolves through this arm.
+            // The git read and the skill catalogue name their project too.
             CoreRequest::GitRead { request } => Some(request.project_id.as_str()),
             // The revert names its project
             // directly, exactly as the read above does.
             CoreRequest::GitRevert { request } => Some(request.project_id.as_str()),
             CoreRequest::SkillCatalogueList { request } => Some(request.project_id.as_str()),
-            // The command catalog read and the daemon-effect command
-            // executor both name their project directly, exactly as the
-            // listing above does. Without this arm the `DirectProject` scope
-            // resolves to `None` and a team principal is denied for a
-            // missing scope instead of for a missing grant.
+            // Without this arm the `DirectProject` scope resolves to `None`
+            // and a team principal is denied for a missing scope.
             CoreRequest::CommandCatalog { scope } => Some(scope.project_id.as_str()),
             CoreRequest::CommandExecute { request } => Some(request.scope.project_id.as_str()),
             CoreRequest::HumanShellRunRead { request } => Some(request.project_id.as_str()),
@@ -6235,6 +6230,57 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.path().join("AGENTS.md")).unwrap(),
             "competing edit\n"
+        );
+    }
+
+    /// A direct-project LSP read resolves its project with no session, and
+    /// an empty locator resolves to nothing rather than to `Some("")` — the
+    /// arm that makes the `DirectProject` descriptors true.
+    #[tokio::test]
+    async fn a_direct_project_lsp_read_resolves_without_a_session() {
+        let daemon = test_daemon().await;
+        let pool = daemon.pool.clone().expect("test daemon pool");
+        let read = |project_id: Option<&str>, session_id: &str| CoreRequest::LspReadGet {
+            request: codegg_protocol::lsp::LspReadRequestDto {
+                operation: codegg_protocol::lsp::LspReadOperation::Hover,
+                session_id: session_id.to_owned(),
+                project_id: project_id.map(str::to_owned),
+                workspace_id: None,
+                path: "src/lib.rs".to_owned(),
+                line: Some(0),
+                column: Some(0),
+                query: None,
+                server_id: None,
+                new_name: None,
+                range: None,
+            },
+        };
+        let resolved = |project_id: Option<codegg_core::identity::ProjectId>| {
+            project_id.map(|project_id| project_id.as_str().to_owned())
+        };
+
+        assert_eq!(
+            resolved(
+                daemon
+                    .resolve_authorization_project(&pool, &read(Some("project-1"), ""))
+                    .await
+            ),
+            Some("project-1".to_owned()),
+            "a locator resolves with no session attached"
+        );
+        assert_eq!(
+            daemon
+                .resolve_authorization_project(&pool, &read(Some(""), ""))
+                .await,
+            None,
+            "an empty locator resolves to nothing, not to an empty project"
+        );
+        assert_eq!(
+            daemon
+                .resolve_authorization_project(&pool, &read(None, ""))
+                .await,
+            None,
+            "a request with neither locator nor session resolves to nothing"
         );
     }
 

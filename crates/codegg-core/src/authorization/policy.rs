@@ -1075,22 +1075,17 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::FileRead),
         ),
-        // Both read operations are gated at
-        // `FileRead`, deliberately mirroring `lsp_preview_apply`'s
-        // `ViaSession` scope rather than the generic projection stream's
-        // `Opaque` + `ProjectObserve`.
+        // An LSP read is a project fact (ADR-0088): these take `DirectProject`.
+        // `lsp_preview_apply` stays `ViaSession` + `FileModify` (ADR-0008), and
+        // `lsp_preview_read` follows once its request carries the locators.
         R::LspReadGet { .. } => OperationDescriptor::new(
             "lsp_read_get",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
-        // The completion read discloses the same source
-        // content as the other LSP reads, so it shares their `ViaSession` +
-        // `FileRead` gate. There is deliberately no weaker `project.observe`
-        // shortcut: suggestions carry code and snippets.
         R::LspCompletionGet { .. } => OperationDescriptor::new(
             "lsp_completion_get",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
         R::LspDiagnosticsGet { .. } => OperationDescriptor::new(
@@ -1100,7 +1095,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         ),
         R::LspServerStatusGet { .. } => OperationDescriptor::new(
             "lsp_server_status_get",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
         R::LspControl { request }
@@ -1111,7 +1106,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         {
             OperationDescriptor::new(
                 "lsp_cache_status_get",
-                ScopeKind::ViaSession,
+                ScopeKind::DirectProject,
                 Some(Capability::FileRead),
             )
         }
@@ -1122,7 +1117,7 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         ),
         R::LspWorkflowExecute { .. } => OperationDescriptor::new(
             "lsp_workflow_execute",
-            ScopeKind::ViaSession,
+            ScopeKind::DirectProject,
             Some(Capability::FileRead),
         ),
         // The narrow `plugin.manage` capability is the
@@ -3238,7 +3233,9 @@ mod tests {
             },
         });
         assert_eq!(status.operation, "lsp_cache_status_get");
-        assert_eq!(status.scope_kind, ScopeKind::ViaSession);
+        // A cache status is a read, and a read is a project fact
+        // (ADR-0088): it resolves the caller's direct project.
+        assert_eq!(status.scope_kind, ScopeKind::DirectProject);
         assert_eq!(status.capability_name(), "file.read");
 
         let clear = operation_descriptor(&CoreRequest::LspControl {
@@ -3252,5 +3249,8 @@ mod tests {
         });
         assert_eq!(clear.operation, "lsp_control");
         assert_eq!(clear.capability_name(), "lsp.control");
+        // The mutation is not a read: it keeps the session scope it has
+        // always had, so the two directions of this split are both stated.
+        assert_eq!(clear.scope_kind, ScopeKind::ViaSession);
     }
 }
