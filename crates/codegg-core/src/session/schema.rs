@@ -773,11 +773,11 @@ async fn migrate_v102(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
 }
 
 async fn migrate_v103(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
-    sqlx::query("ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT 'explicit'")
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| StorageError::Migration(error.to_string()))?;
-    Ok(())
+    add_column_ignore_duplicate(
+        tx,
+        "ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT 'explicit'".to_string(),
+    )
+    .await
 }
 
 /// Remote workspace targets are text-only; the local uniqueness constraint is
