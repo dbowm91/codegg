@@ -136,7 +136,7 @@ embedded text, so no frame is cited for a sentence it does not contain.
 
 ## 4. Verification executed
 
-Run on 2026-12-11 in the milestone's worktree, after the final source commit:
+Run on 2026-12-11 in the milestone's worktree, against the final source change `4e6d576b6`.
 
 - `cargo test -p codegg-core --test core_session` — 29 passed, 0 failed (includes the seven
   `session_listing` members: `an_action_session_with_no_content_is_absent_from_the_project_list`,

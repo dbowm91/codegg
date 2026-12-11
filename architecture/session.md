@@ -545,6 +545,8 @@ Three reads deliberately do not filter:
   would lose its own conversation.
 - **`list_all_sessions`** scans for legacy import; filtering it would silently
   drop rows from the import.
+- **`list_deleted`** answers for recovery, not for reading: a soft-deleted
+  row is not a listed row.
 
 The frontend never filters this. `/sessions` paints exactly what the daemon
 lists, and the active-session exception in
