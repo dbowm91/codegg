@@ -1,10 +1,11 @@
 # ADR-0093 — Historical Test reruns preserve source identity behind a session locator
 
-Status: proposed — owner disposition of the separately authorized Action-session residue recorded 2026-12-14 ("Retain and report it"); owner acceptance of this decision pending
+Status: accepted — owner acceptance recorded 2026-12-14
 
 Date: 2026-12-12
+Accepted: 2026-12-14
 
-Decision owners: repository owner (David Bowman); residue disposition recorded 2026-12-14, acceptance of this decision has not been recorded.
+Decision owners: repository owner (David Bowman); residue disposition recorded 2026-12-14; Option D accepted 2026-12-14.
 
 Related specification sections:
 
@@ -110,6 +111,12 @@ The run id is not authority. A same-workspace session locator must pass ViaSessi
 - Preserve validator coverage for Test-only kind/status, reconstructable argv, credential-redaction markers, canonical workspace/cwd, and child lineage.
 - Verify the client does not automatically replay an outcome-unknown rerun and no client DTO exposes the source-session id; do not assert same-key deduplication or restart-safe idempotency.
 
+## Acceptance record
+
+Decision: **Option D accepted**, 2026-12-14, by the repository owner (David Bowman), whose instruction was "Accept ADR-0093; proceed" after the plan and the ADR were reviewed. Acceptance includes the 2026-12-14 residue disposition ("Retain and report it"): an empty unlisted `SessionOrigin::Action` locator left after a denied `RunRerun` or an ambiguous/persist-then-error `SessionCreate` is retained and reported, with no automatic cleanup, replay, or durable idempotency.
+
+Acceptance authorizes **S006** at `plans/implementation/sessionless-ide-surface-corrective/006-session-refusals-name-data.md` and nothing else. It does not add direct-project rerun authority, source-owner equality, a client source-session id, automatic retry, or durable exactly-once semantics, and it does not widen the existing Test-run validator.
+
 ## Supersession
 
 None.
@@ -123,3 +130,5 @@ None.
 2026-12-12 (authorized locator reconciliation) — rechecked authorization-before-dispatch, the `SessionCreate` and `RunRerun` descriptors, session creation side effects, runtime binding, history-workspace capture, validator, and canonical ProjectStorage bindings. Replaced pre-gate manifest-derived authorization with same-workspace locator authorization before all manifest reads; documented recorded-source post-gate precedence, runtime registration, in-flight reservation, and no-origin Action fallback. ADR-0093 remains proposed pending owner disposition of empty Action-session side effects after the separate gates.
 
 2026-12-14 (owner residue disposition) — recorded the owner's answer "Retain and report it" to the temporary Action-session residue question. The policy is retention plus user report for a locator left after a denied rerun or ambiguous/persist-then-error create, with no automatic cleanup, replay, or durable idempotency. ADR-0093 remains proposed; owner acceptance of the decision itself is not recorded.
+
+2026-12-14 (owner acceptance) — accepted Option D on the owner's instruction "Accept ADR-0093; proceed". The decision body, considered options, and prior verification notes are preserved as the accepted proposal; acceptance is recorded here and authorizes S006 only.

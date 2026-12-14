@@ -1,27 +1,27 @@
 # Sessionless IDE Surface Milestone 006 — Session refusals name data, not a session
 
-Status: proposed
-Repository baseline: `8e8af4aa3386c2f474d68e30128d02c56a3aeab0` on `feat/auto-20261128-eff72923` (working tree dirty; rederive before implementation handoff).
-Owner disposition: 2026-12-14 — "Retain and report it" for the temporary Action-session residue; ADR-0093 remains proposed pending owner acceptance.
+Status: active — implementation in progress (ADR-0093 accepted 2026-12-14)
+Repository baseline: isolated candidate branch `work/s007-reviewable-candidate-20261214` at `/Users/davidbowman/projects/codegg/.worktrees/s007cand` (based on `8e8af4aa3386c2f474d68e30128d02c56a3aeab0`; re-derive before final closure). The mixed tree is not the implementation baseline.
+Owner disposition: 2026-12-14 — "Retain and report it" for the temporary Action-session residue; ADR-0093 accepted 2026-12-14 on "Accept ADR-0093; proceed".
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` §2 (I1, I2), §7
 Predecessor plan: `plans/implementation/sessionless-ide-surface-corrective/001-no-action-waits-for-a-session.md`
 Predecessor record: `plans/closure/sessionless-ide-surface-corrective/001-status.md` — findings F2, F3, F4
-Applicable decisions: `plans/adrs/ADR-0085-actions-bind-a-session-on-demand.md` (accepted 2026-12-10); `plans/adrs/ADR-0093-historical-test-reruns-use-source-session-authority.md` (proposed).
+Applicable decisions: `plans/adrs/ADR-0085-actions-bind-a-session-on-demand.md` (accepted 2026-12-10); `plans/adrs/ADR-0093-historical-test-reruns-use-source-session-authority.md` (accepted 2026-12-14).
 Primary class: invariant
 
 ## Readiness
 
-This plan remains `proposed`, not ready for handoff. ADR-0093 specifies a two-step locator route: preserve the selected history workspace, reuse only a session bound to that workspace or create a `SessionOrigin::Action` locator through the separate `SessionCreate` permission, then send `RunRerun` through its existing `ViaSession + AgentInvoke` gate. The gate must succeed before any manifest/run-store/origin read. After authorization, bind and canonically match the locator before run lookup; if the manifest records a source, validate and bind that live source and use it as the effective validator/child session. Otherwise use the locator. Reserve the parent-run in-flight marker before asynchronous session creation and retain conservative handling of uncertain outcomes. On 2026-12-14 the owner answered the temporary Action-session residue question with "Retain and report it": an empty unlisted Action locator left when SessionCreate succeeds but RunRerun is denied, or when SessionCreate persists and then reports an error/unknown outcome, is retained and reported; it is not deleted or automatically retried, and the in-memory in-flight marker does not survive restart. ADR-0093 remains proposed and owner acceptance of the decision itself has not been recorded, so this plan is still not ready for handoff. Re-derive the dirty baseline and preserve unrelated work.
+ADR-0093 was accepted by the owner on 2026-12-14 ("Accept ADR-0093; proceed"), so this plan is active for implementation on the isolated candidate branch. ADR-0093 specifies a two-step locator route: preserve the selected history workspace, reuse only a session bound to that workspace or create a `SessionOrigin::Action` locator through the separate `SessionCreate` permission, then send `RunRerun` through its existing `ViaSession + AgentInvoke` gate. The gate must succeed before any manifest/run-store/origin read. After authorization, bind and canonically match the locator before run lookup; if the manifest records a source, validate and bind that live source and use it as the effective validator/child session. Otherwise use the locator. Reserve the parent-run in-flight marker before asynchronous session creation and retain conservative handling of uncertain outcomes. On 2026-12-14 the owner answered the temporary Action-session residue question with "Retain and report it": an empty unlisted Action locator left when SessionCreate succeeds but RunRerun is denied, or when SessionCreate persists and then reports an error/unknown outcome, is retained and reported; it is not deleted or automatically retried, and the in-memory in-flight marker does not survive restart. Owner acceptance of ADR-0093 is recorded 2026-12-14, so the handoff gate is satisfied. Keep the implementation on the isolated candidate branch and preserve the mixed worktree untouched.
 
 ## 1. Objective (one bounded outcome)
 
-S006 aims to remove session-dependent refusals and enforce the property with a recorded disposition per emitting site. The Goal panel states the absence it already knows instead of reporting a load that will never finish. WP-B supports no-active-session reruns of eligible history by authorizing through a same-workspace Action-session locator; when the manifest records a source, that source remains the effective validator/child session. The owner resolved the temporary-session residue on 2026-12-14: such a session is retained and reported; ADR-0093 acceptance remains pending.
+S006 aims to remove session-dependent refusals and enforce the property with a recorded disposition per emitting site. The Goal panel states the absence it already knows instead of reporting a load that will never finish. WP-B supports no-active-session reruns of eligible history by authorizing through a same-workspace Action-session locator; when the manifest records a source, that source remains the effective validator/child session. The owner resolved the temporary-session residue on 2026-12-14: such a session is retained and reported. ADR-0093 was accepted on 2026-12-14.
 
 ## 2. Readiness and decision gate
 
 - ADR-0085 and S005 establish the on-demand seam and Action-origin unlisting. WP-B may create an Action session only as a same-workspace authorization locator when no suitable bound session exists. A recorded origin remains the effective rerun session after the gate; the locator does not replace it.
-- `SessionCreate` is separately authorized as `DirectProject + SessionCreate`; `RunRerun` remains separately authorized as `ViaSession + AgentInvoke`. If the first gate succeeds and the second denies, an empty unlisted Action session remains unless cleanup is designed. `SessionCreate` can also persist before its post-create refresh reports an error, and an unknown response may hide whether it persisted. The owner resolved these residual-session cases on 2026-12-14: retain the empty unlisted Action session and report it, with no automatic cleanup or retry. ADR-0093 owner acceptance remains the handoff gate.
+- `SessionCreate` is separately authorized as `DirectProject + SessionCreate`; `RunRerun` remains separately authorized as `ViaSession + AgentInvoke`. If the first gate succeeds and the second denies, an empty unlisted Action session remains unless cleanup is designed. `SessionCreate` can also persist before its post-create refresh reports an error, and an unknown response may hide whether it persisted. The owner resolved these residual-session cases on 2026-12-14: retain the empty unlisted Action session and report it, with no automatic cleanup or retry. ADR-0093 was accepted on 2026-12-14, satisfying the handoff gate.
 - Most other S006 actions use existing sessionless request paths or the chooser; WP-B needs a new
   server-side authority-resolution step for recorded origins:
   - `AssetRefreshRequestDto.session_id` is `Option<String>` (`crates/codegg-protocol/src/core.rs:245`)
@@ -280,8 +280,8 @@ them.
 - `architecture/authorization.md` and `.opencode/skills/authorization/SKILL.md` — the derived
   ViaSession source and existing project-capability semantics; no owner-equality rule is added.
 - `AGENTS.md` — the guard row.
-- Keep the roadmap, registry, ADR index, and proposed ADR-0093 aligned; do not describe the proposal
-  as accepted until owner acceptance is recorded.
+- Keep the roadmap, registry, ADR index, and accepted ADR-0093 aligned; acceptance was recorded
+  2026-12-14.
 
 ## 13. Acceptance criteria (externally observable)
 
@@ -329,7 +329,7 @@ them.
   S007 candidate branch carries no S006 code; the mixed worktree's partial S006 edits predate
   ADR-0093 and must not be copied wholesale. Establish the implementation baseline from the
   accepted candidate before editing, and preserve unrelated work in the mixed tree.
-- Before WP-B handoff, obtain ADR-0093 owner acceptance; the owner disposition of the empty unlisted Action-session side effect is recorded 2026-12-14 ("Retain and report it": retain and report, no automatic cleanup or retry, in-memory in-flight marker only). Re-derive the dirty-tree baseline. Keep roadmap, registry, and ADR index aligned; do not promote S006 until ADR-0093 is accepted. Other S006 work packages remain as scoped.
+- ADR-0093 was accepted by the owner on 2026-12-14 ("Accept ADR-0093; proceed"); the owner disposition of the empty unlisted Action-session side effect is recorded 2026-12-14 ("Retain and report it": retain and report, no automatic cleanup or retry, in-memory in-flight marker only). The implementation baseline is the isolated candidate branch; keep the mixed worktree untouched. Keep roadmap, registry, and ADR index aligned. Other S006 work packages remain as scoped.
 - Preserve all unrelated LSP/config/TUI work in the dirty worktree. Do not touch
   `FormatterRule::extensions` or any other LSP schema field while editing the refusal guard or shell
   path; that work is a separate line.
@@ -355,3 +355,5 @@ proposed and not ready for handoff.
 2026-12-14 (owner manifest-policy decision) — the owner authorized a sanctioned manifest writer to update both disposition manifests to match current source. Both guard scripts now expose `--write --decisions FILE` with self-tests; the mixed worktree's toast and refusal manifests were reconciled and both live guards and self-tests pass. S006 remains proposed pending its separate rerun/session-residue decision, which this decision does not settle.
 
 2026-12-14 (owner residue disposition) — recorded the owner's answer "Retain and report it" to the empty Action-session residue question. The plan now states retention and reporting for a locator left after a denied RunRerun or ambiguous/persist-then-error SessionCreate; no cleanup or automatic replay is assumed. ADR-0093 remains proposed pending owner acceptance, and S006 remains not ready for handoff.
+
+2026-12-14 (owner acceptance) — recorded the owner's instruction "Accept ADR-0093; proceed". ADR-0093 is accepted, S006 is active on the isolated candidate branch, and the handoff gate is satisfied; implementation and closure verification remain outstanding.
