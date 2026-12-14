@@ -22,13 +22,19 @@ Authorizing decisions:
 - `plans/adrs/ADR-0085-actions-bind-a-session-on-demand.md` (accepted)
 - `plans/adrs/ADR-0086-project-agent-trust-is-a-directory-grant.md` (accepted)
 
-Repository baseline reviewed: `8e8af4aa3386c2f474d68e30128d02c56a3aeab0` on
+Historical review baseline: `8e8af4aa3386c2f474d68e30128d02c56a3aeab0` on
 `feat/auto-20261128-eff72923`, plus a mixed, uncommitted worktree (more than 160 dirty entries;
-106 tracked files changed at review). The committed HEAD does not contain the S007 implementation.
+106 tracked files changed at review). The committed baseline HEAD did not contain the S007
+implementation.
 
-Receipt id: `s007-live-r2`, package
-`plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/` (provenance, raw frames,
-manifests, collection records, verification logs and `README.md`).
+Receipt ids: `s007-live-r3`, package
+`plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/` (candidate-bound: branch
+`work/s007-reviewable-candidate-20261214`, HEAD
+`c0ddcfa9b0499f891f05bbe4d2b3952eb763c744`, clean tracked tree, binary SHA-256
+`2f347d0a0d22e0e9f794921b5dc41f3ffbf112575a463f901951aa4c4882d872`), supersedes `s007-live-r2`
+as candidate-bound evidence. `s007-live-r2`
+(`plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/`) remains the
+historical mixed-tree package (binary `023d0ca6…`) and was not edited.
 
 Reconciliation candidate: branch `work/s007-reviewable-candidate-20261214` at
 `/Users/davidbowman/projects/codegg/.worktrees/s007cand`, based on
@@ -37,54 +43,54 @@ explicitly labeled observer lifecycle/read-only support and the S007 receipts/ev
 the S006 rerun/test-history/shell/goals/share and refusal-manifest work, config-declared-languages
 M001–M003 (LSP/config) work, unrelated situational-bar UI polish, and the mixed-tree lsp-ide skill
 trim and broad comment-budget rebaseline. The mixed worktree remains untouched. On 2026-12-14 the
-owner authorized sanctioned manifest writers; the candidate working tree (uncommitted on top of
-`cac168cd7`) now carries the toast guard's `--write --decisions FILE` writer, the reconciled
-`docs/toast-disposition.toml`, and matching toast policy docs. S006's refusal-manifest interface
-stays outside this candidate; its committed fragment refusal guard passes. S007 is still **not
-closed**: the candidate manifest port is uncommitted and not re-attested, independent acceptance
-has not been re-run, the S006 refusal-manifest interface and rerun/session-residue decision remain
-open, and `s007-live-r2` receipts were captured from the mixed-tree binary `023d0ca6…`, not the
-candidate build.
+owner authorized sanctioned manifest writers; the candidate commits the toast guard's
+`--write --decisions FILE` writer, the reconciled `docs/toast-disposition.toml`, and matching
+toast policy docs in `c0ddcfa9b` on top of `cac168cd7`. S006's refusal-manifest interface stays
+outside this candidate; its committed fragment refusal guard passes. S007 is still **not closed**:
+the S006 refusal-manifest interface and its rerun/session-residue decision remain open, and
+independent acceptance on the committed candidate remains outstanding.
 
-Candidate verification (2026-12-14): `cargo check -p codegg-tui --lib --locked`,
-`cargo check -p codegg --features server --lib --locked`, `--no-run` builds for `tui_render` and
-`server_feature`, and `cargo fmt --all -- --check` pass. Focused library tests pass: composer 133,
-seam 9, presence 10, observe 38, workspace_dashboard 82, prompt 129, task 107, observer 23,
-tabless_workspace_observe 1, socket_direct_projection_unsubscribe 1, socket_nested_observe 1.
-Render tests pass: `workspace_s007_identity_repair` 1 and `observer_` 9. Guard self-tests pass.
-After the 2026-12-14 toast-manifest port on the candidate working tree:
-`check_toast_disposition.py --self-test` passes (14 cases), its sanctioned writer reconciled
-`docs/toast-disposition.toml`, the live guard passes (555 observed, 645 entries), and
-`scripts/verify.sh quick` exits 0 (148 guards passed, 0 failed; log
-`target/verify-quick-post-manifest.log`). The committed refusal guard passes because the candidate
-excludes the S006 manifest interface. Skill, comment-budget, test-portfolio (banked at 19333),
-doc-budget, planning, legibility, and test-ownership guards pass.
+Candidate verification (2026-12-14, committed candidate `c0ddcfa9b`): `cargo check -p codegg-tui
+--lib --locked`, `cargo check -p codegg --features server --lib --locked`, `--no-run` builds for
+`tui_render` and `server_feature`, and `cargo fmt --all -- --check` pass. Candidate-bound
+`s007-live-r3/verification/` logs record focused library tests passing: composer 133, seam 9,
+task 107, observe 38, workspace_dashboard 82, prompt 129, presence 10. Guard logs on the committed
+candidate: `check_toast_disposition.py --self-test` passes (14 cases), its live guard passes
+(555 observed across 55 files, 645 entries), and the committed fragment refusal guard's self-test
+and live guard pass. `scripts/verify.sh quick` exits 0 (148 guards passed, 0 failed in 83.8s;
+log `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/verification/verify-quick.log`).
+Skill, comment-budget, test-portfolio (banked at 19333), doc-budget, planning, legibility, and
+test-ownership guards pass.
 
-Independent review: verifier subagent report of 2026-12-14 — verdict **FAIL (acceptance / closure)**;
-no confirmed high or medium product correctness or security defect in the inspected S007 paths.
+Independent review: prior verifier subagent report of 2026-12-14 — verdict **FAIL (acceptance /
+closure)**; no confirmed high or medium product correctness or security defect in the inspected
+S007 paths. Re-acceptance on committed candidate `c0ddcfa9b` plus `s007-live-r3` has not yet
+been recorded.
 
 ## 1. Executive finding
 
-The S007 product behaviour is implemented and credibly receipted on the current tree. The retired
-literal `No active project tab` and the variant `SessionCreateRefusal::ProjectTabUnavailable` are gone
-from production TUI source. A missing project tab is materialized from project/workspace data rather
-than refused; capacity and absent project/workspace remain honest data refusals. The isolated
-`s007-live-r2` package independently shows a never-seen launch, a tab-less selected project, a prompt
-turn that opens its tab and receives a reply, read-only observation of the intended session, and a
-task sheet that opens, cancels and schedules nothing.
+The S007 product behaviour is implemented and credibly receipted on the committed candidate
+`work/s007-reviewable-candidate-20261214` at `c0ddcfa9b`. The retired literal `No active project
+tab` and the variant `SessionCreateRefusal::ProjectTabUnavailable` are gone from production TUI
+source. A missing project tab is materialized from project/workspace data rather than refused;
+capacity and absent project/workspace remain honest data refusals. The candidate-bound
+`s007-live-r3` package independently shows a never-seen launch, a tab-less selected project, a
+prompt turn that opens its tab and receives a reply, read-only observation of the intended
+session, and a task sheet that opens, cancels and schedules nothing.
 
-S007 cannot be accepted or closed yet. The original review found §13 criterion 5 failing:
+S007 still cannot be accepted or closed. The original review found §13 criterion 5 failing:
 
-- At the reviewed commit `cac168cd7` and mixed tree, `scripts/verify.sh quick` was red at
-  **146 guards passed, 2 failed**: `scripts/check_no_session_named_refusals.py` (31 problems) and
-  `scripts/check_toast_disposition.py` (35 problems). That report is historical: on 2026-12-14 the
-  owner authorized sanctioned manifest writers. The candidate working tree now carries the toast
-  writer and reconciled manifest, its toast guard passes, and `scripts/verify.sh quick` exits 0
-  (148 guards passed, 0 failed). The mixed worktree remains mixed; the candidate port is
-  uncommitted, and the S006 refusal-manifest interface is still outside the candidate.
+- At the originally reviewed commit `cac168cd7` and mixed tree, `scripts/verify.sh quick` was red
+  at **146 guards passed, 2 failed**: `scripts/check_no_session_named_refusals.py` (31 problems)
+  and `scripts/check_toast_disposition.py` (35 problems). That report is historical: on 2026-12-14
+  the owner authorized sanctioned manifest writers. The candidate committed the toast writer and
+  reconciled manifest in `c0ddcfa9b`; its toast guard and committed fragment refusal guard pass,
+  and `scripts/verify.sh quick` exits 0 (148 guards passed, 0 failed in 83.8s). The mixed
+  worktree remains mixed and untouched; the candidate is committed and re-attested with
+  `s007-live-r3`, but the S006 refusal-manifest interface is still outside the candidate.
 - The original mixed worktree shared unrelated M001/M002/M003/S006/LSP/config/desktop work with
-  S007; the isolated candidate branch separates S007, but re-attestation and independent acceptance
-  remain open.
+  S007; the isolated candidate branch separates S007 and is committed, while independent
+  re-acceptance and the S006 interface/rerun-session-residue decision remain open.
 
 The missing closure record problem is addressed only as this honest status record; a closure record
 claiming completion is not written.
@@ -97,22 +103,22 @@ claiming completion is not written.
 | 2 | `SessionCreateRefusal::ProjectTabUnavailable` does not exist | repo grep: only historical plan/closure references; `commands/session_seam.rs::SessionCreateRefusal` has `CoreClientUnavailable`, `ProjectContextUnavailable(String)`, `CommandChannelUnavailable` | met |
 | 3 | Fresh launch in a never-seen directory, Workspace view, select a project with no tab, type a prompt: tab opens and turn starts, proved by a tui-test frame | `fresh/` (trust box over painted IDE, workspace binding, trust row) plus `prompt/before.png|txt`, `prompt/after.png|txt`, `before/after-tab-manifest.json`, `after-manifest-collection.txt`, provider reply and new session row | met |
 | 4 | `/observe` and the task sheet act in the same state | `observe/before|after.png|txt`, manifests and collections show target absent then materialized, `OBSERVED SESSION · READ-ONLY` for the seed session, no new session; `task/before|task-mode|after|after-cancel.png|txt`, manifests, `schedule-count.txt=0`, no new session | met |
-| 5 | `scripts/verify.sh quick` green; only intended uncommitted paths | 2026-12-14 candidate working-tree rerun: `scripts/verify.sh quick` exits 0 at 148/0 with workspace type-check passed (log `target/verify-quick-post-manifest.log`); candidate toast guard passes via the sanctioned writer on reconciled manifest (555 observed, 645 entries). `verification/verify-quick.log` (red 146/2, 31 + 35 problems, mixed tree) remains historical. The candidate port is uncommitted and not re-attested; S006 refusal-manifest interface is outside the candidate. | **partially met — candidate quick green; re-attestation/S006 interface unmet** |
+| 5 | `scripts/verify.sh quick` green; only intended uncommitted paths | Candidate-bound `s007-live-r3/verification/verify-quick.log`: `scripts/verify.sh quick` exits 0 at **148/0** in 83.8s with workspace type-check passed; toast guard passes (555 observed, 645 entries); committed candidate `c0ddcfa9b` has a clean tracked tree and the only added path was the intended `s007-live-r3` receipt package. S006's refusal-manifest interface is outside the candidate (dependency gate recorded in §5–§6). | **met for candidate §13 checks** — quick green and clean committed candidate; S006 refusal interface remains an external dependency gate |
 
 ## 3. Requirement-to-evidence matrix (§§6–12, §15)
 
 | Requirement | Evidence | Result |
 |---|---|---|
-| §6 resolver order, capacity, no-project, no-workspace, never close tabs | `commands/workspace_dashboard.rs`: `resolve_composer_target`, `begin_composer_target_resolution`, `ComposerRefusal::{NoProject, TabCapacity, WorkspaceUnavailable, ResolutionInProgress}`, `find_workspace_target_tab`, `selected_workspace_target`; resolver tests in `commands::workspace_dashboard::tests` (84 passed) cover existing tab, selected workspace, ambiguity, capacity, no project, no workspace, last-tab fallback, stale/reconnect/cancel | met |
+| §6 resolver order, capacity, no-project, no-workspace, never close tabs | `commands/workspace_dashboard.rs`: `resolve_composer_target`, `begin_composer_target_resolution`, `ComposerRefusal::{NoProject, TabCapacity, WorkspaceUnavailable, ResolutionInProgress}`, `find_workspace_target_tab`, `selected_workspace_target`; resolver tests in `commands::workspace_dashboard::tests` (82 passed in candidate r3) cover existing tab, selected workspace, ambiguity, capacity, no project, no workspace, last-tab fallback, stale/reconnect/cancel | met |
 | §6 seam: resolver in capture path; variant deleted | `commands/session_seam.rs::with_session`, `start_pending_session_create`, `has_bound_session`; deferred `SessionCreate` waits for target materialization and validates live context/tab; 9 seam tests passed including `selected_workspace_action_replaces_mismatched_bound_session_with_target_session` and `runs_immediately_when_a_session_matches_the_active_tab` | met |
-| §6 prompt: resolve before route token | `app/prompt_turn.rs::{send_prompt_with_target, session_matches_target}`; Workspace selection resolves/pends before capture; session reuse requires exact tab/project/workspace/session identity; `NoProject` is the only project refusal; 127 prompt tests passed including `prompt_for_workspace_b_does_not_reuse_workspace_a_session`, `supplied_prompt_target_must_match_the_live_active_tab`, `stale_route_completion_cannot_bind_or_submit` | met |
-| §6 task: typed `capture_route` and callers | `commands/work_orders.rs::capture_route` returns `Result<UiRouteToken, ComposerRefusal>`; mounted `TaskView`/`TaskSchedule` route by captured project/workspace, materialize via `ProjectGet` (`PendingTaskViewProjectResolution` / `PendingTaskScheduleProjectResolution`, `apply_task_project_materialized` / `apply_task_schedule_project_materialized`), cancel stale selections, report capacity; 110 task tests passed including `mounted_task_view_captures_captured_workspace_tab_while_another_workspace_tab_is_active`, `schedule_confirmation_materializes_captured_workspace_and_submits_captured_route`, `schedule_confirmation_at_capacity_reports_refusal_without_opening_or_closing_tabs`, `closing_schedule_sheet_cancels_pending_materialization_and_late_apply_opens_no_tab` | met |
+| §6 prompt: resolve before route token | `app/prompt_turn.rs::{send_prompt_with_target, session_matches_target}`; Workspace selection resolves/pends before capture; session reuse requires exact tab/project/workspace/session identity; `NoProject` is the only project refusal; 129 prompt tests passed in candidate r3 including `prompt_for_workspace_b_does_not_reuse_workspace_a_session`, `supplied_prompt_target_must_match_the_live_active_tab`, `stale_route_completion_cannot_bind_or_submit` | met |
+| §6 task: typed `capture_route` and callers | `commands/work_orders.rs::capture_route` returns `Result<UiRouteToken, ComposerRefusal>`; mounted `TaskView`/`TaskSchedule` route by captured project/workspace, materialize via `ProjectGet` (`PendingTaskViewProjectResolution` / `PendingTaskScheduleProjectResolution`, `apply_task_project_materialized` / `apply_task_schedule_project_materialized`), cancel stale selections, report capacity; 107 task tests passed in candidate r3 including `mounted_task_view_captures_captured_workspace_tab_while_another_workspace_tab_is_active`, `schedule_confirmation_materializes_captured_workspace_and_submits_captured_route`, `schedule_confirmation_at_capacity_reports_refusal_without_opening_or_closing_tabs`, `closing_schedule_sheet_cancels_pending_materialization_and_late_apply_opens_no_tab` | met |
 | §6 presence, observe, session switch | `commands/presence.rs::show_collaborators`/`refresh_collaborators`, `commands/observe.rs::dispatch_observe`, `commands/sessions.rs::start_activate_session` use `begin_composer_target_resolution`; command intent tests in `workspace_dashboard`: `collaborator_actions_resume_once_for_the_materialized_project`, `observe_resumes_against_the_materialized_project`, `session_switch_resumes_on_a_tab_for_the_composer_project`; observe filter 38 passed; presence filter 10 passed | met |
-| §6/§10 manifest project entries and guard fixtures | 2026-12-14 candidate update: `scripts/check_toast_disposition.py --self-test` and live guard pass; the sanctioned writer reconciled `docs/toast-disposition.toml` (555 observed, 645 entries) from reviewed decisions. The candidate excludes the S006 refusal manifest and its committed fragment guard passes; the manifest-backed refusal interface is still absent from the candidate. | **partial — toast met; S006 refusal interface unmet** |
-| §7 WP-A–F / §10 tests | resolver outcomes, seam, prompt, task, presence/observe/session-switch, stale/capacity/no-project tests present and selected by §11 filters; independent rerun: composer 133, seam 9, task 110, observe 38; workspace_dashboard 84, prompt 127, presence 10, plus guard self-tests | met |
+| §6/§10 manifest project entries and guard fixtures | 2026-12-14 committed candidate `c0ddcfa9b`: `scripts/check_toast_disposition.py --self-test` and live guard pass; the sanctioned writer reconciled `docs/toast-disposition.toml` (555 observed, 645 entries) from reviewed decisions. The candidate excludes the S006 refusal manifest and its committed fragment guard self-test and live guard pass; the manifest-backed refusal interface is still absent from the candidate. | **partial — toast met; S006 refusal interface unmet** |
+| §7 WP-A–F / §10 tests | resolver outcomes, seam, prompt, task, presence/observe/session-switch, stale/capacity/no-project tests present and selected by §11 filters; candidate r3 rerun: composer 133, seam 9, task 107, observe 38, workspace_dashboard 82, prompt 129, presence 10, plus guard self-tests | met |
 | §8 failure, cancellation, restart, capacity, no-workspace | stale route/generation/selection completions drop; cancellation consumes pending intents; capacity checked before opening and never closes tabs; resolver activates existing tab first; `app/state/execution_context.rs::resolve_active` now reports `No project is selected; choose a project first.` with a test asserting no tab wording | met |
 | §9 compatibility and migration | S007 paths are frontend resolution only; no S007 wire, storage or config migration. (Unrelated dirty tree changes are outside S007 and are not attributed to it.) | met for S007 paths |
-| §11 commands | `composer`, `seam`, `task`, `observe` passed; guard self-tests passed; 2026-12-14 candidate rerun: toast live guard passes, committed refusal guard passes, and `verify.sh quick` exits 0 at 148/0 with workspace type-check passed (log `target/verify-quick-post-manifest.log`); the prior red `s007-live-r2` logs remain historical. `verify.sh full` was not run. | partial — candidate quick green; re-attestation/S006 interface pending |
+| §11 commands | candidate r3 rerun: `composer`, `seam`, `task`, `observe` passed; refusal guard self-test/live and toast self-test/live passed; `verify.sh quick` exits 0 at 148/0 with workspace type-check passed (log `s007-live-r3/verification/verify-quick.log`); prior red `s007-live-r2` logs remain historical. `verify.sh full` was not run. | met for candidate commands; S006 refusal-manifest interface remains an external dependency gate |
 | §12 documentation | `architecture/tui.md` (S007 contract, no stale `ProjectTabUnavailable`, source verification) and `.opencode/skills/tui/SKILL.md` updated together; S007 plan, follow-up, addendum and registry point to the open gates | met |
 | §15 closure evidence | resolver/tests, isolated receipts, guard fixtures present; this status record records the failed acceptance outcome and blockers | met as status; closure not claimed |
 
@@ -123,7 +129,47 @@ already exists; the optional route only names the background scope for a best-ef
 It does not gate the task action or any user mutation, and any save failure is surfaced by
 `apply_task_model_pref_saved`. No reachable user-visible refusal is swallowed there.
 
-## 4. Live receipt provenance (`s007-live-r2`)
+## 4. Live receipt provenance
+
+### Candidate-bound package (`s007-live-r3`)
+
+- Candidate committed at `work/s007-reviewable-candidate-20261214` HEAD
+  `c0ddcfa9b0499f891f05bbe4d2b3952eb763c744`; clean tracked tree at capture
+  (`git_diff_stat_lines=0`,
+  `git_diff_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`,
+  `git_status_sha256=621faa59d23f7c673f2244c07d23526210837e1b0fa0da2293b5ce59c3e24f71`, only
+  the r3 package untracked). Binary `target/debug/codegg` SHA-256
+  `2f347d0a0d22e0e9f794921b5dc41f3ffbf112575a463f901951aa4c4882d872`, 521,106,064 bytes, mtime
+  `2026-12-14T21:26:49Z`, built with `cargo build --locked -p codegg-cli --bin codegg`.
+- Isolation: per-surface `HOME`/`CODEGG_DAEMON_HOME`/`CODEGG_TUI_CONFIG` and workspaces under
+  `target/s7r`, `tui-test` home `target/t`; loopback provider `127.0.0.1:62248` PID 28986,
+  model `openai/s007-synthetic`, dummy token, 14 `GET /v1/models` + 8 `POST /v1/chat/completions`
+  requests, no owner catalog/trust/`~/.codegg` access; trust rows are synthetic only and the fresh
+  binding is
+  `9b09f309-3585-4175-8ed3-bb21fa81160f|.../target/s7r/w/fresh-project|a16fc205-d6cb-476e-bac4-de9be4f33069|tui-launch`.
+- Fresh: never-seen launch shows the `Agent Access` trust box over the painted IDE, then
+  `Ask anything` with `PROJECTS` listing `fresh-project`.
+- Prompt: seed `651320d0-c6bb-4cf7-ba42-68e79c6eeba7`, anchor project
+  `5aecfeeb-9a1c-492d-b442-d8755c107444`, target project `854b8cc5-5c01-44f6-8892-f2a9624ad190`,
+  target workspace `51864593-33e3-44de-a509-07e559420015`; before anchor-only, after target tab
+  with new session `d6f5f530-1d52-4d55-a865-2d5125663f66`, prompt `S007_PROMPT_NO_TAB_ACTION` and
+  `S007_SEED_REPLY`; `schedule-count=0`.
+- Observe: seed `d6832e59-a990-49af-b7c3-4f2193676fa7`, anchor project
+  `e6ceb9b9-a844-4ee9-be05-42c4c4d121bf`, target project `f685830e-4460-4fdc-88b6-b412360c3e21`,
+  target workspace `da240dce-ca98-4454-916e-1cc12bf94d51`; before anchor-only, after target tab
+  with `active_session_id=None`, `OBSERVING ... (read-only) · live` / `OBSERVED SESSION ·
+  READ-ONLY`, only the seed session, `schedule-count=0`.
+- Task: seed `6e42c3db-7b4c-45af-9900-3b8549816dff`, anchor project
+  `28d613ac-f14b-4016-8c26-e8a0b4611364`, target project `94493cd6-d576-48ea-89e1-c6a9fe3629bc`,
+  target workspace `74d0b55f-3b34-450f-bd50-67f811d3491a`; before anchor-only, task-mode/after
+  target tab with `active_session_id=None`, `Schedule Task` sheet with task
+  `S007 task-sheet evidence draft; do not schedule` and model `openai/s007-synthetic`; after Esc
+  cancel the draft remains, only the seed session exists, `schedule-count=0`.
+- Bootstrap/continuity caveat, manifest schema nulls, F12 stability (1 attempt per collection) and
+  no-visible-tab limits match r2 and are documented in the r3 README and per-surface collection
+  files.
+
+### Historical mixed-tree package (`s007-live-r2`)
 
 - Candidate binary: `target/debug/codegg`, SHA-256
   `023d0ca6141119d67a82b6e1403cb79a8f44d69c1b5df8895a389691624f7656`, size 522,339,376,
@@ -173,8 +219,8 @@ problems (107 observed, 116 recorded), toast guard 35 problems (540 observed, 62
 
 On 2026-12-14 the owner answered the manifest-policy questionnaire ("Authorize a sanctioned manifest
 writer to update both disposition manifests to match current source"). Mixed-tree both writers and
-manifests were reconciled; the candidate worktree's scope excludes S006's refusal-manifest work.
-The candidate working tree (uncommitted on top of `cac168cd7`) carries:
+manifests were reconciled; the candidate scope excludes S006's refusal-manifest work. The committed
+candidate `c0ddcfa9b` carries:
 
 - `scripts/check_toast_disposition.py --write --decisions target/manifest-decisions-toast.json`,
   with reviewed JSON decisions generated from the candidate's own observed drift.
@@ -186,10 +232,13 @@ The candidate working tree (uncommitted on top of `cac168cd7`) carries:
 - `python3 scripts/check_no_session_named_refusals.py` (committed fragment guard) → pass (`no
   session-named refusal in production source`); the candidate does not carry S006's manifest-backed
   refusal guard or `docs/refusal-disposition.toml`.
-- `scripts/verify.sh quick` → exit 0: **148 guards passed, 0 failed**; workspace type-check passed
-  (log `target/verify-quick-post-manifest.log`).
+- `scripts/verify.sh quick` → exit 0: **148 guards passed, 0 failed** in 83.8s; workspace
+  type-check passed (log
+  `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/verification/verify-quick.log`).
 
-No manifest was hand-edited, no guard was weakened, and no policy was inferred. The S006
+These commands were rerun on the committed candidate and logged under
+`plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/verification/`. No
+manifest was hand-edited, no guard was weakened, and no policy was inferred. The S006
 refusal-manifest interface is still not present in the candidate and remains an acceptance gate;
 S006's separate rerun/session-residue disposition remains open.
 
@@ -197,9 +246,9 @@ S006's separate rerun/session-residue disposition remains open.
 
 | Severity | Finding | Impact | Required action |
 |---|---|---|---|
-| high | Candidate toast-manifest port is uncommitted on top of `cac168cd7`; candidate not re-attested; S006 refusal-manifest interface is outside the candidate | Candidate review/commit identity and the S006 interface gate are not final; closure cannot claim acceptance | Commit only when the owner asks; re-attest binary/diff identity and rerun the §11 checks; carry the authorized S006 refusal-manifest interface separately and keep its rerun/session-residue decision open |
-| medium | Mixed worktree remains mixed (>160 dirty entries); isolated candidate is the reviewable path but the port is uncommitted | Mixed tree is not "only intended paths"; candidate needs commit/re-attestation before review | Keep the mixed tree untouched; use the isolated candidate for re-review after commit/re-attestation |
-| medium | Independent acceptance verdict is FAIL from the prior review; no re-acceptance has run on the candidate port | S007 remains active; S002 remains unclosed | Re-run independent acceptance on the final reviewable candidate after commit/re-attestation |
+| high | S006 refusal-manifest interface is outside committed candidate `c0ddcfa9b`; S006's rerun/session-residue owner decision is open | S006 interface dependency is unmet; closure cannot claim acceptance | Resolve the S006 disposition decision and carry/port its refusal-manifest interface separately without inventing dispositions; keep S007 open until then |
+| medium | Independent acceptance prior verdict is FAIL (mixed-tree/red-gate review); re-acceptance on committed candidate plus `s007-live-r3` is pending | S007 remains active; S002 remains unclosed | Re-run independent acceptance on committed candidate `c0ddcfa9b` with `s007-live-r3` |
+| low | Mixed worktree remains mixed (>160 dirty entries) and untouched; candidate is committed and reviewable | Mixed tree is not the review path; no candidate blocker | Keep the mixed tree untouched; use the committed candidate for review |
 | low | Bootstrap relaunch weakens before-state continuity | Before-state is a restored live state; documented and bound by PID/mtime/F12 | Keep the caveat in acceptance review; no product change required |
 | low | Manifest mtime has 1-second granularity (1s margin over launch marker) | Mitigated by live PID, F12 text hash and copy hash; no observed ambiguity | No action required; drive collection method remains explicit |
 | low | No live post-subscription observer forwarding turn or task mutation in this package | Not claimed by this package; opening/cancelling proves sheet opening only | Optional supplementary receipt if a future acceptance scope requires live forwarding or mutation; not a substitute for the S007 criteria |
@@ -213,16 +262,18 @@ untouched by S007 paths, and S007 adds no wire/storage/config migration.
 ## 7. Roadmap disposition
 
 S007 stays **active — acceptance open**; it is not closed. This status record records the review
-outcome, the 2026-12-14 candidate toast-manifest port and the remaining candidate/S006 gates. S002
-stays unclosed and is not unblocked by this record; no S002 closure record is written. S006 stays
-separate and open; the candidate excludes its refusal-manifest interface and the S006
-rerun/session-residue disposition is not silently decided here. No other milestone status changes.
+outcome, the committed candidate toast-manifest port (`c0ddcfa9b`), candidate-bound
+`s007-live-r3` receipts and the remaining independent-acceptance/S006 gates. S002 stays unclosed
+and is not unblocked by this record; no S002 closure record is written. S006 stays separate and
+open; the candidate excludes its refusal-manifest interface and the S006 rerun/session-residue
+disposition is not silently decided here. No other milestone status changes.
 
 ## 8. Registry and roadmap updates
 
 `plans/registry.md` and `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` name this
-status record, the `s007-live-r2` receipts, the candidate toast-manifest port and the remaining
-gates while keeping S007 active. `plans/implementation/sessionless-ide-surface-corrective/007-a-project-tab-is-not-a-permission.md`
+status record, the historical `s007-live-r2` and candidate-bound `s007-live-r3` receipts, the
+committed candidate toast-manifest port and the remaining gates while keeping S007 active.
+`plans/implementation/sessionless-ide-surface-corrective/007-a-project-tab-is-not-a-permission.md`
 and its acceptance follow-up point at the same evidence and gates.
 
 ## Source verification
@@ -239,8 +290,11 @@ manifests/verification logs, the live guard outputs and self-tests, `scripts/ver
 log, and the verifier report. Re-verify symbols before relying on any line number or dirty-tree
 hash; the receipt package's `provenance.txt` is authoritative for its own run.
 
-Re-verified 2026-12-14 on candidate branch `work/s007-reviewable-candidate-20261214`: the toast
-writer's `--write --decisions FILE` path and 14-case self-test, written
-`docs/toast-disposition.toml` (555 observed, 645 entries), committed fragment refusal guard, and
-`scripts/verify.sh quick` exit 0 (148/0; log `target/verify-quick-post-manifest.log`). Candidate
-changes remain uncommitted; S007 remains active and not closed.
+Re-verified 2026-12-14 on committed candidate branch `work/s007-reviewable-candidate-20261214` at
+`c0ddcfa9b0499f891f05bbe4d2b3952eb763c744`: clean tracked tree; toast writer's
+`--write --decisions FILE` path and 14-case self-test; written `docs/toast-disposition.toml`
+(555 observed, 645 entries); committed fragment refusal guard and self-test; `s007-live-r3`
+provenance/frames/manifests/collection records and `verification/` logs (focused tests, guards,
+and `scripts/verify.sh quick` exit 0 at 148/0 in 83.8s; binary SHA-256 `2f347d0a…`). S007
+remains active and not closed pending independent acceptance and the S006 refusal-interface /
+rerun-session-residue decision.

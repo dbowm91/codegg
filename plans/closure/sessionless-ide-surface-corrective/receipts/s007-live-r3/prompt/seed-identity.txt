@@ -1,0 +1,6 @@
+surface=prompt
+seed_session_id=651320d0-c6bb-4cf7-ba42-68e79c6eeba7
+target_project_id=854b8cc5-5c01-44f6-8892-f2a9624ad190
+target_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-prompt
+seed_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/ps
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/pd

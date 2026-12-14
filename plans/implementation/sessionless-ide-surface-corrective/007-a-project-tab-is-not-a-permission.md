@@ -1,9 +1,9 @@
 # Sessionless IDE Surface Milestone 007 — A project tab is not a permission
 
-Status: active — implementation, isolated live receipts and candidate toast-manifest reconciliation complete; candidate re-attestation, S006 refusal interface and independent re-acceptance open; not closed
-Acceptance follow-up: `plans/implementation/sessionless-ide-surface-corrective/007-acceptance-follow-up.md` (records the current dirty baseline and outstanding evidence).
+Status: active — implementation, committed candidate toast-manifest reconciliation and candidate-bound `s007-live-r3` receipts complete; S006 refusal interface and independent re-acceptance open; not closed
+Acceptance follow-up: `plans/implementation/sessionless-ide-surface-corrective/007-acceptance-follow-up.md` (records the committed candidate baseline and outstanding evidence).
 Acceptance status: `plans/closure/sessionless-ide-surface-corrective/007-status.md` (actual non-closed outcome).
-Receipt package: `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/`.
+Receipt packages: `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/` (candidate-bound) and `receipts/s007-live-r2/` (historical mixed-tree evidence).
 Repository baseline: `58a98df44` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` §2 (I3), §7
@@ -18,11 +18,11 @@ Primary class: invariant
 ## Status vocabulary
 
 Implementation and acceptance work is active under the owner's direction. On 2026-12-14 the owner
-authorized sanctioned manifest writers; the candidate working tree carries the toast writer,
-reconciled toast manifest and matching policy docs, and `scripts/verify.sh quick` passes there.
-Acceptance remains open on candidate commit/re-attestation, the S006 refusal-manifest interface
-(excluded from this candidate), and independent re-acceptance; active does not mean the milestone
-has been accepted.
+authorized sanctioned manifest writers; the committed candidate `c0ddcfa9b` carries the toast
+writer, reconciled toast manifest and matching policy docs, and `scripts/verify.sh quick` passes
+there (148/0 in 83.8s; `s007-live-r3/verification/verify-quick.log`). Acceptance remains open on
+the S006 refusal-manifest interface (excluded from this candidate) and independent re-acceptance
+on the committed candidate; active does not mean the milestone has been accepted.
 
 ## 1. Objective (one bounded outcome)
 
@@ -274,4 +274,4 @@ scripts/verify.sh quick
 
 2026-12-14 — checked the current resolver, retired-literal search and disposition guard reports; the original site inventory is historical. The acceptance follow-up records remaining evidence and dependencies.
 
-2026-12-14 (candidate toast-manifest port) — rechecked the candidate working tree's `check_toast_disposition.py` writer and self-test, `docs/toast-disposition.toml` reconciliation (555 observed, 645 entries), committed fragment refusal guard, and `scripts/verify.sh quick` exit 0 (148/0); the port is uncommitted and S007 remains active and not closed.
+2026-12-14 (committed candidate + r3) — rechecked committed candidate `c0ddcfa9b`'s `check_toast_disposition.py` writer and 14-case self-test, `docs/toast-disposition.toml` reconciliation (555 observed, 645 entries), committed fragment refusal guard self-test/live, `s007-live-r3/verification/verify-quick.log` exit 0 (148/0 in 83.8s), and candidate-bound `s007-live-r3` provenance/frames/manifests. S007 remains active and not closed.

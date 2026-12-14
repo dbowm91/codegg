@@ -1,0 +1,44 @@
+ PROJECTS  NOR · tree  j/k move · Enter reveal · i filter · Shift+H input · Shift+L chat · Shift+X exit
+ ▸ anchor-observe  idle                                                           ┌ Chat ────────────────────────────────────────────────────────────┐
+>▸ target-observe  idle                                                           │ #general 0/0                                                     │
+                                                                                  │ no messages — press i to write                                   │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │  Shift+→ focus · ⇧S switch                                       │
+                                                                                  │                                                                  │
+                                                                                  └──────────────────────────────────────────────────────────────────┘
+a add · e edit · s archive/restore · x destroy · t team · n new session · i filter · Shift+H input · Shift+L chat · Shift+X exit
+[NOR] [build][LLM]  ❯
+Ask anything…

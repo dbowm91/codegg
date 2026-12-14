@@ -1,0 +1,4 @@
+toast-self-test exit=0
+toast-guard exit=0
+refusal-fragment-self-test exit=0
+refusal-fragment-guard exit=0
