@@ -34,6 +34,7 @@ WHAT THIS GUARD DELIBERATELY DOES NOT DO
 USAGE
     python3 scripts/check_toast_disposition.py              # check the tree
     python3 scripts/check_toast_disposition.py --report     # observed sites as TSV
+    python3 scripts/check_toast_disposition.py --write --decisions FILE  # rewrite the manifest
     python3 scripts/check_toast_disposition.py --self-test  # prove it bites
 """
 
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import json
 import re
 import sys
 import tempfile
@@ -437,6 +439,246 @@ def report(sites: list[Site]) -> str:
     return "\n".join(rows)
 
 
+
+# --- Sanctioned manifest writer ---------------------------------------------
+
+
+def _toml_string(value: str) -> str:
+    """Render one TOML basic string without newlines or unescaped quotes."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _manifest_preamble(path: Path) -> str:
+    raw = path.read_text(encoding="utf-8")
+    marker = "[[site]]"
+    index = raw.find(marker)
+    if index < 0:
+        raise ManifestError("{} has no [[site]] entries".format(path))
+    return raw[:index].rstrip("\n") + "\n"
+
+
+def _load_decisions(path: Path | None) -> list[dict]:
+    """Load reviewed new-site decisions for --write."""
+    if path is None:
+        return []
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ManifestError("cannot read decisions {}: {}".format(path, exc)) from exc
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ManifestError("{} is not valid JSON: {}".format(path, exc)) from exc
+    if not isinstance(data, list):
+        raise ManifestError("{} must be a JSON list of new-site decisions".format(path))
+    decisions: list[dict] = []
+    required = {"path", "symbol", "constructor", "disposition", "rule"}
+    for index, item in enumerate(data):
+        if not isinstance(item, dict):
+            raise ManifestError("decision[{}] must be an object".format(index))
+        missing = required - set(item)
+        extra = set(item) - required
+        if missing or extra:
+            raise ManifestError(
+                "decision[{}] keys mismatch (missing: {}; extra: {})".format(
+                    index, ", ".join(sorted(missing)), ", ".join(sorted(extra))
+                )
+            )
+        if not isinstance(item["path"], str) or not item["path"].startswith(SOURCE_DIR_NAME + "/"):
+            raise ManifestError("decision[{}] path must be under {}/".format(index, SOURCE_DIR_NAME))
+        if not isinstance(item["symbol"], str) or not item["symbol"]:
+            raise ManifestError("decision[{}] symbol must be non-empty".format(index))
+        if item["constructor"] not in CONSTRUCTORS:
+            raise ManifestError("decision[{}] constructor is outside the vocabulary".format(index))
+        if item["disposition"] not in DISPOSITIONS or item["disposition"] == TOMBSTONE:
+            raise ManifestError(
+                "decision[{}] disposition must be a live disposition, not {!r}".format(
+                    index, item["disposition"]
+                )
+            )
+        if not isinstance(item["rule"], str) or not item["rule"].strip():
+            raise ManifestError("decision[{}] rule must be non-empty".format(index))
+        decisions.append(item)
+    return decisions
+
+
+def _insert_by_path(entries: list[dict], entry: dict) -> None:
+    """Place a new entry after the last entry with the same path."""
+    index = len(entries)
+    for offset, existing in enumerate(entries):
+        if existing["path"] == entry["path"]:
+            index = offset + 1
+    if index == len(entries):
+        for offset, existing in enumerate(entries):
+            if existing["path"] > entry["path"]:
+                index = offset
+                break
+    entries.insert(index, entry)
+
+
+def sync_entries(
+    header: dict, entries: list[dict], sites: list[Site], decisions: list[dict]
+) -> tuple[list[dict], dict]:
+    """Reconcile a manifest with observed sites without inventing dispositions."""
+    observed: dict[tuple[str, str, str], list[Site]] = {}
+    for site in sites:
+        observed.setdefault(site.key, []).append(site)
+    recorded: dict[tuple[str, str, str], dict] = {}
+    for index, entry in enumerate(entries):
+        key = _entry_key(entry, index)
+        if key in recorded:
+            raise ManifestError("duplicate entry for {}:{} {}()".format(*key))
+        recorded[key] = entry
+
+    decisions_by_key: dict[tuple[str, str, str], dict] = {}
+    for decision in decisions:
+        key = (decision["path"], decision["symbol"], decision["constructor"])
+        if key in decisions_by_key:
+            raise ManifestError("duplicate decision for {}:{} {}()".format(*key))
+        if decision["constructor"] not in header["allowed-constructors"]:
+            raise ManifestError(
+                "decision for {}:{} {}() uses a constructor not allowed by the manifest".format(*key)
+            )
+        decisions_by_key[key] = decision
+
+    kept: list[dict] = []
+    dropped = 0
+    updated = 0
+    consumed_decisions: set[tuple[str, str, str]] = set()
+    for index, entry in enumerate(entries):
+        key = _entry_key(entry, index)
+        seen = observed.get(key)
+        if entry["disposition"] == TOMBSTONE:
+            if seen:
+                raise ManifestError(
+                    "refusing to resurrect tombstoned site {}:{} {}()".format(*key)
+                )
+            kept.append(dict(entry))
+            continue
+        if not seen:
+            dropped += 1
+            continue
+        all_test = all(site.is_test for site in seen)
+        if entry["disposition"] == TEST and not all_test:
+            raise ManifestError(
+                "site {}:{} {}() changed from test to production; review its disposition".format(
+                    *key
+                )
+            )
+        if entry["disposition"] != TEST and all_test:
+            raise ManifestError(
+                "site {}:{} {}() changed from production to test; review its disposition".format(
+                    *key
+                )
+            )
+        replacement = dict(entry)
+        if replacement["count"] != len(seen):
+            replacement["count"] = len(seen)
+            updated += 1
+        kept.append(replacement)
+
+    new_entries: list[dict] = []
+    missing: list[str] = []
+    for key in sorted(observed):
+        if key in recorded:
+            continue
+        seen = observed[key]
+        all_test = all(site.is_test for site in seen)
+        if key in decisions_by_key:
+            if all_test:
+                raise ManifestError(
+                    "decision for {}:{} {}() names test-only code; tests use disposition test".format(
+                        *key
+                    )
+                )
+            decision = decisions_by_key[key]
+            consumed_decisions.add(key)
+            new_entries.append(
+                {
+                    "path": key[0],
+                    "symbol": key[1],
+                    "constructor": key[2],
+                    "count": len(seen),
+                    "disposition": decision["disposition"],
+                    "rule": decision["rule"],
+                    "messages": sorted({site.message for site in seen}),
+                }
+            )
+        elif all_test:
+            new_entries.append(
+                {
+                    "path": key[0],
+                    "symbol": key[1],
+                    "constructor": key[2],
+                    "count": len(seen),
+                    "disposition": TEST,
+                    "rule": "test code asserting the notification surface",
+                    "messages": sorted({site.message for site in seen}),
+                }
+            )
+        else:
+            missing.append("{}:{} {}()".format(*key))
+    if missing:
+        raise ManifestError(
+            "new production site(s) need reviewed --decisions: {}".format(", ".join(missing))
+        )
+    unused = sorted(set(decisions_by_key) - consumed_decisions)
+    if unused:
+        raise ManifestError(
+            "decision(s) name no unrecorded production site: {}".format(
+                ", ".join("{}:{} {}()".format(*key) for key in unused)
+            )
+        )
+
+    for entry in sorted(
+        new_entries, key=lambda item: (item["path"], item["symbol"], item["constructor"])
+    ):
+        _insert_by_path(kept, entry)
+
+    failures = check(header, kept, sites)
+    if failures:
+        raise ManifestError(
+            "writer refuses to emit an invalid manifest: {}".format("; ".join(failures))
+        )
+    return kept, {"updated": updated, "dropped": dropped, "added": len(new_entries)}
+
+
+def _render_manifest(preamble: str, entries: list[dict]) -> str:
+    lines = [preamble.rstrip("\n"), ""]
+    for entry in entries:
+        lines.append("[[site]]")
+        lines.append("path = {}".format(_toml_string(entry["path"])))
+        lines.append("symbol = {}".format(_toml_string(entry["symbol"])))
+        lines.append("constructor = {}".format(_toml_string(entry["constructor"])))
+        lines.append("count = {}".format(entry["count"]))
+        lines.append("disposition = {}".format(_toml_string(entry["disposition"])))
+        lines.append("rule = {}".format(_toml_string(entry["rule"])))
+        if "messages" in entry:
+            lines.append(
+                "messages = [{}]".format(
+                    ", ".join(_toml_string(message) for message in entry["messages"])
+                )
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def write_manifest(
+    manifest_path: Path, source_root: Path, decisions_path: Path | None
+) -> dict:
+    """Rewrite the manifest as the sanctioned writer; never invent a disposition."""
+    header, entries = load_manifest(manifest_path)
+    sites = scan_tree(source_root)
+    decisions = _load_decisions(decisions_path)
+    synced, summary = sync_entries(header, entries, sites, decisions)
+    preamble = _manifest_preamble(manifest_path)
+    rendered = _render_manifest(preamble, synced)
+    temporary = manifest_path.with_name(manifest_path.name + ".tmp")
+    temporary.write_text(rendered, encoding="utf-8")
+    temporary.replace(manifest_path)
+    return summary
+
+
 # --- Self-test ---------------------------------------------------------------
 
 FIXTURE_SOURCE = """\
@@ -521,6 +763,104 @@ def _run_check(tmp: Path, source: str, manifest_text: str) -> list[str]:
     manifest_path.write_text(manifest_text, encoding="utf-8")
     header, entries = load_manifest(manifest_path)
     return check(header, entries, scan_tree(source_root))
+
+
+
+def _writer_self_test(tmp: Path) -> list[str]:
+    """Prove the sanctioned writer updates structure without inventing dispositions."""
+    failures: list[str] = []
+    path = "crates/codegg-tui/src/fixture.rs"
+    header = {
+        "schema-version": 1,
+        "allowed-constructors": {"add", "error", "info", "success", "warning"},
+    }
+    entries = _good_entries()
+    entries.append(
+        {
+            "path": path,
+            "symbol": "gone",
+            "constructor": "info",
+            "count": 0,
+            "disposition": "removed",
+            "rule": "deleted; the buffer shows the result",
+            "messages": ["gone"],
+        }
+    )
+    sites = [
+        Site(path, 1, "save", "warning", '"disk is read-only"', False),
+        Site(path, 2, "save", "warning", '"disk is read-only"', False),
+        Site(path, 3, "records", "error", '"boom"', True),
+        Site(path, 4, "fresh", "error", '"new failure"', False),
+    ]
+    decisions = [
+        {
+            "path": path,
+            "symbol": "fresh",
+            "constructor": "error",
+            "disposition": "alert",
+            "rule": "a new failure is an alert",
+        }
+    ]
+    final: list[dict] = []
+    try:
+        final, summary = sync_entries(header, entries, sites, decisions)
+        lookup = {_entry_key(entry, index): entry for index, entry in enumerate(final)}
+        if lookup[(path, "save", "warning")]["count"] != 2:
+            failures.append("writer did not update a recorded count")
+        if (path, "tidy", "info") in lookup:
+            failures.append("writer kept a stale active entry")
+        if (path, "gone", "info") not in lookup:
+            failures.append("writer dropped a tombstone")
+        if lookup[(path, "fresh", "error")]["disposition"] != "alert":
+            failures.append("writer did not apply a reviewed new-site disposition")
+        if summary != {"updated": 1, "dropped": 1, "added": 1}:
+            failures.append("writer summary was {}".format(summary))
+        if check(header, final, sites):
+            failures.append("writer emitted an invalid manifest")
+    except ManifestError as exc:
+        failures.append("writer rejected a clean update: {}".format(exc))
+    try:
+        sync_entries(header, entries, sites, [])
+        failures.append("writer accepted a new production site without a decision")
+    except ManifestError as exc:
+        if "need reviewed --decisions" not in str(exc):
+            failures.append("writer missing-decision error was unexpected: {}".format(exc))
+    poster = entries + [
+        {
+            "path": path,
+            "symbol": "revive",
+            "constructor": "warning",
+            "count": 0,
+            "disposition": "removed",
+            "rule": "deleted",
+            "messages": ["old"],
+        }
+    ]
+    try:
+        sync_entries(
+            header,
+            poster,
+            [Site(path, 1, "revive", "warning", '"old"', False)],
+            [],
+        )
+        failures.append("writer resurrected a tombstoned site")
+    except ManifestError as exc:
+        if "resurrect" not in str(exc):
+            failures.append("writer resurrection error was unexpected: {}".format(exc))
+    if final:
+        preamble = (
+            "schema-version = 1\n"
+            'allowed-constructors = ["add", "error", "info", "success", "warning"]\n'
+        )
+        probe = tmp / "toast-writer.toml"
+        probe.write_text(_render_manifest(preamble, final), encoding="utf-8")
+        try:
+            loaded_header, loaded_entries = load_manifest(probe)
+            if check(loaded_header, loaded_entries, sites):
+                failures.append("rendered manifest does not check clean")
+        except ManifestError as exc:
+            failures.append("rendered manifest did not reload: {}".format(exc))
+    return failures
 
 
 def self_test() -> int:
@@ -712,7 +1052,11 @@ def self_test() -> int:
             )
         )
 
-    failed = 0
+        writer_failures = _writer_self_test(tmp)
+
+    failed = len(writer_failures)
+    for failure in writer_failures:
+        print("toast-disposition self-test failed: {}".format(failure))
     for name, _expectation, output, needle in cases:
         ok = needle in output if needle else output == ""
         if not ok:
@@ -732,10 +1076,32 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="toast-disposition guard")
     parser.add_argument("--self-test", action="store_true", help="inject defects and prove it bites")
     parser.add_argument("--report", action="store_true", help="print the observed surface as TSV")
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="rewrite the manifest from the tree using reviewed new-site decisions",
+    )
+    parser.add_argument(
+        "--decisions",
+        type=Path,
+        help="JSON list of new-site decisions required by --write",
+    )
     args = parser.parse_args(argv)
 
     if args.self_test:
         return self_test()
+    if args.write:
+        try:
+            summary = write_manifest(MANIFEST_PATH, SOURCE_ROOT, args.decisions)
+        except ManifestError as exc:
+            print("toast-disposition: {}".format(exc), file=sys.stderr)
+            return 1
+        print(
+            "toast-disposition written: {} updated, {} added, {} stale dropped".format(
+                summary["updated"], summary["added"], summary["dropped"]
+            )
+        )
+        return 0
 
     try:
         header, entries = load_manifest(MANIFEST_PATH)

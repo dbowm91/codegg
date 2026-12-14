@@ -1609,7 +1609,9 @@ forgotten while every other guard stayed green.
 
 ### Disposition manifests
 
-A manifest records a decision the code cannot express, and it may only shrink:
+A manifest records a decision the code cannot express. The toast manifest is updated only by its
+guard's sanctioned writer from reviewed JSON decisions (`--write --decisions FILE`),
+never hand-edited; removals remain as tombstones:
 
 - `docs/writer-disposition.toml` — every writer surface (a tool that mutates a
   checkout, a daemon module with a filesystem effect, a managed process
@@ -1620,7 +1622,8 @@ A manifest records a decision the code cannot express, and it may only shrink:
   `crates/codegg-tui/src` has a recorded disposition keyed by path, symbol and
   constructor, never by line number. `check_toast_disposition.py` fails on an
   unrecorded site **and** on a stale entry, and a `removed` tombstone fails if its
-  call comes back.
+  call comes back. Its `--write --decisions FILE` writer updates counts and drops
+  stale entries while requiring reviewed decisions for new production sites.
 - `docs/test-assertion-quality.toml` — a test body that asserts nothing checkable
   is recorded with the reason, or it fails. `docs/test-duplication.toml` records
   the survivor when two bodies assert the same thing.

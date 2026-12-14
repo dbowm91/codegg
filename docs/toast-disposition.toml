@@ -433,16 +433,16 @@ messages = ["\"Session creation was interrupted; review the prompt and press Ent
 
 [[site]]
 path = "crates/codegg-tui/src/app/prompt_turn.rs"
-symbol = "send_prompt"
+symbol = "send_prompt_with_target"
 constructor = "error"
-count = 5
+count = 10
 disposition = "alert"
 rule = "Submission failures and refusals need actionable causes in retained /toast history."
-messages = ["\"Human shell is disabled by configuration\"", "\"No active project tab; choose a project before sending\"", "\"No session bound to the daemon connection; prompt was not submitted\"", "&error"]
+messages = ["\"Could not retain the pending prompt\"", "\"Human shell is disabled by configuration\"", "\"The daemon connection has no project route for this prompt\"", "\"The prompt target changed before submission; select the workspace again\"", "\"The prompt target changed before submission; select the workspace again\",", "\"The selected session does not match the selected project and workspace; prompt not sent\"", "&crate::commands::workspace_dashboard::ComposerRefusal::NoProject.to_string(),", "&error", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/prompt_turn.rs"
-symbol = "send_prompt"
+symbol = "send_prompt_with_target"
 constructor = "warning"
 count = 4
 disposition = "alert"
@@ -606,7 +606,7 @@ messages = ["\"Chat redact unavailable for this project\"", "&format!(\"Chat red
 path = "crates/codegg-tui/src/commands/chat.rs"
 symbol = "show_chat"
 constructor = "info"
-count = 1
+count = 2
 disposition = "repeated"
 rule = "Repeated-site rule: other command files own this message, so this site stays unchanged."
 messages = ["\"No active project — open a project tab first\""]
@@ -1234,15 +1234,6 @@ messages = ["&observer_blocked_message(name)"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/observe.rs"
-symbol = "install_observed_snapshot"
-constructor = "error"
-count = 1
-disposition = "alert"
-rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Session projection snapshot could not be installed\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/observe.rs"
 symbol = "report_observation_denied"
 constructor = "warning"
 count = 1
@@ -1521,15 +1512,6 @@ rule = "Missable policy failure; retain it as an alert in searchable toast histo
 messages = ["\"Runtime policy restore unavailable: no core connection\""]
 
 [[site]]
-path = "crates/codegg-tui/src/commands/presence.rs"
-symbol = "report_missing_project"
-constructor = "info"
-count = 1
-disposition = "result"
-rule = "Rule 2: the refusal names the next step and is reachable in /toast history; it opens no dialog because the operator asked for a panel, not a report."
-messages = ["\"No active project — open a project tab first\""]
-
-[[site]]
 path = "crates/codegg-tui/src/commands/project_init.rs"
 symbol = "start_project_init_draft"
 constructor = "error"
@@ -1794,7 +1776,7 @@ messages = ["\"Core client unavailable\""]
 path = "crates/codegg-tui/src/commands/session_seam.rs"
 symbol = "with_session"
 constructor = "error"
-count = 1
+count = 2
 disposition = "alert"
 rule = "A deferred action that could not be queued did not happen; the user must know the command was dropped rather than assume it ran."
 messages = ["&format!( \"Deferred-action queue is full (maximum {MAX_DEFERRED_ACTIONS} actions)\" )"]
@@ -1834,6 +1816,15 @@ count = 1
 disposition = "alert"
 rule = "The queued actions cannot arm a create at all; state the cause instead of dropping them silently."
 messages = ["&refusal.message()"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "fail_pending_target_resolution"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
@@ -1983,7 +1974,7 @@ messages = ["\"No active session\""]
 path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "start_activate_session"
 constructor = "error"
-count = 1
+count = 2
 disposition = "alert"
 rule = "Missable failure; retain it as an alert in searchable toast history."
 messages = ["\"Cannot switch sessions without an active project tab\""]
@@ -2548,18 +2539,9 @@ messages = ["&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
-symbol = "mutate_selected_task"
-constructor = "error"
-count = 1
-disposition = "alert"
-rule = "The mutation request state records this failure but nothing renders it; the toast is the only surface that says the key did nothing."
-messages = ["\"TUI command channel unavailable\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "open_task_sheet_for_prompt"
 constructor = "error"
-count = 4
+count = 2
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
 messages = ["\"No active project tab; choose a project before scheduling a task\"", "\"TUI command channel unavailable; task was not scheduled\"", "\"Task mode needs an active project tab; choose a project first\"", "&error"]
@@ -2575,27 +2557,9 @@ messages = ["\"Task view needs an active project tab; choose a project first\"",
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
-symbol = "rotate_trigger_for_selected"
-constructor = "error"
-count = 1
-disposition = "alert"
-rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"TUI command channel unavailable; rotation was not started\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/work_orders.rs"
-symbol = "start_lane_reorder"
-constructor = "error"
-count = 1
-disposition = "alert"
-rule = "The reorder request state records this failure but nothing renders it; the toast is the only surface that says the key did nothing."
-messages = ["\"TUI command channel unavailable; order unchanged\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "start_trigger_create"
 constructor = "error"
-count = 2
+count = 3
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
 messages = ["\"TUI command channel unavailable; trigger was not created\"", "\"Trigger setup needs an active project tab\""]
@@ -3438,6 +3402,15 @@ rule = "Rule 4: the command input is the action surface; direct feedback is not 
 messages = ["\"Chat send failed: core unavailable — draft retained\"", "\"Invalid reply target — message not sent\"", "\"Message exceeds 8 KiB and was not sent — draft retained; shorten and retry\"", "\"Usage: /chat-send <text> — message body is empty\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/chat.rs"
+symbol = "show_chat"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Could not retain the pending chat action\""]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/compaction.rs"
 symbol = "handle_compact_session"
 constructor = "info"
@@ -4266,6 +4239,15 @@ rule = "Echo: observer status and read-only input mode change directly; no toast
 messages = ["\"Not observing\"", "\"Stopped observing — control restored\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/observe.rs"
+symbol = "dispatch_observe"
+constructor = "error"
+count = 3
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Could not retain the pending observe action\"", "\"No project is selected; choose a project first.\"", "&refusal.to_string()"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/panels.rs"
 symbol = "announce_resize"
 constructor = "info"
@@ -4570,6 +4552,15 @@ count = 0
 disposition = "removed"
 rule = "removed in the notification-surface workstream"
 messages = ["\"No active project — open a project tab first\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/presence.rs"
+symbol = "resolve_collaborator_project"
+constructor = "error"
+count = 3
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Could not retain the pending collaborator action\"", "\"No project is selected; choose a project first.\"", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/project_picker.rs"
@@ -5616,6 +5607,150 @@ rule = "Echo: the composer mode is directly visible; no toggle confirmation is n
 messages = ["\"Composer: Session — Enter sends a normal prompt\"", "\"Composer: Task — Enter opens the scheduling sheet (Tab back to Session)\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "continue_task_view_action"
+constructor = "error"
+count = 3
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Task view has no project for trigger creation\"", "\"Task view has no project for trigger refresh\"", "\"Task view has no project for trigger revoke\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "defer_task_view_action_if_needed"
+constructor = "error"
+count = 3
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Task view has no captured project identity\"", "\"Task view has no captured workspace identity; refusing to materialize a tab\"", "\"Task workspace has multiple open tabs; close one to continue\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "defer_task_view_action_if_needed"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Task project restoration is already in progress; action was not queued\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "fail_task_project_resolution"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["&error"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "fetch_task_detail_for_id"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Task detail belongs to a different project\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "mutate_task_by_id"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"TUI command channel unavailable\"", "\"Task action no longer matches its project or state\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_by_id"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Task open belongs to a different project\"", "\"Task workspace has multiple open tabs; close one to continue\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_sheet_for_target"
+constructor = "error"
+count = 3
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Selected project is unavailable; choose a project before scheduling a task\"", "\"TUI command channel unavailable; task was not scheduled\"", "\"Task mode needs a project; choose a project first\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_view_for_target"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Task view needs a project; choose a project first\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "refresh_trigger_for_work_order"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Trigger metadata belongs to a different Task project\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "report_task_tab_capacity"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["&crate::commands::workspace_dashboard::ComposerRefusal::TabCapacity.to_string()"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "revoke_trigger_for_work_order"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Active trigger identity changed; revoke refused\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "rotate_trigger_for_work_order"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Active trigger identity changed; rotation refused\"", "\"TUI command channel unavailable; rotation was not started\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "setup_trigger_for_work_order"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Task view has no project for trigger setup\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "start_lane_reorder_for"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"TUI command channel unavailable; order unchanged\"", "\"Task reorder belongs to a different project\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "start_tasks_command"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"Could not retain the pending Task view action\"", "&refusal.to_string()"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
 symbol = "apply_dashboard_loaded"
 constructor = "warning"
@@ -5661,6 +5796,15 @@ rule = "No selected row is visible in the dashboard; remove the direct-action st
 messages = ["\"No project selected\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "resume_pending_composer_target"
+constructor = "error"
+count = 4
+disposition = "alert"
+rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
+messages = ["\"No project is selected; choose a project first\"", "\"No project is selected; choose a project first.\"", "&error"]
+
+[[site]]
 path = "crates/codegg-tui/src/runtime/command_dispatch.rs"
 symbol = "apply_connect_error"
 constructor = "error"
@@ -5696,7 +5840,6 @@ disposition = "removed"
 rule = "The message reported an ordering artifact: the catalog refresh was requested before the command channel existed. The refresh is now deferred until its prerequisites are present, so there is no failure to report and nothing to notify."
 messages = ["\"Core client or command channel not available for refresh\""]
 
-
 [[site]]
 path = "crates/codegg-tui/src/commands/policy.rs"
 symbol = "apply_snapshot_loaded"
@@ -5705,7 +5848,6 @@ count = 0
 disposition = "removed"
 rule = "A startup summary of what the software restored is a log line, not a notification. It is now a structured tracing record."
 messages = ["&format!( \"Restored runtime policy: approval={} sandbox={}\", ... )"]
-
 
 [[site]]
 path = "crates/codegg-tui/src/commands/memory.rs"
@@ -5716,7 +5858,6 @@ disposition = "removed"
 rule = "The refusal this toast carried was about a missing session, which is an identity the daemon mints. The action binds one on demand through the session seam instead of reporting the absence."
 messages = ["\"No session is attached, so there is nothing to consolidate.\""]
 
-
 [[site]]
 path = "crates/codegg-tui/src/commands/queue.rs"
 symbol = "open_queue_box"
@@ -5726,7 +5867,6 @@ disposition = "removed"
 rule = "The queue panel refused without a session; it now binds one through the session seam, so the box opens instead of explaining why it cannot."
 messages = ["\"No active session. Open one to use /queue.\""]
 
-
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
 symbol = "submit_shell_ask"
@@ -5735,4 +5875,3 @@ count = 0
 disposition = "removed"
 rule = "Asking about a shell run needed a session only for identity; the action binds one on demand, so the prompt is submitted rather than refused."
 messages = ["\"no session is bound\""]
-

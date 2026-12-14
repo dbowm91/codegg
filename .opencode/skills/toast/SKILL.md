@@ -10,15 +10,15 @@ tags:
 
 # Toast Notification Skill
 
-Use this skill when adding or retiring a TUI toast. `architecture/tui.md` is the authority for eligibility, exclusions, and the closed notification class; follow that contract rather than expanding it here.
+Use this skill when adding or retiring a TUI toast; `architecture/tui.md` owns eligibility, exclusions, and the closed class.
 
-## Add a toast
+## Change a toast site
 
-1. Decide whether the event fits the closed class in `architecture/tui.md`. If it does not, do not make a toast site: record it in the log or on a persistent surface instead.
-2. For an eligible event, add the toast site and a matching entry in `docs/toast-disposition.toml`, including its disposition and call count.
-3. Run `python3 scripts/check_toast_disposition.py --self-test`, then run the checks below.
+1. Check the event against the closed class in `architecture/tui.md`; if it does not fit, log it or use a persistent surface, not a toast.
+2. Add the toast site, then run `python3 scripts/check_toast_disposition.py --write --decisions <file>`; reviewed JSON decisions (`path`, `symbol`, `constructor`, `disposition`, `rule`) cover new production sites. Never hand-edit `docs/toast-disposition.toml`.
+3. Run `python3 scripts/check_toast_disposition.py --self-test`, then the checks below.
 
-The manifest may only shrink. A removed site remains as a `removed` tombstone with a zero count; its `messages` must record what went and which log or persistent surface now carries the information.
+The writer preserves recorded dispositions, updates counts, and drops stale entries. A removed site stays a `removed` tombstone (count zero) whose `messages` record what went and what now carries it.
 
 ## Checks
 
@@ -29,10 +29,10 @@ python3 scripts/check_first_party_skills.py
 
 ## See Also
 
-- `architecture/tui.md` — authoritative TUI notification contract
+- `architecture/tui.md` — authoritative TUI contract
 - `docs/toast-disposition.toml` — toast-site disposition manifest
-- `scripts/check_toast_disposition.py` — guard for recorded toast sites
+- `scripts/check_toast_disposition.py` — guard and manifest writer
 
 ## Source verification
 
-Verified 2026-12-10 against `architecture/tui.md`, `docs/toast-disposition.toml`, and `scripts/check_toast_disposition.py`.
+Verified 2026-12-14 against `architecture/tui.md`, `docs/toast-disposition.toml`, and `scripts/check_toast_disposition.py`.

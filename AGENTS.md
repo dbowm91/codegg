@@ -233,9 +233,9 @@ Rules that are easy to get wrong:
 - **A guard is never weakened to make it pass.** If wiring a guard turns the
   tree red, the finding is the work. A guard whose surface is gone is retired
   with the vanished surface named, never silently dropped.
-- **A disposition manifest may only shrink.** `docs/writer-disposition.toml` and
-  `docs/toast-disposition.toml` are edited with the code change that needs the
-  entry, keyed by path and symbol, never by line number.
+- **The toast manifest is writer-managed** via
+  `check_toast_disposition.py --write --decisions FILE`; `docs/writer-disposition.toml`
+  is edited with its code change, keyed by path and symbol, never by line number.
 - **Generated assets are regenerated, never edited.** `assets/agents/*.toml` and
   `assets/prompts/` → `python3 scripts/generate_builtin_agents.py` (it owns
   `src/agent/builtins/mod.rs` outright); `assets/subagent-names/*.toml` →
