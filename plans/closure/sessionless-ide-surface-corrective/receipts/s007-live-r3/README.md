@@ -166,8 +166,11 @@ interface/dependency.
   graceful shutdown/relaunch; the manifest mtime has 1-second granularity and is bound with the
   live PID, F12 stability check and copy hash.
 - Acceptance itself is not claimed. The prior independent acceptance review on 2026-12-14 returned
-  FAIL on the open gates (then-red quick/manifest-policy, mixed unreviewable tree); see
-  `007-status.md`.
+  FAIL on the open gates (then-red quick/manifest-policy, mixed unreviewable tree); independent
+  re-acceptance on the committed candidate plus this r3 package (receipt HEAD `fcf322a27`)
+  returned FAIL solely on the unmet S006 refusal-manifest interface and open S006
+  rerun/session-residue owner decision, while confirming the S007 product outcome, clean tree and
+  §11 logs with no confirmed high/medium product defect; see `007-status.md`.
 
 ## Files and reproduction
 

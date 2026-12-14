@@ -64,8 +64,13 @@ test-ownership guards pass.
 
 Independent review: prior verifier subagent report of 2026-12-14 — verdict **FAIL (acceptance /
 closure)**; no confirmed high or medium product correctness or security defect in the inspected
-S007 paths. Re-acceptance on committed candidate `c0ddcfa9b` plus `s007-live-r3` has not yet
-been recorded.
+S007 paths. Independent re-acceptance on committed candidate `c0ddcfa9b` plus `s007-live-r3`
+(receipt HEAD `fcf322a27`) on 2026-12-14 — verdict **FAIL (acceptance/closure)** solely on the
+unmet S006 refusal-manifest interface dependency and the open S006 rerun/session-residue owner
+decision; §13 items 1–4 and the §11 logs match, the candidate tree is clean, and no confirmed
+high/medium product defect was found. Low note: `r3/verification/verify-quick.log` predates the
+plans-only receipt commit `fcf322a27`; the source commit `c0ddcfa9b` is unchanged, and a
+final-HEAD quick rerun passed.
 
 ## 1. Executive finding
 
@@ -76,7 +81,10 @@ source. A missing project tab is materialized from project/workspace data rather
 capacity and absent project/workspace remain honest data refusals. The candidate-bound
 `s007-live-r3` package independently shows a never-seen launch, a tab-less selected project, a
 prompt turn that opens its tab and receives a reply, read-only observation of the intended
-session, and a task sheet that opens, cancels and schedules nothing.
+session, and a task sheet that opens, cancels and schedules nothing. Independent re-acceptance on
+the committed candidate plus `s007-live-r3` (2026-12-14) returned FAIL solely on the unmet S006
+refusal-manifest interface and open S006 rerun/session-residue owner decision; it confirmed the
+product outcome, clean candidate tree and §11 logs, with no confirmed high/medium product defect.
 
 S007 still cannot be accepted or closed. The original review found §13 criterion 5 failing:
 
@@ -247,7 +255,7 @@ S006's separate rerun/session-residue disposition remains open.
 | Severity | Finding | Impact | Required action |
 |---|---|---|---|
 | high | S006 refusal-manifest interface is outside committed candidate `c0ddcfa9b`; S006's rerun/session-residue owner decision is open | S006 interface dependency is unmet; closure cannot claim acceptance | Resolve the S006 disposition decision and carry/port its refusal-manifest interface separately without inventing dispositions; keep S007 open until then |
-| medium | Independent acceptance prior verdict is FAIL (mixed-tree/red-gate review); re-acceptance on committed candidate plus `s007-live-r3` is pending | S007 remains active; S002 remains unclosed | Re-run independent acceptance on committed candidate `c0ddcfa9b` with `s007-live-r3` |
+| medium | Independent re-acceptance on committed candidate `c0ddcfa9b` + `s007-live-r3` returned FAIL solely on the S006 refusal-manifest interface/owner-decision gate (product outcome and §11 evidence pass); the prior mixed-tree/red-gate verdict remains history | S007 remains active; S002 remains unclosed | Resolve the S006 interface/owner decision before any acceptance or closure record; S007 stays open until then |
 | low | Mixed worktree remains mixed (>160 dirty entries) and untouched; candidate is committed and reviewable | Mixed tree is not the review path; no candidate blocker | Keep the mixed tree untouched; use the committed candidate for review |
 | low | Bootstrap relaunch weakens before-state continuity | Before-state is a restored live state; documented and bound by PID/mtime/F12 | Keep the caveat in acceptance review; no product change required |
 | low | Manifest mtime has 1-second granularity (1s margin over launch marker) | Mitigated by live PID, F12 text hash and copy hash; no observed ambiguity | No action required; drive collection method remains explicit |
@@ -263,7 +271,8 @@ untouched by S007 paths, and S007 adds no wire/storage/config migration.
 
 S007 stays **active — acceptance open**; it is not closed. This status record records the review
 outcome, the committed candidate toast-manifest port (`c0ddcfa9b`), candidate-bound
-`s007-live-r3` receipts and the remaining independent-acceptance/S006 gates. S002 stays unclosed
+`s007-live-r3` receipts and the remaining S006 interface/owner-decision gate; independent
+re-acceptance returned FAIL solely on that gate while confirming the product outcome. S002 stays unclosed
 and is not unblocked by this record; no S002 closure record is written. S006 stays separate and
 open; the candidate excludes its refusal-manifest interface and the S006 rerun/session-residue
 disposition is not silently decided here. No other milestone status changes.
@@ -295,6 +304,6 @@ Re-verified 2026-12-14 on committed candidate branch `work/s007-reviewable-candi
 `--write --decisions FILE` path and 14-case self-test; written `docs/toast-disposition.toml`
 (555 observed, 645 entries); committed fragment refusal guard and self-test; `s007-live-r3`
 provenance/frames/manifests/collection records and `verification/` logs (focused tests, guards,
-and `scripts/verify.sh quick` exit 0 at 148/0 in 83.8s; binary SHA-256 `2f347d0a…`). S007
-remains active and not closed pending independent acceptance and the S006 refusal-interface /
-rerun-session-residue decision.
+and `scripts/verify.sh quick` exit 0 at 148/0 in 83.8s; binary SHA-256 `2f347d0a…`). Independent
+re-acceptance on receipt HEAD `fcf322a27` returned FAIL solely on the S006 refusal-interface /
+rerun-session-residue gate; no confirmed product defect. S007 remains active and not closed.

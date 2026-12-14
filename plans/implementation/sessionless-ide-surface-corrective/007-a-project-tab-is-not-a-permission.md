@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 007 — A project tab is not a permission
 
-Status: active — implementation, committed candidate toast-manifest reconciliation and candidate-bound `s007-live-r3` receipts complete; S006 refusal interface and independent re-acceptance open; not closed
+Status: active — implementation, committed candidate toast-manifest reconciliation and candidate-bound `s007-live-r3` receipts complete; S006 refusal interface/owner decision open; independent re-acceptance returned FAIL solely on that gate; not closed
 Acceptance follow-up: `plans/implementation/sessionless-ide-surface-corrective/007-acceptance-follow-up.md` (records the committed candidate baseline and outstanding evidence).
 Acceptance status: `plans/closure/sessionless-ide-surface-corrective/007-status.md` (actual non-closed outcome).
 Receipt packages: `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/` (candidate-bound) and `receipts/s007-live-r2/` (historical mixed-tree evidence).
@@ -21,8 +21,9 @@ Implementation and acceptance work is active under the owner's direction. On 202
 authorized sanctioned manifest writers; the committed candidate `c0ddcfa9b` carries the toast
 writer, reconciled toast manifest and matching policy docs, and `scripts/verify.sh quick` passes
 there (148/0 in 83.8s; `s007-live-r3/verification/verify-quick.log`). Acceptance remains open on
-the S006 refusal-manifest interface (excluded from this candidate) and independent re-acceptance
-on the committed candidate; active does not mean the milestone has been accepted.
+the S006 refusal-manifest interface/owner decision (excluded from this candidate); independent
+re-acceptance on the committed candidate returned FAIL solely on that gate while confirming the
+S007 product outcome; active does not mean the milestone has been accepted.
 
 ## 1. Objective (one bounded outcome)
 
@@ -274,4 +275,4 @@ scripts/verify.sh quick
 
 2026-12-14 — checked the current resolver, retired-literal search and disposition guard reports; the original site inventory is historical. The acceptance follow-up records remaining evidence and dependencies.
 
-2026-12-14 (committed candidate + r3) — rechecked committed candidate `c0ddcfa9b`'s `check_toast_disposition.py` writer and 14-case self-test, `docs/toast-disposition.toml` reconciliation (555 observed, 645 entries), committed fragment refusal guard self-test/live, `s007-live-r3/verification/verify-quick.log` exit 0 (148/0 in 83.8s), and candidate-bound `s007-live-r3` provenance/frames/manifests. S007 remains active and not closed.
+2026-12-14 (committed candidate + r3) — rechecked committed candidate `c0ddcfa9b`'s `check_toast_disposition.py` writer and 14-case self-test, `docs/toast-disposition.toml` reconciliation (555 observed, 645 entries), committed fragment refusal guard self-test/live, `s007-live-r3/verification/verify-quick.log` exit 0 (148/0 in 83.8s), and candidate-bound `s007-live-r3` provenance/frames/manifests. Independent re-acceptance on receipt HEAD `fcf322a27` returned FAIL solely on the S006 refusal-manifest interface / rerun-session-residue gate; no confirmed product defect. S007 remains active and not closed.
