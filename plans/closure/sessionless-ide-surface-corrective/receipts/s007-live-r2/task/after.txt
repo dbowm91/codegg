@@ -1,0 +1,45 @@
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐┌ Chat ──────────────────────┐
+│┌ Project view (Esc leaves · Enter descends when prompt empty · Space expands) ───────────────────────────────────────┐│ #general 0/0               │
+││anchor-task 63e173d4-15d3-472f-9990-389c547c4898 — idle                                                              ││ no messages — press i to wr│
+││▸ target-task 070b45ce-acad-4bea-b064-af95061be6dc — idle                                                            ││                            │
+││Composer focused — type Session/Task input; Space expands, / focuses slash                                           ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                            ┌ Schedule Task ─────────────────────────────────────────────────────────────────────────┐│                            │
+││                            │Task: S007 task-sheet evidence draft; do not schedule                                   ││                            │
+││                            │▸ Delay (0, 20m, 1h30m): 0▌                                                             ││                            │
+││                            │  Not-before RFC3339 (blank=none):                                                      ││                            │
+││                            │  Repeat count (1-100): 1                                                               ││                            │
+││                            │  Sequential [Space]: off  lane ,/. : no lane                                           ││                            │
+││                            │  Queue [j/k move insertion when focused]: off (sequential off)                         ││                            │
+││                            │  External trigger [Space]: off                                                         ││                            │
+││                            │  Join [Space]: ALL gates                                                               ││                            │
+││                            │  Model [/]: openai/s007-synthetic                                                      ││                            │
+││                            │Policy: interactive · workspace-write · workspace: auto (isolated worktree for Git mutat││                            │
+││                            │Queue: 0 active · 0 waiting · 0 attention                                               ││                            │
+││                            │  Confirm                                                                               ││                            │
+││                            └ Esc cancel · Enter confirm · default is immediate/zero delay ──────────────────────────┘│                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+││                                                                                                                     ││                            │
+│└─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘│                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│S007 task-sheet evidence draft; do not schedule                                                                        │                            │
+│                                                                                                                       │  Shift+→ focus · ⇧S switch │
+│ idle   target-task  build  default  interactive · workspace-write                                               ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

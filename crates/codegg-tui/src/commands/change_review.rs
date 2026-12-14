@@ -256,7 +256,7 @@ pub fn apply_opened(
 /// This sends exactly the request the preview-apply path sends. It does not
 /// weaken, extend, or bypass any daemon precondition.
 pub fn accept(app: &mut App) {
-    if !app.change_review_state.is_open() {
+    if app.observer.is_observing() || !app.change_review_state.is_open() {
         return;
     }
     if app.active_session_id().is_none() {
@@ -345,7 +345,7 @@ pub fn accept(app: &mut App) {
 
 /// Reject the reviewed change. Sends nothing and changes nothing.
 pub fn reject(app: &mut App) {
-    if !app.change_review_state.is_open() {
+    if app.observer.is_observing() || !app.change_review_state.is_open() {
         return;
     }
     app.change_review_state.reject();
@@ -413,7 +413,10 @@ fn reload_editor_after_apply(app: &mut App) {
 /// through to the rest of the TUI unchanged.
 pub fn handle_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
     use crossterm::event::KeyCode;
-    if !app.change_review_state.is_open() || !app.change_review_state.focused {
+    if app.observer.is_observing()
+        || !app.change_review_state.is_open()
+        || !app.change_review_state.focused
+    {
         return false;
     }
     match key.code {
@@ -957,5 +960,85 @@ mod tests {
         assert!(app.change_review_state.is_open());
         assert_eq!(app.change_review_state.verdict, ReviewVerdict::Pending);
         assert!(app.messages_state.toasts.is_empty());
+    }
+
+    #[test]
+    fn observing_keeps_a_hidden_change_review_unchanged_until_stop() {
+        use crate::app::state::change_review::{ReviewStatus, ReviewVerdict};
+        use codegg_protocol::lsp::LspPreviewPatchDto;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut app = App::new_for_testing(std::env::temp_dir().to_string_lossy().into_owned());
+        open_carried(
+            &mut app,
+            LspPreviewCandidateDto {
+                preview_id: "observed-preview".to_string(),
+                preview_revision: 1,
+                preview_digest: "c".repeat(64),
+                kind: "formatting".to_string(),
+                title: "Format src/lib.rs".to_string(),
+                provenance: "editor:format:src/lib.rs".to_string(),
+                patches: vec![LspPreviewPatchDto {
+                    path: "src/lib.rs".to_string(),
+                    patch: PATCH.to_string(),
+                    original_hash: base_hash(),
+                }],
+            },
+        );
+        assert!(app.change_review_state.is_open());
+        assert!(app.active_session_id().is_none());
+        let generation = app.change_review_state.generation;
+        let before = (
+            app.change_review_state.status.clone(),
+            app.change_review_state.preview_id.clone(),
+            app.change_review_state.file_index,
+            app.change_review_state.verdict.clone(),
+            app.change_review_state.generation,
+            app.change_review_state.focused,
+        );
+        app.session_seam_create_started = true;
+        app.observer
+            .begin_observe("project-1", "observed-session")
+            .expect("valid observation target");
+        assert!(app.observer.is_observing());
+
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(
+            !handle_key(
+                &mut app,
+                KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)
+            ),
+            "direct review key handling must also yield during observation"
+        );
+        accept(&mut app);
+        reject(&mut app);
+
+        assert!(
+            app.pending_session_actions.is_empty(),
+            "no apply may be deferred"
+        );
+        assert_eq!(
+            (
+                app.change_review_state.status.clone(),
+                app.change_review_state.preview_id.clone(),
+                app.change_review_state.file_index,
+                app.change_review_state.verdict.clone(),
+                app.change_review_state.generation,
+                app.change_review_state.focused,
+            ),
+            before,
+            "hidden review input must leave its decision state untouched"
+        );
+
+        app.observer.stop();
+        app.ui_state.input_mode = crate::input::InputMode::Normal;
+        app.on_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+
+        let deferred =
+            crate::commands::session_seam::DeferredAction::ApplyChangeReview { generation };
+        assert_eq!(app.pending_session_actions.back(), Some(&deferred));
+        assert_eq!(app.change_review_state.status, ReviewStatus::Reviewing);
+        assert_eq!(app.change_review_state.verdict, ReviewVerdict::Pending);
     }
 }

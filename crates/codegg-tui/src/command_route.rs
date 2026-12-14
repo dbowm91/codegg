@@ -211,7 +211,7 @@ pub fn scope_for(app: &crate::app::App) -> CommandCatalogScopeDto {
         }) {
             tracing::warn!(
                 session_id = %session.id,
-                "attached session binding differs from the active project tab; using the session binding for command scope"
+                "attached session binding differs from the selected project context; using the session binding for command scope"
             );
         }
         CommandCatalogScopeDto {

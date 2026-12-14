@@ -27,7 +27,6 @@ pub(crate) fn start_refresh_session(app: &mut App, session_id: String) {
     if session_id.is_empty() {
         return;
     }
-    // Use active-tab project context, never process cwd; missing context means skip.
     let Some(project_id) = app.active_project_key().filter(|key| !key.is_empty()) else {
         tracing::debug!(%session_id, "session refresh skipped: no active project context");
         return;
@@ -149,11 +148,40 @@ pub(crate) fn start_activate_session(app: &mut App, session_id: String) {
     if session_id.is_empty() {
         return;
     }
-    let Some(tab_id) = app.active_tab_id().map(|id| id.as_str().to_owned()) else {
-        app.messages_state
-            .toasts
-            .error("Cannot switch sessions without an active project tab");
-        return;
+    let needs_target_resolution =
+        crate::commands::workspace_dashboard::is_workspace_view_active(app)
+            || app.active_tab_id().is_none();
+    let tab_id = if needs_target_resolution {
+        match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+            crate::commands::workspace_dashboard::ComposerTargetStart::Ready { tab_id, .. } => {
+                tab_id.as_str().to_owned()
+            }
+            crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+                if !crate::commands::workspace_dashboard::defer_composer_target_intent(
+                    app,
+                    request_id,
+                    crate::app::state::workspace_view::PendingComposerTargetIntent::ActivateSession {
+                        session_id,
+                    },
+                ) {
+                    crate::commands::workspace_dashboard::cancel_composer_target_request(
+                        app, request_id,
+                    );
+                    app.messages_state
+                        .toasts
+                        .error("Could not retain the pending session switch");
+                }
+                return;
+            }
+            crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+                app.messages_state.toasts.error(&refusal.to_string());
+                return;
+            }
+        }
+    } else {
+        app.active_tab_id()
+            .map(|id| id.as_str().to_owned())
+            .expect("active tab checked above")
     };
     let request_id = app.dialog_state.session_activation_request.begin();
     let core_client = app.core_client.clone();

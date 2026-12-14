@@ -213,15 +213,15 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
-            app.messages_state.toasts.warning(&format!(
-                "Cannot open document: {error}. Select a project tab first."
-            ));
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot open document: {error}"));
             return;
         }
     };
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state.toasts.warning(
-            "Cannot open document: the active tab has no bound project/workspace. \
+            "Cannot open document: the selected project has no bound workspace. \
              Restore the workspace before opening a document.",
         );
         return;
@@ -332,7 +332,7 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
     if scope.project_id.is_empty() || scope.workspace_id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Cannot open document: the active tab has no bound project/workspace.");
+            .warning("Cannot open document: the selected project has no bound workspace.");
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -445,16 +445,16 @@ pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
-            app.messages_state.toasts.warning(&format!(
-                "Cannot delete document: {error}. Select a project tab first."
-            ));
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot delete document: {error}"));
             return;
         }
     };
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot delete document: the active tab has no bound project/workspace.");
+            .warning("Cannot delete document: the selected project has no bound workspace.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -508,16 +508,16 @@ pub(crate) fn create_file_in(app: &mut App, raw_path: &str, content: &str, scope
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
-            app.messages_state.toasts.warning(&format!(
-                "Cannot write document: {error}. Select a project tab first."
-            ));
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot write document: {error}"));
             return;
         }
     };
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot write document: the active tab has no bound project/workspace.");
+            .warning("Cannot write document: the selected project has no bound workspace.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -588,16 +588,16 @@ pub(crate) fn move_file_in(
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
-            app.messages_state.toasts.warning(&format!(
-                "Cannot move document: {error}. Select a project tab first."
-            ));
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot move document: {error}"));
             return;
         }
     };
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot move document: the active tab has no bound project/workspace.");
+            .warning("Cannot move document: the selected project has no bound workspace.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -685,16 +685,16 @@ pub(crate) fn open_editor_template_in(
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
-            app.messages_state.toasts.warning(&format!(
-                "Cannot create document: {error}. Select a project tab first."
-            ));
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot create document: {error}"));
             return;
         }
     };
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot create document: the active tab has no bound project/workspace.");
+            .warning("Cannot create document: the selected project has no bound workspace.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -4809,14 +4809,15 @@ fn open_editor_file_picker(app: &mut App) {
         Ok(context) => context,
         Err(error) => {
             app.editor_state.set_notice(EditorNotice::Note(format!(
-                "file picker: the active tab has no workspace root ({error})"
+                "file picker: no usable workspace root ({error})"
             )));
             return;
         }
     };
     if context.project_id.is_none() || context.workspace_id.is_none() {
         app.editor_state.set_notice(EditorNotice::Note(
-            "file picker: the active tab has no canonical project/workspace binding".to_string(),
+            "file picker: the selected project has no canonical project/workspace binding"
+                .to_string(),
         ));
         return;
     }

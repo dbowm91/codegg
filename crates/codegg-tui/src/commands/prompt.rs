@@ -181,21 +181,19 @@ pub(crate) fn apply_session_create_for_prompt(
     let Some(check) = current_route_check(app) else {
         return;
     };
-    // Workspace mismatch forces creation even though a hidden
-    // session exists (daemon work untouched; only the binding changes).
-    // Otherwise a session that appeared via another path invalidates the
-    // no-session slot.
-    let workspace_active = crate::commands::workspace_dashboard::is_workspace_view_active(app);
-    let workspace_selected =
-        crate::commands::workspace_dashboard::workspace_selected_project_id(app);
-    let session_mismatched = workspace_active
-        && match (&app.session_state.session, &workspace_selected) {
-            (Some(sess), Some(selected)) => {
-                sess.project_id.is_empty() || sess.project_id != *selected
-            }
-            _ => false,
-        };
+    // A different session may still be bound to the compatibility surface
+    // while the selected target tab has no session. It is not evidence that
+    // this no-session slot became stale.
+    let session_mismatched = app
+        .session_state
+        .session
+        .as_ref()
+        .is_some_and(|session| !session_matches_route(app, session, &route, &check));
     if !route.matches(&check)
+        || route.tab_id != check.tab_id
+        || route.project_id != check.project_id
+        || route.workspace_id != check.workspace_id
+        || route.session_id != check.session_id
         || (!session_mismatched
             && (app.session_state.session.is_some() || app.active_session_id().is_some()))
     {
@@ -254,14 +252,12 @@ pub(crate) fn apply_session_create_for_prompt(
                 return;
             }
         };
-    if execution_context
-        .project_id
-        .as_deref()
-        .is_some_and(|project_id| project_id != session.project_id)
-        || execution_context
-            .workspace_id
-            .as_deref()
-            .is_some_and(|workspace_id| Some(workspace_id) != session.workspace_id.as_deref())
+    let session_project_id =
+        (!session.project_id.is_empty()).then_some(session.project_id.as_str());
+    if session.id.trim().is_empty()
+        || execution_context.session_id.is_some()
+        || execution_context.project_id.as_deref() != session_project_id
+        || execution_context.workspace_id.as_deref() != session.workspace_id.as_deref()
     {
         let error = "SessionCreate returned a session outside the captured workspace";
         if app
@@ -307,6 +303,30 @@ pub(crate) fn apply_session_create_for_prompt(
     app.prompt_state.prompt.set_waiting(false);
 }
 
+fn session_matches_route(
+    app: &App,
+    session: &codegg::session::Session,
+    route: &UiRouteToken,
+    check: &crate::app::state::RouteCheck,
+) -> bool {
+    let Some(tab_id) = route.tab_id.as_ref() else {
+        return false;
+    };
+    let Some(tab) = app.project_tabs.get(tab_id) else {
+        return false;
+    };
+    let session_project_id =
+        (!session.project_id.is_empty()).then_some(session.project_id.as_str());
+    !session.id.trim().is_empty()
+        && check.tab_id.as_ref() == Some(tab_id)
+        && tab.project_id.as_deref() == route.project_id.as_deref()
+        && tab.workspace_id.as_deref() == route.workspace_id.as_deref()
+        && tab.session_id.as_deref() == Some(session.id.as_str())
+        && route.session_id.as_deref() == Some(session.id.as_str())
+        && route.project_id.as_deref() == session_project_id
+        && route.workspace_id.as_deref() == session.workspace_id.as_deref()
+}
+
 fn current_route_check(app: &App) -> Option<crate::app::state::RouteCheck> {
     // Workspace selection owns routing while the view is active.
     let context = crate::commands::workspace_dashboard::composer_execution_context(app).ok()?;
@@ -342,12 +362,15 @@ fn apply_prompt_session_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::state::{PendingSessionSubmit, ProjectExecutionContext};
+    use crate::app::state::{
+        project_tabs::{ProjectTabId, ProjectTabState},
+        PendingSessionSubmit, ProjectExecutionContext,
+    };
     use async_trait::async_trait;
     use codegg::core::CoreClient;
     use codegg::protocol::core::{CoreEvent, EventEnvelope, RequestEnvelope};
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, Notify};
 
     struct SlowClient {
@@ -365,6 +388,34 @@ mod tests {
                 code: "test".to_string(),
                 message: "released".to_string(),
             })
+        }
+
+        fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = mpsc::channel(1);
+            rx
+        }
+    }
+
+    struct RecordingClient {
+        turn_requests: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    #[async_trait]
+    impl CoreClient for RecordingClient {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            if let CoreRequest::TurnSubmit {
+                session_id, text, ..
+            } = request.payload
+            {
+                self.turn_requests
+                    .lock()
+                    .expect("the recording client is not poisoned")
+                    .push((session_id, text));
+            }
+            Ok(CoreResponse::Ack)
         }
 
         fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
@@ -394,6 +445,138 @@ mod tests {
             ),
             context,
         }
+    }
+
+    #[tokio::test]
+    async fn prompt_for_workspace_b_does_not_reuse_workspace_a_session() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let tab_a = app.project_tabs.active_mut().unwrap();
+        tab_a.project_id = Some("project-1".to_string());
+        tab_a.workspace_id = Some("workspace-a".to_string());
+        tab_a.workspace_root = Some(PathBuf::from("/tmp/workspace-a"));
+        app.set_session(
+            codegg::protocol_conversions::dto_to_session(codegg::protocol::dto::Session {
+                id: "session-a".to_string(),
+                project_id: "project-1".to_string(),
+                workspace_id: Some("workspace-a".to_string()),
+                ..Default::default()
+            })
+            .expect("test session DTO converts"),
+        );
+
+        let turn_requests = Arc::new(Mutex::new(Vec::new()));
+        app.set_core_client(Arc::new(RecordingClient {
+            turn_requests: turn_requests.clone(),
+        }));
+        let (tx, mut rx) = mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+
+        let mut tab_b = ProjectTabState::empty(ProjectTabId::new(), "workspace B".to_string());
+        tab_b.project_id = Some("project-1".to_string());
+        tab_b.workspace_id = Some("workspace-b".to_string());
+        tab_b.workspace_root = Some(PathBuf::from("/tmp/workspace-b"));
+        let tab_b_id = app.project_tabs.add_tab(tab_b);
+        assert!(app.switch_active_tab(&tab_b_id));
+        app.prompt_state
+            .prompt
+            .set_text("run only in workspace B".to_string());
+
+        app.send_prompt();
+
+        let pending = app
+            .prompt_state
+            .pending_session_submit
+            .as_ref()
+            .expect("a fresh session continuation should be captured for B");
+        assert_eq!(pending.context.project_id.as_deref(), Some("project-1"));
+        assert_eq!(pending.context.workspace_id.as_deref(), Some("workspace-b"));
+        assert_eq!(pending.context.session_id, None);
+        assert_eq!(pending.route.tab_id.as_ref(), Some(&tab_b_id));
+        assert_eq!(pending.route.workspace_id.as_deref(), Some("workspace-b"));
+        assert_eq!(
+            app.session_state
+                .session
+                .as_ref()
+                .map(|session| session.id.as_str()),
+            Some("session-a"),
+            "the mismatched session remains unsubmitted while B is created"
+        );
+        let request_id = pending.request_id;
+        let route = pending.route.clone();
+
+        apply_session_create_for_prompt(
+            &mut app,
+            request_id,
+            route,
+            "run only in workspace B".to_string(),
+            Some(codegg::protocol::dto::Session {
+                id: "session-b".to_string(),
+                directory: "/tmp/workspace-b".to_string(),
+                project_id: "project-1".to_string(),
+                workspace_id: Some("workspace-b".to_string()),
+                ..Default::default()
+            }),
+            None,
+        );
+
+        let finished = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                if matches!(
+                    rx.recv().await,
+                    Some(TuiCommand::TurnSubmissionFinished { .. })
+                ) {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            finished.is_ok(),
+            "the B-targeted turn submission should finish"
+        );
+        assert_eq!(
+            app.session_state
+                .session
+                .as_ref()
+                .map(|session| session.id.as_str()),
+            Some("session-b")
+        );
+        assert_eq!(
+            app.project_tabs
+                .get(&tab_b_id)
+                .and_then(|tab| tab.session_id.as_deref()),
+            Some("session-b")
+        );
+        let requests = turn_requests
+            .lock()
+            .expect("the recording client is not poisoned");
+        assert_eq!(
+            requests.as_slice(),
+            &[(
+                "session-b".to_string(),
+                "run only in workspace B".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn supplied_prompt_target_must_match_the_live_active_tab() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let tab_id = app.active_tab_id().expect("test app has an active tab");
+        let mut untrusted = app
+            .project_execution_context()
+            .expect("test app has an active project context");
+        untrusted.workspace_id = Some("caller-supplied-workspace".to_string());
+        app.prompt_state
+            .prompt
+            .set_text("do not retarget".to_string());
+
+        app.send_prompt_with_target(Some((untrusted, tab_id)));
+
+        assert!(app.prompt_state.pending_session_submit.is_none());
+        assert!(app.session_state.session.is_none());
+        assert_eq!(app.prompt_state.prompt.get_text(), "do not retarget");
+        assert!(app.messages_state.messages.messages.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

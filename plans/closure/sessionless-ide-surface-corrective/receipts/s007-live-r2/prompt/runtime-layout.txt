@@ -1,0 +1,11 @@
+surface=prompt
+seed_home=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/ps
+action_home=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/pa
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/pd
+anchor_workspace=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/anchor-prompt
+target_workspace=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/target-prompt
+seed_home_before=empty (only marker)
+action_home_before=empty (only marker)
+daemon_home_before=empty (only marker)
+anchor_workspace_before=never-seen (only marker; no .codegg)
+target_workspace_before=never-seen (only marker; no .codegg)

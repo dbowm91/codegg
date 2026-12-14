@@ -476,21 +476,33 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         }
         TuiCommand::ObserveResumed {
             request_id,
+            project_id,
             session_id,
+            subscription_id,
             cursor,
+            projection,
+            replay,
             last_delivered_seq,
             error,
             unauthorized,
+            unsupported,
+            capabilities,
             reconnect_epoch,
         } => {
             super::super::commands::observe::apply_observe_resumed(
                 app,
                 request_id,
+                project_id,
                 session_id,
+                subscription_id,
                 cursor,
+                projection,
+                replay,
                 last_delivered_seq,
                 error,
                 unauthorized,
+                unsupported,
+                capabilities,
                 reconnect_epoch,
             );
         }
@@ -2263,13 +2275,64 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             );
         }
         TuiCommand::WorkspaceProjectLoaded {
-            request_id: _,
+            request_id,
+            view_instance_id,
+            generation,
+            reconnect_epoch,
             project_id,
             project,
             error,
         } => {
             super::super::commands::workspace_view::apply_project_loaded(
-                app, project_id, project, error,
+                app,
+                request_id,
+                view_instance_id,
+                generation,
+                reconnect_epoch,
+                project_id,
+                project,
+                error,
+            );
+            super::super::commands::workspace_dashboard::resume_pending_composer_target(
+                app, request_id,
+            );
+        }
+        TuiCommand::TaskProjectMaterialized {
+            request_id,
+            project_id,
+            workspace_id,
+            generation,
+            reconnect_epoch,
+            project,
+            error,
+        } => {
+            super::super::commands::work_orders::apply_task_project_materialized(
+                app,
+                request_id,
+                project_id,
+                workspace_id,
+                generation,
+                reconnect_epoch,
+                project,
+                error,
+            );
+        }
+        TuiCommand::TaskScheduleProjectMaterialized {
+            request_id,
+            project_id,
+            workspace_id,
+            reconnect_epoch,
+            project,
+            error,
+        } => {
+            super::super::commands::work_orders::apply_task_schedule_project_materialized(
+                app,
+                request_id,
+                project_id,
+                workspace_id,
+                reconnect_epoch,
+                project,
+                error,
             );
         }
         TuiCommand::WorktreeRowsLoaded {

@@ -76,9 +76,9 @@ pub fn rebuild(app: &mut App) {
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
-            app.messages_state.toasts.warning(&format!(
-                "Cannot list files: {error}. Select a project tab first."
-            ));
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot list files: {error}"));
             return;
         }
     };
@@ -86,9 +86,9 @@ pub fn rebuild(app: &mut App) {
     // `workspace_root` below is only fencing state (which workspace the
     // pane believes it shows), never an authority and never walked.
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
-        app.messages_state.toasts.warning(
-            "Cannot list files: the active tab has no canonical project/workspace binding.",
-        );
+        app.messages_state
+            .toasts
+            .warning("Cannot list files: the selected project has no canonical workspace binding.");
         return;
     };
     let root = context.workspace_root.clone();

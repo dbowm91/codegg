@@ -202,6 +202,9 @@ pub mod user_prompt_queue_box;
 #[path = "workspace_m005_selected_project_chat.inc"]
 pub mod workspace_m005_selected_project_chat;
 
+#[path = "workspace_s007_identity_repair.inc"]
+pub mod workspace_s007_identity_repair;
+
 #[path = "workspace_postclosure_m002_task_cancellation.inc"]
 pub mod workspace_postclosure_m002_task_cancellation;
 

@@ -183,8 +183,23 @@ impl ObserverState {
         Some(request_id)
     }
 
+    pub fn request_matches(
+        &self,
+        request_id: u64,
+        project_id: &str,
+        session_id: &str,
+        reconnect_epoch: u64,
+    ) -> bool {
+        reconnect_epoch == self.reconnect_epoch
+            && self.target.as_ref().is_some_and(|target| {
+                target.current_request_id == request_id
+                    && target.project_id == project_id
+                    && target.session_id == session_id
+            })
+    }
+
     /// Apply an authorized subscribe completion. Drops stale completions
-    /// (wrong request id, wrong epoch, or session mismatch).
+    /// (wrong request id, wrong epoch, or project/session mismatch).
     pub fn apply_subscribed(
         &mut self,
         request_id: u64,
@@ -194,20 +209,18 @@ impl ObserverState {
         cursor: ProjectionCursor,
         reconnect_epoch: u64,
     ) -> bool {
-        if reconnect_epoch != self.reconnect_epoch {
+        if !self.request_matches(request_id, project_id, session_id, reconnect_epoch)
+            || subscription_id.as_str().is_empty()
+            || cursor.stream_id.as_str().is_empty()
+        {
             return false;
         }
         let Some(target) = self.target.as_mut() else {
             return false;
         };
-        if target.current_request_id != request_id {
-            return false;
-        }
-        if target.project_id != project_id || target.session_id != session_id {
-            return false;
-        }
         target.subscription_id = Some(subscription_id);
         target.cursor = Some(cursor);
+        target.last_delivered_seq = target.cursor.as_ref().map_or(0, |cursor| cursor.event_seq);
         target.current_request_id = 0;
         target.needs_resync = false;
         target.last_error = None;
@@ -220,23 +233,24 @@ impl ObserverState {
     pub fn apply_resumed(
         &mut self,
         request_id: u64,
+        project_id: &str,
         session_id: &str,
+        subscription_id: ProjectionSubscriptionId,
         cursor: ProjectionCursor,
         last_delivered_seq: u64,
         reconnect_epoch: u64,
     ) -> bool {
-        if reconnect_epoch != self.reconnect_epoch {
+        if !self.request_matches(request_id, project_id, session_id, reconnect_epoch)
+            || subscription_id.as_str().is_empty()
+            || cursor.stream_id.as_str().is_empty()
+            || cursor.event_seq != last_delivered_seq
+        {
             return false;
         }
         let Some(target) = self.target.as_mut() else {
             return false;
         };
-        if target.current_request_id != request_id {
-            return false;
-        }
-        if target.session_id != session_id {
-            return false;
-        }
+        target.subscription_id = Some(subscription_id);
         target.cursor = Some(cursor);
         target.last_delivered_seq = last_delivered_seq;
         target.current_request_id = 0;
@@ -246,6 +260,30 @@ impl ObserverState {
         true
     }
 
+    pub fn note_event(
+        &mut self,
+        subscription_id: &ProjectionSubscriptionId,
+        stream_id: &codegg_protocol::projection::replay::ProjectionStreamId,
+        event_seq: u64,
+    ) -> bool {
+        let Some(target) = self.target.as_mut() else {
+            return false;
+        };
+        if target.status != ObserveStatus::Live
+            || target.subscription_id.as_ref() != Some(subscription_id)
+        {
+            return false;
+        }
+        let Some(cursor) = target.cursor.as_mut() else {
+            return false;
+        };
+        if &cursor.stream_id != stream_id || event_seq <= cursor.event_seq {
+            return false;
+        }
+        cursor.event_seq = event_seq;
+        target.last_delivered_seq = event_seq;
+        true
+    }
     /// Apply an authorization denial (`project_not_found`). Clears
     /// subscription/cursor so no observed content is retained; the target
     /// shell is retained in `Denied` state so the banner can explain
@@ -858,7 +896,15 @@ mod tests {
         ));
         // Resume path works on the new epoch.
         let resume_req = state.begin_resume().map(|(id, _, _)| id).unwrap();
-        assert!(state.apply_resumed(resume_req, "s1", cursor("a", 7), 7, new_epoch));
+        assert!(state.apply_resumed(
+            resume_req,
+            "p1",
+            "s1",
+            sub_id("sub-1"),
+            cursor("a", 7),
+            7,
+            new_epoch
+        ));
         assert!(state.is_live());
     }
 

@@ -21,13 +21,8 @@ pub struct DialogState {
     pub permission_dialog: Option<crate::components::dialogs::permission::PermissionDialog>,
     /// Approvals that arrived while another one was on screen.
     ///
-    /// A batch can ask for several approvals at once. `show_permission_dialog`
-    /// used to assign straight into `permission_dialog`, so each new request
-    /// silently destroyed the one the user was looking at: its `perm_id` went
-    /// with it, leaving a daemon-side waiter parked on a human answer that no
-    /// longer had any UI pointing at it. That is the "the box disappeared and
-    /// I can never approve it" symptom — the tool eventually timed out denied
-    /// for a reason the user never saw.
+    /// A batch can ask for several approvals at once; each request stays queued
+    /// so no daemon-side waiter is stranded without UI.
     pub permission_queue: std::collections::VecDeque<PendingPermission>,
     pub keybind_dialog: Option<crate::components::dialogs::keybind::KeybindDialog>,
     pub mcp_dialog: Option<crate::components::dialogs::mcp::McpDialog>,
@@ -145,6 +140,10 @@ pub struct DialogState {
     /// widget until `WorkOrderCreate` succeeds; failure restores it
     /// exactly once.
     pub task_schedule_draft: Option<crate::app::state::TaskScheduleDraft>,
+    /// ProjectGet continuation restoring the confirmed schedule's captured project/workspace.
+    pub task_schedule_project_resolution_request: crate::app::state::AsyncUiRequestState,
+    pub pending_task_schedule_project_resolution:
+        Option<crate::app::state::PendingTaskScheduleProjectResolution>,
     /// Cached project Task view projection.
     /// Daemon-owned truth; this is a bounded display cache only.
     pub task_view: crate::app::state::TaskViewState,
@@ -175,6 +174,13 @@ pub struct DialogState {
     /// this is a bounded display cache only. Entering/leaving never
     /// cancels daemon work.
     pub workspace_dashboard: Option<crate::app::state::WorkspaceDashboardState>,
+    /// Monotonic target ids whose terminal result outlives the dashboard view.
+    pub workspace_project_request_sequence: u64,
+    pub workspace_composer_target_completion:
+        Option<crate::app::state::workspace_view::ComposerTargetCompletion>,
+    /// One immutable caller intent paired with the single pending target lookup.
+    pub workspace_composer_target_intent:
+        Option<crate::app::state::workspace_view::PendingComposerTargetAction>,
     /// `/queue` delete continuation. Stale completions are dropped at
     /// apply time, and `cancel()` on close invalidates any delete still in
     /// flight so a late answer cannot mutate a projection nobody is looking at.

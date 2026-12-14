@@ -524,6 +524,180 @@ async fn read_projection_event(
     }
 }
 
+fn projection_client_hello(client_name: &str, session_projection: bool) -> CoreFrame {
+    CoreFrame::ClientHello(ClientHello {
+        client_name: client_name.to_string(),
+        client_kind: ClientKind::Automation,
+        protocol_version: codegg::protocol::core::PROTOCOL_VERSION,
+        capabilities: ClientCapabilities {
+            visual_notifications: false,
+            desktop_notifications: false,
+            audio: false,
+            tts: false,
+            multi_session_view: false,
+            plugin_ui_dialog: false,
+            plugin_ui_toast: false,
+            plugin_ui_panel: false,
+            plugin_ui_status_item: false,
+            plugin_ui_table: false,
+            plugin_ui_markdown: false,
+            plugin_ui_code: false,
+            plugin_ui_progress: false,
+            workspace_registration: false,
+            project_catalog: false,
+            session_projection,
+        },
+    })
+}
+
+async fn write_core_frame(writer: &mut tokio::net::unix::OwnedWriteHalf, frame: &CoreFrame) {
+    writer
+        .write_all(&serde_json::to_vec(frame).expect("serialize CoreFrame"))
+        .await
+        .expect("write CoreFrame");
+    writer
+        .write_all(b"\n")
+        .await
+        .expect("write frame delimiter");
+    writer.flush().await.expect("flush CoreFrame");
+}
+
+async fn socket_request_response(
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    request_id: &str,
+    request: codegg::protocol::core::CoreRequest,
+) -> codegg::protocol::core::CoreResponse {
+    let frame = CoreFrame::Request(codegg::core::new_request(request_id.to_string(), request));
+    write_core_frame(writer, &frame).await;
+    let response = tokio::time::timeout(Duration::from_secs(10), read_frame(reader))
+        .await
+        .expect("socket request response deadline")
+        .unwrap_or_else(|| panic!("socket closed before {request_id} response"));
+    match response {
+        CoreFrame::Response {
+            request_id: response_id,
+            response,
+        } if response_id == request_id => *response,
+        other => panic!("expected response for {request_id}, got {other:?}"),
+    }
+}
+
+async fn wait_for_projection_subscription_count(daemon: &CoreDaemon, expected: u64) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if daemon
+                .projection_seam
+                .as_ref()
+                .expect("projection seam")
+                .service()
+                .subscriptions()
+                .active_count()
+                == expected
+            {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("projection subscription count should converge");
+}
+
+fn nested_completed_command_response(
+    response: codegg::protocol::core::CoreResponse,
+    command_id: &str,
+) -> codegg::protocol::core::CoreResponse {
+    let result = match response {
+        codegg::protocol::core::CoreResponse::CommandExecute { result } => result,
+        other => panic!("expected {command_id} command result, got {other:?}"),
+    };
+    assert_eq!(result.command_id, command_id);
+    assert_eq!(
+        result.status,
+        codegg::protocol::core::CommandOutcomeStatusDto::Completed,
+        "{command_id} command should complete: {:?}",
+        result.lines
+    );
+    serde_json::from_value(result.response.expect("command returns nested response"))
+        .expect("deserialize nested CoreResponse")
+}
+
+fn projection_command_request(
+    scope: codegg::protocol::core::CommandCatalogScopeDto,
+    command_id: &str,
+    argument: &str,
+    catalog_version: u64,
+) -> codegg::protocol::core::CoreRequest {
+    codegg::protocol::core::CoreRequest::CommandExecute {
+        request: codegg::protocol::core::CommandExecuteRequestDto {
+            scope,
+            command_id: command_id.to_string(),
+            form: String::new(),
+            argument: argument.to_string(),
+            catalog_version,
+        },
+    }
+}
+
+async fn assert_no_projection_event(
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    duration: Duration,
+) {
+    let result = tokio::time::timeout(duration, read_projection_event(reader)).await;
+    assert!(
+        result.is_err(),
+        "unexpected projection event after cleanup: {result:?}"
+    );
+}
+
+#[derive(Clone)]
+struct ObserveResponseTap {
+    inner: Arc<dyn codegg::core::CoreClient>,
+    inner_projection_subscribed:
+        Arc<std::sync::Mutex<Option<codegg::protocol::core::CoreResponse>>>,
+}
+
+#[async_trait::async_trait]
+impl codegg::core::CoreClient for ObserveResponseTap {
+    async fn request(
+        &self,
+        request: codegg::protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+    ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+        let is_observe = matches!(
+            &request.payload,
+            codegg::protocol::core::CoreRequest::CommandExecute { request }
+                if request.command_id == "observe"
+        );
+        let response = codegg::core::CoreClient::request(self.inner.as_ref(), request).await?;
+        if is_observe {
+            if let codegg::protocol::core::CoreResponse::CommandExecute { result } = &response {
+                if let Some(inner) = result.response.as_ref().and_then(|value| {
+                    serde_json::from_value::<codegg::protocol::core::CoreResponse>(value.clone())
+                        .ok()
+                }) {
+                    if matches!(
+                        &inner,
+                        codegg::protocol::core::CoreResponse::ProjectionSubscribed { .. }
+                    ) {
+                        *self
+                            .inner_projection_subscribed
+                            .lock()
+                            .expect("observe response tap mutex") = Some(inner);
+                    }
+                }
+            }
+        }
+        Ok(response)
+    }
+
+    fn subscribe(
+        &self,
+    ) -> tokio::sync::mpsc::Receiver<codegg::protocol::core::EventEnvelope<CoreEvent>> {
+        codegg::core::CoreClient::subscribe(self.inner.as_ref())
+    }
+}
+
 async fn abort_server(handle: tokio::task::JoinHandle<()>) {
     handle.abort();
     let _ = tokio::time::timeout(Duration::from_millis(100), handle).await;
@@ -1655,6 +1829,534 @@ async fn default_tui_socket_path_installs_authorized_session_snapshot_and_live_j
     );
 
     shutdown_server(server, shutdown).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tabless_workspace_observe_installs_snapshot_and_applies_live_projection_event() {
+    use codegg::core::transport::SocketCoreClient;
+    use codegg::core::CoreClient;
+    use codegg::protocol::core::{CoreRequest, CoreResponse};
+
+    let daemon = projection_daemon().await;
+    daemon.start_event_bridge();
+    let root = tempfile::tempdir().expect("workspace root");
+    let workspace = daemon
+        .workspaces
+        .get_or_register(root.path())
+        .await
+        .expect("register workspace");
+    let project = codegg_core::project_catalog::ProjectCatalog::new(
+        daemon.pool.clone().expect("projection daemon pool"),
+    )
+    .register_local_project(
+        codegg_core::project_catalog::RegisterLocalProject {
+            display_name: "Tab-less Workspace observe test".into(),
+            description: None,
+            tags: Vec::new(),
+            primary_repository_id: None,
+        },
+        &workspace.id,
+        "tabless-workspace-observe",
+    )
+    .await
+    .expect("register project");
+
+    let (socket_path, _socket_dir, server, shutdown) =
+        spawn_daemon_with_shutdown(Arc::clone(&daemon)).await;
+    let socket_client: Arc<dyn CoreClient> = Arc::new(
+        SocketCoreClient::connect(&format!("unix://{socket_path}"))
+            .await
+            .expect("connect socket TUI client"),
+    );
+    let session = match socket_client
+        .request(codegg::core::new_request(
+            "tabless-observe-session-create".into(),
+            CoreRequest::SessionCreate {
+                directory: root.path().to_string_lossy().into_owned(),
+                title: Some("observed tab-less session".into()),
+                project_id: Some(project.project_id.as_str().into()),
+                workspace_id: Some(workspace.id.as_str().into()),
+                origin: codegg::protocol::core::SessionOrigin::Explicit,
+            },
+        ))
+        .await
+        .expect("create observed session through socket")
+    {
+        CoreResponse::Session { session } => session,
+        other => panic!("session create failed: {other:?}"),
+    };
+
+    let inner_projection_subscribed = Arc::new(std::sync::Mutex::new(None::<CoreResponse>));
+    let recording_client: Arc<dyn CoreClient> = Arc::new(ObserveResponseTap {
+        inner: Arc::clone(&socket_client),
+        inner_projection_subscribed: Arc::clone(&inner_projection_subscribed),
+    });
+    let (command_tx, mut command_rx) = tokio::sync::mpsc::channel(64);
+    let mut app = crate::app::App::new_for_testing(root.path().to_string_lossy().into_owned());
+    app.tui_cmd_tx = Some(command_tx);
+    app.attach_core_client(recording_client.clone());
+    crate::commands::workspace_dashboard::open_workspace_dashboard(&mut app);
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let command = command_rx.recv().await.expect("TUI command channel");
+            let loaded = matches!(
+                &command,
+                crate::app::TuiCommand::WorkspaceDashboardLoaded { .. }
+            );
+            crate::runtime::command_dispatch::dispatch_tui_command(&mut app, command).await;
+            if loaded {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("real Workspace dashboard loads from the daemon");
+    assert!(matches!(
+        app.ui_state.routes.current(),
+        crate::route::Route::Workspace
+    ));
+    assert!(
+        app.session_state.session.is_none(),
+        "the test stays tab-less"
+    );
+    assert_eq!(
+        crate::commands::workspace_dashboard::workspace_selected_project_id(&app).as_deref(),
+        Some(project.project_id.as_str()),
+        "the real Workspace row is selected"
+    );
+    assert!(
+        app.project_tabs
+            .find_by_project(project.project_id.as_str())
+            .is_none(),
+        "the selected project has no tab before the command"
+    );
+
+    // Resolved typed /observe action from the Workspace app route, not a raw request.
+    crate::commands::observe::dispatch_observe(&mut app, &session.id);
+    let completion_subscription_id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let command = command_rx.recv().await.expect("TUI observe completion");
+            if let crate::app::TuiCommand::ObserveSubscribed {
+                project_id,
+                session_id,
+                subscription_id,
+                error,
+                ..
+            } = &command
+            {
+                assert_eq!(project_id, project.project_id.as_str());
+                assert_eq!(session_id, session.id.as_str());
+                assert!(error.is_none(), "observe failed: {error:?}");
+                let subscription_id = subscription_id
+                    .clone()
+                    .expect("daemon returned observer subscription id");
+                crate::runtime::command_dispatch::dispatch_tui_command(&mut app, command).await;
+                break subscription_id;
+            }
+            crate::runtime::command_dispatch::dispatch_tui_command(&mut app, command).await;
+        }
+    })
+    .await
+    .expect("Workspace materialization and daemon /observe subscription");
+
+    let inner_subscribed = inner_projection_subscribed
+        .lock()
+        .expect("observe response tap mutex")
+        .take()
+        .expect("capture inner ProjectionSubscribed from command.execute");
+    let (response_subscription_id, cursor, stream_id) = match inner_subscribed {
+        CoreResponse::ProjectionSubscribed {
+            subscription_id,
+            cursor,
+            descriptor,
+            ..
+        } => (subscription_id, cursor, descriptor.stream_id),
+        other => panic!("expected inner ProjectionSubscribed, got {other:?}"),
+    };
+    assert_eq!(completion_subscription_id, response_subscription_id);
+    assert_eq!(
+        app.observer.subscription_id(),
+        Some(&response_subscription_id),
+        "ObserveSubscribed installs the same daemon subscription"
+    );
+    assert!(app.observer.is_live());
+
+    let before_seq = app
+        .projection_client
+        .controller()
+        .snapshots()
+        .get(&stream_id)
+        .expect("ObserveSubscribed installs the target snapshot")
+        .event_seq;
+    assert_eq!(before_seq, cursor.event_seq);
+    let live_seq = cursor
+        .event_seq
+        .checked_add(1)
+        .expect("projection cursor has room for one live event");
+    publish_projection_event_with_turn_at_seq(
+        &daemon,
+        project.project_id.as_str(),
+        session.id.as_str(),
+        "turn-tabless-observe-live",
+        live_seq,
+    )
+    .await;
+
+    let event = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let Some(event) = app
+                .core_event_rx
+                .as_mut()
+                .expect("attached socket event receiver")
+                .recv()
+                .await
+            else {
+                panic!("socket event stream closed before live projection delivery");
+            };
+            if let CoreEvent::ProjectionStreamEvent {
+                subscription_id,
+                stream_id: event_stream_id,
+                ..
+            } = &event.payload
+            {
+                if subscription_id == &response_subscription_id && event_stream_id == &stream_id {
+                    break event;
+                }
+            }
+        }
+    })
+    .await
+    .expect("matching observer projection event arrives over the socket");
+    let CoreEvent::ProjectionStreamEvent {
+        subscription_id,
+        stream_id: event_stream_id,
+        envelope,
+    } = event.payload
+    else {
+        panic!("expected live projection stream event");
+    };
+    assert_eq!(subscription_id, response_subscription_id);
+    assert_eq!(event_stream_id, stream_id);
+    assert_eq!(envelope.event_seq, live_seq);
+    assert!(app.apply_core_event(CoreEvent::ProjectionStreamEvent {
+        subscription_id,
+        stream_id: event_stream_id,
+        envelope,
+    }));
+    let after_seq = app
+        .projection_client
+        .controller()
+        .snapshots()
+        .get(&stream_id)
+        .expect("observed projection remains installed after live event")
+        .event_seq;
+    assert_eq!(
+        after_seq, live_seq,
+        "live event advances the target projection"
+    );
+
+    drop(app);
+    drop(recording_client);
+    drop(socket_client);
+    shutdown_server(server, shutdown).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn socket_direct_projection_unsubscribe_reuses_subscription_slot() {
+    use codegg::protocol::core::{CoreRequest, CoreResponse};
+    use codegg::protocol::projection::replay::{
+        ProjectionStreamKind, ProjectionSubscriptionRequest,
+    };
+
+    let daemon = projection_daemon().await;
+    let (socket_path, _socket_dir, server) = spawn_daemon(Arc::clone(&daemon)).await;
+    let project_id = "socket-direct-unsubscribe-reuse";
+    let stream = UnixStream::connect(&socket_path)
+        .await
+        .expect("connect direct unsubscribe client");
+    let (mut reader, mut writer, _, first_id) =
+        projection_handshake_and_subscribe(stream, project_id).await;
+    wait_for_projection_subscription_count(&daemon, 1).await;
+
+    let unsubscribed = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "direct-unsubscribe",
+        CoreRequest::ProjectionUnsubscribe {
+            subscription_id: first_id.clone(),
+        },
+    )
+    .await;
+    match unsubscribed {
+        CoreResponse::ProjectionUnsubscribed { subscription_id } => {
+            assert_eq!(subscription_id, first_id);
+        }
+        other => panic!("expected direct ProjectionUnsubscribed ack, got {other:?}"),
+    }
+    wait_for_projection_subscription_count(&daemon, 0).await;
+
+    let second = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "direct-resubscribe",
+        CoreRequest::ProjectionSubscribe {
+            request: ProjectionSubscriptionRequest {
+                scope: ProjectionStreamKind::Project,
+                scope_id: project_id.to_string(),
+                cursor: None,
+                projection_version: 1,
+            },
+        },
+    )
+    .await;
+    let second_id = match second {
+        CoreResponse::ProjectionSubscribed {
+            subscription_id, ..
+        } => subscription_id,
+        other => panic!("expected ProjectionSubscribed after slot reuse, got {other:?}"),
+    };
+    assert_ne!(
+        second_id, first_id,
+        "reuse gets a fresh subscription identity"
+    );
+    wait_for_projection_subscription_count(&daemon, 1).await;
+
+    publish_projection_event_with_turn_at_seq(
+        &daemon,
+        project_id,
+        "session-direct-reuse",
+        "turn-direct-reuse",
+        1,
+    )
+    .await;
+    let (received_id, _, event) =
+        tokio::time::timeout(Duration::from_secs(2), read_projection_event(&mut reader))
+            .await
+            .expect("reused subscription receives its projection event")
+            .expect("socket remains open for reused subscription");
+    assert_eq!(received_id, second_id);
+    assert_eq!(event.event_seq, 1);
+
+    drop(reader);
+    drop(writer);
+    wait_for_projection_subscription_count(&daemon, 0).await;
+    abort_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn socket_nested_observe_stop_reuses_slot_and_downgrade_cleans_up() {
+    use codegg::protocol::core::{CommandCatalogScopeDto, CoreRequest, CoreResponse};
+
+    let daemon = projection_daemon().await;
+    daemon.start_event_bridge();
+    let root = tempfile::tempdir().expect("workspace root");
+    let workspace = daemon
+        .workspaces
+        .get_or_register(root.path())
+        .await
+        .expect("register workspace");
+    let project = codegg_core::project_catalog::ProjectCatalog::new(
+        daemon.pool.clone().expect("projection daemon pool"),
+    )
+    .register_local_project(
+        codegg_core::project_catalog::RegisterLocalProject {
+            display_name: "Unix socket observe cleanup test".into(),
+            description: None,
+            tags: Vec::new(),
+            primary_repository_id: None,
+        },
+        &workspace.id,
+        "socket-observe-cleanup",
+    )
+    .await
+    .expect("register project");
+
+    let (socket_path, _socket_dir, server) = spawn_daemon(Arc::clone(&daemon)).await;
+    let stream = UnixStream::connect(&socket_path)
+        .await
+        .expect("connect nested observe client");
+    let (mut reader, mut writer, client_id) =
+        projection_handshake_prefix(stream, "nested-observe-cleanup").await;
+    let session_response = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "nested-observe-session-create",
+        CoreRequest::SessionCreate {
+            directory: root.path().to_string_lossy().into_owned(),
+            title: Some("observed socket session".into()),
+            project_id: Some(project.project_id.as_str().into()),
+            workspace_id: Some(workspace.id.as_str().into()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
+        },
+    )
+    .await;
+    let session = match session_response {
+        CoreResponse::Session { session } => session,
+        other => panic!("session creation failed: {other:?}"),
+    };
+    let scope = CommandCatalogScopeDto {
+        project_id: project.project_id.as_str().to_string(),
+        workspace_id: workspace.id.as_str().to_string(),
+        session_id: Some(session.id.as_str().to_string()),
+    };
+    let catalog = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "nested-observe-command-catalog",
+        CoreRequest::CommandCatalog {
+            scope: scope.clone(),
+        },
+    )
+    .await;
+    let catalog_version = match catalog {
+        CoreResponse::CommandCatalog { catalog } => catalog.catalog_version,
+        other => panic!("command catalog request failed: {other:?}"),
+    };
+
+    let observe_response = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "nested-observe-first",
+        projection_command_request(
+            scope.clone(),
+            "observe",
+            session.id.as_str(),
+            catalog_version,
+        ),
+    )
+    .await;
+    let (first_id, first_cursor) =
+        match nested_completed_command_response(observe_response, "observe") {
+            CoreResponse::ProjectionSubscribed {
+                subscription_id,
+                cursor,
+                ..
+            } => (subscription_id, cursor),
+            other => panic!("expected nested ProjectionSubscribed response, got {other:?}"),
+        };
+    wait_for_projection_subscription_count(&daemon, 1).await;
+
+    let first_event_seq = first_cursor
+        .event_seq
+        .checked_add(1)
+        .expect("first projection event sequence is available");
+    publish_projection_event_with_turn_at_seq(
+        &daemon,
+        project.project_id.as_str(),
+        session.id.as_str(),
+        "turn-observe-first",
+        first_event_seq,
+    )
+    .await;
+    let (received_id, _, event) =
+        tokio::time::timeout(Duration::from_secs(2), read_projection_event(&mut reader))
+            .await
+            .expect("active observer receives projection event")
+            .expect("observer socket stays open");
+    assert_eq!(received_id, first_id);
+    assert_eq!(event.event_seq, first_event_seq);
+
+    let stop_response = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "nested-observe-stop-first",
+        projection_command_request(
+            scope.clone(),
+            "stop_observing",
+            first_id.as_str(),
+            catalog_version,
+        ),
+    )
+    .await;
+    match nested_completed_command_response(stop_response, "stop_observing") {
+        CoreResponse::ProjectionUnsubscribed { subscription_id } => {
+            assert_eq!(subscription_id, first_id);
+        }
+        other => panic!("expected nested ProjectionUnsubscribed ack, got {other:?}"),
+    }
+    wait_for_projection_subscription_count(&daemon, 0).await;
+
+    let stopped_event_seq = first_event_seq
+        .checked_add(1)
+        .expect("stopped projection event sequence is available");
+    publish_projection_event_with_turn_at_seq(
+        &daemon,
+        project.project_id.as_str(),
+        session.id.as_str(),
+        "turn-after-stop",
+        stopped_event_seq,
+    )
+    .await;
+    assert_no_projection_event(&mut reader, Duration::from_millis(250)).await;
+
+    let observe_again = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "nested-observe-second",
+        projection_command_request(
+            scope.clone(),
+            "observe",
+            session.id.as_str(),
+            catalog_version,
+        ),
+    )
+    .await;
+    let second_id = match nested_completed_command_response(observe_again, "observe") {
+        CoreResponse::ProjectionSubscribed {
+            subscription_id, ..
+        } => subscription_id,
+        other => panic!("expected second ProjectionSubscribed response, got {other:?}"),
+    };
+    assert_ne!(
+        second_id, first_id,
+        "a reused observer slot gets a new identity"
+    );
+    wait_for_projection_subscription_count(&daemon, 1).await;
+
+    write_core_frame(
+        &mut writer,
+        &projection_client_hello("nested-observe-downgraded", false),
+    )
+    .await;
+    match read_frame(&mut reader).await {
+        Some(CoreFrame::ServerHello(hello)) => assert_eq!(hello.client_id, client_id),
+        other => panic!("expected ServerHello after capability downgrade, got {other:?}"),
+    }
+    wait_for_projection_subscription_count(&daemon, 0).await;
+
+    let refused_stop = socket_request_response(
+        &mut reader,
+        &mut writer,
+        "nested-observe-stop-after-downgrade",
+        projection_command_request(scope, "stop_observing", second_id.as_str(), catalog_version),
+    )
+    .await;
+    assert!(
+        matches!(
+            &refused_stop,
+            CoreResponse::Error { code, .. } if code == "projection_capabilities_required"
+        ),
+        "downgraded stop_observing must be explicitly refused: {refused_stop:?}"
+    );
+
+    let downgraded_event_seq = stopped_event_seq
+        .checked_add(1)
+        .expect("downgraded projection event sequence is available");
+    publish_projection_event_with_turn_at_seq(
+        &daemon,
+        project.project_id.as_str(),
+        session.id.as_str(),
+        "turn-after-downgrade",
+        downgraded_event_seq,
+    )
+    .await;
+    assert_no_projection_event(&mut reader, Duration::from_millis(250)).await;
+
+    drop(reader);
+    drop(writer);
+    wait_for_projection_subscription_count(&daemon, 0).await;
+    abort_server(server).await;
 }
 
 async fn publish_projection_event(daemon: &CoreDaemon, project_id: &str, session_id: &str) {
@@ -3384,15 +4086,11 @@ async fn socket_f3_completion_vs_cancellation_race_converges_per_cycle() {
     }
 }
 
-/// F4: replay delivery interrupted by real peer-close. The first
-/// connection subscribes and records identity; the second resumes
-/// from the same cursor with a fresh client id but pauses before the
-/// replay response write completes. A real Unix peer close during the
-/// pause must surface an actual I/O failure and leave the durable
-/// event log and original cursor authority unchanged. A third
-/// connection with another fresh client id resumes from the same
-/// cursor and observes the exact missing sequence plus the live
-/// tail — no duplicates.
+/// F4: replay interrupted by real peer-close. First connection subscribes and
+/// records identity; second resumes from the same cursor, pauses before the
+/// replay write, and surfaces a real I/O failure; the event log and cursor
+/// authority stay unchanged. A third connection sees the exact missing
+/// sequence plus the live tail, with no duplicates.
 #[tokio::test]
 async fn socket_f4_replay_delivery_interrupted_by_real_peer_close() {
     let daemon = projection_daemon().await;

@@ -64,6 +64,590 @@ fn strip_line_selected<'a>(
     )
 }
 
+/// Prefer the full observer banner; narrow titles keep the guard and coarse state.
+fn observer_banner_for_width(banner: &str, width: u16) -> String {
+    let width = usize::from(width);
+    if width == 0 || banner.is_empty() {
+        return String::new();
+    }
+    if unicode_width::UnicodeWidthStr::width(banner) <= width {
+        return banner.to_string();
+    }
+
+    let Some((session_id, state)) = banner
+        .strip_prefix("👁 OBSERVING ")
+        .and_then(|rest| rest.split_once(" (read-only) · "))
+    else {
+        return crate::wrap::ellipsize_to_width(banner, width);
+    };
+    let coarse_state = state.split_once(" — ").map_or(state, |(state, _)| state);
+    let suffix = format!(" read-only · {coarse_state}");
+    let prefix = "👁 OBS ";
+    let fixed_width = unicode_width::UnicodeWidthStr::width(prefix)
+        + unicode_width::UnicodeWidthStr::width(suffix.as_str());
+    if fixed_width < width {
+        let locator_width = width - fixed_width;
+        let locator = crate::wrap::ellipsize_to_width(session_id, locator_width);
+        return format!("{prefix}{locator}{suffix}");
+    }
+
+    let guard_and_state = format!("read-only · {coarse_state}");
+    if unicode_width::UnicodeWidthStr::width(guard_and_state.as_str()) <= width {
+        return guard_and_state;
+    }
+
+    let compact_guard = "RO ";
+    let compact_guard_width = unicode_width::UnicodeWidthStr::width(compact_guard);
+    let state_width = unicode_width::UnicodeWidthStr::width(coarse_state);
+    if width > compact_guard_width && state_width + compact_guard_width <= width {
+        return format!("{compact_guard}{coarse_state}");
+    }
+    if width >= compact_guard_width + 2 {
+        let clipped_state =
+            crate::wrap::ellipsize_to_width(coarse_state, width - compact_guard_width);
+        let compact = format!("{compact_guard}{clipped_state}");
+        if unicode_width::UnicodeWidthStr::width(compact.as_str()) <= width && clipped_state != "…"
+        {
+            return compact;
+        }
+    }
+    crate::wrap::ellipsize_to_width(coarse_state, width)
+}
+
+fn render_observer_title_row(
+    frame: &mut Frame,
+    area: Rect,
+    banner: &str,
+    theme: &crate::theme::Theme,
+) {
+    if area.width == 0 || area.height == 0 || banner.is_empty() {
+        return;
+    }
+    let title = Line::from(Span::styled(
+        banner.to_string(),
+        Style::default()
+            .fg(theme.warning)
+            .add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(
+        Paragraph::new(title).style(Style::default().bg(theme.background)),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+}
+
+#[cfg(test)]
+mod observer_banner_width_tests {
+    use super::observer_banner_for_width;
+
+    const STATES: &[&str] = &[
+        "idle",
+        "connecting…",
+        "live",
+        "reconnecting…",
+        "stale — refresh to resync",
+        "unavailable",
+    ];
+
+    #[test]
+    fn observer_banner_fits_every_width_and_lifecycle_state() {
+        for state in STATES {
+            let banner = format!("👁 OBSERVING session-observer-target (read-only) · {state}");
+            for width in 0..=40u16 {
+                let shown = observer_banner_for_width(&banner, width);
+                let shown_width = unicode_width::UnicodeWidthStr::width(shown.as_str());
+                assert!(
+                    shown_width <= usize::from(width),
+                    "state {state:?} rendered at {shown_width} columns in width {width}: {shown:?}"
+                );
+                if width == 0 {
+                    assert!(shown.is_empty());
+                }
+                if usize::from(width)
+                    >= unicode_width::UnicodeWidthStr::width(
+                        format!("read-only · {}", state.split(" — ").next().unwrap()).as_str(),
+                    )
+                {
+                    assert!(shown.contains("read-only"), "{state:?}: {shown:?}");
+                }
+                assert!(!shown.contains("refresh to resync"));
+            }
+        }
+    }
+
+    #[test]
+    fn observer_banner_prioritizes_state_and_read_only_before_locator() {
+        let banner = "👁 OBSERVING session-target (read-only) · stale — refresh to resync";
+        assert_eq!(observer_banner_for_width(banner, 0), "");
+        assert_eq!(observer_banner_for_width(banner, 17), "read-only · stale");
+        assert_eq!(observer_banner_for_width(banner, 8), "RO stale");
+        assert_eq!(observer_banner_for_width(banner, 4), "sta…");
+    }
+}
+
+const MAX_OBSERVED_ACTIVITY_ROWS: usize = 4;
+
+fn observed_turn_status_label(
+    status: codegg::protocol::projection::dto::TurnStatus,
+) -> &'static str {
+    use codegg::protocol::projection::dto::TurnStatus;
+    match status {
+        TurnStatus::Starting => "starting",
+        TurnStatus::Active => "active",
+        TurnStatus::AwaitingPermission => "awaiting permission",
+        TurnStatus::AwaitingQuestion => "awaiting question",
+        TurnStatus::Completing => "completing",
+        TurnStatus::Completed => "completed",
+        TurnStatus::Failed => "failed",
+        TurnStatus::Cancelled => "cancelled",
+    }
+}
+
+/// Resolve only the observer-owned subscription and cursor stream, never the active snapshot.
+fn observed_projection_snapshot<'a>(
+    observer: &crate::app::state::ObserverState,
+    projection: &'a crate::app::state::ProjectionClientState,
+) -> Option<&'a codegg::protocol::projection::snapshot::SessionProjectionSnapshot> {
+    use crate::app::state::observe::ObserveStatus;
+    use codegg::protocol::projection::replay::{ProjectionStreamKind, ProjectionSubscriptionState};
+
+    let target = observer.target()?;
+    if target.status != ObserveStatus::Live || !projection.is_projection_primary() {
+        return None;
+    }
+    let subscription_id = target.subscription_id.as_ref()?;
+    let cursor = target.cursor.as_ref()?;
+    let controller = projection.controller();
+    let subscription = controller.subscription(subscription_id)?;
+    if subscription.id.as_str() != subscription_id.as_str()
+        || subscription.scope != ProjectionStreamKind::Session
+        || subscription.state != ProjectionSubscriptionState::Live
+    {
+        return None;
+    }
+    let descriptor = controller.descriptor_for_subscription(subscription_id)?;
+    if descriptor.stream_id != cursor.stream_id
+        || descriptor.project_id != target.project_id
+        || descriptor.session_id.as_deref() != Some(target.session_id.as_str())
+        || descriptor.projection_version != cursor.projection_version
+    {
+        return None;
+    }
+    let snapshot = controller.snapshot_for(&descriptor.stream_id)?;
+    if snapshot.event_seq < cursor.event_seq
+        || snapshot.primary_session_id != target.session_id
+        || snapshot.primary_session.session_id != target.session_id
+        || snapshot.project_id != target.project_id
+        || snapshot.primary_session.project_id != target.project_id
+    {
+        return None;
+    }
+    Some(snapshot)
+}
+
+/// Small, content-free activity rows for the observer viewport.
+fn observed_activity_text(
+    observer: &crate::app::state::ObserverState,
+    projection: &crate::app::state::ProjectionClientState,
+    width: u16,
+) -> Vec<String> {
+    use crate::app::state::observe::ObserveStatus;
+
+    if width == 0 {
+        return Vec::new();
+    }
+    let Some(target) = observer.target() else {
+        return Vec::new();
+    };
+    let mut rows = vec!["OBSERVED SESSION · READ-ONLY".to_string()];
+    match target.status {
+        ObserveStatus::Loading => rows.push("Loading authorized activity…".to_string()),
+        ObserveStatus::Reconnecting | ObserveStatus::Error => {
+            rows.push("Waiting for a fresh authorized projection…".to_string());
+        }
+        ObserveStatus::Denied | ObserveStatus::Unsupported | ObserveStatus::Idle => {
+            rows.push("Observed activity unavailable".to_string());
+        }
+        ObserveStatus::Live => {
+            let Some(snapshot) = observed_projection_snapshot(observer, projection) else {
+                rows.push("Waiting for a fresh authorized projection…".to_string());
+                return rows
+                    .into_iter()
+                    .take(MAX_OBSERVED_ACTIVITY_ROWS)
+                    .map(|row| crate::wrap::ellipsize_to_width(&row, usize::from(width)))
+                    .collect();
+            };
+            let turn_status = snapshot
+                .active_turn
+                .as_ref()
+                .map(|turn| format!("Turn: {}", observed_turn_status_label(turn.status)))
+                .or_else(|| {
+                    snapshot.recent_turns.front().map(|turn| {
+                        format!("Recent turn: {}", observed_turn_status_label(turn.status))
+                    })
+                })
+                .unwrap_or_else(|| "No active or recent turn".to_string());
+            rows.push(turn_status);
+            rows.push(format!(
+                "Recent turns: {} · active subagents: {}",
+                snapshot.recent_turns.len(),
+                snapshot.primary_session.active_subagents,
+            ));
+            rows.push(format!(
+                "Pending: {} permissions · {} questions",
+                snapshot.primary_session.pending_permission_count,
+                snapshot.primary_session.pending_question_count,
+            ));
+        }
+    }
+    rows.into_iter()
+        .take(MAX_OBSERVED_ACTIVITY_ROWS)
+        .map(|row| crate::wrap::ellipsize_to_width(&row, usize::from(width)))
+        .collect()
+}
+
+#[cfg(test)]
+mod observed_activity_tests {
+    use super::{observed_activity_text, observed_projection_snapshot, MAX_OBSERVED_ACTIVITY_ROWS};
+    use crate::app::state::{observe::ObserverState, ProjectionClientState};
+    use codegg::protocol::projection::{
+        controller::ControllerApplyOutcome,
+        dto::{TurnProjection, TurnStatus},
+        event::{ProjectionEnvelope, ProjectionEvent},
+        replay::{
+            ProjectionCursor, ProjectionStreamDescriptor, ProjectionStreamId, ProjectionStreamKind,
+            ProjectionSubscriptionId,
+        },
+        snapshot::SessionProjectionSnapshot,
+    };
+
+    fn stream_id(id: &str) -> ProjectionStreamId {
+        ProjectionStreamId::new(id).expect("valid stream id")
+    }
+
+    fn descriptor(
+        project_id: &str,
+        session_id: &str,
+        stream: &ProjectionStreamId,
+    ) -> ProjectionStreamDescriptor {
+        ProjectionStreamDescriptor {
+            stream_id: stream.clone(),
+            kind: ProjectionStreamKind::Session,
+            project_id: project_id.into(),
+            workspace_id: Some("workspace".into()),
+            session_id: Some(session_id.into()),
+            projection_version: 1,
+            retention_floor_seq: 0,
+            high_water_seq: 0,
+            latest_checkpoint_seq: None,
+        }
+    }
+
+    fn install(
+        state: &mut ProjectionClientState,
+        project_id: &str,
+        session_id: &str,
+        stream: &ProjectionStreamId,
+        subscription: &ProjectionSubscriptionId,
+        snapshot: SessionProjectionSnapshot,
+    ) {
+        let _ = state.controller_mut().install_subscription(
+            subscription.clone(),
+            descriptor(project_id, session_id, stream),
+            snapshot,
+        );
+    }
+
+    fn live_observer(
+        project_id: &str,
+        session_id: &str,
+        stream: &ProjectionStreamId,
+        subscription: &ProjectionSubscriptionId,
+        event_seq: u64,
+    ) -> ObserverState {
+        let mut observer = ObserverState::new();
+        let request = observer
+            .begin_observe(project_id, session_id)
+            .expect("valid observer target");
+        let cursor = ProjectionCursor {
+            stream_id: stream.clone(),
+            event_seq,
+            projection_version: 1,
+        };
+        let epoch = observer.reconnect_epoch;
+        assert!(observer.apply_subscribed(
+            request,
+            project_id,
+            session_id,
+            subscription.clone(),
+            cursor,
+            epoch,
+        ));
+        observer
+    }
+
+    fn empty_snapshot(session_id: &str, project_id: &str) -> SessionProjectionSnapshot {
+        SessionProjectionSnapshot::empty(session_id, project_id, "workspace")
+    }
+
+    fn turn(status: TurnStatus) -> TurnProjection {
+        TurnProjection {
+            turn_id: "turn-1".into(),
+            status,
+            started_at: 0,
+            updated_at: 0,
+            stop_reason: None,
+            error: None,
+            messages: Vec::new().into(),
+            tools: Vec::new().into(),
+            pending_permissions: Vec::new().into(),
+            pending_questions: Vec::new().into(),
+            agent_tree: Vec::new().into(),
+            subagent_count: 0,
+            input_tokens: None,
+            output_tokens: None,
+            cached_tokens: None,
+            reasoning_tokens: None,
+            context_limit: None,
+        }
+    }
+
+    #[test]
+    fn observer_uses_its_cursor_stream_instead_of_the_primary_snapshot() {
+        let mut projection = ProjectionClientState::new();
+        let primary_stream = stream_id("stream-primary");
+        let primary_subscription = ProjectionSubscriptionId::new("sub-primary");
+        let mut primary = empty_snapshot("primary-session", "primary-project");
+        primary.primary_session.recent_summary = Some("primary secret".into());
+        install(
+            &mut projection,
+            "primary-project",
+            "primary-session",
+            &primary_stream,
+            &primary_subscription,
+            primary,
+        );
+        let observed_stream = stream_id("stream-observed");
+        let observed_subscription = ProjectionSubscriptionId::new("sub-observed");
+        let mut observed = empty_snapshot("observed-session", "observed-project");
+        observed.active_turn = Some(turn(TurnStatus::Active));
+        observed.primary_session.active_subagents = 3;
+        observed.primary_session.pending_permission_count = 2;
+        observed.primary_session.pending_question_count = 1;
+        observed.primary_session.recent_summary = Some("observed secret".into());
+        install(
+            &mut projection,
+            "observed-project",
+            "observed-session",
+            &observed_stream,
+            &observed_subscription,
+            observed,
+        );
+        projection.set_active_tab(Some("primary".into()));
+        assert_eq!(
+            projection.active_snapshot().expect("primary snapshot").0,
+            primary_stream
+        );
+
+        let observer = live_observer(
+            "observed-project",
+            "observed-session",
+            &observed_stream,
+            &observed_subscription,
+            0,
+        );
+        let selected = observed_projection_snapshot(&observer, &projection)
+            .expect("observer cursor resolves its snapshot");
+        assert_eq!(selected.primary_session.session_id, "observed-session");
+
+        let switched = live_observer(
+            "observed-project",
+            "switched-session",
+            &observed_stream,
+            &observed_subscription,
+            0,
+        );
+        assert!(observed_projection_snapshot(&switched, &projection).is_none());
+        let ahead_cursor = live_observer(
+            "observed-project",
+            "observed-session",
+            &observed_stream,
+            &observed_subscription,
+            1,
+        );
+        assert!(observed_projection_snapshot(&ahead_cursor, &projection).is_none());
+        assert!(observed_activity_text(&ahead_cursor, &projection, 100)
+            .iter()
+            .all(|row| !row.contains("Turn: active")));
+
+        let rows = observed_activity_text(&observer, &projection, 100);
+        assert!(rows.iter().any(|row| row == "Turn: active"));
+        assert!(rows.iter().any(|row| row.contains("active subagents: 3")));
+        assert!(rows
+            .iter()
+            .any(|row| row.contains("2 permissions · 1 questions")));
+        assert!(rows.iter().all(|row| !row.contains("secret")));
+    }
+
+    #[test]
+    fn observer_rejects_a_cursor_stream_not_owned_by_its_subscription() {
+        let mut projection = ProjectionClientState::new();
+        let descriptor_stream = stream_id("stream-bound");
+        let cursor_stream = stream_id("stream-cursor");
+        let subscription = ProjectionSubscriptionId::new("sub-bound");
+        let other_subscription = ProjectionSubscriptionId::new("sub-cursor");
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &descriptor_stream,
+            &subscription,
+            empty_snapshot("session", "project"),
+        );
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &cursor_stream,
+            &other_subscription,
+            empty_snapshot("session", "project"),
+        );
+        let observer = live_observer("project", "session", &cursor_stream, &subscription, 0);
+
+        assert!(
+            observed_projection_snapshot(&observer, &projection).is_none(),
+            "a matching snapshot is not enough when its stream is not bound to this subscription"
+        );
+    }
+
+    #[test]
+    fn activity_tracks_live_turn_start_and_completion() {
+        let mut projection = ProjectionClientState::new();
+        let stream = stream_id("stream-observed");
+        let subscription = ProjectionSubscriptionId::new("sub-observed");
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &stream,
+            &subscription,
+            empty_snapshot("session", "project"),
+        );
+        let observer = live_observer("project", "session", &stream, &subscription, 0);
+        assert!(observed_activity_text(&observer, &projection, 100)
+            .iter()
+            .any(|row| row == "No active or recent turn"));
+
+        let start = ProjectionEnvelope::session_event(
+            1,
+            0,
+            "session",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnStarted {
+                turn: turn(TurnStatus::Active),
+            },
+        );
+        assert!(matches!(
+            projection
+                .controller_mut()
+                .apply_envelope_on_stream(&subscription, &stream, start),
+            ControllerApplyOutcome::Applied { last_seq: 1 }
+        ));
+        let live_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(live_rows.iter().any(|row| row == "Turn: active"));
+
+        let completed = ProjectionEnvelope::session_event(
+            2,
+            1,
+            "session",
+            Some("turn-1".into()),
+            ProjectionEvent::TurnCompleted {
+                turn_id: "turn-1".into(),
+                stop_reason: "completed".into(),
+                completed_at: 1,
+                input_tokens: None,
+                output_tokens: None,
+                cached_tokens: None,
+                reasoning_tokens: None,
+                provider_allowance_micros: None,
+                context_limit: None,
+            },
+        );
+        assert!(matches!(
+            projection
+                .controller_mut()
+                .apply_envelope_on_stream(&subscription, &stream, completed),
+            ControllerApplyOutcome::Applied { last_seq: 2 }
+        ));
+        let completed_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(completed_rows
+            .iter()
+            .any(|row| row == "Recent turn: completed"));
+        assert!(completed_rows
+            .iter()
+            .any(|row| row.contains("Recent turns: 1")));
+    }
+
+    #[test]
+    fn stale_and_revoked_observations_never_show_the_cached_snapshot() {
+        let mut projection = ProjectionClientState::new();
+        let stream = stream_id("stream-observed");
+        let subscription = ProjectionSubscriptionId::new("sub-observed");
+        let mut snapshot = empty_snapshot("session", "project");
+        snapshot.active_turn = Some(turn(TurnStatus::Active));
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &stream,
+            &subscription,
+            snapshot,
+        );
+        let mut observer = live_observer("project", "session", &stream, &subscription, 0);
+        assert!(observer.note_resync());
+        let stale_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(stale_rows
+            .iter()
+            .any(|row| row.contains("fresh authorized projection")));
+        assert!(stale_rows.iter().all(|row| !row.contains("Turn: active")));
+
+        let (request, _, _) = observer.begin_resume().expect("resume begins");
+        let epoch = observer.reconnect_epoch;
+        assert!(observer.apply_denied(request, "session", epoch));
+        let revoked_rows = observed_activity_text(&observer, &projection, 100);
+        assert!(revoked_rows
+            .iter()
+            .any(|row| row == "Observed activity unavailable"));
+        assert!(revoked_rows.iter().all(|row| !row.contains("Turn: active")));
+        assert!(observed_projection_snapshot(&observer, &projection).is_none());
+    }
+
+    #[test]
+    fn observer_activity_has_a_fixed_row_and_width_budget() {
+        let mut projection = ProjectionClientState::new();
+        let stream = stream_id("stream-observed");
+        let subscription = ProjectionSubscriptionId::new("sub-observed");
+        let mut snapshot = empty_snapshot("session", "project");
+        snapshot.active_turn = Some(turn(TurnStatus::AwaitingPermission));
+        snapshot.primary_session.pending_permission_count = usize::MAX;
+        install(
+            &mut projection,
+            "project",
+            "session",
+            &stream,
+            &subscription,
+            snapshot,
+        );
+        let observer = live_observer("project", "session", &stream, &subscription, 0);
+        for width in 0..=48u16 {
+            let rows = observed_activity_text(&observer, &projection, width);
+            assert!(rows.len() <= MAX_OBSERVED_ACTIVITY_ROWS);
+            assert!(rows.iter().all(|row| {
+                unicode_width::UnicodeWidthStr::width(row.as_str()) <= usize::from(width)
+            }));
+        }
+    }
+}
+
 /// Maximum display width of the agent name shown beside the input-mode badge.
 const MAX_AGENT_BADGE_WIDTH: usize = 20;
 
@@ -262,15 +846,11 @@ impl App {
         self.frame_plan = self.ui_state.layout.plan_frame(outer, claims);
         let plan = self.frame_plan;
 
-        // Outer TUI frame: paint the left border on the reserved strip
-        // and the four corner cells that connect it with the header's
-        // bottom border (top) and the reserved bottom edge (bottom).
-        // The header supplies the top horizontal line via its own
-        // `Borders::BOTTOM`; the bottom line is painted in `finish_render`
-        // on the plan's bottom border, so the lower corners have to be
-        // anchored there too — anchoring them on the footer's last row left
-        // the bottom edge's own leftmost cell showing the `│` of the left
-        // strip and put a stray `└` up on the status line.
+        self.render_header(frame, plan.header);
+
+        // Paint the frame after the header so its corner glyphs remain visible
+        // where they meet the header's bottom border. The bottom line itself
+        // is painted later in `finish_render` on the reserved edge row.
         self.render_outer_borders(
             frame,
             plan.left_border,
@@ -278,8 +858,6 @@ impl App {
             plan.header,
             plan.bottom_border,
         );
-
-        self.render_header(frame, plan.header);
 
         let viewport_chunk = plan.viewport;
 
@@ -665,93 +1243,73 @@ impl App {
         // Explicit read-only observer banner. `None` when
         // not observing. Carries only the opaque session locator + coarse
         // status — never prompts, content, or secrets.
-        let observer_banner = self.observer.banner_line().unwrap_or_default();
-        let title = match self.ui_state.routes.current() {
-            Route::Home => Line::from(vec![
+        let raw_observer_banner = self.observer.banner_line();
+        let observer_active = raw_observer_banner.is_some();
+        let preserves_corner = area.height == 1 && observer_active;
+        let title_width = area
+            .width
+            .saturating_sub(if preserves_corner { 1 } else { 0 });
+        let route_title_reserve = if !observer_active
+            && area.width >= 60
+            && !matches!(self.ui_state.routes.current(), Route::Session(_))
+        {
+            12
+        } else {
+            0
+        };
+        let banner_width = title_width.saturating_sub(route_title_reserve);
+        let observer_banner = raw_observer_banner
+            .map(|banner| observer_banner_for_width(&banner, banner_width))
+            .unwrap_or_default();
+        let observer_span = || {
+            if observer_banner.is_empty() {
+                Span::raw("")
+            } else {
                 Span::styled(
-                    " codegg ",
+                    format!("{observer_banner}  "),
                     Style::default()
-                        .fg(self.ui_state.theme.primary)
+                        .fg(self.ui_state.theme.warning)
                         .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  "),
-                if context_indicator.is_empty() {
-                    Span::raw("")
-                } else {
+                )
+            }
+        };
+        let title = if observer_active {
+            Line::from(vec![observer_span()])
+        } else {
+            match self.ui_state.routes.current() {
+                Route::Home => Line::from(vec![
+                    observer_span(),
                     Span::styled(
-                        context_indicator.clone(),
-                        Style::default()
-                            .fg(self.ui_state.theme.warning)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                },
-                Span::styled(
-                    format!("{mode_indicator}{sess_title}  "),
-                    Style::default()
-                        .fg(self.ui_state.theme.foreground)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("agent:{agent_name}  model:{model_short}"),
-                    Style::default().fg(self.ui_state.theme.muted),
-                ),
-                // Composer submission mode in
-                // the same semantic area as agent/model context. Session
-                // mode (the default) shows nothing extra; Task mode is
-                // explicit so a scheduled submit is never a surprise.
-                if self.prompt_state.composer_mode.is_task() {
-                    Span::styled(
-                        "  composer:task",
-                        Style::default()
-                            .fg(self.ui_state.theme.warning)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    Span::raw("")
-                },
-                if presence_summary.is_empty() {
-                    Span::raw("")
-                } else {
-                    Span::styled(
-                        format!("  {presence_summary}"),
-                        Style::default().fg(self.ui_state.theme.secondary),
-                    )
-                },
-                if observer_banner.is_empty() {
-                    Span::raw("")
-                } else {
-                    Span::styled(
-                        format!("  {observer_banner}"),
-                        Style::default()
-                            .fg(self.ui_state.theme.warning)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                },
-            ]),
-            Route::Session(_) => Line::from(""),
-            Route::Workspace => {
-                let selected = self
-                    .dialog_state
-                    .workspace_dashboard
-                    .as_ref()
-                    .and_then(|dashboard| dashboard.selected())
-                    .map(|row| row.summary.display_name.clone())
-                    .unwrap_or_default();
-                let focus = match self.workspace_focus {
-                    crate::app::state::WorkspaceFocus::Chat => "chat",
-                    crate::app::state::WorkspaceFocus::Composer => "composer",
-                };
-                Line::from(vec![
-                    Span::styled(
-                        " project ",
+                        " codegg ",
                         Style::default()
                             .fg(self.ui_state.theme.primary)
                             .add_modifier(Modifier::BOLD),
                     ),
+                    Span::raw("  "),
+                    if context_indicator.is_empty() {
+                        Span::raw("")
+                    } else {
+                        Span::styled(
+                            context_indicator.clone(),
+                            Style::default()
+                                .fg(self.ui_state.theme.warning)
+                                .add_modifier(Modifier::BOLD),
+                        )
+                    },
                     Span::styled(
-                        format!(" selected:{selected}  focus:{focus}"),
+                        format!("{mode_indicator}{sess_title}  "),
+                        Style::default()
+                            .fg(self.ui_state.theme.foreground)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!("agent:{agent_name}  model:{model_short}"),
                         Style::default().fg(self.ui_state.theme.muted),
                     ),
+                    // Composer submission mode in
+                    // the same semantic area as agent/model context. Session
+                    // mode (the default) shows nothing extra; Task mode is
+                    // explicit so a scheduled submit is never a surprise.
                     if self.prompt_state.composer_mode.is_task() {
                         Span::styled(
                             "  composer:task",
@@ -762,38 +1320,103 @@ impl App {
                     } else {
                         Span::raw("")
                     },
-                ])
-            }
-            Route::Editor => {
-                let path = self.editor_state.path.clone().unwrap_or_default();
-                // The same NOR/INS vocabulary the composer badge and every
-                // dockable box use. "focus:composer" named an axis that no
-                // longer exists, and read as a third mode.
-                let focus = if self.editor_state.buffer_focused(self.ui_state.input_mode) {
-                    "INS"
-                } else {
-                    "NOR"
-                };
-                Line::from(vec![
-                    Span::styled(
-                        " editor ",
-                        Style::default()
-                            .fg(self.ui_state.theme.primary)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!(" {path}  {focus}"),
-                        Style::default().fg(self.ui_state.theme.muted),
-                    ),
-                ])
+                    if presence_summary.is_empty() {
+                        Span::raw("")
+                    } else {
+                        Span::styled(
+                            format!("  {presence_summary}"),
+                            Style::default().fg(self.ui_state.theme.secondary),
+                        )
+                    },
+                ]),
+                Route::Session(_) => {
+                    if observer_banner.is_empty() {
+                        Line::from("")
+                    } else {
+                        Line::from(vec![observer_span()])
+                    }
+                }
+                Route::Workspace => {
+                    let selected = self
+                        .dialog_state
+                        .workspace_dashboard
+                        .as_ref()
+                        .and_then(|dashboard| dashboard.selected())
+                        .map(|row| row.summary.display_name.clone())
+                        .unwrap_or_default();
+                    let focus = match self.workspace_focus {
+                        crate::app::state::WorkspaceFocus::Chat => "chat",
+                        crate::app::state::WorkspaceFocus::Composer => "composer",
+                    };
+                    Line::from(vec![
+                        observer_span(),
+                        Span::styled(
+                            " project ",
+                            Style::default()
+                                .fg(self.ui_state.theme.primary)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!(" selected:{selected}  focus:{focus}"),
+                            Style::default().fg(self.ui_state.theme.muted),
+                        ),
+                        if self.prompt_state.composer_mode.is_task() {
+                            Span::styled(
+                                "  composer:task",
+                                Style::default()
+                                    .fg(self.ui_state.theme.warning)
+                                    .add_modifier(Modifier::BOLD),
+                            )
+                        } else {
+                            Span::raw("")
+                        },
+                    ])
+                }
+                Route::Editor => {
+                    let path = self.editor_state.path.clone().unwrap_or_default();
+                    // The same NOR/INS vocabulary the composer badge and every
+                    // dockable box use. "focus:composer" named an axis that no
+                    // longer exists, and read as a third mode.
+                    let focus = if self.editor_state.buffer_focused(self.ui_state.input_mode) {
+                        "INS"
+                    } else {
+                        "NOR"
+                    };
+                    Line::from(vec![
+                        observer_span(),
+                        Span::styled(
+                            " editor ",
+                            Style::default()
+                                .fg(self.ui_state.theme.primary)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            format!(" {path}  {focus}"),
+                            Style::default().fg(self.ui_state.theme.muted),
+                        ),
+                    ])
+                }
             }
         };
+        let borders = if area.height == 1 && !observer_banner.is_empty() {
+            // A one-row bottom border consumes the only title row; let active
+            // observer status use it instead of disappearing behind the border.
+            Borders::NONE
+        } else {
+            Borders::BOTTOM
+        };
         let block = Block::default()
-            .borders(Borders::BOTTOM)
+            .borders(borders)
             .border_style(Style::default().fg(self.ui_state.theme.border))
             .style(Style::default().bg(self.ui_state.theme.background));
         let paragraph = Paragraph::new(title).block(block);
-        frame.render_widget(paragraph, area);
+        frame.render_widget(
+            paragraph,
+            Rect {
+                width: title_width,
+                ..area
+            },
+        );
     }
 
     /// Draw the left border on the reserved 1-column strip and the four corner
@@ -896,6 +1519,9 @@ impl App {
     /// user asked to read — the transcript is what is behind it, not what
     /// shares it.
     fn viewport_owner(&self) -> ViewportOwner {
+        if self.observer.is_observing() {
+            return ViewportOwner::Route;
+        }
         if self.change_review_state.is_open() {
             return ViewportOwner::ChangeReview;
         }
@@ -906,6 +1532,10 @@ impl App {
     }
 
     fn render_viewport(&mut self, frame: &mut Frame, area: Rect) {
+        if self.observer.is_observing() {
+            self.render_observed_session(frame, area);
+            return;
+        }
         match self.ui_state.routes.current() {
             Route::Home => self.render_home(frame, area),
             Route::Session(_) => self.render_session(frame, area),
@@ -1119,10 +1749,35 @@ impl App {
         };
         let area = frame.area();
         let theme = Arc::clone(&self.ui_state.theme);
+        let observer_banner = self
+            .observer
+            .banner_line()
+            .map(|banner| observer_banner_for_width(&banner, area.width))
+            .unwrap_or_default();
         frame.render_widget(
             ratatui::widgets::Block::default().style(Style::default().bg(theme.background)),
             area,
         );
+        render_observer_title_row(
+            frame,
+            Rect::new(area.x, area.y, area.width, 1),
+            &observer_banner,
+            &theme,
+        );
+        if self.observer.is_observing() {
+            if area.height > 1 {
+                self.render_observed_session(
+                    frame,
+                    Rect::new(
+                        area.x,
+                        area.y.saturating_add(1),
+                        area.width,
+                        area.height.saturating_sub(1),
+                    ),
+                );
+            }
+            return;
+        }
         if area.height < 7 || area.width < 40 {
             return;
         }
@@ -1134,10 +1789,20 @@ impl App {
         // across a panel render would borrow the app twice.
         let snapshot = {
             let Some(dashboard) = self.dialog_state.workspace_dashboard.as_ref() else {
+                let message_area = if observer_banner.is_empty() {
+                    area
+                } else {
+                    Rect::new(
+                        area.x,
+                        area.y.saturating_add(1),
+                        area.width,
+                        area.height.saturating_sub(1),
+                    )
+                };
                 frame.render_widget(
                     Paragraph::new("Project view closed — /projects to open")
                         .style(Style::default().fg(theme.muted)),
-                    area,
+                    message_area,
                 );
                 return;
             };
@@ -1421,6 +2086,16 @@ impl App {
             }
         }
         let title = Line::from(vec![
+            if observer_banner.is_empty() {
+                Span::raw("")
+            } else {
+                Span::styled(
+                    format!("{observer_banner}  "),
+                    Style::default()
+                        .fg(theme.warning)
+                        .add_modifier(Modifier::BOLD),
+                )
+            },
             Span::styled(
                 " PROJECTS ",
                 Style::default()
@@ -1836,7 +2511,42 @@ impl App {
         frame.render_widget(paragraph, area);
     }
 
+    fn render_observed_session(&mut self, frame: &mut Frame, area: Rect) {
+        let theme = Arc::clone(&self.ui_state.theme);
+        let rows = observed_activity_text(&self.observer, &self.projection_client, area.width);
+        let lines = rows
+            .into_iter()
+            .take(area.height as usize)
+            .enumerate()
+            .map(|(index, row)| {
+                let style = if index == 0 {
+                    Style::default()
+                        .fg(theme.primary)
+                        .add_modifier(Modifier::BOLD)
+                } else if row.contains("unavailable") || row.contains("fresh authorized") {
+                    Style::default().fg(theme.warning)
+                } else if index == 1 {
+                    Style::default().fg(theme.foreground)
+                } else {
+                    Style::default().fg(theme.muted)
+                };
+                Line::from(Span::styled(row, style))
+            })
+            .collect::<Vec<_>>();
+        frame.render_widget(
+            Block::default().style(Style::default().bg(theme.background)),
+            area,
+        );
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
     fn render_session(&mut self, frame: &mut Frame, area: Rect) {
+        if self.observer.is_observing() {
+            // An observer must never fall through to this frontend's transcript.
+            self.frame_plan.scrollbar = None;
+            self.render_observed_session(frame, area);
+            return;
+        }
         self.messages_state.messages.set_theme(&self.ui_state.theme);
         self.messages_state
             .messages
@@ -4612,6 +5322,23 @@ mod viewport_owner_tests {
             app.viewport_owner(),
             ViewportOwner::ChangeReview,
             "a modal decision surface must never be covered by a tab"
+        );
+    }
+
+    #[test]
+    fn observer_view_replaces_change_review_and_subagent_viewports() {
+        let mut app = app();
+        app.ui_state.subagents.set_rows(vec![row()]);
+        assert!(app.open_subagent_tab("1"), "the tab opens");
+        open_review(&mut app);
+        app.observer
+            .begin_observe("project-observed", "session-observed")
+            .expect("observer target is valid");
+
+        assert_eq!(
+            app.viewport_owner(),
+            ViewportOwner::Route,
+            "the route renderer's observer guard must replace both other viewport owners"
         );
     }
 }

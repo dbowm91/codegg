@@ -1,0 +1,18 @@
+label=after
+collected_at_utc=2026-12-14T18:57:14Z
+source_manifest=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/oa/Library/Application Support/codegg/tui/tab_manifest.json
+source_stat_at_capture=size=760 mtime=2026-12-14T18:57:12Z
+source_mtime_epoch=1797274632
+launch_marker=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/observe/action-launch-started.marker
+launch_marker_mtime_epoch=1797274628
+copy_sha256=488022533702be7fadd189cd440c55bc67cefd29a79f474095a821d6035bd5c5
+live_tui_pid=68715
+live_tui_alive_at_capture=yes
+live_tui_ps=68715 Mon Dec 14 18:57:08 2026     00:06 /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg
+visible_text_hash_before_f12=5705cdf6a965e1959c7d3fdc4c29cfe875e367d4826a8ac5faf9a3c4a7f3c3d3
+visible_text_hash_after_f12=5705cdf6a965e1959c7d3fdc4c29cfe875e367d4826a8ac5faf9a3c4a7f3c3d3
+f12_stability_attempts=1
+receipt_related_codegg_processes (command contains runtime_root /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r; unrelated pre-existing codegg processes excluded):
+68358 /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg daemon start --endpoint /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/od/core.sock --force-take-lock CODEGG_DAEMON_HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/od CODEGG_TUI_CONFIG=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/provider/config.jsonc HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/os LANG=en_US.UTF-8 LOGNAME=davidbowman PATH=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug:/Users/davidbowman/.cargo/bin:/usr/local/bin:/usr/bin:/bin SHELL=/bin/bash TERM=xterm-256color TMPDIR=/tmp USER=davidbowman __CF_USER_TEXT_ENCODING=0x1F7:0x0:0x0
+68715 /Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug/codegg CODEGG_DAEMON_HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/od CODEGG_TUI_CONFIG=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/provider/config.jsonc HOME=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/oa LANG=en_US.UTF-8 LOGNAME=davidbowman PATH=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/debug:/Users/davidbowman/.cargo/bin:/usr/local/bin:/usr/bin:/bin SHELL=/bin/bash TERM=xterm-256color TMPDIR=/tmp USER=davidbowman
+collection_method=while the action TUI process (pid above) was alive: waited 1s past the 500ms manifest debounce, sent unbound F12 to wake the event loop so the pending snapshot flushed, verified the visible text hash was unchanged, verified the manifest mtime is at or after the action launch marker, then copied the manifest file. The collection timestamp and source stat are recorded here; the manifest schema currently leaves written_at null.

@@ -1252,6 +1252,9 @@ impl App {
                 trigger_setup_error: std::collections::HashMap::new(),
                 trigger_setup_pending: std::collections::HashSet::new(),
                 task_schedule_draft: None,
+                task_schedule_project_resolution_request:
+                    crate::app::state::AsyncUiRequestState::new(),
+                pending_task_schedule_project_resolution: None,
                 task_view: crate::app::state::TaskViewState::default(),
                 template_create_request: crate::app::state::AsyncUiRequestState::new(),
                 new_session_request: crate::app::state::AsyncUiRequestState::new(),
@@ -1261,6 +1264,9 @@ impl App {
                 terminal_request: crate::app::state::AsyncUiRequestState::new(),
                 project_picker: None,
                 workspace_dashboard: None,
+                workspace_project_request_sequence: 0,
+                workspace_composer_target_completion: None,
+                workspace_composer_target_intent: None,
                 queue_delete_request: crate::app::state::AsyncUiRequestState::new(),
                 queue_add_request: crate::app::state::AsyncUiRequestState::new(),
                 queue_edit_request: crate::app::state::AsyncUiRequestState::new(),
@@ -1858,6 +1864,9 @@ impl App {
                 trigger_setup_error: std::collections::HashMap::new(),
                 trigger_setup_pending: std::collections::HashSet::new(),
                 task_schedule_draft: None,
+                task_schedule_project_resolution_request:
+                    crate::app::state::AsyncUiRequestState::new(),
+                pending_task_schedule_project_resolution: None,
                 task_view: crate::app::state::TaskViewState::default(),
                 template_create_request: crate::app::state::AsyncUiRequestState::new(),
                 new_session_request: crate::app::state::AsyncUiRequestState::new(),
@@ -1867,6 +1876,9 @@ impl App {
                 terminal_request: crate::app::state::AsyncUiRequestState::new(),
                 project_picker: None,
                 workspace_dashboard: None,
+                workspace_project_request_sequence: 0,
+                workspace_composer_target_completion: None,
+                workspace_composer_target_intent: None,
                 queue_delete_request: crate::app::state::AsyncUiRequestState::new(),
                 queue_add_request: crate::app::state::AsyncUiRequestState::new(),
                 queue_edit_request: crate::app::state::AsyncUiRequestState::new(),
@@ -2284,13 +2296,35 @@ impl App {
                     .controller()
                     .subscription(&subscription_id)
                     .is_some();
+                let is_observer = self.observer.subscription_id() == Some(&subscription_id)
+                    && self.projection_client.observer_subscription_id() == Some(&subscription_id);
+                if is_observer {
+                    let event_seq = envelope.event_seq;
+                    let outcome = self.projection_client.apply_observer_envelope_on_stream(
+                        &subscription_id,
+                        &stream_id,
+                        envelope,
+                    );
+                    crate::commands::observe::after_observer_projection_event(
+                        self,
+                        &subscription_id,
+                        &stream_id,
+                        event_seq,
+                        outcome,
+                    );
+                    return true;
+                }
+                let observer_loading = self.observer.target().is_some_and(|target| {
+                    target.status == crate::app::state::observe::ObserveStatus::Loading
+                });
                 if !subscription_known
-                    && matches!(
-                        self.projection_client.primary_status(),
-                        Some(
-                            crate::app::state::projection_client::PrimaryProjectionStatus::Loading
-                        )
-                    )
+                    && (observer_loading
+                        || matches!(
+                            self.projection_client.primary_status(),
+                            Some(
+                                crate::app::state::projection_client::PrimaryProjectionStatus::Loading
+                            )
+                        ))
                 {
                     self.projection_client.buffer_pending_envelope(
                         crate::app::state::projection_client::PendingProjectionEnvelope {
@@ -3767,6 +3801,7 @@ impl App {
             .unwrap_or("unknown")
             .to_string();
         debug_log!("handle_remote_event: type={}", _event_type);
+        let mut remote_error_notification = None;
 
         match serde_json::from_value::<RemoteTuiMessage>(event) {
             Ok(RemoteTuiMessage::EventEnvelope {
@@ -3864,7 +3899,7 @@ impl App {
             Ok(RemoteTuiMessage::Error { message }) => {
                 self.session_state.session_status = SessionStatus::Error;
                 self.status_bar.set_thinking(false, None);
-                self.messages_state.toasts.add(Toast::error(&message));
+                remote_error_notification = Some(message);
             }
             Ok(RemoteTuiMessage::RenderFrame { content }) => {
                 tracing::warn!(
@@ -3979,7 +4014,10 @@ impl App {
                         .negotiate(Some(&ProjectionCapabilities::default()));
                 } else {
                     let reason_text = reason.unwrap_or_else(|| "unsupported".into());
-                    self.enter_projection_raw_compatibility(reason_text);
+                    self.enter_projection_raw_compatibility(reason_text.clone());
+                    remote_error_notification = Some(format!(
+                        "Projection support unavailable; observation stopped: {reason_text}"
+                    ));
                 }
                 let _ = negotiated_version;
             }
@@ -4084,6 +4122,9 @@ impl App {
             _ => {
                 debug_log!("handle_remote_event: unhandled type={}", _event_type);
             }
+        }
+        if let Some(message) = remote_error_notification {
+            self.messages_state.toasts.add(Toast::error(&message));
         }
     }
 
@@ -4409,10 +4450,10 @@ impl App {
             crate::commands::panels::recall_panel_hotkey(self, digit);
             return;
         }
-        // An open change review claims a strict subset of keys, and
-        // only while it is focused. Anything unclaimed falls through, so a
-        // review never silently swallows editor or composer input.
-        if crate::commands::change_review::is_active(self)
+        // An open change review claims keys only while focused and visible;
+        // observation keeps it mounted but routes no hidden input to it.
+        if !self.observer.is_observing()
+            && crate::commands::change_review::is_active(self)
             && crate::commands::change_review::handle_key(self, key)
         {
             return;
@@ -6866,12 +6907,21 @@ impl App {
                 // confirm) is untouched.
                 self.task_registry.cancel_kind(TuiTaskKind::Command);
                 self.dialog_state.task_sheet_request.cancel();
+                self.dialog_state
+                    .task_schedule_project_resolution_request
+                    .cancel();
+                self.dialog_state.pending_task_schedule_project_resolution = None;
                 self.dialog_state.task_schedule_draft = None;
             }
             Dialog::TaskView => {
-                // View close never cancels daemon-owned work: only the
-                // frontend refresh/reorder/detail requests are dropped.
-                // The generation bump makes late completions stale.
+                // View close never cancels daemon-owned work: only frontend
+                // refresh/reorder/detail and project-resolution requests are
+                // dropped; the generation bump makes late completions stale.
+                self.dialog_state
+                    .task_view
+                    .project_resolution_request
+                    .cancel();
+                self.dialog_state.task_view.pending_project_resolution = None;
                 self.task_registry.cancel_kind(TuiTaskKind::Command);
                 self.dialog_state.work_order_list_request.cancel();
                 self.dialog_state.work_order_reorder_request.cancel();
@@ -6897,12 +6947,12 @@ impl App {
                 self.dialog_state.team_request.cancel();
             }
             Dialog::WorkspaceDashboard => {
-                // Obsolete modal path: normal Workspace navigation no
-                // longer pushes `Dialog::WorkspaceDashboard` (the primary
-                // `Route::Workspace` view owns state). This arm only runs
-                // for legacy modal teardowns. View close never cancels
-                // daemon-owned work nor unrelated generic `Command` tasks:
-                // only Workspace-owned frontend requests are dropped.
+                // Obsolete modal path (normal Workspace navigation uses
+                // `Route::Workspace`). Finish any pending composer continuation
+                // before aborting the Workspace task, then drop only
+                // Workspace-owned frontend requests; daemon work and generic
+                // `Command` tasks continue.
+                crate::commands::workspace_dashboard::cancel_pending_composer_target(self);
                 self.task_registry.cancel_kind(TuiTaskKind::Workspace);
                 if let Some(dashboard) = self.dialog_state.workspace_dashboard.as_mut() {
                     dashboard.generation = dashboard.generation.wrapping_add(1);
@@ -16574,10 +16624,203 @@ mod projection_adoption_tests {
     }
 
     #[test]
-    fn enter_raw_compatibility_keeps_app_intact() {
+    fn direct_raw_compatibility_entry_stops_observer_and_rejects_stale_events() {
         let mut app = App::new_for_testing("/tmp".into());
+        let descriptor = |stream_id, project_id: &str, session_id: &str| {
+            codegg::protocol::projection::replay::ProjectionStreamDescriptor {
+                stream_id,
+                kind: codegg::protocol::projection::replay::ProjectionStreamKind::Session,
+                project_id: project_id.into(),
+                workspace_id: Some("workspace".into()),
+                session_id: Some(session_id.into()),
+                projection_version: 1,
+                retention_floor_seq: 0,
+                high_water_seq: 0,
+                latest_checkpoint_seq: None,
+            }
+        };
+
+        let primary_id = ProjectionSubscriptionId::new("primary-sub");
+        let primary_stream =
+            codegg::protocol::projection::replay::ProjectionStreamId::new("primary-stream")
+                .expect("valid primary stream");
+        let primary_descriptor =
+            descriptor(primary_stream.clone(), "primary-project", "primary-session");
+        assert!(matches!(
+            app.projection_client.controller_mut().install_subscription(
+                primary_id.clone(),
+                primary_descriptor,
+                codegg::protocol::projection::snapshot::SessionProjectionSnapshot::empty(
+                    "primary-session",
+                    "primary-project",
+                    "workspace",
+                ),
+            ),
+            codegg::protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+        let primary_request = app.projection_client.begin_primary_subscription(
+            "primary-project".into(),
+            "primary-session".into(),
+            Some("primary-tab".into()),
+        );
+        app.projection_client.finish_primary_subscription(
+            primary_request,
+            Some(primary_id.clone()),
+            Some(primary_stream),
+            None,
+        );
+
+        let observer_id = ProjectionSubscriptionId::new("observer-sub");
+        let observer_stream =
+            codegg::protocol::projection::replay::ProjectionStreamId::new("observer-stream")
+                .expect("valid observer stream");
+        let observer_request = app
+            .observer
+            .begin_observe("observer-project", "observer-session")
+            .expect("valid observer target");
+        let reconnect_epoch = app.observer.reconnect_epoch;
+        assert!(app.observer.apply_subscribed(
+            observer_request,
+            "observer-project",
+            "observer-session",
+            observer_id.clone(),
+            codegg::protocol::projection::replay::ProjectionCursor {
+                stream_id: observer_stream.clone(),
+                event_seq: 0,
+                projection_version: 1,
+            },
+            reconnect_epoch,
+        ));
+        assert!(matches!(
+            app.projection_client.controller_mut().install_subscription(
+                observer_id.clone(),
+                descriptor(observer_stream, "observer-project", "observer-session"),
+                codegg::protocol::projection::snapshot::SessionProjectionSnapshot::empty(
+                    "observer-session",
+                    "observer-project",
+                    "workspace",
+                ),
+            ),
+            codegg::protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+        assert!(app
+            .projection_client
+            .bind_observer_subscription(observer_id.clone()));
+        assert!(app.observer.blocks_prompt_submit());
+        assert!(app.observer.blocks_command("/turn"));
+
         app.enter_projection_raw_compatibility("test fallback");
+
         assert!(app.projection_client.is_raw_compatibility());
+        assert!(!app.observer.is_live());
+        assert!(!app.observer.is_observing());
+        assert!(!app.observer.blocks_prompt_submit());
+        assert!(!app.observer.blocks_command("/turn"));
+        assert_eq!(app.projection_client.observer_subscription_id(), None);
+        assert_eq!(app.projection_client.primary_subscription_id(), None);
+        assert_eq!(app.projection_client.primary_stream_id(), None);
+        assert_eq!(
+            app.projection_client.primary_session_id(),
+            Some("primary-session")
+        );
+        assert!(matches!(
+            app.projection_client.primary_status(),
+            Some(crate::app::state::projection_client::PrimaryProjectionStatus::Unavailable(_))
+        ));
+        assert_eq!(app.projection_client.subscription_count(), 0);
+        assert!(app
+            .projection_client
+            .controller()
+            .subscription(&primary_id)
+            .is_none());
+        assert!(app
+            .projection_client
+            .controller()
+            .subscription(&observer_id)
+            .is_none());
+        assert!(app.projection_client.controller().snapshots().is_empty());
+        assert!(app.projection_client.active_snapshot().is_none());
+
+        assert!(matches!(
+            app.apply_projection_envelope(
+                &observer_id,
+                "observer-tab",
+                fixture_envelope("observer-session", 1),
+            ),
+            codegg::protocol::projection::controller::ControllerApplyOutcome::Error(_)
+        ));
+        assert!(app.projection_client.controller().snapshots().is_empty());
+    }
+
+    #[test]
+    fn unsupported_capability_ack_stops_live_observer_and_unblocks_commands() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let subscription_id =
+            codegg::protocol::projection::replay::ProjectionSubscriptionId::new("observer-sub");
+        let stream_id =
+            codegg::protocol::projection::replay::ProjectionStreamId::new("observer-stream")
+                .expect("valid observer stream");
+        let request_id = app
+            .observer
+            .begin_observe("observer-project", "observer-session")
+            .expect("valid observer target");
+        let cursor = codegg::protocol::projection::replay::ProjectionCursor {
+            stream_id: stream_id.clone(),
+            event_seq: 0,
+            projection_version: 1,
+        };
+        let reconnect_epoch = app.observer.reconnect_epoch;
+        assert!(app.observer.apply_subscribed(
+            request_id,
+            "observer-project",
+            "observer-session",
+            subscription_id.clone(),
+            cursor,
+            reconnect_epoch,
+        ));
+        let descriptor = codegg::protocol::projection::replay::ProjectionStreamDescriptor {
+            stream_id: stream_id.clone(),
+            kind: codegg::protocol::projection::replay::ProjectionStreamKind::Session,
+            project_id: "observer-project".into(),
+            workspace_id: Some("workspace".into()),
+            session_id: Some("observer-session".into()),
+            projection_version: 1,
+            retention_floor_seq: 0,
+            high_water_seq: 0,
+            latest_checkpoint_seq: None,
+        };
+        let snapshot = codegg::protocol::projection::snapshot::SessionProjectionSnapshot::empty(
+            "observer-session",
+            "observer-project",
+            "workspace",
+        );
+        assert!(matches!(
+            app.projection_client.controller_mut().install_subscription(
+                subscription_id.clone(),
+                descriptor,
+                snapshot,
+            ),
+            codegg::protocol::projection::controller::ControllerSubscribeOutcome::Subscribed { .. }
+        ));
+        assert!(app
+            .projection_client
+            .bind_observer_subscription(subscription_id));
+
+        let event = serde_json::to_value(RemoteTuiMessage::ProjectionCapabilitiesAck {
+            accepted: false,
+            negotiated_version: None,
+            reason: Some("unsupported".into()),
+        })
+        .expect("serializable");
+        app.handle_remote_event(event);
+
+        assert!(app.projection_client.is_raw_compatibility());
+        assert!(!app.observer.is_live());
+        assert!(!app.observer.is_observing());
+        assert!(app.projection_client.observer_subscription_id().is_none());
+        assert!(app.projection_client.controller().snapshots().is_empty());
+        assert!(!app.observer.blocks_prompt_submit());
+        assert!(!app.observer.blocks_command("/turn"));
     }
 
     #[test]

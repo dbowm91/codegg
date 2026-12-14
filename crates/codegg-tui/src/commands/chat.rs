@@ -1339,13 +1339,34 @@ pub(crate) fn apply_chat_composing_loaded(
 /// follows the standard info-dialog convention (`j`/`k` scroll,
 /// `Esc`/`Enter` close); no session state is mutated.
 pub(crate) fn show_chat(app: &mut App) {
-    let Some(project_id) = app.active_project_id().map(str::to_string) else {
-        app.messages_state
-            .toasts
-            .info("No active project — open a project tab first");
-        return;
-    };
-    show_chat_for_project(app, &project_id);
+    match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+        crate::commands::workspace_dashboard::ComposerTargetStart::Ready { context, .. } => {
+            if let Some(project_id) = context.project_id.filter(|id| !id.trim().is_empty()) {
+                show_chat_for_project(app, &project_id);
+            } else {
+                app.messages_state
+                    .toasts
+                    .info("No project selected; choose one in /projects");
+            }
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+            if !crate::commands::workspace_dashboard::defer_composer_target_intent(
+                app,
+                request_id,
+                crate::app::state::workspace_view::PendingComposerTargetIntent::ShowChat,
+            ) {
+                crate::commands::workspace_dashboard::cancel_composer_target_request(
+                    app, request_id,
+                );
+                app.messages_state
+                    .toasts
+                    .error("Could not retain the pending chat action");
+            }
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+            app.messages_state.toasts.info(&refusal.to_string());
+        }
+    }
 }
 
 pub(crate) fn show_chat_for_project(app: &mut App, project_id: &str) {

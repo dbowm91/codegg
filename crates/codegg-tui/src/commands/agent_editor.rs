@@ -982,9 +982,9 @@ pub fn apply_agent_selection(app: &mut App, selection: AgentSelection, name: &st
     let roots = match resolve_agent_roots(app) {
         Ok(roots) => roots,
         Err(error) => {
-            app.messages_state
-                .toasts
-                .warning(&format!("Agent actions need a project tab ({error})"));
+            app.messages_state.toasts.warning(&format!(
+                "Agent actions need a resolved project and workspace ({error})"
+            ));
             return;
         }
     };

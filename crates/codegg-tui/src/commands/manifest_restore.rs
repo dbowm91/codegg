@@ -339,14 +339,17 @@ fn apply_plan(app: &mut App, plan: RestorePlan) {
             record_launch_override(app, &root);
         }
     }
+    // A non-empty manifest can restore no tabs; keep the unbound fallback only without a canonical root.
+    if app.project_tabs.is_empty() {
+        app.project_tabs.close_fallback_tab();
+    }
     // The restored tab carries the user's persisted `provider/model` choice;
     // adopt it as the active model so the next catalog refresh cannot decide
     // the session's model on the frontend's behalf.
     app.adopt_persisted_tab_model();
     app.refresh_project_command_registry();
 
-    // Persist the normalized manifest. The TUI's existing save
-    // scheduling will debounce and write.
+    // Persist the normalized manifest; the existing save scheduling debounces the write.
     app.schedule_manifest_save();
 
     maybe_restore_editor(app);
@@ -519,6 +522,28 @@ mod launch_override_tests {
         apply_plan(&mut app, plan);
 
         assert!(app.manifest_restore_announced);
+    }
+
+    #[test]
+    fn an_unbound_non_opening_restore_keeps_a_default_tab() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.project_tabs =
+            crate::app::state::project_tabs::ProjectTabs::from_compat("", None, None, None, "", "");
+
+        let plan = non_opening_plan();
+        assert!(plan.entries.iter().all(|entry| !entry.opens_tab()));
+        apply_plan(&mut app, plan);
+
+        assert_eq!(app.project_tabs.len(), 1);
+        let active = app
+            .project_tabs
+            .active()
+            .expect("fallback tab stays active");
+        assert_eq!(active.label, "default");
+        assert!(active.project_id.is_none());
+        assert!(active.workspace_id.is_none());
+        assert!(active.workspace_root.is_none());
+        assert!(active.session_id.is_none());
     }
 
     #[test]

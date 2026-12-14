@@ -1,0 +1,1 @@
+306fb892-4498-42c5-a5c6-ffc6da010912|/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/w/target-prompt|7e578553-3fb6-4ced-9434-d14a749446d4|tui-launch

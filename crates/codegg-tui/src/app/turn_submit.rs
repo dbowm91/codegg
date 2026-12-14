@@ -807,7 +807,7 @@ mod tests {
     #[test]
     fn a_socket_daemon_frontend_reports_a_missing_connection_without_losing_the_prompt() {
         let mut app = App::new_for_testing("/tmp".into());
-        app.session_state.session = Some(codegg::session::Session {
+        app.set_session(codegg::session::Session {
             id: "s-1".into(),
             directory: "/tmp".into(),
             ..Default::default()

@@ -8,6 +8,7 @@
 use codegg::session::events::{AgentPlan, AgentPlanItem, PlanItemStatus};
 use codegg::session::message::ToolStatus;
 use codegg_tui::app::state::session::{ChangedFile, DiffStatsState};
+use codegg_tui::app::state::WorkspaceDashboardState;
 use codegg_tui::app::App;
 use codegg_tui::app::{CompletionType, TodoEntry};
 use codegg_tui::components::completion_overlay::{
@@ -2783,5 +2784,185 @@ fn no_corner_is_stranded_above_the_bottom_edge() {
             symbol, "└",
             "a bottom-left corner is stranded at row {y}, above the real bottom edge"
         );
+    }
+}
+
+fn set_observer_render_status(app: &mut App, session_id: &str, status: &str) {
+    let request_id = app
+        .observer
+        .begin_observe("project-observer", session_id)
+        .expect("valid observer target");
+    let epoch = app.observer.reconnect_epoch;
+    match status {
+        "connecting" => {}
+        "live" => assert!(app.observer.apply_subscribed(
+            request_id,
+            "project-observer",
+            session_id,
+            codegg::protocol::projection::ProjectionSubscriptionId::new("observer-subscription"),
+            codegg::protocol::projection::ProjectionCursor {
+                stream_id: codegg::protocol::projection::ProjectionStreamId::new("observer-stream")
+                    .expect("valid observer stream"),
+                event_seq: 0,
+                projection_version: 1,
+            },
+            epoch,
+        )),
+        "unavailable" => assert!(app.observer.apply_denied(request_id, session_id, epoch)),
+        "stale" => assert!(app.observer.apply_error(
+            request_id,
+            session_id,
+            "private-secret-must-not-render".to_string(),
+            false,
+            epoch,
+        )),
+        _ => panic!("unknown test observer status: {status}"),
+    }
+}
+
+#[test]
+fn observer_lifecycle_status_is_visible_on_each_route() {
+    let routes = [
+        Route::Home,
+        Route::Session("route-session".to_string()),
+        Route::Workspace,
+        Route::Editor,
+    ];
+    let statuses = [
+        ("connecting", "connecting"),
+        ("live", "live"),
+        ("unavailable", "unavailable"),
+        ("stale", "stale"),
+    ];
+
+    for (status, visible_status) in statuses {
+        for route in routes.iter().cloned() {
+            let mut app = test_app();
+            if matches!(&route, Route::Workspace) {
+                let return_tab = app.project_tabs.active_tab_id().cloned();
+                let epoch = app.routing_registry.reconnect_epoch;
+                app.dialog_state.workspace_dashboard =
+                    Some(WorkspaceDashboardState::new(return_tab, epoch));
+            }
+            set_observer_render_status(&mut app, "session-observer-target", status);
+            app.ui_state.routes.navigate_to(route.clone());
+
+            let buffer = render_app_to_buffer(&mut app, 100, 30);
+            let rows = (0..buffer.area.height)
+                .map(|y| text_row(&buffer, y))
+                .collect::<Vec<_>>();
+            let header = rows
+                .iter()
+                .find(|row| row.contains("OBS"))
+                .unwrap_or_else(|| panic!("missing observer title row on {route:?}: {rows:?}"));
+            assert!(header.contains("read-only"), "missing guard: {header:?}");
+            assert!(
+                header.contains(visible_status),
+                "missing {status} state on {route:?}: {header:?}"
+            );
+            assert!(
+                !["codegg", "PROJECTS", "editor"]
+                    .iter()
+                    .any(|route_title| header.contains(route_title)),
+                "observer header must not expose the underlying route context: {header:?}"
+            );
+            assert!(
+                !text_in_buffer(&buffer).contains("private-secret-must-not-render"),
+                "observer errors must not leak through the header"
+            );
+        }
+    }
+}
+
+#[test]
+fn observer_status_fits_a_narrow_header_without_truncating_the_guard_or_state() {
+    let mut app = test_app();
+    set_observer_render_status(
+        &mut app,
+        "session-observer-target-that-is-deliberately-long",
+        "stale",
+    );
+
+    let buffer = render_app_to_buffer(&mut app, 40, 12);
+    let rows = (0..buffer.area.height)
+        .map(|y| text_row(&buffer, y))
+        .collect::<Vec<_>>();
+    let header = rows
+        .iter()
+        .find(|row| row.contains("read-only"))
+        .unwrap_or_else(|| panic!("read-only observer title row missing: {rows:?}"));
+    assert!(
+        header.contains("read-only"),
+        "guard was clipped: {header:?}"
+    );
+    assert!(header.contains("stale"), "state was clipped: {header:?}");
+    assert!(header.contains("session-"), "locator missing: {header:?}");
+    assert!(header.contains("…"), "locator was not elided: {header:?}");
+    assert!(!text_in_buffer(&buffer).contains("private-secret-must-not-render"));
+}
+
+#[test]
+fn observer_one_row_header_preserves_its_right_corner() {
+    let mut app = test_app();
+    set_observer_render_status(&mut app, "session-observer-target", "stale");
+    app.ui_state
+        .routes
+        .navigate_to(Route::Session("route-session".to_string()));
+    let buffer = render_app_to_buffer(&mut app, 40, 12);
+    let header = app.frame_plan.header;
+    assert_eq!(header.height, 1, "the ordinary header is a single row");
+    let right_x = app.frame_plan.pane.x + app.frame_plan.pane.width - 1;
+    let corner_y = header.y + header.height - 1;
+    assert_eq!(
+        buffer[(right_x, corner_y)].symbol(),
+        "┐",
+        "the observer title must not overwrite the one-row header corner"
+    );
+    assert!(text_row(&buffer, corner_y).contains("OBS"));
+}
+
+#[test]
+fn observer_status_survives_workspace_without_dashboard_and_early_returns() {
+    let mut app = test_app();
+    set_observer_render_status(&mut app, "session-observer-target", "stale");
+    app.ui_state.routes.navigate_to(Route::Workspace);
+    let buffer = render_app_to_buffer(&mut app, 100, 12);
+    let title = text_row(&buffer, 0);
+    assert!(
+        title.contains("read-only"),
+        "observer guard missing: {title:?}"
+    );
+    assert!(title.contains("stale"), "observer state missing: {title:?}");
+    let workspace_body = text_in_buffer(&buffer);
+    assert!(
+        workspace_body.contains("Waiting for a fresh authorized projection"),
+        "observer activity should replace Workspace content: {workspace_body:?}"
+    );
+    assert!(
+        !workspace_body.contains("Project view closed"),
+        "the Workspace fallback must not render through the observer viewport"
+    );
+
+    for (width, height) in [(100, 6), (39, 12), (8, 4)] {
+        let mut app = test_app();
+        let return_tab = app.project_tabs.active_tab_id().cloned();
+        let epoch = app.routing_registry.reconnect_epoch;
+        app.dialog_state.workspace_dashboard =
+            Some(WorkspaceDashboardState::new(return_tab, epoch));
+        set_observer_render_status(&mut app, "session-observer-target", "stale");
+        app.ui_state.routes.navigate_to(Route::Workspace);
+        let buffer = render_app_to_buffer(&mut app, width, height);
+        let title = text_row(&buffer, 0);
+        assert!(
+            title.contains("stale"),
+            "observer status missing from {width}x{height} Workspace early return: {title:?}"
+        );
+        if width == 8 {
+            assert!(
+                title.contains("RO stale"),
+                "tiny status should compact: {title:?}"
+            );
+        }
+        assert!(!text_in_buffer(&buffer).contains("private-secret-must-not-render"));
     }
 }

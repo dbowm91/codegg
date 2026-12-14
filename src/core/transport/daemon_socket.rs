@@ -386,6 +386,99 @@ async fn handle_request_for_client_bounded(
     Box::pin(daemon.handle_request_for_client(request, client_id)).await
 }
 
+fn core_request_is_observe(request: &crate::protocol::core::CoreRequest) -> bool {
+    matches!(
+        request,
+        crate::protocol::core::CoreRequest::CommandExecute { request }
+            if request.command_id == "observe"
+    )
+}
+
+fn core_request_is_projection_command(request: &crate::protocol::core::CoreRequest) -> bool {
+    matches!(
+        request,
+        crate::protocol::core::CoreRequest::CommandExecute { request }
+            if matches!(request.command_id.as_str(), "observe" | "stop_observing")
+    )
+}
+
+fn core_request_requires_projection_capabilities(
+    request: &crate::protocol::core::CoreRequest,
+) -> bool {
+    core_request_is_projection_command(request)
+        || matches!(
+            request,
+            crate::protocol::core::CoreRequest::ProjectionSubscribe { .. }
+                | crate::protocol::core::CoreRequest::ProjectionResume { .. }
+                | crate::protocol::core::CoreRequest::ProjectionAck { .. }
+                | crate::protocol::core::CoreRequest::ProjectionUnsubscribe { .. }
+                | crate::protocol::core::CoreRequest::ProjectionSnapshotGet { .. }
+                | crate::protocol::core::CoreRequest::ProjectionArtifactRead { .. }
+                | crate::protocol::core::CoreRequest::ProjectionArtifactList { .. }
+        )
+}
+
+fn core_projection_unsubscribe_request_id(
+    request: &crate::protocol::core::CoreRequest,
+) -> Option<ProjectionSubscriptionId> {
+    match request {
+        crate::protocol::core::CoreRequest::ProjectionUnsubscribe { subscription_id } => {
+            Some(subscription_id.clone())
+        }
+        crate::protocol::core::CoreRequest::CommandExecute { request }
+            if request.command_id == "stop_observing" =>
+        {
+            let id = request.argument.trim_start().split_whitespace().next()?;
+            Some(ProjectionSubscriptionId::new(id))
+        }
+        _ => None,
+    }
+}
+
+fn core_projection_unsubscribed_response_id(
+    response: &CoreResponse,
+) -> Option<ProjectionSubscriptionId> {
+    match response {
+        CoreResponse::ProjectionUnsubscribed { subscription_id } => Some(subscription_id.clone()),
+        CoreResponse::CommandExecute { result }
+            if result.command_id == "stop_observing"
+                && result.status == crate::protocol::core::CommandOutcomeStatusDto::Completed =>
+        {
+            let nested = serde_json::from_value::<CoreResponse>(result.response.clone()?).ok()?;
+            match nested {
+                CoreResponse::ProjectionUnsubscribed { subscription_id } => Some(subscription_id),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+async fn cleanup_projection_unsubscribe_response(
+    projection_state: &Arc<Mutex<ProjectionConnectionState>>,
+    requested_id: Option<&ProjectionSubscriptionId>,
+    response: &CoreResponse,
+) -> bool {
+    let (Some(requested_id), Some(acknowledged_id)) = (
+        requested_id,
+        core_projection_unsubscribed_response_id(response),
+    ) else {
+        return false;
+    };
+    if requested_id != &acknowledged_id {
+        return false;
+    }
+    stop_projection_subscription(projection_state, requested_id).await
+}
+
+fn core_request_allowed_in_projection_mode(
+    request: &crate::protocol::core::CoreRequest,
+    mode: super::projection::ProjectionConnectionMode,
+) -> bool {
+    !core_request_requires_projection_capabilities(request)
+        || mode == super::projection::ProjectionConnectionMode::ProjectionPrimary
+}
+
 async fn handle_client(
     daemon: Arc<CoreDaemon>,
     stream: BoxCoreSocketIo,
@@ -450,18 +543,14 @@ async fn handle_client(
                     match frame {
                         CoreFrame::Request(envelope) => {
                             let request_id = envelope.request_id.clone();
-                            let projection_request = matches!(
-                                &envelope.payload,
-                                crate::protocol::core::CoreRequest::ProjectionSubscribe { .. }
-                                    | crate::protocol::core::CoreRequest::ProjectionResume { .. }
-                                    | crate::protocol::core::CoreRequest::ProjectionAck { .. }
-                                    | crate::protocol::core::CoreRequest::ProjectionUnsubscribe { .. }
-                                    | crate::protocol::core::CoreRequest::ProjectionSnapshotGet { .. }
-                                    | crate::protocol::core::CoreRequest::ProjectionArtifactRead { .. }
-                                    | crate::protocol::core::CoreRequest::ProjectionArtifactList { .. }
-                            );
-                            let projection_allowed = projection_state.lock().await.mode()
-                                == super::projection::ProjectionConnectionMode::ProjectionPrimary;
+                            let is_observe_command = core_request_is_observe(&envelope.payload);
+                            let unsubscribe_request_id =
+                                core_projection_unsubscribe_request_id(&envelope.payload);
+                            let projection_request_allowed =
+                                core_request_allowed_in_projection_mode(
+                                    &envelope.payload,
+                                    projection_state.lock().await.mode(),
+                                );
                             let artifact_scope_owned = match &envelope.payload {
                                 crate::protocol::core::CoreRequest::ProjectionArtifactRead {
                                     project_id,
@@ -477,7 +566,7 @@ async fn handle_client(
                             } else {
                                 false
                             };
-                            let mut response = if projection_request && !projection_allowed {
+                            let mut response = if !projection_request_allowed {
                                 if artifact_read_started {
                                     projection_state.lock().await.end_artifact_read();
                                     artifact_read_started = false;
@@ -514,12 +603,47 @@ async fn handle_client(
                             if artifact_read_started {
                                 projection_state.lock().await.end_artifact_read();
                             }
+                            let _ = cleanup_projection_unsubscribe_response(
+                                &projection_state,
+                                unsubscribe_request_id.as_ref(),
+                                &response,
+                            )
+                            .await;
                             // Install the daemon-issued receiver before the
                             // response is released. This closes the replay /
                             // live handoff window and makes the receiver the
                             // only source of projection-private events.
                             let lifecycle_seam = projection_state.lock().await.lifecycle_seam();
-                            let response_subscription_id = match &response {
+                            let nested_projection_response = match &response {
+                                CoreResponse::CommandExecute { result }
+                                    if is_observe_command
+                                        && result.command_id == "observe"
+                                        && result.status
+                                            == crate::protocol::core::CommandOutcomeStatusDto::Completed =>
+                                {
+                                    result
+                                        .response
+                                        .as_ref()
+                                        .and_then(|value| {
+                                            serde_json::from_value::<CoreResponse>(value.clone())
+                                                .ok()
+                                        })
+                                        .filter(|inner| {
+                                            matches!(
+                                                inner,
+                                                CoreResponse::ProjectionSubscribed { .. }
+                                                    | CoreResponse::ProjectionReplay {
+                                                        subscription_id: Some(_),
+                                                        ..
+                                                    }
+                                            )
+                                        })
+                                }
+                                _ => None,
+                            };
+                            let projection_handoff =
+                                nested_projection_response.as_ref().unwrap_or(&response);
+                            let response_subscription_id = match projection_handoff {
                                 CoreResponse::ProjectionSubscribed {
                                     subscription_id, ..
                                 }
@@ -553,7 +677,7 @@ async fn handle_client(
                             let install_result = if setup_failed {
                                 None
                             } else {
-                                match &response {
+                                match projection_handoff {
                                     CoreResponse::ProjectionSubscribed {
                                         subscription_id,
                                         descriptor,
@@ -819,7 +943,7 @@ async fn handle_client(
                             );
                             if !projection_supported {
                                 let subscription_ids =
-                                    cleanup_projection_state(&projection_state).await;
+                                    cleanup_projection_state(&projection_state, false).await;
                                 for subscription_id in subscription_ids {
                                     let _ = handle_request_for_client_bounded(
                                         &daemon,
@@ -965,7 +1089,7 @@ async fn handle_client(
     // contributions without touching session history.
     daemon.note_client_disconnected(&client_id);
 
-    let subscription_ids = cleanup_projection_state(&projection_state).await;
+    let subscription_ids = cleanup_projection_state(&projection_state, true).await;
     for subscription_id in subscription_ids {
         let _ = handle_request_for_client_bounded(
             &daemon,
@@ -1110,6 +1234,7 @@ async fn stop_projection_subscription(
 /// released. This is safe to call more than once.
 async fn cleanup_projection_state(
     projection_state: &Arc<Mutex<ProjectionConnectionState>>,
+    cancel_connection: bool,
 ) -> Vec<ProjectionSubscriptionId> {
     let (cancellation, mut subscriptions) = {
         let mut state = projection_state.lock().await;
@@ -1139,7 +1264,7 @@ async fn cleanup_projection_state(
     // calling this helper, so skipping the redundant fire when empty
     // changes nothing there. Each removed subscription is still
     // individually cancelled, aborted, and joined below.
-    if !subscriptions.is_empty() {
+    if cancel_connection && !subscriptions.is_empty() {
         cancellation.cancel();
     }
     let ids = subscriptions
@@ -1459,6 +1584,198 @@ async fn staged_socket_critical_delivery(
 mod tests {
     use super::*;
 
+    fn command_request(command_id: &str) -> crate::protocol::core::CoreRequest {
+        crate::protocol::core::CoreRequest::CommandExecute {
+            request: crate::protocol::core::CommandExecuteRequestDto {
+                scope: crate::protocol::core::CommandCatalogScopeDto {
+                    project_id: "project-1".into(),
+                    workspace_id: "workspace-1".into(),
+                    session_id: Some("session-1".into()),
+                },
+                command_id: command_id.into(),
+                form: String::new(),
+                argument: String::new(),
+                catalog_version: 1,
+            },
+        }
+    }
+
+    fn stop_observing_request(subscription_id: &str) -> crate::protocol::core::CoreRequest {
+        let mut request = command_request("stop_observing");
+        if let crate::protocol::core::CoreRequest::CommandExecute { request } = &mut request {
+            request.argument = subscription_id.to_string();
+        }
+        request
+    }
+
+    fn owned_subscription_for_test(id: &str) -> OwnedProjectionSubscription {
+        use crate::protocol::projection::replay::{
+            ProjectionCursor, ProjectionStreamDescriptor, ProjectionStreamId, ProjectionStreamKind,
+        };
+        let stream_id =
+            ProjectionStreamId::new("socket-unsubscribe-stream").expect("valid test stream id");
+        let descriptor = ProjectionStreamDescriptor {
+            stream_id: stream_id.clone(),
+            kind: ProjectionStreamKind::Session,
+            project_id: "project-1".into(),
+            workspace_id: Some("workspace-1".into()),
+            session_id: Some("session-1".into()),
+            projection_version: 1,
+            retention_floor_seq: 0,
+            high_water_seq: 0,
+            latest_checkpoint_seq: None,
+        };
+        OwnedProjectionSubscription::new(
+            ProjectionSubscriptionId::new(id),
+            descriptor,
+            ProjectionCursor {
+                stream_id,
+                event_seq: 0,
+                projection_version: 1,
+            },
+            0,
+            0,
+        )
+    }
+
+    fn nested_unsubscribe_response(subscription_id: &ProjectionSubscriptionId) -> CoreResponse {
+        let inner = CoreResponse::ProjectionUnsubscribed {
+            subscription_id: subscription_id.clone(),
+        };
+        CoreResponse::CommandExecute {
+            result: crate::protocol::core::CommandExecuteResultDto {
+                run_id: "run-1".into(),
+                command_id: "stop_observing".into(),
+                status: crate::protocol::core::CommandOutcomeStatusDto::Completed,
+                summary: "stopped".into(),
+                lines: Vec::new(),
+                report: None,
+                started_at_ms: 0,
+                completed_at_ms: 1,
+                response: Some(serde_json::to_value(inner).expect("serialize unsubscribe ack")),
+            },
+        }
+    }
+
+    #[test]
+    fn observe_and_stop_observing_require_projection_capability_negotiation() {
+        use super::super::projection::ProjectionConnectionMode;
+
+        let observe = command_request("observe");
+        let stop = stop_observing_request("subscription-1");
+        for request in [&observe, &stop] {
+            assert!(!core_request_allowed_in_projection_mode(
+                request,
+                ProjectionConnectionMode::Negotiating,
+            ));
+            assert!(!core_request_allowed_in_projection_mode(
+                request,
+                ProjectionConnectionMode::RawCompatibility,
+            ));
+            assert!(core_request_allowed_in_projection_mode(
+                request,
+                ProjectionConnectionMode::ProjectionPrimary,
+            ));
+        }
+        assert!(core_request_allowed_in_projection_mode(
+            &command_request("status"),
+            ProjectionConnectionMode::Negotiating,
+        ));
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_responses_release_only_the_matching_owned_subscription() {
+        let projection = Arc::new(Mutex::new(ProjectionConnectionState::new("socket-test")));
+        let keep = ProjectionSubscriptionId::new("keep");
+        let direct = ProjectionSubscriptionId::new("direct");
+        {
+            let mut state = projection.lock().await;
+            state
+                .insert_subscription(owned_subscription_for_test("keep"))
+                .unwrap();
+            state
+                .insert_subscription(owned_subscription_for_test("direct"))
+                .unwrap();
+        }
+
+        let direct_request = crate::protocol::core::CoreRequest::ProjectionUnsubscribe {
+            subscription_id: direct.clone(),
+        };
+        let requested_id = core_projection_unsubscribe_request_id(&direct_request);
+        assert_eq!(requested_id, Some(direct.clone()));
+        let failed = CoreResponse::Error {
+            code: "projection_subscription_not_owned".into(),
+            message: "not owned".into(),
+        };
+        assert!(
+            !cleanup_projection_unsubscribe_response(&projection, requested_id.as_ref(), &failed,)
+                .await
+        );
+        let wrong_ack = CoreResponse::ProjectionUnsubscribed {
+            subscription_id: keep.clone(),
+        };
+        assert!(
+            !cleanup_projection_unsubscribe_response(
+                &projection,
+                requested_id.as_ref(),
+                &wrong_ack,
+            )
+            .await
+        );
+        assert!(projection.lock().await.owns(&direct));
+        assert!(projection.lock().await.owns(&keep));
+
+        let direct_ack = CoreResponse::ProjectionUnsubscribed {
+            subscription_id: direct.clone(),
+        };
+        assert!(
+            cleanup_projection_unsubscribe_response(
+                &projection,
+                requested_id.as_ref(),
+                &direct_ack,
+            )
+            .await
+        );
+        assert!(!projection.lock().await.owns(&direct));
+        assert!(projection.lock().await.owns(&keep));
+
+        for cycle in 0..40 {
+            let id = ProjectionSubscriptionId::new(format!("cycle-{cycle}"));
+            projection
+                .lock()
+                .await
+                .insert_subscription(owned_subscription_for_test(id.as_str()))
+                .expect("freed connection slot should accept another subscription");
+            let request = if cycle % 2 == 0 {
+                crate::protocol::core::CoreRequest::ProjectionUnsubscribe {
+                    subscription_id: id.clone(),
+                }
+            } else {
+                stop_observing_request(id.as_str())
+            };
+            let requested_id = core_projection_unsubscribe_request_id(&request);
+            assert_eq!(requested_id.as_ref(), Some(&id));
+            let response = if cycle % 2 == 0 {
+                CoreResponse::ProjectionUnsubscribed {
+                    subscription_id: id.clone(),
+                }
+            } else {
+                nested_unsubscribe_response(&id)
+            };
+            assert!(
+                cleanup_projection_unsubscribe_response(
+                    &projection,
+                    requested_id.as_ref(),
+                    &response,
+                )
+                .await
+            );
+            let state = projection.lock().await;
+            assert!(!state.owns(&id));
+            assert_eq!(state.subscriptions().count(), 1, "unrelated owner remains");
+        }
+    }
+
     #[test]
     fn listener_rejects_nonlocal_endpoint_schemes() {
         assert!(bind_listener(Path::new("tcp://127.0.0.1:9000")).is_err());
@@ -1479,11 +1796,42 @@ mod tests {
         )));
         let token = state.lock().await.cancellation();
         assert!(!token.is_cancelled());
-        let removed = cleanup_projection_state(&state).await;
+        let removed = cleanup_projection_state(&state, true).await;
         assert!(removed.is_empty());
         assert!(
             !token.is_cancelled(),
             "empty cleanup must not cancel the live connection"
+        );
+    }
+
+    #[tokio::test]
+    async fn active_observer_downgrade_keeps_connection_response_token_live() {
+        use super::super::projection::{ProjectionConnectionMode, ProjectionConnectionState};
+
+        let state = Arc::new(Mutex::new(ProjectionConnectionState::new(
+            "active-downgrade-test",
+        )));
+        let subscription_id = ProjectionSubscriptionId::new("active-downgrade-subscription");
+        state
+            .lock()
+            .await
+            .insert_subscription(owned_subscription_for_test(subscription_id.as_str()))
+            .expect("install active projection subscription");
+        state
+            .lock()
+            .await
+            .set_mode(ProjectionConnectionMode::RawCompatibility, None);
+        let token = state.lock().await.cancellation();
+
+        let removed = cleanup_projection_state(&state, false).await;
+        assert_eq!(removed, vec![subscription_id.clone()]);
+        assert!(
+            !token.is_cancelled(),
+            "downgrade must preserve response delivery"
+        );
+        assert!(
+            state.lock().await.subscriptions().next().is_none(),
+            "downgrade removes the local observer subscription"
         );
     }
     use crate::protocol::core::{CoreEvent, EventEnvelope, PROTOCOL_VERSION};

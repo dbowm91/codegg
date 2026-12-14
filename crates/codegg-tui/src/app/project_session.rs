@@ -350,5 +350,6 @@ impl App {
     /// disables projection-primary mode.
     pub fn enter_projection_raw_compatibility(&mut self, reason: impl Into<String>) {
         self.projection_client.enter_raw_compatibility(reason);
+        crate::commands::observe::stop_observing_for_unsupported_projection(self);
     }
 }

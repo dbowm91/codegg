@@ -12,10 +12,7 @@ tags:
 
 # TUI Module Guide
 
-Operational guide for changing `crates/codegg-tui/`. The module contract, the per-invariant
-narrative and the worked examples live in `architecture/tui.md`; this skill is the rule list. Each
-rule names the symbol or guard that enforces it, and — where the wrong shape is the lesson — what a
-violation looks like.
+Guide to `crates/codegg-tui/`; contract: `architecture/tui.md`. Each rule names its enforcing symbol/guard.
 
 ## Layout
 
@@ -114,14 +111,14 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 
 **Project scope.**
 
-- **Startup registers the launch directory; the resolver never does.**
-  `ensure_bound_project_context` registers workspace then project, idempotent for a canonical root;
-  `ProjectContextResolver` is catalog-only.
-- **Resolve `App::project_execution_context()` before spawning project-scoped work.** The active tab
-  is the authority — never process cwd or the `session_state.project_dir` mirror.
-- **Prompt creation captures immutable text and a scope token.** `App::send_prompt` captures the
-  text plus `ProjectExecutionContext`/`UiRouteToken` and starts the registered
-  `PromptSessionCreated` continuation.
+- **Startup registers the launch directory; the resolver never does** (`ensure_bound_project_context`;
+  `ProjectContextResolver` is catalog-only).
+- **A missing project tab is never a refusal.** `resolve_composer_target` materializes the tab
+  **before** `UiRouteToken`; only missing data or `TabCapacity` refuses, and capacity never closes a
+  tab. Never reuse another workspace's session.
+- **Task surfaces keep captured authority:** `ProjectGet` materializes the captured tab; stale
+  completions drop; `capture_route` is typed `ComposerRefusal`. Prompts capture after materialization.
+- **Sessionless refusals:** `architecture/tui.md`, `scripts/check_no_session_named_refusals.py`.
 
 **Command catalog and the side column.**
 
@@ -129,7 +126,7 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   presentation metadata that authorize nothing. `ActionKey::all()` is the configurable set;
   `InputAction::Char` is the exception.
 - **`SidePanelHost` owns the side column:** active `SidePanelId`, focus and `PanelPlacement`
-  (`Right` default), persisted as `ui.panel_placement` and changed with `p`. The placement strip is
+  (`Right` default), persisted as `ui.panel_placement` and changed with `p`. Placement strip is
   display-only.
 - **A hosted panel is data, not branches.** Variant plus `SidePanelId::ALL` entry plus
   `label`/`title`/`hint`/`config_key` arms; the host builds `HostPanel` from `ALL` filtered on
@@ -529,9 +526,8 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 
 - **The box renders, it does not decide.** It must never sort, filter or reorder
   `SessionState::user_prompt_queue`; the daemon owns the ordinal. Selection follows `entry_id`
-  across a fresh projection, not the index — index-keyed selection slides the cursor onto a
-  different prompt when a row disappears, and the `d` after that deletes something the user never
-  selected.
+  across projections, not the index; index-keyed selection slides the cursor onto another
+  prompt and a later `d` deletes the wrong one.
 - **Advertise only keys `handle_key` implements.** M004 owns `j/k`, `r`, `d`; M005 adds `a`, `e`,
   `[`/`]`. Naming one that does not exist in the hint *or* `EMPTY_STATE` teaches a dead key. `Esc`
   is handled but deliberately not hinted, like `TreeDialog`, because the modal host claims it first.
@@ -552,10 +548,9 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 
 - **Guard the text step structurally, not per letter.** `handle_key` matches `is_text_step()`
   **first, as a separate match**, and returns from it, so the browsing arm is unreachable while a
-  composer is open. A per-arm `if !self.is_text_step()` eventually ships a sixth action with a
-  missing guard — and typing `d` into a prompt then deletes a prompt. Copy
-  `ConnectDialog::is_text_input_step`'s shape; never add a shared `App`-level `captures_text`
-  predicate.
+  composer is open. A per-arm `if !self.is_text_step()` lets a sixth action skip the guard and
+  typing `d` deletes a prompt. Copy `ConnectDialog::is_text_input_step`'s shape; never add a shared
+  `App`-level `captures_text` predicate.
 - **Reorder's permutation is built from `pending` rows only.** The projection carries `pending`
   *and* `delivering`, but `reorder` checks against `status = 'pending'` with exact length equality,
   so naming a delivering row earns `user_prompt_queue_order_mismatch`.
@@ -627,18 +622,20 @@ executable form.
 
 ## Testing
 
-The default socket-connected TUI owns a session-scoped projection separately from `/observe`.
-`set_session`, active-tab switch, and reconnect start a generation-fenced subscription; the
-completion validates project/session/tab and stream identity first. Until
-the fresh snapshot lands, `Ctrl+T`, `/sessions` and the sidebar show loading or unavailable state
-instead of claiming an empty session. Keep the live-event pre-install queue bounded and drain it
-only after installation. Never route projection events through `AppMode` or the raw session event
-subscription.
+The socket-connected TUI owns a session-scoped projection separately from `/observe`.
+`set_session`, tab switch, and reconnect start a generation-fenced subscription validating
+project/session/tab and stream identity; until the snapshot lands, `Ctrl+T`, `/sessions` and the
+sidebar show loading or unavailable. Drain the bounded pre-install queue only after installation;
+never route projection events through `AppMode` or the raw session event subscription.
 
+Observer binding is separate: install the snapshot before replay; resume only while subscription,
+descriptor and snapshot stay bound (else fresh-subscribe); route by observer subscription/stream,
+ack accepted cursors and resync on gaps. Stop/revocation clears only observer state; its viewport
+replaces Workspace, outranks review/subagent tabs, header shows only locator/coarse status.
 
-Integration tests are families: run `cargo test -p codegg-tui --test tui_render -- <member>` (a
-member is a filter, not a target). Rendering tests assert on buffers; inject wall-clock time.
+Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <member>`
+(`<member>` is a filter, not a target). Rendering tests assert on buffers; inject wall-clock time.
 
 ## Source verification
 
-Checked 2026-12-08: `crates/codegg-tui/src/components/toast.rs::ToastManager::render` (clears its area with `ratatui::widgets::Clear`) and `crates/codegg-tui/src/components/messages.rs::MessagesWidget::add_tool_call`.
+Checked 2026-12-14: `architecture/tui.md`; `crates/codegg-tui/src/commands/workspace_dashboard.rs::resolve_composer_target`; `crates/codegg-tui/src/commands/work_orders.rs::capture_route`.

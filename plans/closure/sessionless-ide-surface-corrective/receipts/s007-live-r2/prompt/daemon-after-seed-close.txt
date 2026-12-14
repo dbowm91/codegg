@@ -1,0 +1,13 @@
+Daemon is running
+  Daemon ID: codegg-6e342ff3
+  Generation: 9ae3e5bb-65e4-4f5a-9987-c5def9a3ce8a
+  PID: 67652
+  Started: 2026-12-14T18:56:48.792086+00:00
+  Protocol: v2
+  Binary: 0.1.0
+  Endpoint: unix:///Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/target/s7r/pd/core.sock
+  Uptime: 4s
+  Active sessions: 1
+  Connected clients: 1
+    Session: c7cb4b4c (Idle)
+  Scratch: 0 tree(s), 0 B

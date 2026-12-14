@@ -1190,6 +1190,318 @@ async fn real_core_projection_delivery_is_ordered_and_connection_owned() {
 
     projection_event(&daemon, "project-b", "session-b", "turn-b").await;
     assert_eq!(next_core_projection_event(&mut client_b).await, Some(sub_b));
+
+    let unsubscribe = send_core_request(
+        &mut client_a,
+        "unsubscribe-a",
+        CoreRequest::ProjectionUnsubscribe {
+            subscription_id: sub_a.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        unsubscribe,
+        CoreResponse::ProjectionUnsubscribed { subscription_id } if subscription_id == sub_a
+    ));
+    wait_projection_subscription_count(&daemon, 1).await;
+    projection_event(
+        &daemon,
+        "project-a",
+        "session-a",
+        "turn-after-direct-unsubscribe",
+    )
+    .await;
+    assert!(
+        timeout(
+            Duration::from_millis(250),
+            next_core_projection_event(&mut client_a)
+        )
+        .await
+        .is_err(),
+        "a stopped direct subscription must not forward later projection events"
+    );
+
+    for cycle in 0..40 {
+        let subscribe_id = format!("subscribe-cleanup-{cycle}");
+        let subscription = core_subscribe(&mut client_a, &subscribe_id, "project-a").await;
+        let unsubscribe_id = format!("unsubscribe-cleanup-{cycle}");
+        let response = send_core_request(
+            &mut client_a,
+            &unsubscribe_id,
+            CoreRequest::ProjectionUnsubscribe {
+                subscription_id: subscription.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(
+            response,
+            CoreResponse::ProjectionUnsubscribed { subscription_id } if subscription_id == subscription
+        ));
+        wait_projection_subscription_count(&daemon, 1).await;
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_core_observe_command_hands_off_live_projection_and_cleans_up() {
+    let workspace_root = tempfile::tempdir().expect("workspace directory");
+    let (address, daemon, probe, server) =
+        spawn_server_with_seam_and_probe(ProjectionLifecycleSeam::default()).await;
+    let mut client = connect(address, "/core").await;
+    core_projection_handshake(&mut client, "observe-handoff").await;
+
+    let workspace = match send_core_request(
+        &mut client,
+        "observe-workspace-register",
+        CoreRequest::WorkspaceRegister {
+            root: workspace_root.path().to_string_lossy().into_owned(),
+        },
+    )
+    .await
+    {
+        CoreResponse::WorkspaceSnapshot { workspace } => workspace,
+        other => panic!("workspace registration failed: {other:?}"),
+    };
+    let project = match send_core_request(
+        &mut client,
+        "observe-project-register",
+        CoreRequest::ProjectRegister {
+            request: codegg::protocol::dto::ProjectRegisterRequestDto {
+                workspace_id: workspace.workspace_id.clone(),
+                display_name: "observe handoff test".into(),
+                description: None,
+                tags: Vec::new(),
+                repository_id: None,
+                source: "tui-launch".into(),
+            },
+        },
+    )
+    .await
+    {
+        CoreResponse::ProjectRegistered { project } => project,
+        other => panic!("project registration failed: {other:?}"),
+    };
+
+    let root = workspace_root.path().to_string_lossy().into_owned();
+    let attached_session = match send_core_request(
+        &mut client,
+        "observe-attached-session",
+        CoreRequest::SessionCreate {
+            directory: root.clone(),
+            title: Some("attached".into()),
+            project_id: Some(project.project_id.clone()),
+            workspace_id: Some(workspace.workspace_id.clone()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
+        },
+    )
+    .await
+    {
+        CoreResponse::Session { session } => session,
+        other => panic!("attached session creation failed: {other:?}"),
+    };
+    let observed_session = match send_core_request(
+        &mut client,
+        "observe-target-session",
+        CoreRequest::SessionCreate {
+            directory: root,
+            title: Some("observed".into()),
+            project_id: Some(project.project_id.clone()),
+            workspace_id: Some(workspace.workspace_id.clone()),
+            origin: codegg::protocol::core::SessionOrigin::Explicit,
+        },
+    )
+    .await
+    {
+        CoreResponse::Session { session } => session,
+        other => panic!("observed session creation failed: {other:?}"),
+    };
+
+    let result = match send_core_request(
+        &mut client,
+        "observe-command",
+        CoreRequest::CommandExecute {
+            request: codegg::protocol::core::CommandExecuteRequestDto {
+                scope: codegg::protocol::core::CommandCatalogScopeDto {
+                    project_id: project.project_id.clone(),
+                    workspace_id: workspace.workspace_id.clone(),
+                    session_id: Some(attached_session.id.clone()),
+                },
+                command_id: "observe".into(),
+                form: String::new(),
+                argument: observed_session.id.clone(),
+                catalog_version: codegg_core::command_catalog::catalog_version(),
+            },
+        },
+    )
+    .await
+    {
+        CoreResponse::CommandExecute { result } => result,
+        other => panic!("observe command failed: {other:?}"),
+    };
+    assert_eq!(
+        result.status,
+        codegg::protocol::core::CommandOutcomeStatusDto::Completed,
+        "observe should complete before the live receiver is exercised: {:?}",
+        result.lines
+    );
+    let nested = serde_json::from_value::<CoreResponse>(
+        result.response.expect("observe returns its subscription"),
+    )
+    .expect("nested projection response");
+    let (subscription_id, stream_id) = match nested {
+        CoreResponse::ProjectionSubscribed {
+            subscription_id,
+            descriptor,
+            ..
+        } => (subscription_id, descriptor.stream_id),
+        other => panic!("observe must return ProjectionSubscribed, got {other:?}"),
+    };
+    wait_projection_subscription_count(&daemon, 1).await;
+
+    projection_event(
+        &daemon,
+        &project.project_id,
+        &observed_session.id,
+        "turn-observe-live",
+    )
+    .await;
+    let (live_subscription, live_stream, live_envelope) = timeout(
+        Duration::from_secs(2),
+        next_core_projection_envelope(&mut client),
+    )
+    .await
+    .expect("observe live event timeout")
+    .expect("observe live event");
+    assert_eq!(live_subscription, subscription_id);
+    assert_eq!(live_stream, stream_id);
+    assert!(matches!(
+        &live_envelope.payload,
+        codegg::protocol::projection::event::ProjectionEvent::TurnStarted { turn }
+            if turn.turn_id == "turn-observe-live"
+    ));
+
+    let mut active_subscription_id = subscription_id;
+    for cycle in 0..40 {
+        let stop_result = match send_core_request(
+            &mut client,
+            &format!("stop-observing-{cycle}"),
+            CoreRequest::CommandExecute {
+                request: codegg::protocol::core::CommandExecuteRequestDto {
+                    scope: codegg::protocol::core::CommandCatalogScopeDto {
+                        project_id: project.project_id.clone(),
+                        workspace_id: workspace.workspace_id.clone(),
+                        session_id: Some(attached_session.id.clone()),
+                    },
+                    command_id: "stop_observing".into(),
+                    form: String::new(),
+                    argument: active_subscription_id.as_str().to_owned(),
+                    catalog_version: codegg_core::command_catalog::catalog_version(),
+                },
+            },
+        )
+        .await
+        {
+            CoreResponse::CommandExecute { result } => result,
+            other => panic!("stop_observing command failed: {other:?}"),
+        };
+        assert_eq!(
+            stop_result.status,
+            codegg::protocol::core::CommandOutcomeStatusDto::Completed,
+            "stop_observing should complete for cycle {cycle}: {:?}",
+            stop_result.lines
+        );
+        let stopped = serde_json::from_value::<CoreResponse>(
+            stop_result
+                .response
+                .expect("stop_observing returns its acknowledgement"),
+        )
+        .expect("nested unsubscribe acknowledgement");
+        assert!(matches!(
+            stopped,
+            CoreResponse::ProjectionUnsubscribed { subscription_id }
+                if subscription_id == active_subscription_id
+        ));
+        wait_projection_subscription_count(&daemon, 0).await;
+
+        if cycle == 0 {
+            projection_event(
+                &daemon,
+                &project.project_id,
+                &observed_session.id,
+                "turn-after-stop-observing",
+            )
+            .await;
+            assert!(
+                timeout(
+                    Duration::from_millis(250),
+                    next_core_projection_envelope(&mut client)
+                )
+                .await
+                .is_err(),
+                "stop_observing must stop forwarding subsequent projection events"
+            );
+        }
+
+        if cycle < 39 {
+            let observe_result = match send_core_request(
+                &mut client,
+                &format!("observe-again-{cycle}"),
+                CoreRequest::CommandExecute {
+                    request: codegg::protocol::core::CommandExecuteRequestDto {
+                        scope: codegg::protocol::core::CommandCatalogScopeDto {
+                            project_id: project.project_id.clone(),
+                            workspace_id: workspace.workspace_id.clone(),
+                            session_id: Some(attached_session.id.clone()),
+                        },
+                        command_id: "observe".into(),
+                        form: String::new(),
+                        argument: observed_session.id.clone(),
+                        catalog_version: codegg_core::command_catalog::catalog_version(),
+                    },
+                },
+            )
+            .await
+            {
+                CoreResponse::CommandExecute { result } => result,
+                other => panic!("repeated observe command failed: {other:?}"),
+            };
+            assert_eq!(
+                observe_result.status,
+                codegg::protocol::core::CommandOutcomeStatusDto::Completed,
+                "observe should complete for cycle {cycle}: {:?}",
+                observe_result.lines
+            );
+            let observed = serde_json::from_value::<CoreResponse>(
+                observe_result
+                    .response
+                    .expect("observe returns its subscription"),
+            )
+            .expect("nested projection response");
+            active_subscription_id = match observed {
+                CoreResponse::ProjectionSubscribed {
+                    subscription_id, ..
+                } => subscription_id,
+                other => panic!("repeated observe must subscribe, got {other:?}"),
+            };
+            wait_projection_subscription_count(&daemon, 1).await;
+        }
+    }
+
+    client.close(None).await.expect("close observe client");
+    wait_projection_subscription_count(&daemon, 0).await;
+    timeout(Duration::from_millis(1500), async {
+        while probe.connection_cancel_count() == 0
+            || probe.send_count() == 0
+            || probe.receive_count() == 0
+            || probe.raw_event_count() == 0
+            || probe.cleanup_count() == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("core connection tasks should complete after unsubscribe cycles");
+    probe.assert_all_at_baseline();
     server.abort();
 }
 

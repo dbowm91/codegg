@@ -267,18 +267,53 @@ pub(crate) fn apply_presence_snapshot_loaded(
     }
 }
 
-fn report_missing_project(app: &mut App) {
-    app.messages_state
-        .toasts
-        .info("No active project — open a project tab first");
+fn resolve_collaborator_project(
+    app: &mut App,
+    intent: crate::app::state::workspace_view::PendingComposerTargetIntent,
+) -> Option<String> {
+    match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+        crate::commands::workspace_dashboard::ComposerTargetStart::Ready { context, .. } => {
+            match context
+                .project_id
+                .filter(|project_id| !project_id.is_empty())
+            {
+                Some(project_id) => Some(project_id),
+                None => {
+                    app.messages_state
+                        .toasts
+                        .error("No project is selected; choose a project first.");
+                    None
+                }
+            }
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+            if !crate::commands::workspace_dashboard::defer_composer_target_intent(
+                app, request_id, intent,
+            ) {
+                crate::commands::workspace_dashboard::cancel_composer_target_request(
+                    app, request_id,
+                );
+                app.messages_state
+                    .toasts
+                    .error("Could not retain the pending collaborator action");
+            }
+            None
+        }
+        crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+            app.messages_state.toasts.error(&refusal.to_string());
+            None
+        }
+    }
 }
 
 /// Render the collaborator panel for the active project, fetching on demand
 /// when the entry is missing or stale, then opening the scrollable dialog.
 /// No session state is mutated.
 pub(crate) fn show_collaborators(app: &mut App) {
-    let Some(project_id) = app.active_project_id().map(str::to_string) else {
-        report_missing_project(app);
+    let Some(project_id) = resolve_collaborator_project(
+        app,
+        crate::app::state::workspace_view::PendingComposerTargetIntent::ShowCollaborators,
+    ) else {
         return;
     };
     if app.presence.needs_refresh(&project_id) {
@@ -293,8 +328,10 @@ pub(crate) fn show_collaborators(app: &mut App) {
 
 /// Explicit `/collaborators refresh` path.
 pub(crate) fn refresh_collaborators(app: &mut App) {
-    let Some(project_id) = app.active_project_id().map(str::to_string) else {
-        report_missing_project(app);
+    let Some(project_id) = resolve_collaborator_project(
+        app,
+        crate::app::state::workspace_view::PendingComposerTargetIntent::RefreshCollaborators,
+    ) else {
         return;
     };
     // `start_refresh_presence` coalesces while loading; for an explicit user

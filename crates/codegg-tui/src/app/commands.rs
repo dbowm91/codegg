@@ -523,9 +523,7 @@ pub enum TuiCommand {
         messages: Vec<codegg::session::message::Message>,
         error: Option<String>,
     },
-    /// Provider Connections Milestone 3: trigger the connection
-    /// selection dialog refresh flow. Emitted when the dialog opens or
-    /// when the user requests an explicit reload.
+    /// Refresh the provider selection dialog flow.
     SessionSelectionRefresh {
         focus_connection_id: Option<String>,
     },
@@ -1400,11 +1398,20 @@ pub enum TuiCommand {
     /// observation (reconnect/lag/resync path).
     ObserveResumed {
         request_id: u64,
+        project_id: String,
         session_id: String,
+        subscription_id: Option<codegg::protocol::projection::replay::ProjectionSubscriptionId>,
         cursor: Option<codegg::protocol::projection::replay::ProjectionCursor>,
+        projection: Option<(
+            codegg::protocol::projection::replay::ProjectionStreamDescriptor,
+            codegg::protocol::projection::replay::ProjectionSnapshotBundle,
+        )>,
+        replay: Option<codegg::protocol::projection::replay::ProjectionReplayBatch>,
         last_delivered_seq: u64,
         error: Option<String>,
         unauthorized: bool,
+        unsupported: bool,
+        capabilities: Option<codegg::protocol::projection::caps::ProjectionCapabilities>,
         reconnect_epoch: u64,
     },
     /// Explicit stop of the active observation. Carries
@@ -1820,7 +1827,29 @@ pub enum TuiCommand {
     /// `ProjectGet` the detail uses.
     WorkspaceProjectLoaded {
         request_id: u64,
+        view_instance_id: uuid::Uuid,
+        generation: u64,
+        reconnect_epoch: u64,
         project_id: String,
+        project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
+        error: Option<String>,
+    },
+    /// Captured Task-view project resolved by ProjectGet.
+    TaskProjectMaterialized {
+        request_id: u64,
+        project_id: String,
+        workspace_id: String,
+        generation: u64,
+        reconnect_epoch: u64,
+        project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
+        error: Option<String>,
+    },
+    /// Captured confirmed-schedule project resolved by ProjectGet.
+    TaskScheduleProjectMaterialized {
+        request_id: u64,
+        project_id: String,
+        workspace_id: String,
+        reconnect_epoch: u64,
         project: Option<Box<codegg::protocol::dto::ProjectDetailsDto>>,
         error: Option<String>,
     },

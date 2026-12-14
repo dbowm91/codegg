@@ -50,6 +50,10 @@ impl ComposerMode {
 /// nothing here is durable until `WorkOrderCreate` succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskScheduleDraft {
+    /// Project whose authority opened this sheet; composer changes do not retarget it.
+    pub project_id: Option<String>,
+    /// Workspace captured with the sheet route; composer changes do not retarget it.
+    pub workspace_id: Option<String>,
     /// Delay/wait duration text (default `"0"`). Bounded duration forms
     /// only; ambiguous input fails validation in the modal.
     pub delay_text: String,
@@ -64,18 +68,11 @@ pub struct TaskScheduleDraft {
     pub lane_label: Option<String>,
     /// `all` or `any` when more than one nontrivial gate is enabled.
     pub gate_join: GateJoin,
-    /// External-trigger request. Enabled only when the server
-    /// advertises WorkOrder capability (which includes trigger management
-    /// on current daemons); otherwise the sheet
-    /// renders it disabled with a compatibility explanation and confirm
-    /// fails closed. When enabled it participates as a normal nontrivial
-    /// `ExternalTrigger` gate in `ReleaseGateSet`.
+    /// External-trigger gate; usable only when the server advertises trigger management,
+    /// otherwise the row is disabled and confirm fails closed.
     pub external_trigger: bool,
-    /// Whether the current server supports trigger management.
-    /// Seeded from the sheet prefetch (`WorkOrderCapabilities.supported`
-    /// on current daemons); older servers leave this `false` and the
-    /// external-trigger row stays disabled. Frontend hint only — the
-    /// daemon re-authorizes every trigger mutation.
+    /// Whether the server supports trigger management (frontend hint; the daemon
+    /// re-authorizes every trigger mutation).
     pub external_trigger_capable: bool,
     /// Focused queue-editor insertion position for a not-yet-created
     /// WorkOrder. `None` = append at end. When `sequential` is on
@@ -129,6 +126,8 @@ impl GateJoin {
 impl Default for TaskScheduleDraft {
     fn default() -> Self {
         Self {
+            project_id: None,
+            workspace_id: None,
             delay_text: "0".to_string(),
             not_before_text: String::new(),
             repeat_text: "1".to_string(),
@@ -700,6 +699,68 @@ pub fn flat_navigation_order(groups: &[(TaskViewSection, Vec<usize>)]) -> Vec<us
         .collect()
 }
 
+/// Immutable Task-view action; completion never treats the current selection as authority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingTaskViewAction {
+    Refresh,
+    Open {
+        work_order_id: String,
+    },
+    Reorder {
+        work_order_id: String,
+        delta: isize,
+    },
+    Detail {
+        work_order_id: String,
+    },
+    Cancel {
+        work_order_id: String,
+    },
+    Resume {
+        work_order_id: String,
+    },
+    TriggerSetup {
+        work_order_id: String,
+    },
+    TriggerCreate {
+        work_order_id: String,
+        trigger_ref: Option<String>,
+        key_prefix: Option<String>,
+    },
+    TriggerRefresh {
+        work_order_id: String,
+    },
+    TriggerRevoke {
+        work_order_id: String,
+        trigger_id: String,
+    },
+    TriggerRotate {
+        work_order_id: String,
+        trigger_id: Option<String>,
+    },
+}
+
+/// Project/workspace authority for one Task-view ProjectGet; a row DTO alone never opens a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingTaskViewProjectResolution {
+    pub request_id: u64,
+    pub project_id: String,
+    pub workspace_id: String,
+    pub generation: u64,
+    pub reconnect_epoch: u64,
+    pub action: PendingTaskViewAction,
+}
+
+/// ProjectGet authority for completing a confirmed Task schedule's captured project/workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingTaskScheduleProjectResolution {
+    pub request_id: u64,
+    pub project_id: String,
+    pub workspace_id: String,
+    pub reconnect_epoch: u64,
+    pub captured: crate::app::state::workspace_view::PendingTaskScheduleConfirm,
+}
+
 /// Project Task view state: bounded cached rows plus selection/scroll.
 /// `generation` invalidates late completions (another successful
 /// refresh/reorder bumps it; completions carrying an older generation
@@ -707,6 +768,10 @@ pub fn flat_navigation_order(groups: &[(TaskViewSection, Vec<usize>)]) -> Vec<us
 #[derive(Debug, Clone, Default)]
 pub struct TaskViewState {
     pub project_id: Option<String>,
+    /// Workspace captured from the project context that opened this view.
+    pub workspace_id: Option<String>,
+    pub project_resolution_request: crate::app::state::AsyncUiRequestState,
+    pub pending_project_resolution: Option<PendingTaskViewProjectResolution>,
     pub rows: Vec<TaskViewRow>,
     pub summary: Option<codegg::protocol::work_order::WorkOrderSummaryDto>,
     pub lanes: Vec<codegg::protocol::work_order::SequenceLaneDto>,

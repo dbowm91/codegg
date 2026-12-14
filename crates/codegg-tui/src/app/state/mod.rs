@@ -102,10 +102,11 @@ pub use work_orders::{
     move_queue_insert_position, parse_delay_duration, parse_not_before_ms, parse_repeat_count,
     prompt_preview, queue_insert_bounds, trigger_creation_key, trigger_rotation_key,
     validate_draft, ComposerMode, GateJoin, OneTimeBearer, OneTimeDeviceToken,
-    OneTimeTriggerSecret, PendingTaskCreate, TaskModelChoice, TaskScheduleDraft, TaskSheetField,
-    TaskViewRow, TaskViewSection, TaskViewState, TriggerSetupStatus, ValidatedSchedule,
-    HUMAN_TRIGGER_REF, MAX_DELAY_SECS, MAX_REPEAT_COUNT, MAX_SECTION_ROWS, MAX_TASK_VIEW_ROWS,
-    MAX_TRIGGER_BEARER_CHARS, MAX_TRIGGER_ID_CHARS,
+    OneTimeTriggerSecret, PendingTaskCreate, PendingTaskScheduleProjectResolution,
+    PendingTaskViewAction, PendingTaskViewProjectResolution, TaskModelChoice, TaskScheduleDraft,
+    TaskSheetField, TaskViewRow, TaskViewSection, TaskViewState, TriggerSetupStatus,
+    ValidatedSchedule, HUMAN_TRIGGER_REF, MAX_DELAY_SECS, MAX_REPEAT_COUNT, MAX_SECTION_ROWS,
+    MAX_TASK_VIEW_ROWS, MAX_TRIGGER_BEARER_CHARS, MAX_TRIGGER_ID_CHARS,
 };
 pub use workspace_dashboard::{
     dashboard_row_badge, WorkspaceDashboardRow, WorkspaceDashboardState, WorkspaceFocus,

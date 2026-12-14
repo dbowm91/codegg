@@ -1,6 +1,6 @@
 //! Deferred TUI actions that require a session.
 
-use crate::app::state::{ProjectExecutionContext, UiRouteToken};
+use crate::app::state::UiRouteToken;
 use crate::app::{App, TuiCommand};
 use crate::async_cmd::spawn_scoped_registered_tui_task;
 use crate::task_lifecycle::TuiTaskKind;
@@ -42,7 +42,6 @@ pub(crate) enum DeferredAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionCreateRefusal {
     CoreClientUnavailable,
-    ProjectTabUnavailable,
     ProjectContextUnavailable(String),
     CommandChannelUnavailable,
 }
@@ -53,7 +52,6 @@ impl SessionCreateRefusal {
             Self::CoreClientUnavailable => {
                 "Core client unavailable; cannot start the requested action".to_string()
             }
-            Self::ProjectTabUnavailable => "No active project tab".to_string(),
             Self::ProjectContextUnavailable(reason) => {
                 format!("Cannot resolve the selected project context: {reason}")
             }
@@ -69,6 +67,12 @@ pub(crate) fn with_session(app: &mut App, action: DeferredAction) -> bool {
     if has_bound_session(app) {
         run_deferred_action(app, action);
         return true;
+    }
+    if app.is_ws_attach_transport() {
+        app.messages_state
+            .toasts
+            .error("The attached session is not bound to the selected project and workspace");
+        return false;
     }
 
     if app.pending_session_actions.len() >= MAX_DEFERRED_ACTIONS {
@@ -90,14 +94,20 @@ pub(crate) fn start_pending_session_create(app: &mut App) {
     if app.session_seam_create_started || app.pending_session_actions.is_empty() {
         return;
     }
+    if app
+        .dialog_state
+        .workspace_composer_target_intent
+        .as_ref()
+        .is_some_and(|pending| {
+            matches!(
+                pending.intent,
+                crate::app::state::workspace_view::PendingComposerTargetIntent::SessionCreate
+            )
+        })
+    {
+        return;
+    }
 
-    let (context, tab_id) = match capture_create_scope(app) {
-        Ok(scope) => scope,
-        Err(refusal) => {
-            refuse_pending_actions(app, refusal);
-            return;
-        }
-    };
     let Some(core_client) = app.core_client.clone() else {
         refuse_pending_actions(app, SessionCreateRefusal::CoreClientUnavailable);
         return;
@@ -106,19 +116,75 @@ pub(crate) fn start_pending_session_create(app: &mut App) {
         refuse_pending_actions(app, SessionCreateRefusal::CommandChannelUnavailable);
         return;
     };
+    let (context, tab_id) =
+        match crate::commands::workspace_dashboard::begin_composer_target_resolution(app) {
+            crate::commands::workspace_dashboard::ComposerTargetStart::Ready {
+                context,
+                tab_id,
+            } => (context, tab_id),
+            crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
+                let stored = crate::commands::workspace_dashboard::defer_composer_target_intent(
+                    app,
+                    request_id,
+                    crate::app::state::workspace_view::PendingComposerTargetIntent::SessionCreate,
+                );
+                if !stored {
+                    crate::commands::workspace_dashboard::cancel_composer_target_request(
+                        app, request_id,
+                    );
+                    refuse_pending_actions(
+                        app,
+                        SessionCreateRefusal::ProjectContextUnavailable(
+                            "Could not retain the pending project action".to_string(),
+                        ),
+                    );
+                }
+                return;
+            }
+            crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
+                refuse_pending_actions(
+                    app,
+                    SessionCreateRefusal::ProjectContextUnavailable(refusal.to_string()),
+                );
+                return;
+            }
+        };
+    let live_context = crate::commands::workspace_dashboard::composer_execution_context(app);
+    let live_tab_id = crate::commands::workspace_dashboard::composer_tab_id(app);
+    if live_context.as_ref() != Ok(&context)
+        || live_tab_id.as_ref() != Some(&tab_id)
+        || app.active_tab_id().as_ref() != Some(&tab_id)
+    {
+        refuse_pending_actions(
+            app,
+            SessionCreateRefusal::ProjectContextUnavailable(
+                "The selected project context changed before the action could start".to_string(),
+            ),
+        );
+        return;
+    }
+    if has_bound_session(app) {
+        while let Some(action) = app.pending_session_actions.pop_front() {
+            run_deferred_action(app, action);
+        }
+        return;
+    }
+    if app.is_ws_attach_transport() || context.session_id.is_some() {
+        refuse_pending_actions(
+            app,
+            SessionCreateRefusal::ProjectContextUnavailable(
+                "The selected context already names a session that is not bound here".to_string(),
+            ),
+        );
+        return;
+    }
 
     let request_id = app.session_seam_create_request.begin();
     let route = UiRouteToken::new(
         Some(tab_id.clone()),
-        context
-            .project_id
-            .clone()
-            .or_else(|| app.active_project_id().map(str::to_string)),
-        context
-            .workspace_id
-            .clone()
-            .or_else(|| app.active_workspace_id().map(str::to_string)),
-        app.active_session_id().map(str::to_string),
+        context.project_id.clone(),
+        context.workspace_id.clone(),
+        context.session_id.clone(),
         app.view_switch.active_view_epoch,
         app.routing_registry.reconnect_epoch,
         request_id,
@@ -213,7 +279,13 @@ pub(crate) fn apply_pending_session_create(
         );
         return;
     };
-    if !route.matches(&check) || has_bound_session(app) {
+    if !route.matches(&check)
+        || route.tab_id != check.tab_id
+        || route.project_id != check.project_id
+        || route.workspace_id != check.workspace_id
+        || route.session_id != check.session_id
+        || has_bound_session(app)
+    {
         fail_current_create(
             app,
             request_id,
@@ -234,7 +306,7 @@ pub(crate) fn apply_pending_session_create(
         );
         return;
     };
-    if session.id.is_empty() {
+    if session.id.trim().is_empty() {
         fail_current_create(
             app,
             request_id,
@@ -242,14 +314,11 @@ pub(crate) fn apply_pending_session_create(
         );
         return;
     }
-    if context
-        .project_id
-        .as_deref()
-        .is_some_and(|project_id| project_id != session.project_id)
-        || context
-            .workspace_id
-            .as_deref()
-            .is_some_and(|workspace_id| Some(workspace_id) != session.workspace_id.as_deref())
+    let session_project_id =
+        (!session.project_id.is_empty()).then_some(session.project_id.as_str());
+    if context.session_id.is_some()
+        || context.project_id.as_deref() != session_project_id
+        || context.workspace_id.as_deref() != session.workspace_id.as_deref()
     {
         fail_current_create(
             app,
@@ -280,20 +349,10 @@ pub(crate) fn apply_pending_session_create(
     }
 }
 
-fn capture_create_scope(
-    app: &App,
-) -> Result<(ProjectExecutionContext, crate::app::state::ProjectTabId), SessionCreateRefusal> {
-    if app.core_client.is_none() {
-        return Err(SessionCreateRefusal::CoreClientUnavailable);
-    }
-    if app.tui_cmd_tx.is_none() {
-        return Err(SessionCreateRefusal::CommandChannelUnavailable);
-    }
-    let tab_id = crate::commands::workspace_dashboard::composer_tab_id(app)
-        .ok_or(SessionCreateRefusal::ProjectTabUnavailable)?;
-    let context = crate::commands::workspace_dashboard::composer_execution_context(app)
-        .map_err(SessionCreateRefusal::ProjectContextUnavailable)?;
-    Ok((context, tab_id))
+pub(crate) fn fail_pending_target_resolution(app: &mut App, error: String) {
+    app.pending_session_actions.clear();
+    clear_pending_state(app);
+    app.messages_state.toasts.error(&error);
 }
 
 fn current_route_check(app: &App) -> Option<crate::app::state::RouteCheck> {
@@ -309,10 +368,35 @@ fn current_route_check(app: &App) -> Option<crate::app::state::RouteCheck> {
 }
 
 fn has_bound_session(app: &App) -> bool {
-    app.session_state
+    let (Ok(context), Some(tab_id)) = (
+        crate::commands::workspace_dashboard::composer_execution_context(app),
+        crate::commands::workspace_dashboard::composer_tab_id(app),
+    ) else {
+        return false;
+    };
+    if app.active_tab_id().as_ref() != Some(&tab_id) {
+        return false;
+    }
+    let Some(tab) = app.project_tabs.get(&tab_id) else {
+        return false;
+    };
+    let Some(session) = app
+        .session_state
         .session
         .as_ref()
-        .is_some_and(|session| !session.id.is_empty())
+        .filter(|session| !session.id.trim().is_empty())
+    else {
+        return false;
+    };
+    let session_project_id =
+        (!session.project_id.is_empty()).then_some(session.project_id.as_str());
+    tab.project_id == context.project_id
+        && tab.workspace_id == context.workspace_id
+        && tab.session_id == context.session_id
+        && context.session_id.as_deref() == Some(session.id.as_str())
+        && tab.session_id.as_deref() == Some(session.id.as_str())
+        && context.project_id.as_deref() == session_project_id
+        && context.workspace_id.as_deref() == session.workspace_id.as_deref()
 }
 
 fn run_deferred_action(app: &mut App, action: DeferredAction) {
@@ -403,12 +487,24 @@ fn clear_pending_state(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::state::ProjectExecutionContext;
     use async_trait::async_trait;
     use codegg::core::CoreClient;
     use codegg::protocol::core::{CoreEvent, EventEnvelope, RequestEnvelope};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::sync::mpsc;
+
+    fn app_with_project_scope() -> App {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active project tab");
+        tab.project_id = Some("project-1".to_string());
+        tab.workspace_id = Some("workspace-1".to_string());
+        app
+    }
 
     fn bound_session(id: &str) -> codegg::session::Session {
         codegg::session::Session {
@@ -538,24 +634,44 @@ mod tests {
     }
 
     #[test]
-    fn runs_immediately_when_a_nonempty_session_is_bound() {
-        let mut app = App::new_for_testing("/tmp".to_string());
-        app.session_state.session = Some(bound_session("existing-session"));
+    fn runs_immediately_when_a_session_matches_the_active_tab() {
+        let mut app = app_with_project_scope();
+        let tab = app.project_tabs.active_mut().unwrap();
+        tab.session_id = Some("existing-session".to_string());
+        let mut session = bound_session("existing-session");
+        session.project_id = "project-1".to_string();
+        session.workspace_id = Some("workspace-1".to_string());
+        app.session_state.session = Some(session);
 
         assert!(with_session(
             &mut app,
             DeferredAction::OpenConnectionSelection
         ));
 
-        assert!(app.dialog_state.connection_selection_dialog.is_some());
-        assert!(app.session_seam_create_request.request_id() == 0);
+        assert_eq!(
+            app.dialog_state
+                .connection_selection_dialog
+                .as_ref()
+                .map(|dialog| dialog.session_id.as_str()),
+            Some("existing-session")
+        );
+        assert_eq!(app.session_seam_create_request.request_id(), 0);
         assert!(app.pending_session_actions.is_empty());
     }
 
     #[test]
-    fn enqueues_then_drains_actions_after_successful_create() {
-        let mut app = App::new_for_testing("/tmp".to_string());
+    fn selected_workspace_action_replaces_mismatched_bound_session_with_target_session() {
+        let mut app = app_with_project_scope();
+        let mut prior = bound_session("session-a");
+        prior.project_id = "project-1".to_string();
+        prior.workspace_id = Some("workspace-a".to_string());
+        app.session_state.session = Some(prior);
+        let target = app.project_tabs.active_mut().unwrap();
+        target.workspace_id = Some("workspace-b".to_string());
+        target.session_id = None;
+
         let (request_id, context) = pending_create(&mut app);
+        assert_eq!(context.workspace_id.as_deref(), Some("workspace-b"));
         assert!(with_session(
             &mut app,
             DeferredAction::OpenConnectionSelection
@@ -570,10 +686,9 @@ mod tests {
             app.session_state
                 .session
                 .as_ref()
-                .map(|session| session.id.as_str()),
-            Some("created-session")
+                .map(|session| (session.id.as_str(), session.workspace_id.as_deref())),
+            Some(("created-session", Some("workspace-b")))
         );
-        assert!(app.dialog_state.connection_selection_dialog.is_some());
         assert_eq!(
             app.dialog_state
                 .connection_selection_dialog
@@ -583,9 +698,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn stale_route_completion_does_not_run_deferred_action() {
+        let mut app = app_with_project_scope();
+        let (request_id, context) = pending_create(&mut app);
+        assert!(with_session(
+            &mut app,
+            DeferredAction::OpenConnectionSelection
+        ));
+        app.project_tabs.active_mut().unwrap().workspace_id = Some("workspace-changed".to_string());
+
+        apply_pending_session_create(&mut app, request_id, Some(created_dto(&context)), None);
+
+        assert!(app.session_state.session.is_none());
+        assert!(app.dialog_state.connection_selection_dialog.is_none());
+        assert!(app.pending_session_actions.is_empty());
+        assert!(last_toast(&app).contains("Active project changed"));
+    }
+
     #[tokio::test]
     async fn two_immediate_actions_share_one_session_create() {
-        let mut app = App::new_for_testing("/tmp".to_string());
+        let mut app = app_with_project_scope();
         let requests = Arc::new(AtomicUsize::new(0));
         app.set_core_client(Arc::new(CountingClient {
             requests: requests.clone(),
@@ -608,7 +741,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_seam_arms_an_action_origin_create() {
-        let mut app = App::new_for_testing("/tmp".to_string());
+        let mut app = app_with_project_scope();
         let payloads = Arc::new(std::sync::Mutex::new(Vec::new()));
         app.set_core_client(Arc::new(RecordingClient {
             payloads: payloads.clone(),

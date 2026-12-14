@@ -1,0 +1,9 @@
+manifest=/Users/davidbowman/projects/codegg/.worktrees/feat-auto-20261128-eff72923/plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/prompt/before-tab-manifest.json
+mode=target_absent
+target_project_id=7e578553-3fb6-4ced-9434-d14a749446d4
+anchor_project_id=711353d4-cb04-42f8-83e5-7c2378c7c009
+written_at=None
+daemon_instance_hint=None
+tab_project_ids=['711353d4-cb04-42f8-83e5-7c2378c7c009']
+active_project_id=711353d4-cb04-42f8-83e5-7c2378c7c009
+active_session_id=None

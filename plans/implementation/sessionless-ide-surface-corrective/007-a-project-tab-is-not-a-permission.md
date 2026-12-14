@@ -1,6 +1,9 @@
 # Sessionless IDE Surface Milestone 007 — A project tab is not a permission
 
-Status: proposed
+Status: active — implementation and isolated live receipts complete; independent acceptance review FAIL on open guards/reconciliation; not closed
+Acceptance follow-up: `plans/implementation/sessionless-ide-surface-corrective/007-acceptance-follow-up.md` (records the current dirty baseline and outstanding evidence).
+Acceptance status: `plans/closure/sessionless-ide-surface-corrective/007-status.md` (actual non-closed outcome).
+Receipt package: `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/`.
 Repository baseline: `58a98df44` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` §2 (I3), §7
@@ -14,10 +17,9 @@ Primary class: invariant
 
 ## Status vocabulary
 
-`proposed` is outside `plans/implementation/README.md`'s five-word vocabulary. It is the registry's
-word for "exists but is not approved for execution", and seven implementation plans on this tree
-already carry it. This plan is a corrective pass under accepted ADRs, so no architectural decision is
-open; promotion to `ready for handoff` needs only the owner's word.
+Implementation and acceptance work is active under the owner's direction. The S006 refusal-manifest
+interface and the evidence and guard gates in the acceptance follow-up remain open; active does not
+mean the milestone has been accepted.
 
 ## 1. Objective (one bounded outcome)
 
@@ -264,3 +266,7 @@ scripts/verify.sh quick
   stale on arrival — the failure is silent and looks like a daemon bug.
 - Do not touch project registration, the trust grant or the trust dialog. They are S002's landed
   work and this plan's invariants depend on them.
+
+## Source verification
+
+2026-12-14 — checked the current resolver, retired-literal search and disposition guard reports; the original site inventory is historical. The acceptance follow-up records remaining evidence and dependencies.

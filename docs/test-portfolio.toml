@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19242
-banked_on = "2026-12-11"
-banked_at = "57e83eff2d70ec2af53c1d61f521931fd3b124f8"
-reason = "S005 adds the twelve tests its plan requires: seven listing members, the v103 upgrade, the seam origin, two launch cases and the painted-frame assertion"
+ceiling = 19333
+banked_on = "2026-12-14"
+banked_at = "8e8af4aa3386c2f474d68e30128d02c56a3aeab0"
+reason = "S007 resolver, task-materialization, stale-selection, capacity and route-refusal regressions plus observer lifecycle and read-only support"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

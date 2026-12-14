@@ -1,0 +1,163 @@
+ M .opencode/skills/lsp-ide/SKILL.md
+ M .opencode/skills/tui/SKILL.md
+ M AGENTS.md
+ M Cargo.lock
+ M Cargo.toml
+ M architecture/command.md
+ M architecture/lsp.md
+ M architecture/overview.md
+ M architecture/tui.md
+ M codegg.example.jsonc
+ M crates/codegg-cli/src/main.rs
+ M crates/codegg-config/Cargo.toml
+ M crates/codegg-config/src/lib.rs
+ M crates/codegg-config/src/schema.rs
+ M crates/codegg-core/src/command_catalog.rs
+ M crates/codegg-core/src/frontend_action.rs
+ M crates/codegg-protocol/src/projection/controller.rs
+ M crates/codegg-tui/src/app/commands.rs
+ M crates/codegg-tui/src/app/input.rs
+ M crates/codegg-tui/src/app/mod.rs
+ M crates/codegg-tui/src/app/modal.rs
+ M crates/codegg-tui/src/app/project_session.rs
+ M crates/codegg-tui/src/app/prompt_turn.rs
+ M crates/codegg-tui/src/app/render.rs
+ M crates/codegg-tui/src/app/state/dialog.rs
+ M crates/codegg-tui/src/app/state/execution_context.rs
+ M crates/codegg-tui/src/app/state/mod.rs
+ M crates/codegg-tui/src/app/state/observe.rs
+ M crates/codegg-tui/src/app/state/projection_client.rs
+ M crates/codegg-tui/src/app/state/work_orders.rs
+ M crates/codegg-tui/src/app/state/workspace_dashboard.rs
+ M crates/codegg-tui/src/app/state/workspace_view.rs
+ M crates/codegg-tui/src/app/turn_submit.rs
+ M crates/codegg-tui/src/app/types.rs
+ M crates/codegg-tui/src/command.rs
+ M crates/codegg-tui/src/command_route.rs
+ M crates/codegg-tui/src/commands/agent_editor.rs
+ M crates/codegg-tui/src/commands/agents.rs
+ M crates/codegg-tui/src/commands/change_review.rs
+ M crates/codegg-tui/src/commands/chat.rs
+ M crates/codegg-tui/src/commands/editor.rs
+ M crates/codegg-tui/src/commands/file_tree.rs
+ M crates/codegg-tui/src/commands/goals.rs
+ M crates/codegg-tui/src/commands/manifest_restore.rs
+ M crates/codegg-tui/src/commands/observe.rs
+ M crates/codegg-tui/src/commands/presence.rs
+ M crates/codegg-tui/src/commands/prompt.rs
+ M crates/codegg-tui/src/commands/run_rerun.rs
+ M crates/codegg-tui/src/commands/session_seam.rs
+ M crates/codegg-tui/src/commands/sessions.rs
+ M crates/codegg-tui/src/commands/shell.rs
+ M crates/codegg-tui/src/commands/test.rs
+ M crates/codegg-tui/src/commands/work_orders.rs
+ M crates/codegg-tui/src/commands/workspace_dashboard.rs
+ M crates/codegg-tui/src/commands/workspace_view.rs
+ M crates/codegg-tui/src/components/component.rs
+ M crates/codegg-tui/src/components/dialogs/info.rs
+ M crates/codegg-tui/src/components/dialogs/mod.rs
+ M crates/codegg-tui/src/components/messages.rs
+ M crates/codegg-tui/src/daemon_socket_integration_tests.rs
+ M crates/codegg-tui/src/lib.rs
+ M crates/codegg-tui/src/runtime/command_dispatch.rs
+ M crates/codegg-tui/src/task_lifecycle.rs
+ M crates/codegg-tui/tests/tui_render/mod.rs
+ M crates/codegg-tui/tests/tui_render/tui_composer_keymap_consistency.inc
+ M crates/codegg-tui/tests/tui_render/tui_main_buffer.inc
+ M crates/codegg-tui/tests/tui_render/tui_render.inc
+ M crates/codegg-tui/tests/tui_render/workspace_m005_selected_project_chat.inc
+ M crates/egglsp/Cargo.toml
+ M crates/egglsp/src/client.rs
+ M crates/egglsp/src/config.rs
+ M crates/egglsp/src/doctor.rs
+ M crates/egglsp/src/language.rs
+ M crates/egglsp/src/launch.rs
+ M crates/egglsp/src/lib.rs
+ M crates/egglsp/src/root.rs
+ M crates/egglsp/src/service.rs
+ M crates/egglsp/tests/code_action_preview.rs
+ M crates/egglsp/tests/production_service_stdio.rs
+ M crates/egglsp/tests/real_server_smoke.rs
+ M crates/egglsp/tests/supervisor_restart_stdio.rs
+ M docs/LSP.md
+ M docs/comment-budget.toml
+ M docs/configuration.md
+ M docs/skill-budget.toml
+ M docs/test-ownership.toml
+ M docs/test-portfolio.toml
+ M docs/toast-disposition.toml
+ M docs/tui.md
+ M plans/adrs/README.md
+ M plans/implementation/config-declared-languages/001-languages-toml-and-the-language-catalog.md
+ M plans/implementation/config-declared-languages/002-ordered-servers-and-per-feature-routing.md
+ M plans/implementation/config-declared-languages/003-comment-tokens-in-the-editor.md
+ M plans/implementation/sessionless-ide-surface-corrective/006-session-refusals-name-data.md
+ M plans/implementation/sessionless-ide-surface-corrective/007-a-project-tab-is-not-a-permission.md
+ M plans/registry.md
+ M plans/subsystems/config-declared-languages-roadmap.md
+ M plans/subsystems/sessionless-ide-surface-corrective-addendum.md
+ M scripts/check_no_session_named_refusals.py
+ M scripts/check_test_ownership.py
+ M src/core/daemon_lsp.rs
+ M src/core/transport/daemon_socket.rs
+ M src/lsp/semantic_context.rs
+ M src/server/ws.rs
+ M src/tool/lsp.rs
+ M tests/server_feature/projection_transport_real.inc
+?? crates/codegg-config/src/languages.rs
+?? crates/codegg-tui/src/components/dialogs/test_run_history.rs
+?? crates/codegg-tui/tests/tui_render/workspace_s007_identity_repair.inc
+?? crates/egglsp/src/language_catalog.rs
+?? docs/refusal-disposition.toml
+?? examples/languages.toml
+?? plans/adrs/ADR-0091-per-project-language-catalog-first-use-snapshots.md
+?? plans/adrs/ADR-0092-multi-server-lsp-routing-and-partial-read-reporting.md
+?? plans/adrs/ADR-0093-historical-test-reruns-use-source-session-authority.md
+?? plans/closure/config-declared-languages/
+?? plans/closure/sessionless-ide-surface-corrective/007-status.md
+?? plans/closure/sessionless-ide-surface-corrective/evidence/
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s006-historical-rerun-no-agent-run.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s006-shell-promotion-corrected.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-exploratory-observe.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-exploratory-prompt-after-trust.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-exploratory-prompt.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-exploratory-selected-no-tab.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-exploratory-task-sheet-schedule.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-exploratory-task-sheet.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-build-observe-after-r3.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-build-observe-pre-r3.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-build-observe-workspace-after-r3.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-build-observe-workspace-pre-r3.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-build-positive-workspace-model-composer-pre-enter-r1.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-build-workspace-shifth-after-enter-r3.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-build-workspace-shifth-pre-enter-r3.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-model-composer-after-enter-r6.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-fresh-model-composer-pre-r6.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r2/
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-modal-after-allow-nested-live.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-modal-before-allow-nested-live.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-after-enter-r3.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-after-enter-r4.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-guard-after-enter-r4.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-guard-after-enter-r4b.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-guard-after-enter-r5.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-guard-after-enter-r6.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-live-before-prompt-r3.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-post-event-no-projection-r1.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-request-live.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-session-request-live.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-valid-session-after-enter-live-r2.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observe-valid-session-pre-enter-live-r2.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-observed-activity-stale-resubscribe-r1.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-prompt-selected-no-tab-after-dismiss-live-r2.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-prompt-selected-no-tab-after-enter-live-r2.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-prompt-selected-no-tab-before-dismiss-live-r2.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-prompt-selected-no-tab-live.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-prompt-selected-no-tab-pre-enter-confirmed-r2.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-prompt-selected-no-tab-pre-enter-live-r2.svg
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-real-tui-observer-live-after-turn-r1.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-real-tui-observer-live-baseline-r1.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-target-before-post-subscription-r3.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-target-post-event-r1.png
+?? plans/closure/sessionless-ide-surface-corrective/receipts/s007-task-sheet-live.svg
+?? plans/implementation/sessionless-ide-surface-corrective/007-acceptance-follow-up.md

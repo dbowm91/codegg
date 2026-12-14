@@ -1,25 +1,17 @@
 //! The Workspace whole view's own state.
 //!
-//! The dashboard state next door is the bounded project projection the
-//! daemon already answers. This module is the *view* on top of it: the
-//! route-owned NOR/INS mode and filter, the expansion caches that turn the
-//! flat project list into a project -> workspace -> worktree tree, the
-//! inline detail, and the new-session launch sheet.
-//!
-//! It performs no I/O and owns no durable object. Every cache here is a
-//! projection of a daemon answer, keyed by the identity that answer named,
-//! so a refresh can drop it without inventing anything.
+//! The view on top of the daemon's bounded dashboard projection: route-owned NOR/INS
+//! mode and filter, expansion caches, inline detail, and the new-session sheet. No I/O.
 
 use std::collections::{HashMap, HashSet};
 
+use crate::app::state::{ProjectExecutionContext, ProjectTabId};
 use codegg::protocol::dto::{ManagedWorktreeDto, ProjectWorkspaceSummaryDto};
 
 /// Maximum tree rows the view will paint or navigate.
 pub const MAX_TREE_ROWS: usize = 512;
 
-/// The route's keyboard owner. The shared prompt is the only text buffer;
-/// this value only decides whether keys navigate the tree, reach that prompt,
-/// drive a panel, or edit the explicit tree filter.
+/// The route's keyboard owner; the shared prompt is the only text buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorkspaceInputFocus {
     #[default]
@@ -64,6 +56,80 @@ pub struct TreeRow {
     pub note: String,
     pub expandable: bool,
     pub expanded: bool,
+}
+
+/// Stable identity of the composer selection while a workspace lookup runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerSelectionSnapshot {
+    pub project_id: String,
+    pub row_kind: Option<TreeKind>,
+    pub row_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub detail_project_id: Option<String>,
+}
+
+/// Workspace detail request which may resume composer target resolution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingComposerTarget {
+    pub request_id: u64,
+    pub view_id: uuid::Uuid,
+    pub generation: u64,
+    pub reconnect_epoch: u64,
+    pub selection: ComposerSelectionSnapshot,
+}
+
+/// Async resolution result; a stale selection is cancellation, not a retarget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComposerTargetOutcome {
+    Ready {
+        context: ProjectExecutionContext,
+        tab_id: ProjectTabId,
+    },
+    Refused(String),
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerTargetCompletion {
+    pub request_id: u64,
+    pub outcome: ComposerTargetOutcome,
+}
+
+/// Immutable arguments captured while Task confirmation waits for its project tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingTaskScheduleConfirm {
+    pub prompt: String,
+    pub delay_text: String,
+    pub not_before_text: String,
+    pub repeat_text: String,
+    pub sequential: bool,
+    pub lane_id: Option<String>,
+    pub queue_insert_position: Option<usize>,
+    pub queue_expected_revision: Option<u64>,
+    pub external_trigger: bool,
+    pub gate_join_all: bool,
+    pub model: Option<String>,
+}
+
+/// Immutable action payload held while the selected Workspace project resolves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingComposerTargetIntent {
+    SessionCreate,
+    PromptSubmit { prompt: String },
+    TaskSheet { prompt: String },
+    TaskModelPrefetch,
+    TaskView { command_id: &'static str },
+    ShowChat,
+    ShowCollaborators,
+    RefreshCollaborators,
+    Observe { session_id: String },
+    ActivateSession { session_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingComposerTargetAction {
+    pub request_id: u64,
+    pub intent: PendingComposerTargetIntent,
 }
 
 /// One step of the new-session sheet.
@@ -149,7 +215,13 @@ pub struct WorkspaceViewState {
     pub expanded: HashSet<String>,
     /// Project id -> its workspaces, from `ProjectGet`.
     pub workspaces: HashMap<String, Vec<ProjectWorkspaceSummaryDto>>,
+    /// Dashboard generation per workspace cache; old generations never authorize materialization.
+    pub workspace_generations: HashMap<String, u64>,
+    /// Current ProjectGet request id for each project in this view.
+    pub project_request_ids: HashMap<String, u64>,
     pub workspaces_loading: HashSet<String>,
+    /// The deferred composer target; its terminal result lives in dialog state.
+    pub pending_composer_target: Option<PendingComposerTarget>,
     /// Workspace id -> its managed worktrees, from `ManagedWorktreeList`.
     pub worktrees: HashMap<String, Vec<ManagedWorktreeDto>>,
     pub worktrees_loading: HashSet<String>,

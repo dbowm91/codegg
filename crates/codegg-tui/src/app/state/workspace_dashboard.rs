@@ -88,8 +88,9 @@ pub struct WorkspaceDashboardState {
     pub truncated: bool,
     /// Cursor for the next page (last `project_id`), if any.
     pub next_cursor: Option<String>,
-    /// Refresh generation: bumped on every successful load; late
-    /// completions with an older generation are dropped.
+    /// Unique identity for this view; rejects completions from a prior instance.
+    pub view_instance_id: uuid::Uuid,
+    /// Refresh generation; late completions from an older generation are dropped.
     pub generation: u64,
     /// Reconnect epoch captured when the dashboard was opened; late
     /// completions from a prior epoch are dropped.
@@ -125,6 +126,7 @@ impl WorkspaceDashboardState {
             selected_row: 0,
             truncated: false,
             next_cursor: None,
+            view_instance_id: uuid::Uuid::new_v4(),
             generation: 0,
             reconnect_epoch,
             return_tab,
@@ -317,6 +319,16 @@ impl WorkspaceDashboardState {
     /// not linger after authorization is revoked.
     pub fn clear_revoked(&mut self, project_id: &str) {
         self.rows.retain(|row| row.summary.project_id != project_id);
+        self.view.workspaces.remove(project_id);
+        self.view.workspace_generations.remove(project_id);
+        self.view.project_request_ids.remove(project_id);
+        self.view.workspaces_loading.remove(project_id);
+        if self.view.detail.as_deref() == Some(project_id) {
+            self.view.detail = None;
+            self.view.detail_data = None;
+            self.view.detail_loading = false;
+            self.view.detail_error = None;
+        }
         if self.expanded_project_id.as_deref() == Some(project_id) {
             self.expanded_project_id = None;
             self.expanded_tasks.clear();

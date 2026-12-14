@@ -533,10 +533,27 @@ projection subscription path. The TUI owns no observation truth.
   `on_permission_confirm`, and `submit_question_answers`. The header
   renders `👁 OBSERVING <session> (read-only) · <state>` (locator +
   coarse status only, never content).
+- **Snapshot, replay, and binding**: `apply_observe_subscribed` and
+  `apply_observe_resumed` validate the subscription, project/session,
+  descriptor, cursor, and snapshot as one binding. Replay installs its
+  authoritative snapshot before folding events. A cursor resume is used only
+  while the local observer subscription, descriptor, cursor, and snapshot are
+  still bound; otherwise `resume_observe` issues a fresh session subscribe
+  with no cursor and waits for its authorized snapshot.
+- **Live and resync**: `App::apply_core_event` routes only the bound
+  observer subscription/stream to observer state. Bounded pre-install events
+  drain after the snapshot/replay is installed; accepted events advance and
+  acknowledge the observer cursor, while a sequence gap requests resync.
+- **Cleanup and rendering**: stop and authorization loss evict only
+  observer-owned projection state and unsubscribe best-effort; primary
+  session state is preserved. The observer viewport outranks change review
+  and subagent tabs and replaces Workspace content while active. Its bounded
+  header contains only the session locator and coarse lifecycle state, never
+  route context or observed content.
 - **Reconnect**: `App::on_projection_reconnect` bumps the observer epoch
-  and resumes from the authoritative cursor; revocation denies as
-  `project_not_found` daemon-side. Full matrix in
-  `architecture/presence.md`.
+  and resumes from a still-bound cursor or falls back to a fresh authorized
+  subscribe. Revocation denies as `project_not_found` daemon-side. Full
+  matrix in `architecture/presence.md`.
 
 ### Project Chat (Project Collaboration M002)
 
@@ -6195,11 +6212,39 @@ Normal-mode `j`/`k`/`g`/`G` navigate, Normal-mode unbound text filters,
 `Enter` with empty prompt descends to the Task view while `Enter` with
 text submits the composer for the selected project, `Esc` blurs chat to
 the composer first and leaves the view only from composer focus.
-Composer routing resolves the selected project through an open tab and
-fails visibly without cwd/hidden-session fallback; chat focus owns
-draft editing/Enter send per project. Event hints mark rows dirty
-without focus theft; reconnect resyncs; revocation clears the row plus
-that project's chat cache. Opened by `/projects` and the configurable
+While Workspace is active, composer actions target the selected project, not
+the active tab. A missing project **tab** is never a user-visible refusal
+(`resolve_composer_target`, `begin_composer_target_resolution`,
+`ComposerRefusal`). The resolver reads the target project (explicit Workspace
+selection, else the active tab’s project, else the launch project), reuses an
+existing matching tab when one exists, or materializes one from an unambiguous
+registered workspace binding with a canonical root **before** building the
+`UiRouteToken`; an action must never build a route for a tab it has not created
+or activated yet. If a current-generation cache is stale or missing and
+capacity permits, the view starts or reuses its bounded `ProjectGet` to load the
+project’s registered workspace bindings. An explicit workspace/worktree
+selection disambiguates multiple workspaces and wins over another tab of the
+same project; without one, only a single workspace is unambiguous. Refusals are
+data/state only: `NoProject` (no project data), `TabCapacity` (at
+`ProjectTabs::is_at_capacity`), `WorkspaceUnavailable` (no unambiguous
+registered workspace/root), and `ResolutionInProgress`. Capacity never closes a
+user’s tab. The resolver never registers a project or guesses a root, and a
+project with no workspace identity is reported rather than materialized into an
+empty scope. `ProjectGet` has a three-second local deadline; timeout completes
+with an error and clears loading.
+
+A pending action captures the selected project/row/workspace/detail and the
+view, generation, and reconnect identities. It resumes only for the matching
+completion and unchanged selection, consumes its captured intent once, and
+cancels rather than retargeting after a selection change. Outside Workspace,
+composer routing still uses the active tab. Chat focus owns draft editing and
+Enter-send per project. An empty tab state is defensive in the normal App
+lifecycle: construction seeds a compat tab and closing the last tab installs an
+empty compat fallback; `ProjectTabs` can still be empty in isolated states. A
+missing active tab is reported as missing project data, not as an instruction to
+open a tab first.
+Event hints mark rows dirty without focus theft; reconnect resyncs; revocation
+clears the row and that project's chat cache. Opened by `/projects` and the configurable
 `OpenWorkspaceDashboard` action (`Ctrl+O`). The obsolete
 `Dialog::WorkspaceDashboard` modal is retained only as a compatibility
 shim and is never pushed for normal navigation.
@@ -8617,9 +8662,11 @@ a variant is a verb, never a place.
 
 Three properties are load-bearing:
 
-- **The refusal vocabulary names causes, not sessions.** `SessionCreateRefusal` covers
-  `CoreClientUnavailable`, `CommandChannelUnavailable`, `ProjectTabUnavailable` and
-  `ProjectContextUnavailable(reason)`. A user reading one learns what is actually missing.
+- **The refusal vocabulary names causes, not sessions or tabs.** `SessionCreateRefusal` covers
+  `CoreClientUnavailable`, `CommandChannelUnavailable`, and
+  `ProjectContextUnavailable(reason)`. The seam resolves through the materializing composer
+  target (see "A project tab is not a permission" below); a missing project tab is never a
+  refusal. A user reading one learns what is actually missing.
 - **The scope is captured at arm time and re-validated at completion.** A tab switch during the
   round trip refuses the queued actions instead of applying them to the project the user moved to.
 - **`false` means the action did not happen, and always comes with a rendered reason.** The seam
@@ -9243,6 +9290,33 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Checked 2026-12-14 the S007 project-tab non-permission contract against
+`crates/codegg-tui/src/commands/workspace_dashboard.rs`
+(`resolve_composer_target`, `begin_composer_target_resolution`,
+`ComposerRefusal`, `find_workspace_target_tab`),
+`crates/codegg-tui/src/commands/session_seam.rs` (`SessionCreateRefusal`,
+`start_pending_session_create`),
+`crates/codegg-tui/src/app/prompt_turn.rs` (`send_prompt_with_target`),
+`crates/codegg-tui/src/commands/work_orders.rs` (`capture_route`,
+`target_tab_candidates`, `preferred_target_tab`,
+`defer_task_view_action_if_needed`, `apply_task_project_materialized`,
+`apply_task_schedule_project_materialized`,
+`confirm_task_schedule_captured`), and the S007 library/render regressions.
+
+Checked 2026-12-13 the Workspace composer target against
+`crates/codegg-tui/src/commands/workspace_dashboard.rs` (`resolve_composer_target`,
+`begin_composer_target_resolution`, `composer_selection_snapshot`,
+`take_composer_target_completion`, `resume_pending_composer_target`),
+`crates/codegg-tui/src/commands/workspace_view.rs`
+(`start_project_workspaces_load`, `apply_project_loaded`,
+`workspace_project_get_timeout_clears_loading_and_reports_error`),
+`crates/codegg-tui/src/app/state/workspace_view.rs`
+(`ComposerSelectionSnapshot`, `PendingComposerTarget`),
+`crates/codegg-tui/src/app/mod.rs` (`App` construction),
+`crates/codegg-tui/src/app/state/project_tabs.rs` (`ProjectTabs::from_compat`,
+`close_fallback_tab`), and
+`crates/codegg-tui/src/commands/project_picker.rs::close_active_project_tab`.
 
 Verified 2026-12-11 the situational row's composition against
 `crates/codegg-tui/src/app/mod.rs` (`situational_facts`,
@@ -10084,3 +10158,19 @@ Checked 2026-12-05 for transcript-load guards and graceful shutdown against
 `client_driven_load_records_the_caller_session_id_in_its_request`,
 `crates/codegg-tui/src/app/mod.rs::App::prepare_shutdown`, and
 `crates/codegg-tui/src/lib.rs::prepare_shutdown_does_not_issue_core_requests_for_a_running_turn`.
+
+Verified 2026-12-14 the observer binding, snapshot-before-replay, cursor-resume fallback,
+sequence-gap resync and revocation cleanup against
+`crates/codegg-tui/src/commands/observe.rs` (`resume_observe`, `apply_observe_resumed`,
+`after_observer_projection_event`, `reconnect_without_a_bound_local_base_falls_back_to_fresh_subscribe`,
+`valid_bound_base_uses_cursor_resume`, `replay_completion_installs_snapshot_before_folding_events`,
+`resumed_snapshot_rejects_project_and_session_binding_mismatches`,
+`authorization_revocation_clears_observer_state_without_evicting_primary`,
+`projection_sequence_gap_triggers_resync_and_fresh_subscribe`), and
+`crates/codegg-tui/src/app/state/projection_client.rs::observer_cleanup_preserves_the_primary_subscription`.
+Verified viewport ownership and observer-only header/content against
+`crates/codegg-tui/src/app/render.rs` (`App::viewport_owner`, `App::render_observed_session`,
+`observer_view_replaces_change_review_and_subagent_viewports`) and
+`crates/codegg-tui/tests/tui_render/tui_render.inc`
+(`observer_lifecycle_status_is_visible_on_each_route`,
+`observer_status_survives_workspace_without_dashboard_and_early_returns`).
