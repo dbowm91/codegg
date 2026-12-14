@@ -1,6 +1,6 @@
 # Sessionless IDE surface corrective Milestone S007 — Closure Status
 
-Status: not closed — acceptance blocked on open gates
+Status: not closed — acceptance blocked on open gates (owner Action-session residue disposition recorded 2026-12-14; ADR-0093 acceptance and S006 refusal-manifest interface outstanding)
 
 This is the §15 status file with the actual outcome of the 2026-12-14 review. It is not an acceptance
 or closure claim: S007 remains active, S002 remains unclosed, and no closure is asserted here.
@@ -46,9 +46,14 @@ trim and broad comment-budget rebaseline. The mixed worktree remains untouched. 
 owner authorized sanctioned manifest writers; the candidate commits the toast guard's
 `--write --decisions FILE` writer, the reconciled `docs/toast-disposition.toml`, and matching
 toast policy docs in `c0ddcfa9b` on top of `cac168cd7`. S006's refusal-manifest interface stays
-outside this candidate; its committed fragment refusal guard passes. S007 is still **not closed**:
-the S006 refusal-manifest interface and its rerun/session-residue decision remain open, and
-independent acceptance on the committed candidate remains outstanding.
+outside this candidate; its committed fragment refusal guard passes. On 2026-12-14 the owner also
+answered the temporary Action-session residue question with "Retain and report it": retain an
+empty unlisted locator after a denied rerun or ambiguous/persist-then-error create, and report
+it, with no automatic cleanup or retry. That disposition is recorded in proposed ADR-0093 and
+the S006 plan; it resolves the side-effect policy only, not owner acceptance of ADR-0093 or the
+refusal-manifest interface implementation. S007 is still **not closed**: ADR-0093 owner
+acceptance and the S006 refusal-manifest interface remain outstanding, and independent
+acceptance on the committed candidate remains outstanding.
 
 Candidate verification (2026-12-14, committed candidate `c0ddcfa9b`): `cargo check -p codegg-tui
 --lib --locked`, `cargo check -p codegg --features server --lib --locked`, `--no-run` builds for
@@ -66,11 +71,14 @@ Independent review: prior verifier subagent report of 2026-12-14 — verdict **F
 closure)**; no confirmed high or medium product correctness or security defect in the inspected
 S007 paths. Independent re-acceptance on committed candidate `c0ddcfa9b` plus `s007-live-r3`
 (receipt HEAD `fcf322a27`) on 2026-12-14 — verdict **FAIL (acceptance/closure)** solely on the
-unmet S006 refusal-manifest interface dependency and the open S006 rerun/session-residue owner
-decision; §13 items 1–4 and the §11 logs match, the candidate tree is clean, and no confirmed
+then-unmet S006 refusal-manifest interface dependency and the then-open S006
+rerun/session-residue owner decision; §13 items 1–4 and the §11 logs match, the candidate tree is clean, and no confirmed
 high/medium product defect was found. Low note: `r3/verification/verify-quick.log` predates the
 plans-only receipt commit `fcf322a27`; the source commit `c0ddcfa9b` is unchanged, and a
-final-HEAD quick rerun passed.
+final-HEAD quick rerun passed. After that verdict, on 2026-12-14 the owner answered the residue
+question with "Retain and report it"; proposed ADR-0093 and the S006 plan now record the
+retention/report policy. The verdict is not superseded: ADR-0093 acceptance remains unrecorded,
+the S006 refusal-manifest interface remains absent, and re-acceptance is outstanding.
 
 ## 1. Executive finding
 
@@ -82,9 +90,12 @@ capacity and absent project/workspace remain honest data refusals. The candidate
 `s007-live-r3` package independently shows a never-seen launch, a tab-less selected project, a
 prompt turn that opens its tab and receives a reply, read-only observation of the intended
 session, and a task sheet that opens, cancels and schedules nothing. Independent re-acceptance on
-the committed candidate plus `s007-live-r3` (2026-12-14) returned FAIL solely on the unmet S006
-refusal-manifest interface and open S006 rerun/session-residue owner decision; it confirmed the
-product outcome, clean candidate tree and §11 logs, with no confirmed high/medium product defect.
+the committed candidate plus `s007-live-r3` (2026-12-14) returned FAIL solely on the then-unmet
+S006 refusal-manifest interface and then-open S006 rerun/session-residue owner decision; it
+confirmed the product outcome, clean candidate tree and §11 logs, with no confirmed high/medium
+product defect. The owner subsequently answered the residue question ("Retain and report it"),
+recorded in proposed ADR-0093 and the S006 plan; ADR-0093 acceptance and the S006
+refusal-manifest interface remain outstanding.
 
 S007 still cannot be accepted or closed. The original review found §13 criterion 5 failing:
 
@@ -98,7 +109,9 @@ S007 still cannot be accepted or closed. The original review found §13 criterio
   `s007-live-r3`, but the S006 refusal-manifest interface is still outside the candidate.
 - The original mixed worktree shared unrelated M001/M002/M003/S006/LSP/config/desktop work with
   S007; the isolated candidate branch separates S007 and is committed, while independent
-  re-acceptance and the S006 interface/rerun-session-residue decision remain open.
+  re-acceptance, ADR-0093 owner acceptance, and the S006 refusal-manifest interface remain
+  outstanding. The owner's 2026-12-14 residue answer settles only the retention/report side-effect
+  policy.
 
 The missing closure record problem is addressed only as this honest status record; a closure record
 claiming completion is not written.
@@ -247,15 +260,19 @@ candidate `c0ddcfa9b` carries:
 These commands were rerun on the committed candidate and logged under
 `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/verification/`. No
 manifest was hand-edited, no guard was weakened, and no policy was inferred. The S006
-refusal-manifest interface is still not present in the candidate and remains an acceptance gate;
-S006's separate rerun/session-residue disposition remains open.
+refusal-manifest interface is still not present in the candidate and remains an acceptance gate.
+On 2026-12-14 the owner answered the separate temporary Action-session residue question with
+"Retain and report it"; proposed ADR-0093 and the S006 plan record retention and reporting (no
+automatic cleanup or retry) for an empty unlisted locator left after a denied rerun or ambiguous
+create. ADR-0093 remains proposed pending owner acceptance, and the policy is not implemented in
+this candidate.
 
 ## 6. Unresolved findings
 
 | Severity | Finding | Impact | Required action |
 |---|---|---|---|
-| high | S006 refusal-manifest interface is outside committed candidate `c0ddcfa9b`; S006's rerun/session-residue owner decision is open | S006 interface dependency is unmet; closure cannot claim acceptance | Resolve the S006 disposition decision and carry/port its refusal-manifest interface separately without inventing dispositions; keep S007 open until then |
-| medium | Independent re-acceptance on committed candidate `c0ddcfa9b` + `s007-live-r3` returned FAIL solely on the S006 refusal-manifest interface/owner-decision gate (product outcome and §11 evidence pass); the prior mixed-tree/red-gate verdict remains history | S007 remains active; S002 remains unclosed | Resolve the S006 interface/owner decision before any acceptance or closure record; S007 stays open until then |
+| high | S006 refusal-manifest interface is outside committed candidate `c0ddcfa9b`; proposed ADR-0093 awaits owner acceptance | S006 interface dependency is unmet; closure cannot claim acceptance | Obtain explicit owner acceptance of ADR-0093 (Option D), then carry/port the S006 refusal-manifest interface without inventing dispositions; keep S007 open until then |
+| medium | Independent re-acceptance on committed candidate `c0ddcfa9b` + `s007-live-r3` returned FAIL solely on the then-open S006 refusal-manifest interface/residue-decision gate (product outcome and §11 evidence pass); the owner answered the residue question on 2026-12-14 ("Retain and report it"), but ADR-0093 acceptance and the interface remain outstanding and the prior mixed-tree/red-gate verdict remains history | S007 remains active; S002 remains unclosed | Record explicit ADR-0093 acceptance, implement/port the S006 interface, and rerun independent re-acceptance before any acceptance or closure record; S007 stays open until then |
 | low | Mixed worktree remains mixed (>160 dirty entries) and untouched; candidate is committed and reviewable | Mixed tree is not the review path; no candidate blocker | Keep the mixed tree untouched; use the committed candidate for review |
 | low | Bootstrap relaunch weakens before-state continuity | Before-state is a restored live state; documented and bound by PID/mtime/F12 | Keep the caveat in acceptance review; no product change required |
 | low | Manifest mtime has 1-second granularity (1s margin over launch marker) | Mitigated by live PID, F12 text hash and copy hash; no observed ambiguity | No action required; drive collection method remains explicit |
@@ -271,17 +288,20 @@ untouched by S007 paths, and S007 adds no wire/storage/config migration.
 
 S007 stays **active — acceptance open**; it is not closed. This status record records the review
 outcome, the committed candidate toast-manifest port (`c0ddcfa9b`), candidate-bound
-`s007-live-r3` receipts and the remaining S006 interface/owner-decision gate; independent
-re-acceptance returned FAIL solely on that gate while confirming the product outcome. S002 stays unclosed
-and is not unblocked by this record; no S002 closure record is written. S006 stays separate and
-open; the candidate excludes its refusal-manifest interface and the S006 rerun/session-residue
-disposition is not silently decided here. No other milestone status changes.
+`s007-live-r3` receipts, the recorded 2026-12-14 owner residue disposition ("Retain and report
+it") and the remaining ADR-0093 acceptance/S006 refusal-manifest interface gates; independent
+re-acceptance returned FAIL solely on the then-open gate while confirming the product outcome.
+S002 stays unclosed and is not unblocked by this record; no S002 closure record is written. S006
+stays proposed and open; the candidate excludes its refusal-manifest interface, proposed
+ADR-0093 awaits owner acceptance, and the retention/report policy is recorded but not implemented
+here. No other milestone status changes.
 
 ## 8. Registry and roadmap updates
 
 `plans/registry.md` and `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` name this
 status record, the historical `s007-live-r2` and candidate-bound `s007-live-r3` receipts, the
-committed candidate toast-manifest port and the remaining gates while keeping S007 active.
+committed candidate toast-manifest port, the recorded owner residue disposition and the remaining
+gates while keeping S007 active.
 `plans/implementation/sessionless-ide-surface-corrective/007-a-project-tab-is-not-a-permission.md`
 and its acceptance follow-up point at the same evidence and gates.
 
@@ -307,3 +327,10 @@ provenance/frames/manifests/collection records and `verification/` logs (focused
 and `scripts/verify.sh quick` exit 0 at 148/0 in 83.8s; binary SHA-256 `2f347d0a…`). Independent
 re-acceptance on receipt HEAD `fcf322a27` returned FAIL solely on the S006 refusal-interface /
 rerun-session-residue gate; no confirmed product defect. S007 remains active and not closed.
+
+Re-checked 2026-12-14 after the owner's residue answer: proposed
+`plans/adrs/ADR-0093-historical-test-reruns-use-source-session-authority.md` (Option D; owner
+disposition "Retain and report it" recorded; owner acceptance not recorded), the S006 plan's
+proposed/not-ready status and ADR-0093 gate, and S007's plan, follow-up, roadmap and registry
+records. No S006 code, refusal manifest/interface, or guard changed in the candidate; S006 remains
+proposed, S007 remains active and not closed.

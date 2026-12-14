@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 007 — A project tab is not a permission
 
-Status: active — implementation, committed candidate toast-manifest reconciliation and candidate-bound `s007-live-r3` receipts complete; S006 refusal interface/owner decision open; independent re-acceptance returned FAIL solely on that gate; not closed
+Status: active — implementation, committed candidate toast-manifest reconciliation and candidate-bound `s007-live-r3` receipts complete; owner Action-session residue disposition recorded 2026-12-14; ADR-0093 owner acceptance and S006 refusal interface open; independent re-acceptance returned FAIL solely on the then-open gate; not closed
 Acceptance follow-up: `plans/implementation/sessionless-ide-surface-corrective/007-acceptance-follow-up.md` (records the committed candidate baseline and outstanding evidence).
 Acceptance status: `plans/closure/sessionless-ide-surface-corrective/007-status.md` (actual non-closed outcome).
 Receipt packages: `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/` (candidate-bound) and `receipts/s007-live-r2/` (historical mixed-tree evidence).
@@ -12,7 +12,7 @@ Predecessor record: none. S002 has not been closed; this plan is the remaining c
 closure, not a reopening of its landed work.
 Authorizing decisions: `plans/adrs/ADR-0085-actions-bind-a-session-on-demand.md` (accepted),
 `plans/adrs/ADR-0086-project-agent-trust-is-a-directory-grant.md` (accepted)
-Depends on: milestone 006 for the refusal disposition manifest and its guard (interface dependency)
+Depends on: milestone 006 for the refusal disposition manifest and its guard (interface dependency; S006 remains proposed and ADR-0093 owner acceptance is pending)
 Primary class: invariant
 
 ## Status vocabulary
@@ -20,10 +20,14 @@ Primary class: invariant
 Implementation and acceptance work is active under the owner's direction. On 2026-12-14 the owner
 authorized sanctioned manifest writers; the committed candidate `c0ddcfa9b` carries the toast
 writer, reconciled toast manifest and matching policy docs, and `scripts/verify.sh quick` passes
-there (148/0 in 83.8s; `s007-live-r3/verification/verify-quick.log`). Acceptance remains open on
-the S006 refusal-manifest interface/owner decision (excluded from this candidate); independent
-re-acceptance on the committed candidate returned FAIL solely on that gate while confirming the
-S007 product outcome; active does not mean the milestone has been accepted.
+there (148/0 in 83.8s; `s007-live-r3/verification/verify-quick.log`). On 2026-12-14 the owner also
+answered the temporary Action-session residue question with "Retain and report it"; proposed
+ADR-0093 and the S006 plan record retention and reporting (no automatic cleanup or retry) for an
+empty unlisted locator left after a denied rerun or ambiguous create. That is side-effect policy
+only, not acceptance of ADR-0093. Acceptance remains open on ADR-0093 owner acceptance, the S006
+refusal-manifest interface (excluded from this candidate), and independent re-acceptance;
+re-acceptance on the committed candidate returned FAIL solely on the then-open gate while
+confirming the S007 product outcome. Active does not mean the milestone has been accepted.
 
 ## 1. Objective (one bounded outcome)
 
@@ -276,3 +280,5 @@ scripts/verify.sh quick
 2026-12-14 — checked the current resolver, retired-literal search and disposition guard reports; the original site inventory is historical. The acceptance follow-up records remaining evidence and dependencies.
 
 2026-12-14 (committed candidate + r3) — rechecked committed candidate `c0ddcfa9b`'s `check_toast_disposition.py` writer and 14-case self-test, `docs/toast-disposition.toml` reconciliation (555 observed, 645 entries), committed fragment refusal guard self-test/live, `s007-live-r3/verification/verify-quick.log` exit 0 (148/0 in 83.8s), and candidate-bound `s007-live-r3` provenance/frames/manifests. Independent re-acceptance on receipt HEAD `fcf322a27` returned FAIL solely on the S006 refusal-manifest interface / rerun-session-residue gate; no confirmed product defect. S007 remains active and not closed.
+
+2026-12-14 (owner residue disposition recorded) — rechecked proposed ADR-0093 and the S006 plan: the owner answered "Retain and report it", recording retention plus reporting for the temporary Action-session residue with no automatic cleanup or retry; ADR-0093 remains proposed and unaccepted, S006 remains proposed, and the candidate still lacks the refusal-manifest interface. No S007 code or guard changed; S007 remains active and not closed.

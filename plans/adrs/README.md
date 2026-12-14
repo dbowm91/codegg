@@ -446,3 +446,7 @@ execution: the node that owns the workspace still runs the server.
 ADR-0089 is spent, and this worktree's next free number is **ADR-0091**, subject to the
 cross-branch check that ADR-0065's note records. Other branches were not exhaustively searched;
 if one has already allocated ADR-0090, renumber rather than merging two decisions into one file.
+
+## ADR-0093 historical test reruns use source session authority (proposed 2026-12-12, not accepted)
+
+`ADR-0093-historical-test-reruns-use-source-session-authority.md` is **proposed** and has not been accepted. It selects Option D: a historical Test rerun authorizes through a same-workspace session locator before manifest lookup, then honors a recorded source session as the effective validator/child identity after canonical binding checks; a no-origin run uses the locator, creating a `SessionOrigin::Action` locator through the separate `SessionCreate` permission when no same-workspace session is bound. On 2026-12-14 the owner answered the temporary Action-session residue question with "Retain and report it": an empty unlisted locator left after a denied rerun or ambiguous create is retained and reported, not deleted or automatically retried. ADR-0093 remains proposed; its acceptance would authorize S006 WP-B only and does not add direct-project rerun authority, source-owner equality, or durable idempotency. ADR-0091 and ADR-0092 are allocated on the config-declared-languages line; this record follows them as ADR-0093.
