@@ -1,0 +1,5 @@
+surface=prompt
+bootstrap_tui_pid=55218
+bootstrap_started_from=anchor workspace /Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/anchor-prompt with fresh action HOME /Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/pa and daemon /Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/pd
+bootstrap_state=anchor trust accepted; Ask anything displayed; one anchor tab in memory; no tab_manifest.json written yet
+setup_transition=two Ctrl+C presses exit the bootstrap TUI through prepare_shutdown(), which flushes the anchor-only manifest; a second action TUI process then restores that manifest from the same action HOME and daemon before the before/action/after captures

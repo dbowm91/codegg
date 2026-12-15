@@ -1,0 +1,5 @@
+👁 OBSERVING ff36c625-adf0-471c-9512-… (read-only) · live
+OBSERVED SESSION · READ-ONLY
+Recent turn: completed
+Recent turns: 1 · active subagents: 0
+Pending: 0 permissions · 0 questions

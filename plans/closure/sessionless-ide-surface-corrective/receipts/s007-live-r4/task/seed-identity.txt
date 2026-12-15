@@ -1,0 +1,6 @@
+surface=task
+seed_session_id=cfc319f0-677a-42ca-a27f-4c3e38ea3c9b
+target_project_id=a235dc6d-b707-4174-a875-990a7af66723
+target_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-task
+seed_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/ts
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/td

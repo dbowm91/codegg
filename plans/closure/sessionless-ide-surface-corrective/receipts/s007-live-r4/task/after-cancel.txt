@@ -1,0 +1,44 @@
+ PROJECTS  NOR · composer
+ ▸ anchor-task  idle                                                              ┌ Chat ────────────────────────────────────────────────────────────┐
+>▸ target-task  idle                                                              │ #general 0/0                                                     │
+                                                                                  │ no messages — press i to write                                   │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │                                                                  │
+                                                                                  │  Shift+→ focus · ⇧S switch                                       │
+                                                                                  │                                                                  │
+                                                                                  └──────────────────────────────────────────────────────────────────┘
+a add · e edit · s archive/restore · x destroy · t team · n new session · i filter · Shift+H input · Shift+L chat · Shift+X exit
+[INS] [build][LLM]  ❯
+S007 task-sheet evidence draft; do not schedule

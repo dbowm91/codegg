@@ -1,0 +1,437 @@
+warning: unused workspace dependency `codegg-sdk`
+  --> Cargo.toml:34:1
+   |
+34 | codegg-sdk = { version = "=0.1.0", path = "crates/codegg-sdk" }
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `codegg-sdk`
+warning: workspace (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+   --> Cargo.toml
+    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+585 + workspace = true
+    |
+help: to clarify your intent to not inherit, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+    |
+warning: `package.homepage` is redundant with `package.repository`
+   --> Cargo.toml:104:1
+    |
+103 | repository.workspace = true
+    | ----------
+104 | homepage.workspace = true
+    | ^^^^^^^^
+    |
+    = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-document/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-document` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-core/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-core` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-client/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-client` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-host-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-host-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-host-protocol` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-cli/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-cli` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggcontext/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggcontext/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggcontext` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-tui/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-tui` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-git/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+21 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-git/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-git` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egglsp/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+88 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egglsp/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egglsp` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sandbox-helper/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox-helper/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox-helper` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggsentry/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggsentry/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggsentry` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-config/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-config/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-config` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-providers/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+67 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-providers/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-providers` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-node-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-node-protocol` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-protocol` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sdk/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sdk` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egggit/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+38 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egggit/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egggit` (manifest) generated 2 warnings
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `codegg-tui` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running unittests src/lib.rs (target/debug/build/codegg-tui/4d2ea6dc5f6976a0/out/codegg_tui-4d2ea6dc5f6976a0)
+
+running 38 tests
+test app::render::observer_banner_width_tests::observer_banner_prioritizes_state_and_read_only_before_locator ... ok
+test app::state::observe::tests::begin_rejects_invalid_locators ... ok
+test app::state::observe::tests::banner_never_carries_content ... ok
+test app::state::observe::tests::denied_clears_subscription_and_blocks_input ... ok
+test app::state::observe::tests::reconnect_bumps_epoch_and_flags_resync ... ok
+test app::render::observed_activity_tests::observer_rejects_a_cursor_stream_not_owned_by_its_subscription ... ok
+test app::state::observe::tests::lsp_observer_allowlist_resolves_full_paths_without_widening_groups ... ok
+test app::state::observe::tests::stop_clears_without_leak ... ok
+test app::state::observe::tests::read_only_policy_blocks_every_control_family ... ok
+test app::render::observed_activity_tests::stale_and_revoked_observations_never_show_the_cached_snapshot ... ok
+test app::render::observed_activity_tests::observer_uses_its_cursor_stream_instead_of_the_primary_snapshot ... ok
+test app::state::observe::tests::subscribe_round_trip_with_stale_guards ... ok
+test app::render::observed_activity_tests::activity_tracks_live_turn_start_and_completion ... ok
+test app::state::projection_client::tests::unsupported_renegotiation_clears_primary_and_observer_bindings ... ok
+test app::state::projection_client::tests::raw_compatibility_clears_observer_and_primary_bindings ... ok
+test app::state::projection_client::tests::observer_cleanup_preserves_the_primary_subscription ... ok
+test command::tests::reconciled_commands_stay_observer_blocked ... ok
+test app::render::observed_activity_tests::observer_activity_has_a_fixed_row_and_width_budget ... ok
+test app::render::observer_banner_width_tests::observer_banner_fits_every_width_and_lifecycle_state ... ok
+test commands::observe::observer_projection_tests::authorization_revocation_clears_observer_state_without_evicting_primary ... ok
+test app::render::viewport_owner_tests::observer_view_replaces_change_review_and_subagent_viewports ... ok
+test commands::observe::observer_projection_tests::unsupported_resume_stops_observer_but_preserves_primary_subscription ... ok
+test app::projection_adoption_tests::direct_raw_compatibility_entry_stops_observer_and_rejects_stale_events ... ok
+test app::projection_adoption_tests::unsupported_capability_ack_stops_live_observer_and_unblocks_commands ... ok
+test commands::observe::observer_projection_tests::valid_bound_base_uses_cursor_resume ... ok
+test commands::observe::observer_projection_tests::reconnect_without_a_bound_local_base_falls_back_to_fresh_subscribe ... ok
+test commands::observe::observer_projection_tests::projection_sequence_gap_triggers_resync_and_fresh_subscribe ... ok
+test commands::observe::observer_projection_tests::unsupported_resume_after_reconnect_clears_old_observer_binding ... ok
+test app::turn_submit::tests::an_observer_is_still_refused_before_any_submission_is_attempted ... ok
+test commands::observe::observer_projection_tests::unsupported_renegotiation_stops_observer_without_stale_snapshot ... ok
+test command_route::command_route_tests::the_observe_command_carries_the_session_in_the_argument ... ok
+test commands::observe::observer_projection_tests::replay_completion_installs_snapshot_before_folding_events ... ok
+test task_lifecycle::tests::cancellation_token_cancellation_is_observed ... ok
+test commands::workspace_dashboard::tests::observe_resumes_against_the_materialized_project ... ok
+test commands::observe::observer_projection_tests::resumed_snapshot_rejects_project_and_session_binding_mismatches ... ok
+test daemon_socket_integration_tests::socket_f0_successful_production_write_is_observed ... ok
+test daemon_socket_integration_tests::tabless_workspace_observe_installs_snapshot_and_applies_live_projection_event ... ok
+test daemon_socket_integration_tests::socket_nested_observe_stop_reuses_slot_and_downgrade_cleans_up ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 3830 filtered out; finished in 1.28s
+
+EXIT=0

@@ -1,0 +1,10 @@
+surface=prompt
+seed_session_id=291f5405-b23d-4831-894e-b7f93fcdfff6
+anchor_project_id=96584f35-c80b-4a8b-9628-08377140d47f
+target_project_id=5bffb4f3-0c0f-434f-9feb-5fef6d0ddd39
+target_workspace_id=81a9d241-7be2-4ca4-b8f7-63ce46c808e7
+anchor_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/anchor-prompt
+target_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/target-prompt
+action_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/pa
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/pd
+seed_home_holds_daemon_catalog=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/ps

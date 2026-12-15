@@ -1,0 +1,532 @@
+warning: unused workspace dependency `codegg-sdk`
+  --> Cargo.toml:34:1
+   |
+34 | codegg-sdk = { version = "=0.1.0", path = "crates/codegg-sdk" }
+   | ^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_dependencies` is set to `warn` by default
+help: consider removing the workspace dependency `codegg-sdk`
+warning: workspace (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+   --> Cargo.toml
+    = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+585 + workspace = true
+    |
+help: to clarify your intent to not inherit, add:
+    |
+583 ~ strip = "debuginfo"
+584 + [lints]
+    |
+warning: `package.homepage` is redundant with `package.repository`
+   --> Cargo.toml:104:1
+    |
+103 | repository.workspace = true
+    | ----------
+104 | homepage.workspace = true
+    | ^^^^^^^^
+    |
+    = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-document/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-document` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-core/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-core` (manifest) generated 1 warning
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-client/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-client` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-host-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+16 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+14 ~ serde_json.workspace = true
+15 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-host-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-host-protocol` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-cli/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-cli` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggcontext/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tiktoken = "3.1"
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggcontext/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggcontext` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-tui/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-tui` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-git/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+21 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+19 ~ serde_json.workspace = true
+20 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-git/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-git` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egglsp/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+88 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+86 ~ tempfile.workspace = true
+87 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egglsp/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egglsp` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sandbox-helper/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tempfile.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sandbox-helper/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sandbox-helper` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/eggsentry/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/eggsentry/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `eggsentry` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-config/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+29 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+27 ~ tempfile.workspace = true
+28 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-config/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-config` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-providers/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+67 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+65 ~ capture-test-support = []
+66 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-providers/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-providers` (manifest) generated 2 warnings
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-node-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-node-protocol` (manifest) generated 1 warning
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-protocol/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ thiserror.workspace = true
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-protocol/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-protocol` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/codegg-sdk/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+22 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+20 ~ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync", "time"] }
+21 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/codegg-sdk/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `codegg-sdk` (manifest) generated 2 warnings
+warning: missing `[lints]` to inherit `[workspace.lints]`
+  --> crates/egggit/Cargo.toml
+   = note: `cargo::missing_lints_inheritance` is set to `warn` by default
+help: to inherit `workspace.lints, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+38 + workspace = true
+   |
+help: to clarify your intent to not inherit, add:
+   |
+36 ~ rustix = { version = "1.1.4", features = ["fs"] }
+37 + [lints]
+   |
+warning: `package.homepage` is redundant with `package.repository`
+ --> crates/egggit/Cargo.toml:8:1
+  |
+7 | repository.workspace = true
+  | ----------
+8 | homepage.workspace = true
+  | ^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `egggit` (manifest) generated 2 warnings
+warning: linker stderr: ld: __eh_frame section too large (max 16MB) to encode dwarf unwind offsets in compact unwind table, performance of exception handling might be affected
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `codegg-tui` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.27s
+     Running unittests src/lib.rs (target/debug/build/codegg-tui/4d2ea6dc5f6976a0/out/codegg_tui-4d2ea6dc5f6976a0)
+
+running 133 tests
+test app::state::subagent_addressee::tests::reconciling_an_unarmed_composer_is_a_no_op ... ok
+test app::state::work_orders::tests::composer_mode_toggles_and_labels ... ok
+test commands::editor::tests::m_then_an_unlisted_glyph_reaches_the_composer ... ok
+test commands::editor::tests::an_unbound_bracket_leaf_still_reaches_the_composer ... ok
+test commands::editor::tests::m_i_with_a_character_outside_the_object_vocabulary_reaches_the_composer ... ok
+test commands::editor::tests::the_digits_begin_a_count_instead_of_reaching_the_composer ... ok
+test commands::editor::tests::modal_lines_open_and_unclaimed_keys_reach_the_composer ... ok
+test commands::interactive_terminal::tests::the_badge_reports_the_composers_own_mode_when_no_surface_holds_it ... ok
+test components::dialogs::chat::tests::i_opens_the_composer_and_esc_returns_to_normal ... ok
+test commands::snippet::tests::a_body_reaches_the_composer_verbatim_with_its_placeholder ... ok
+test components::prompt::tests::a_composer_whose_content_overflows_its_box_is_multiline ... ok
+test components::prompt::tests::a_composer_whose_content_wraps_to_exactly_the_box_height_is_multiline ... ok
+test commands::workspace_dashboard::tests::opening_workspace_preserves_tab_session_and_composer ... ok
+test commands::work_orders::tests::composer_toggle_preserves_input_mode_and_prompt ... ok
+test components::prompt::tests::the_composer_returns_to_normal_mode_when_it_loses_the_keyboard ... ok
+test composer_claims::tests::a_capital_claim_answers_to_both_encodings ... ok
+test composer_claims::tests::a_composer_with_one_row_is_not_multiline ... ok
+test composer_claims::tests::a_composer_with_several_rows_is_multiline ... ok
+test composer_claims::tests::a_lowercase_claim_answers_to_the_bare_encoding_only ... ok
+test composer_claims::tests::an_unknown_fit_does_not_hold_the_condition ... ok
+test composer_claims::tests::a_modified_key_is_never_claimed ... ok
+test composer_claims::tests::every_claim_is_live ... ok
+test components::prompt::tests::the_composer_paints_a_block_in_normal_mode ... ok
+test composer_claims::tests::every_claim_names_a_verb_and_the_verb_agrees_with_the_key ... ok
+test components::prompt::tests::an_unselected_composer_renders_as_before ... ok
+test composer_claims::tests::every_live_claim_has_a_label ... ok
+test commands::work_orders::tests::composer_toggle_preserves_normal_mode_and_selection_state ... ok
+test composer_claims::tests::the_condition_label_names_the_multiline_rule ... ok
+test composer_claims::tests::the_derived_list_carries_every_claims_condition ... ok
+test composer_claims::tests::the_multiline_condition_gates_j_and_k_only ... ok
+test composer_claims::tests::the_conditional_verbs_are_the_ones_the_condition_gates ... ok
+test composer_claims::tests::the_table_is_the_adrs_fixed_letter_set ... ok
+test composer_claims::tests::the_derived_list_has_one_entry_per_live_claim ... ok
+test composer_geometry::tests::a_buffer_ending_in_a_newline_has_a_trailing_row ... ok
+test composer_geometry::tests::a_caret_after_a_line_break_is_at_the_start_of_the_next_row ... ok
+test composer_geometry::tests::a_caret_after_dropped_whitespace_is_one_column_past_the_text ... ok
+test composer_geometry::tests::a_caret_at_a_row_break_sits_at_the_row_end_and_then_moves_to_the_next_row ... ok
+test composer_geometry::tests::a_caret_at_the_end_of_the_text_is_one_past_the_last_character ... ok
+test composer_claims::tests::the_table_is_closed_and_single_owner ... ok
+test composer_geometry::tests::a_caret_inside_a_multi_byte_gap_is_on_the_next_row ... ok
+test composer_geometry::tests::a_dropped_whitespace_run_is_one_column ... ok
+test composer_geometry::tests::a_multi_byte_character_is_one_cell ... ok
+test composer_geometry::tests::a_collapsed_whitespace_run_is_on_the_space_s_column ... ok
+test composer_geometry::tests::a_token_wider_than_the_row_is_hard_broken ... ok
+test composer_geometry::tests::an_empty_buffer_has_one_row_and_one_caret_position ... ok
+test composer_geometry::tests::content_wider_than_the_row_wraps_onto_several_rows ... ok
+test composer_text::tests::a_character_selection_is_armed_at_the_caret_and_toggled_off ... ok
+test composer_text::tests::a_character_selection_is_inclusive_of_the_head_character ... ok
+test composer_text::tests::a_line_selection_covers_whole_lines_including_their_terminators ... ok
+test composer_text::tests::a_line_selection_grows_a_line_at_a_time_and_stops_at_the_last_line ... ok
+test composer_text::tests::a_motion_does_not_extend_a_held_line_selection ... ok
+test composer_text::tests::a_line_selection_re_anchors_after_a_movement ... ok
+test composer_text::tests::a_motion_extends_a_held_character_selection ... ok
+test composer_text::tests::a_point_carries_its_line ... ok
+test composer_text::tests::a_redo_drops_the_held_selection ... ok
+test composer_text::tests::a_selection_deletion_is_undoable ... ok
+test composer_text::tests::a_selection_that_reaches_the_end_covers_the_last_character ... ok
+test composer_text::tests::a_vertical_motion_clamps_to_a_shorter_target_line ... ok
+test composer_text::tests::a_vertical_motion_keeps_the_column_where_the_target_line_allows ... ok
+test composer_text::tests::a_vertical_run_returns_to_its_original_column_after_a_short_line ... ok
+test composer_text::tests::a_word_end_motion_moves_the_caret_to_the_geometrys_answer ... ok
+test commands::workspace_dashboard::tests::filter_mode_is_separate_from_composer_and_tree_verbs ... ok
+test composer_text::tests::a_word_motion_lands_on_a_character_boundary ... ok
+test composer_text::tests::a_vertical_motion_moves_the_caret_to_the_geometrys_answer ... ok
+test composer_text::tests::a_word_motion_moves_the_caret_to_the_geometrys_answer ... ok
+test composer_text::tests::an_edit_drops_the_held_selection ... ok
+test composer_text::tests::an_eviction_does_not_strand_a_redo ... ok
+test composer_text::tests::an_oversized_edit_stays_undoable ... ok
+test composer_text::tests::an_undo_drops_the_held_selection ... ok
+test composer_text::tests::byte_reader_rejects_non_boundary_offsets_like_the_string_adapter ... ok
+test composer_text::tests::clearing_the_text_drops_the_history ... ok
+test composer_geometry::tests::the_byte_and_the_cell_are_inverses ... ok
+test composer_text::tests::deleting_with_nothing_selected_changes_nothing ... ok
+test composer_text::tests::insert_after_at_the_end_of_the_buffer_leaves_the_caret_where_it_is ... ok
+test composer_text::tests::insert_after_extends_a_held_character_selection ... ok
+test composer_text::tests::insert_after_moves_the_caret_one_character_forward ... ok
+test composer_text::tests::insert_after_on_the_last_character_moves_to_the_end_of_the_buffer ... ok
+test composer_text::tests::insert_after_stays_on_its_own_line ... ok
+test composer_text::tests::insert_after_records_nothing ... ok
+test composer_text::tests::open_line_below_is_undoable ... ok
+test composer_text::tests::open_line_below_keeps_the_carets_line_text ... ok
+test composer_text::tests::open_line_below_on_the_last_line_opens_a_line_below_it ... ok
+test composer_text::tests::replacing_the_text_drops_the_history ... ok
+test composer_text::tests::open_line_below_opens_a_line_below_the_carets_line ... ok
+test composer_text::tests::the_caret_sits_where_the_text_was_typed ... ok
+test composer_text::tests::the_composer_uses_the_shared_word_geometry ... ok
+test composer_text::tests::the_delete_and_the_copy_read_the_same_range ... ok
+test composer_text::tests::the_depth_bound_still_evicts_the_oldest_first ... ok
+test composer_text::tests::the_history_is_bounded_in_bytes ... ok
+test composer_text::tests::the_history_is_bounded_in_depth ... ok
+test composer_text::tests::the_word_bounds_name_the_run_the_motion_landed_on ... ok
+test composer_text::tests::the_composer_and_the_editor_agree_on_words ... ok
+test composer_text::tests::undo_and_redo_are_inverse ... ok
+test composer_text::tests::undo_walks_back_through_several_edits ... ok
+test helix_selection::tests::composer_surface::a_backwards_char_selection_reads_the_same_as_a_forwards_one ... ok
+test helix_selection::tests::composer_surface::a_line_selection_grows_downward_from_a_mid_screen_cursor ... ok
+test helix_selection::tests::composer_surface::char_selection_is_inclusive_at_both_ends ... ok
+test helix_selection::tests::composer_surface::a_movement_disarms_growth_in_either_mode ... ok
+test helix_selection::tests::composer_surface::a_multi_line_char_selection_takes_whole_interior_lines ... ok
+test helix_selection::tests::composer_surface::deactivate_leaves_the_cursor_where_it_was ... ok
+test composer_geometry::tests::the_mapping_is_a_bijection_over_widths_and_texts ... ok
+test helix_selection::tests::composer_surface::line_selection_covers_every_column_of_every_line_it_spans ... ok
+test helix_selection::tests::composer_surface::line_selection_ignores_the_cursor_column ... ok
+test helix_selection::tests::composer_surface::movement_does_not_extend_a_line_selection ... ok
+test helix_selection::tests::composer_surface::movement_extends_a_char_selection ... ok
+test helix_selection::tests::composer_surface::repeated_line_select_grows_only_while_nothing_has_moved ... ok
+test helix_selection::tests::composer_surface::repinning_after_a_scroll_does_not_extend_a_line_selection ... ok
+test helix_selection::tests::composer_surface::set_cursor_never_touches_the_selection ... ok
+test helix_selection::tests::composer_surface::repinning_after_a_scroll_extends_a_char_selection_to_the_new_row ... ok
+test helix_selection::tests::composer_surface::translate_moves_the_cursor_anchor_and_head_together ... ok
+test helix_selection::tests::composer_surface::translate_with_nothing_selected_still_moves_the_cursor ... ok
+test helix_selection::tests::composer_surface::v_after_x_re_anchors_at_the_cursor_in_character_mode ... ok
+test helix_selection::tests::composer_surface::v_toggles_character_mode_off ... ok
+test helix_selection::tests::composer_surface::x_after_v_re_anchors_at_the_cursor_as_a_whole_line ... ok
+test input::tests::every_claimed_composer_letter_has_a_help_row ... ok
+test input::tests::c001_bare_tab_owns_composer_cycle_in_both_modes ... ok
+test panels::tests::composer_badges_are_unique ... ok
+test composer_text::tests::an_oversized_paste_is_still_undoable ... ok
+test app::slash_completion_tests::slash_import_with_an_absolute_path_dispatches_from_the_composer ... ok
+test commands::work_orders::isolation_tests::task_view_route_stays_bound_to_its_project_after_composer_switch ... ok
+test commands::diff::tests::a_diff_asked_for_from_the_composer_still_opens_its_box ... ok
+test commands::workspace_dashboard::tests::the_route_composer_owns_shifted_letters ... ok
+test layout::tests::a_short_pane_clamps_a_large_composer_claim_before_it_takes_the_transcript_floor ... ok
+test layout::tests::a_banner_claim_moves_neither_the_composer_nor_the_transcript_floor ... ok
+test commands::workspace_dashboard::tests::session_switch_resumes_on_a_tab_for_the_composer_project ... ok
+test layout::tests::the_tab_bar_is_charged_to_the_transcript_not_the_composer ... ok
+test app::catalog_frontend_command_dispatch_tests::template_command_rows_fill_the_composer_without_sending ... ok
+test app::slash_completion_tests::an_exact_name_dispatches_its_own_dialog_from_the_composer ... ok
+test shell_dispatch_tests::unsupported_staging_acknowledgement_leaves_evidence_as_composer_draft ... ok
+test shell_dispatch_tests::shell_include_without_owner_keeps_unsubmitted_composer_draft ... ok
+test shell_dispatch_tests::remote_shell_include_places_evidence_in_composer_without_claiming_acceptance ... ok
+test commands::interactive_terminal::tests::the_badge_returns_to_normal_after_esc_even_though_the_composer_forgot ... ok
+test panels::tests::a_focused_panel_names_the_way_back_to_the_composer ... ok
+
+test result: ok. 133 passed; 0 failed; 0 ignored; 0 measured; 3735 filtered out; finished in 0.13s
+
+EXIT=0

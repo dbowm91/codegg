@@ -1,0 +1,4 @@
+fresh_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/fh
+fresh_daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/fd
+fresh_workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s7r/w/fresh-project
+before: home only marker; daemon only marker; workspace only marker; no .codegg; no prior catalog/trust
