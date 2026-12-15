@@ -1,0 +1,5 @@
+surface=reload
+home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/reload/home
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/reload/daemon
+workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/reload/w/reload-project
+before=home empty (marker only); daemon_home empty (marker only); workspace never-seen (marker only; no .codegg)

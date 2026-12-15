@@ -1,0 +1,3 @@
+id                                    canonical_root                                                                         project_id                            source    
+------------------------------------  -------------------------------------------------------------------------------------  ------------------------------------  ----------
+3ffc035f-eb30-4412-9eb9-9564e75593d9  /Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/goal/w/goal-project  db3c172e-aa43-415d-9baf-955c2ab579e0  tui-launch

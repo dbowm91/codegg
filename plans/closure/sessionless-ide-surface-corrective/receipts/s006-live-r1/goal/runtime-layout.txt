@@ -1,0 +1,5 @@
+surface=goal
+home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/goal/home
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/goal/daemon
+workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/goal/w/goal-project
+before=home empty (marker only); daemon_home empty (marker only); workspace never-seen (marker only; no .codegg)

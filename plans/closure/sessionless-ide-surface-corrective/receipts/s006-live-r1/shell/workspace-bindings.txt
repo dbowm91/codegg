@@ -1,0 +1,3 @@
+id                                    canonical_root                                                                           project_id                            source    
+------------------------------------  ---------------------------------------------------------------------------------------  ------------------------------------  ----------
+c24dccba-20ad-4289-8ac2-f89c5534036b  /Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/shell/w/shell-project  d2d40918-c652-408c-b682-638a0656537e  tui-launch

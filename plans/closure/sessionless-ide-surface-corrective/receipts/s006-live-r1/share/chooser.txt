@@ -1,0 +1,45 @@
+┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐┌ Session ───────────────────┐
+│                                                                                                                       │[-]  Todos (0)              │
+│                                                        codegg                                                         │  No todos                  │
+│                                                                                                                       │                            │
+│                                                Type a prompt to begin                                                 │[-]  Subagents (0)          │
+│                                                                                                                       │  No subagents              │
+│                                  /new new session · Ctrl+L change model · /help help                                  │                            │
+│                                                                                                                       │[-]  Jobs (0)               │
+│                                                                                                                       │  No jobs                   │
+│                                                                                                                       │                            │
+│                                                                                                                       │ MCP Servers                │
+│                             ┌ Sessions ──────────────────────────────────────────────────────────────────────────────┐│  MCP servers unavailable   │
+│                             │                                                                                        ││                            │
+│                             │project: share-project ·                                                                ││ Skills                     │
+│                             │/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/share/w/share-project ││  Skills unavailable        │
+│                             │· sessions in this project                                                              ││                            │
+│                             │                                                                                        ││ Snippets                   │
+│                             │sort: date                                                                              ││  No snippets               │
+│                             │search: title                                                                           ││                            │
+│                             │scope: this workspace                                                                   ││                            │
+│                             │                                                                                        ││                            │
+│                             │(no sessions loaded)                                                                    ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             │                                                                                        ││                            │
+│                             └ Esc close · ↑/↓ navigate · Enter open · b bulk mode · d delete · a archive · f fork ───┘│                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│                                                                                                                       │                            │
+│[INS] [build][LLM]  ❯                                                                                                  │                            │
+│Ask anything…                                                                                                          │                            │
+│                                                                                                                       │                            │
+│ idle   share-project  build  default  interactive · workspace-write                                             ↓0 ↑0 │                            │
+└───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────└────────────────────────────┘

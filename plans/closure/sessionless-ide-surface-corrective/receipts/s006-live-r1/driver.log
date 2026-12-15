@@ -1,0 +1,135 @@
+[2026-12-15T02:16:19Z] mock provider listening on 127.0.0.1:55690 pid=40481
+[2026-12-15T02:16:19Z] === surface: reload (WP-A) ===
+{
+  "pid": 40498,
+  "ready": false,
+  "recording": "",
+  "session": "a1",
+  "shell_pid": 40499
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/reload/reload-trust-box.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/reload/reload-first-frame.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/reload/after.svg"
+}
+no daemon running for session 'a1'
+Sent SIGTERM to daemon (PID 40501, generation 1da95d01-ae50-408a-8863-2a97442f41b9)
+[2m2026-12-15T02:16:22.375478Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-15T02:16:22Z] reload surface complete
+[2026-12-15T02:16:22Z] === surface: share (WP-D) ===
+{
+  "pid": 40646,
+  "ready": false,
+  "recording": "",
+  "session": "b1",
+  "shell_pid": 40647
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/share/share-trust-box.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/share/share-first-frame.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/share/chooser.svg"
+}
+no daemon running for session 'b1'
+Sent SIGTERM to daemon (PID 40649, generation 99f79ffd-8cd1-4f9f-9b3f-c06ca893dec9)
+[2m2026-12-15T02:16:25.912668Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-15T02:16:25Z] share surface complete
+[2026-12-15T02:16:25Z] === surface: shell promotion (WP-C) ===
+{
+  "pid": 40813,
+  "ready": false,
+  "recording": "",
+  "session": "c1",
+  "shell_pid": 40814
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/shell/shell-trust-box.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/shell/shell-first-frame.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/shell/after.svg"
+}
+no daemon running for session 'c1'
+Sent SIGTERM to daemon (PID 40816, generation 18cc7106-b14a-4ac3-b4ee-be3690f9358f)
+[2m2026-12-15T02:16:31.384917Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-15T02:16:31Z] shell surface complete
+[2026-12-15T02:16:31Z] === surface: goal panel (WP-F) ===
+{
+  "pid": 41013,
+  "ready": false,
+  "recording": "",
+  "session": "d1",
+  "shell_pid": 41014
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/goal/goal-trust-box.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/goal/goal-first-frame.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/goal/panel-manager.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/goal/panel-manager-filtered.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/goal/empty.svg"
+}
+no daemon running for session 'd1'
+Sent SIGTERM to daemon (PID 41016, generation 3aa2fe58-5b30-4470-919f-b639dc801f5c)
+[2m2026-12-15T02:16:37.409996Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-15T02:16:37Z] goal surface complete
+[2026-12-15T02:16:37Z] === surface: test history and rerun (WP-B) ===
+{
+  "pid": 41272,
+  "ready": false,
+  "recording": "",
+  "session": "e1",
+  "shell_pid": 41273
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/rerun/rerun-trust-box.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/rerun/rerun-first-frame.svg"
+}
+[2026-12-15T02:16:41Z] seed test run: 924397e8-cf90-4acd-9392-16fb626c69d2 status=complete
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/rerun/seed-test-complete.svg"
+}
+no daemon running for session 'e1'
+{
+  "pid": 41554,
+  "ready": false,
+  "recording": "",
+  "session": "e2",
+  "shell_pid": 41555
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/rerun/action-first-frame.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/rerun/history.svg"
+}
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/rerun/accepted.svg"
+}
+[2026-12-15T02:16:47Z] rerun child test run: c2994f3d-a6d0-4369-982e-fb533bc2db67 status=complete
+{
+  "path": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/plans/closure/sessionless-ide-surface-corrective/receipts/s006-live-r1/rerun/after-child.svg"
+}
+no daemon running for session 'e2'
+Sent SIGTERM to daemon (PID 41275, generation 40554a16-f086-4439-bd6d-a5718b29536b)
+[2m2026-12-15T02:16:48.066109Z[0m [33m WARN[0m [2mcodegg_config::schema[0m[2m:[0m No config files found, using defaults
+[2026-12-15T02:16:48Z] rerun surface complete
+[2026-12-15T02:16:48Z] all requested surfaces complete: reload share shell goal rerun

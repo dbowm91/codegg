@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "run_id": "924397e8-cf90-4acd-9392-16fb626c69d2",
+  "kind": "test",
+  "invocation": {
+    "command": "cargo test",
+    "argv": [
+      "cargo",
+      "test"
+    ]
+  },
+  "started_at": "2026-12-15T02:16:40.300010Z",
+  "completed_at": "2026-12-15T02:16:40.844951Z",
+  "status": "complete",
+  "workspace_root": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/w/rerun-project",
+  "cwd": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/w/rerun-project",
+  "backend": {
+    "family": "test_runner",
+    "detail": "bash-dispatch"
+  },
+  "risk": {
+    "level": "low",
+    "has_subprocess": true,
+    "has_git_mutation": false,
+    "has_destructive_mutation": false
+  },
+  "permissions": [],
+  "artifacts": [
+    {
+      "artifact_id": "95d74d17-779f-48b1-af1d-280c22f952bd",
+      "kind": "stdout",
+      "relative_path": "stdout.log",
+      "mime_type": "text/plain",
+      "byte_length": 255,
+      "sha256": "83d14cfd54311a99143cd1fe5ad56ba76496dbaaf245e715ef2fa32973ca4e5a",
+      "truncated": false,
+      "redacted": false,
+      "created_at": "2026-12-15T02:16:40.802806Z",
+      "safe_for_model": false
+    },
+    {
+      "artifact_id": "26c17e05-c1ab-410e-86cb-dc8721af908c",
+      "kind": "stderr",
+      "relative_path": "stderr.log",
+      "mime_type": "text/plain",
+      "byte_length": 341,
+      "sha256": "931ae2ae6561426b0f3003d1c493be994d7686f2be9ee0ecbaff25067109de6c",
+      "truncated": false,
+      "redacted": false,
+      "created_at": "2026-12-15T02:16:40.818792Z",
+      "safe_for_model": false
+    },
+    {
+      "artifact_id": "1e3291eb-aede-4391-8327-715b4ec76ecd",
+      "kind": "test_report",
+      "relative_path": "report.json",
+      "mime_type": "application/json",
+      "byte_length": 802,
+      "sha256": "58a1b3ffd24c52be9301f75f476afc6285fb1c969dff758da0ae294010745ea1",
+      "truncated": false,
+      "redacted": false,
+      "created_at": "2026-12-15T02:16:40.836791Z",
+      "safe_for_model": true
+    }
+  ],
+  "changes": [],
+  "rerun": {
+    "argv": [
+      "cargo",
+      "test"
+    ],
+    "backend_family": "test_runner",
+    "cwd": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/w/rerun-project",
+    "workspace_root": "/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/rerun/w/rerun-project",
+    "mode": "bash-dispatch"
+  },
+  "planned_backend": "test_runner",
+  "actual_backend": "test_runner",
+  "ownership": "DelegatedBackend",
+  "source_subject": {
+    "schema_version": 1,
+    "captured": null,
+    "sealed": null,
+    "disposition": "unavailable",
+    "seal_kind": "live_execution_end",
+    "unavailable_reason": "not_git"
+  }
+}

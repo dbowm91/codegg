@@ -1,0 +1,5 @@
+surface=shell
+home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/shell/home
+daemon_home=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/shell/daemon
+workspace=/Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/shell/w/shell-project
+before=home empty (marker only); daemon_home empty (marker only); workspace never-seen (marker only; no .codegg)

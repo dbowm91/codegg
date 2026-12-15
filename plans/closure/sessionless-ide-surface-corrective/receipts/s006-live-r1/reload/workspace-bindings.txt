@@ -1,0 +1,3 @@
+id                                    canonical_root                                                                             project_id                            source    
+------------------------------------  -----------------------------------------------------------------------------------------  ------------------------------------  ----------
+1dfeea45-3020-414f-a423-9528bbceee92  /Users/davidbowman/projects/codegg/.worktrees/s007cand/target/s6r/reload/w/reload-project  33d2601e-6d21-400c-8495-9b0f31419110  tui-launch
