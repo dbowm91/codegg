@@ -58,6 +58,7 @@ pub enum Dialog {
     Logs,
     Plugin,
     RunDetail,
+    TestRunHistory,
     JobDetail,
     ProjectPicker,
     /// `/worktree`: the current project's worktrees, for switching.
@@ -152,6 +153,7 @@ impl Dialog {
                 | Self::Logs
                 | Self::Plugin
                 | Self::RunDetail
+                | Self::TestRunHistory
                 | Self::JobDetail
                 | Self::ProjectPicker
                 | Self::WorktreePicker
@@ -630,6 +632,7 @@ pub enum TuiMsg {
     },
     RunRerun {
         run_id: String,
+        workspace_id: Option<String>,
     },
     RunPromote {
         run_id: String,

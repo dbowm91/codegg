@@ -3,6 +3,9 @@
 pub struct DialogState {
     pub job_detail_request: crate::app::state::async_request::AsyncUiRequestState,
     pub run_detail_request: crate::app::state::async_request::AsyncUiRequestState,
+    pub test_run_history_request: crate::app::state::async_request::AsyncUiRequestState,
+    /// In-memory per-parent rerun reservations held across session create and rerun.
+    pub run_rerun_in_flight: std::collections::HashSet<String>,
     pub logs_tail_request: crate::app::state::async_request::AsyncUiRequestState,
     pub project_init_draft: Option<codegg::protocol::core::ProjectInitDraftDto>,
     // Transitional seeds for stateful dialogs whose async reducers are being

@@ -106,6 +106,7 @@ pub enum FrontendAction {
     /// tail. Frontend-local for the same reason as `ShowLogs`.
     ShowNotifications,
     OpenAdvisorPicker,
+    ShowTestHistory,
 }
 
 impl FrontendAction {
@@ -170,6 +171,7 @@ impl FrontendAction {
             Self::InsertCommandTemplate => "insert_command_template",
             Self::ShowNotifications => "show_notifications",
             Self::OpenAdvisorPicker => "open_advisor_picker",
+            Self::ShowTestHistory => "show_test_history",
         }
     }
 
@@ -233,6 +235,7 @@ impl FrontendAction {
         FrontendAction::InsertCommandTemplate,
         FrontendAction::ShowNotifications,
         FrontendAction::OpenAdvisorPicker,
+        FrontendAction::ShowTestHistory,
     ];
 }
 
@@ -580,6 +583,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("advisor", "")],
     },
+    FrontendActionDeclaration {
+        action: FrontendAction::ShowTestHistory,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("test", "history")],
+    },
 ];
 
 /// The declared frontend-action set.
@@ -695,6 +703,7 @@ mod tests {
             ("research", "runs", FrontendAction::ShowResearchRuns),
             ("research", "show", FrontendAction::ShowResearchSection),
             ("skill", "", FrontendAction::ShowSkills),
+            ("test", "history", FrontendAction::ShowTestHistory),
         ];
         for (command_id, form, action) in expected {
             assert_eq!(action_for_form(command_id, form), Some(action));

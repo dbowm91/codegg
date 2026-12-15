@@ -2648,6 +2648,11 @@ fn fail_task_project_resolution(app: &mut App, request_id: u64, error: String) {
             .task_view
             .project_resolution_request
             .fail(request_id, error.clone());
+        if pending.as_ref().is_some_and(|pending| {
+            matches!(pending.action, PendingTaskViewAction::TestRunHistory { .. })
+        }) {
+            app.dialog_state.test_run_history_request.cancel();
+        }
         app.messages_state.toasts.error(&error);
     }
 }
@@ -3176,6 +3181,9 @@ fn continue_task_view_action(app: &mut App, action: PendingTaskViewAction) {
             work_order_id,
             trigger_id,
         } => rotate_trigger_for_work_order(app, &work_order_id, trigger_id.as_deref()),
+        PendingTaskViewAction::TestRunHistory { history_request_id } => {
+            crate::commands::run_rerun::start_test_run_history_for_target(app, history_request_id)
+        }
     }
 }
 
@@ -4725,7 +4733,19 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
-    struct FakeWorkOrderClient;
+    #[derive(Default)]
+    pub(super) struct FakeWorkOrderClient {
+        run_list_workspaces: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeWorkOrderClient {
+        pub(super) fn run_list_workspaces(&self) -> Vec<String> {
+            self.run_list_workspaces
+                .lock()
+                .expect("run-list capture lock")
+                .clone()
+        }
+    }
 
     fn capabilities() -> WorkOrderCapabilitiesDto {
         WorkOrderCapabilitiesDto {
@@ -4914,6 +4934,16 @@ mod tests {
                         updated_at_ms: 1,
                     },
                 },
+                CoreRequest::RunList { workspace_id, .. } => {
+                    self.run_list_workspaces
+                        .lock()
+                        .expect("run-list capture lock")
+                        .push(workspace_id.clone());
+                    CoreResponse::RunList {
+                        workspace_id,
+                        runs: Vec::new(),
+                    }
+                }
                 _ => CoreResponse::Error {
                     code: "unsupported_in_test".to_string(),
                     message: "fake client does not implement this request".to_string(),
@@ -4928,15 +4958,20 @@ mod tests {
     }
 
     pub(crate) fn test_app_with_project() -> App {
+        test_app_with_project_and_client().0
+    }
+
+    pub(super) fn test_app_with_project_and_client() -> (App, Arc<FakeWorkOrderClient>) {
         let mut app = App::new_for_testing("/tmp".to_string());
         if let Some(tab) = app.project_tabs.active_mut() {
             tab.project_id = Some("project-1".to_string());
             tab.workspace_id = Some("workspace-1".to_string());
         }
-        app.set_core_client(Arc::new(FakeWorkOrderClient));
+        let client = Arc::new(FakeWorkOrderClient::default());
+        app.set_core_client(client.clone());
         let (tx, _rx) = mpsc::channel(32);
         app.tui_cmd_tx = Some(tx);
-        app
+        (app, client)
     }
 
     pub(crate) fn test_route(app: &mut App, request_id: u64) -> UiRouteToken {
@@ -5616,7 +5651,8 @@ mod tests {
 #[cfg(test)]
 mod isolation_tests {
     use super::tests::{
-        occurrence_dto, prime_view_with_lane, test_app_with_project, test_route, work_order_dto,
+        occurrence_dto, prime_view_with_lane, test_app_with_project,
+        test_app_with_project_and_client, test_route, work_order_dto, FakeWorkOrderClient,
     };
     use super::*;
     use async_trait::async_trait;
@@ -5739,7 +5775,11 @@ mod isolation_tests {
     }
 
     fn task_view_without_project_tab() -> App {
-        let mut app = test_app_with_project();
+        task_view_without_project_tab_with_client().0
+    }
+
+    fn task_view_without_project_tab_with_client() -> (App, Arc<FakeWorkOrderClient>) {
+        let (mut app, client) = test_app_with_project_and_client();
         prime_view_with_lane(&mut app);
         app.dialog_state.task_view.workspace_id = Some("workspace-1".to_string());
         ensure_task_view_dialog(&mut app, "project-1");
@@ -5751,7 +5791,7 @@ mod isolation_tests {
             .remove_tab(&tab_id)
             .expect("remove the Task view's project tab");
         assert!(app.project_tabs.find_by_project("project-1").is_none());
-        app
+        (app, client)
     }
 
     fn project_details(
@@ -6480,11 +6520,60 @@ mod isolation_tests {
                     assert!(app.dialog_state.trigger_create_request.is_loading());
                 }
                 PendingTaskViewAction::Open { .. }
-                | PendingTaskViewAction::TriggerCreate { .. } => {
+                | PendingTaskViewAction::TriggerCreate { .. }
+                | PendingTaskViewAction::TestRunHistory { .. } => {
                     panic!("action is covered by its dedicated continuation test");
                 }
             }
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn closed_task_tab_resumes_test_run_history_for_materialized_workspace() {
+        let (mut app, client) = task_view_without_project_tab_with_client();
+
+        crate::commands::run_rerun::start_test_run_history(&mut app);
+
+        let pending = app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .as_ref()
+            .expect("test history waits for project materialization");
+        assert!(matches!(
+            pending.action,
+            PendingTaskViewAction::TestRunHistory { .. }
+        ));
+        assert!(app.dialog_state.test_run_history_request.is_loading());
+
+        apply_project_get(
+            &mut app,
+            project_details(
+                "project-1",
+                vec![workspace_summary("workspace-1", Some("/tmp/project-1"))],
+            ),
+        );
+
+        let tab = app
+            .project_tabs
+            .find_by_project("project-1")
+            .expect("ProjectGet materializes the history workspace");
+        assert_eq!(tab.workspace_id.as_deref(), Some("workspace-1"));
+        assert!(app
+            .dialog_state
+            .task_view
+            .pending_project_resolution
+            .is_none());
+        for _ in 0..32 {
+            if !client.run_list_workspaces().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            client.run_list_workspaces(),
+            vec!["workspace-1".to_string()]
+        );
     }
 
     struct SilentCoreClient;

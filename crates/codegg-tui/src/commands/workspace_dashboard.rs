@@ -553,6 +553,12 @@ pub(crate) fn resume_pending_composer_target(app: &mut App, request_id: u64) {
             crate::commands::session_seam::start_pending_session_create(app);
         }
         (
+            Intent::TestRunHistory { history_request_id },
+            crate::app::state::workspace_view::ComposerTargetOutcome::Ready { .. },
+        ) => {
+            crate::commands::run_rerun::start_test_run_history_for_target(app, history_request_id);
+        }
+        (
             Intent::PromptSubmit { prompt },
             crate::app::state::workspace_view::ComposerTargetOutcome::Ready { context, tab_id },
         ) => {
@@ -647,6 +653,13 @@ pub(crate) fn resume_pending_composer_target(app: &mut App, request_id: u64) {
                     app.messages_state.toasts.error(&error);
                 }
                 Intent::TaskModelPrefetch => {}
+                Intent::TestRunHistory { history_request_id } => {
+                    crate::commands::run_rerun::fail_test_run_history_target(
+                        app,
+                        history_request_id,
+                        error,
+                    );
+                }
                 _ => app.messages_state.toasts.error(&error),
             }
         }
@@ -1457,6 +1470,7 @@ mod tests {
         project_deletes: AtomicUsize,
         launch_requests: Mutex<Vec<CapturedLaunchRequest>>,
         branch_requests: Mutex<Vec<String>>,
+        run_list_workspaces: Mutex<Vec<String>>,
         launch_transport_failure: AtomicUsize,
     }
 
@@ -1504,6 +1518,13 @@ mod tests {
             self.launch_requests
                 .lock()
                 .expect("workspace launch request lock")
+                .clone()
+        }
+
+        fn run_list_workspaces(&self) -> Vec<String> {
+            self.run_list_workspaces
+                .lock()
+                .expect("run-list capture lock")
                 .clone()
         }
 
@@ -1595,6 +1616,11 @@ mod tests {
                     .lock()
                     .expect("branch request capture lock")
                     .push(request.project_id.clone()),
+                CoreRequest::RunList { workspace_id, .. } => self
+                    .run_list_workspaces
+                    .lock()
+                    .expect("run-list capture lock")
+                    .push(workspace_id.clone()),
                 CoreRequest::ChatSend {
                     channel_id, body, ..
                 } => self
@@ -1627,6 +1653,10 @@ mod tests {
                 CoreRequest::GitRead { .. } => CoreResponse::Error {
                     code: "branches_unavailable_in_test".to_string(),
                     message: "branch response is not scripted".to_string(),
+                },
+                CoreRequest::RunList { workspace_id, .. } => CoreResponse::RunList {
+                    workspace_id,
+                    runs: Vec::new(),
                 },
                 CoreRequest::WorkspaceDashboard { .. } => {
                     self.dashboard_requests.fetch_add(1, Ordering::SeqCst);
@@ -1734,6 +1764,7 @@ mod tests {
             project_deletes: AtomicUsize::new(0),
             launch_requests: Mutex::new(Vec::new()),
             branch_requests: Mutex::new(Vec::new()),
+            run_list_workspaces: Mutex::new(Vec::new()),
             launch_transport_failure: AtomicUsize::new(0),
         });
         app.set_core_client(client.clone());
@@ -1992,6 +2023,64 @@ mod tests {
         assert_eq!(
             dashboard.view.workspace_generations.get("project-1"),
             Some(&generation)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn test_run_history_target_resolution_materializes_workspace_then_loads_history() {
+        use crate::app::state::workspace_view::PendingComposerTargetIntent as Intent;
+
+        let (mut app, client) = test_app();
+        open_test_dashboard(&mut app);
+        assert!(!app
+            .project_tabs
+            .ordered()
+            .iter()
+            .any(|tab| tab.project_id.as_deref() == Some("project-1")));
+
+        crate::commands::run_rerun::start_test_run_history(&mut app);
+        let history_request_id = app.dialog_state.test_run_history_request.request_id();
+
+        let (request_id, view_instance_id, generation, epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            let pending = dashboard
+                .view
+                .pending_composer_target
+                .as_ref()
+                .expect("test history waits for the composer project target");
+            assert!(matches!(
+                app.dialog_state
+                    .workspace_composer_target_intent
+                    .as_ref()
+                    .map(|pending| &pending.intent),
+                Some(Intent::TestRunHistory { history_request_id: pending_history })
+                    if *pending_history == history_request_id
+            ));
+            (
+                pending.request_id,
+                dashboard.view_instance_id,
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+
+        dispatch_project_get(&mut app, request_id, view_instance_id, generation, epoch).await;
+
+        let tab = app
+            .project_tabs
+            .find_by_project("project-1")
+            .expect("ProjectGet materializes the history workspace");
+        assert_eq!(tab.workspace_id.as_deref(), Some("project-1-workspace"));
+        assert!(app.dialog_state.workspace_composer_target_intent.is_none());
+        for _ in 0..32 {
+            if !client.run_list_workspaces().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            client.run_list_workspaces(),
+            vec!["project-1-workspace".to_string()]
         );
     }
 

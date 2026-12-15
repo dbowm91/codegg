@@ -519,7 +519,7 @@ async fn the_execution_family_is_executed_by_the_daemon() {
     let recorder = Arc::new(RecordingClient::default());
     let mut app = app_with_recorder(recorder.clone());
 
-    crate::commands::goals::start_goal_show(&mut app, "session-1".to_string());
+    crate::commands::goals::start_goal_show(&mut app, "session-1".to_string(), false);
     wait_for_command(&recorder, "goal").await;
     assert_eq!(
         recorded_for(&recorder, "goal"),

@@ -8,6 +8,14 @@ use crate::commands::close_command_mode;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::test_runner::custom::validate_custom_command;
 
+/// Match the catalog's `/test` form case-insensitively without changing the
+/// general form parser.
+pub(crate) fn split_test_command_form(raw: &str) -> (&'static str, bool) {
+    let normalized = raw.trim().to_ascii_lowercase();
+    let (form, rest) = crate::command_route::split_form("test", &normalized);
+    (form, rest.is_empty())
+}
+
 /// Parse the raw arguments after `/test` into a scope string and extra args.
 pub(crate) fn parse_test_slash_args(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
@@ -363,6 +371,14 @@ pub(crate) fn dispatch_test(app: &mut App, argument: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_test_command_form_matches_history_case_insensitively_and_keeps_extra_args() {
+        assert_eq!(split_test_command_form("HISTORY"), ("history", true));
+        let (form, no_rest) = split_test_command_form(" History extra ");
+        assert_eq!(form, "history");
+        assert!(!no_rest);
+    }
 
     #[test]
     fn slash_test_no_args_maps_to_auto() {

@@ -957,7 +957,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             handle_goal_from_file(app, session_id, project_id, path);
         }
         TuiCommand::GoalShow { session_id } => {
-            start_goal_show(app, session_id);
+            start_goal_show(app, session_id, false);
         }
         TuiCommand::GoalPause { session_id } => {
             handle_goal_simple(app, CoreRequest::GoalPause { session_id }, "pause");
@@ -1043,16 +1043,25 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             dialog.error = error;
             app.push_dialog(crate::Dialog::JobDetail, Box::new(dialog));
         }
+        TuiCommand::TestRunHistoryLoaded {
+            request_id,
+            route,
+            runs,
+        } => {
+            crate::commands::run_rerun::apply_test_run_history_loaded(app, request_id, route, runs);
+        }
         TuiCommand::RunRerunFinished {
             parent_run_id,
             child_job_id,
             error,
+            clear_in_flight,
         } => {
             crate::commands::run_rerun::apply_run_rerun_finished(
                 app,
                 parent_run_id,
                 child_job_id,
                 error,
+                clear_in_flight,
             );
         }
         TuiCommand::RunDoctor => {
@@ -1283,8 +1292,9 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
             op,
             response,
             error,
+            panel,
         } => {
-            apply_goal_operation_finished(app, session_id, op, response, error);
+            apply_goal_operation_finished(app, session_id, op, response, error, panel);
         }
         TuiCommand::ChangeReviewOpened {
             request_id,

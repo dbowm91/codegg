@@ -1352,8 +1352,16 @@ impl App {
                     id: id.parse().unwrap_or(0),
                 });
             }
-            TuiMsg::RunRerun { run_id } => {
-                crate::commands::run_rerun::start_run_rerun(self, run_id);
+            TuiMsg::RunRerun {
+                run_id,
+                workspace_id,
+            } => {
+                if crate::commands::run_rerun::start_run_rerun(self, run_id, workspace_id)
+                    && self.focus_manager.active_dialog_type()
+                        == crate::components::component::DialogType::TestRunHistory
+                {
+                    self.close_dialog();
+                }
             }
             TuiMsg::RunPromote { run_id } => {
                 self.show_short_or_info(

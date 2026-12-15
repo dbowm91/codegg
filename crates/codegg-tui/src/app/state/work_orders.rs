@@ -738,6 +738,9 @@ pub enum PendingTaskViewAction {
         work_order_id: String,
         trigger_id: Option<String>,
     },
+    TestRunHistory {
+        history_request_id: u64,
+    },
 }
 
 /// Project/workspace authority for one Task-view ProjectGet; a row DTO alone never opens a tab.

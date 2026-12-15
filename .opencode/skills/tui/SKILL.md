@@ -118,7 +118,15 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   tab. Never reuse another workspace's session.
 - **Task surfaces keep captured authority:** `ProjectGet` materializes the captured tab; stale
   completions drop; `capture_route` is typed `ComposerRefusal`. Prompts capture after materialization.
-- **Sessionless refusals:** `architecture/tui.md`, `scripts/check_no_session_named_refusals.py`.
+- **Sessionless refusals:** `architecture/tui.md`; every site is recorded in
+  `docs/refusal-disposition.toml` and written only by
+  `scripts/check_no_session_named_refusals.py --write --decisions FILE`.
+- **`/test history` and `/rerun` carry the history workspace; never send `RunRerun` with
+  `session_id: None`.** Reuse only a same-workspace session or create an Action locator, holding
+  `run_rerun_in_flight` across both. See `architecture/authorization.md`.
+- **Shell promotion binds via `DeferredAction::PromoteShellOutput`; `/share`/`/unshare`/`/export`
+  open the session chooser without one; the Goal panel settles `PlaceholderState::Empty` on an
+  empty read.**
 
 **Command catalog and the side column.**
 
@@ -638,4 +646,4 @@ Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <
 
 ## Source verification
 
-Checked 2026-12-14: `architecture/tui.md`; `crates/codegg-tui/src/commands/workspace_dashboard.rs::resolve_composer_target`; `crates/codegg-tui/src/commands/work_orders.rs::capture_route`.
+Checked 2026-12-15: `architecture/tui.md`, `architecture/authorization.md`; `crates/codegg-tui/src/commands/workspace_dashboard.rs::resolve_composer_target`; `crates/codegg-tui/src/commands/work_orders.rs::capture_route`; `crates/codegg-tui/src/commands/{run_rerun.rs,shell.rs,sessions.rs,goals.rs,agents.rs}`; `scripts/check_no_session_named_refusals.py`.

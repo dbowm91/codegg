@@ -1,0 +1,31 @@
+{
+  "retire": [
+    {
+      "path": "crates/codegg-tui/src/commands/shell.rs",
+      "symbol": "handle_shell_ask",
+      "subject": "session",
+      "messages": [
+        "Observer sessions cannot submit shell output to a model"
+      ],
+      "rule": "The observer refusal now names the observer mode; the session-named copy is no longer emitted."
+    },
+    {
+      "path": "crates/codegg-tui/src/commands/shell.rs",
+      "symbol": "stage_local_shell_projection",
+      "subject": "session",
+      "messages": [
+        "Observer sessions cannot stage shell output for model context"
+      ],
+      "rule": "The observer refusal now names the observer mode; the session-named copy is no longer emitted."
+    },
+    {
+      "path": "crates/codegg-tui/src/commands/shell.rs",
+      "symbol": "submit_shell_ask_standalone",
+      "subject": "project",
+      "messages": [
+        "Shell evidence remains in the composer until a project/workspace target is selected"
+      ],
+      "rule": "The standalone refusal now names the missing daemon connection or remote channel; evidence remains in the composer."
+    }
+  ]
+}

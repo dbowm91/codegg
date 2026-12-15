@@ -583,6 +583,7 @@ impl Component for RunDetailDialog {
             }
             KeyCode::Char('r') if self.detail.cell.can_rerun => Some(TuiMsg::RunRerun {
                 run_id: self.detail.cell.run_id.to_string(),
+                workspace_id: None,
             }),
             KeyCode::Char('p') if self.detail.cell.can_promote => Some(TuiMsg::RunPromote {
                 run_id: self.detail.cell.run_id.to_string(),

@@ -124,6 +124,9 @@ pub mod provider_connections_lifecycle;
 #[path = "provider_reconnect_e2e.inc"]
 pub mod provider_reconnect_e2e;
 
+#[path = "run_rerun.inc"]
+pub mod run_rerun;
+
 #[path = "session_launch_service.inc"]
 pub mod session_launch_service;
 

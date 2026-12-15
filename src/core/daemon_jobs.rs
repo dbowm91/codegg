@@ -785,23 +785,38 @@ impl CoreDaemon {
                 session_id,
             } => {
                 let workspace = codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id);
-                let Some(current_session_id) = session_id.as_deref() else {
-                    return Ok(CoreResponse::Error {
-                        code: "ineligible_authority_changed".to_string(),
-                        message: "rerun requires a current bound session".to_string(),
-                    });
+                let authority_refusal = || CoreResponse::Error {
+                    code: "ineligible_authority_changed".to_string(),
+                    message:
+                        "rerun session is unavailable or does not match the selected workspace"
+                            .to_string(),
                 };
-                let Some(runtime) = self.sessions.get(current_session_id) else {
-                    return Ok(CoreResponse::Error {
-                        code: "ineligible_authority_changed".to_string(),
-                        message: format!("current session is not bound: {current_session_id}"),
-                    });
+                let Some(locator_session_id) = session_id.as_deref().filter(|id| !id.is_empty())
+                else {
+                    return Ok(authority_refusal());
                 };
-                if runtime.workspace_id != workspace {
-                    return Ok(CoreResponse::Error {
-                        code: "ineligible_authority_changed".to_string(),
-                        message: "current session is bound to a different workspace".to_string(),
-                    });
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(authority_refusal());
+                };
+                let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+                let selected_project_id = match storage.workspace_binding(&workspace).await {
+                    Ok(Some(binding))
+                        if binding.status
+                            == codegg_core::project_storage::BindingStatus::Resolved =>
+                    {
+                        binding.project_id
+                    }
+                    _ => return Ok(authority_refusal()),
+                };
+                if !self
+                    .rerun_session_matches_workspace(
+                        locator_session_id,
+                        &workspace,
+                        &selected_project_id,
+                    )
+                    .await
+                {
+                    return Ok(authority_refusal());
                 }
                 let lease = match self.workspace_services.acquire(&workspace).await {
                     Ok(lease) => lease,
@@ -828,10 +843,27 @@ impl CoreDaemon {
                         });
                     }
                 };
+                let effective_session_id = match parent.session_id.as_deref() {
+                    Some("") => return Ok(authority_refusal()),
+                    Some(source_session_id) => {
+                        if !self
+                            .rerun_session_matches_workspace(
+                                source_session_id,
+                                &workspace,
+                                &selected_project_id,
+                            )
+                            .await
+                        {
+                            return Ok(authority_refusal());
+                        }
+                        source_session_id.to_owned()
+                    }
+                    None => locator_session_id.to_owned(),
+                };
                 let validated = match crate::run_rerun::validate(
                     &parent,
                     &lease.path_policy().canonical_root,
-                    Some(current_session_id),
+                    Some(effective_session_id.as_str()),
                 ) {
                     Ok(validated) => validated,
                     Err(error) => {
@@ -848,11 +880,22 @@ impl CoreDaemon {
                     });
                 };
                 let mut child_job = crate::run_rerun::to_job(validated, workspace.clone());
+                child_job.session_id = Some(effective_session_id.clone());
                 // The rerun child is submitted straight to the scheduler
                 // rather than through `CoreRequest::JobSubmit`, so the
                 // principal's policy has to be stamped here as well.
                 self.stamp_principal_execution_policy(&authority, &mut child_job)
                     .await;
+                if !self
+                    .rerun_session_matches_workspace(
+                        &effective_session_id,
+                        &workspace,
+                        &selected_project_id,
+                    )
+                    .await
+                {
+                    return Ok(authority_refusal());
+                }
                 match submission.submit(None, child_job).await {
                     Ok(submitted) => {
                         // The rerun child job carries the requesting
@@ -1279,5 +1322,49 @@ impl CoreDaemon {
             Some(carried) => carried.narrow(principal_profile),
             None => principal_profile,
         });
+    }
+
+    async fn rerun_session_matches_workspace(
+        &self,
+        session_id: &str,
+        workspace_id: &codegg_core::workspace::WorkspaceId,
+        selected_project_id: &codegg_core::identity::ProjectId,
+    ) -> bool {
+        if session_id.is_empty() {
+            return false;
+        }
+        let Some(pool) = self.pool.clone() else {
+            return false;
+        };
+        let store = crate::session::SessionStore::new(pool.clone());
+        match store.get(session_id).await {
+            Ok(Some(_)) => {}
+            _ => return false,
+        }
+        let storage = codegg_core::project_storage::ProjectStorage::new(pool);
+        let workspace_binding = match storage.workspace_binding(workspace_id).await {
+            Ok(Some(binding)) => binding,
+            _ => return false,
+        };
+        if workspace_binding.status != codegg_core::project_storage::BindingStatus::Resolved
+            || &workspace_binding.project_id != selected_project_id
+        {
+            return false;
+        }
+        let session_binding = match storage.session_binding(session_id).await {
+            Ok(Some(binding)) => binding,
+            _ => return false,
+        };
+        if session_binding.status != codegg_core::project_storage::BindingStatus::Resolved
+            || session_binding.workspace_id.as_ref() != Some(workspace_id)
+            || session_binding.project_id.as_ref() != Some(selected_project_id)
+        {
+            return false;
+        }
+        let runtime = match self.bind_runtime_for_session(session_id).await {
+            Ok(runtime) => runtime,
+            Err(_) => return false,
+        };
+        &runtime.workspace_id == workspace_id && runtime.project_id == selected_project_id.as_str()
     }
 }

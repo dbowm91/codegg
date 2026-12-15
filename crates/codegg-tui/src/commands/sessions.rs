@@ -3209,37 +3209,52 @@ mod transcript_reload_tests {
 mod session_choice_tests {
     use super::*;
 
-    fn last_message(app: &App) -> String {
-        app.messages_state
+    fn app_without_a_session() -> App {
+        let app = App::new_for_testing("/tmp".to_string());
+        assert!(
+            app.session_state.session.is_none(),
+            "the premise: no session is bound"
+        );
+        app
+    }
+
+    fn assert_chooser_opened(app: &App, verb: &str) {
+        assert_eq!(
+            app.ui_state.dialog,
+            Dialog::Session,
+            "{verb} with no session opens the session chooser"
+        );
+        let toasts: Vec<&str> = app
+            .messages_state
             .toasts
             .iter()
-            .last()
-            .map(|toast| toast.message.clone())
-            .unwrap_or_default()
+            .map(|toast| toast.message.as_str())
+            .collect();
+        assert!(
+            toasts.is_empty(),
+            "{verb} opens the chooser instead of printing guidance: {toasts:?}"
+        );
     }
 
     #[test]
-    fn share_prompts_for_an_existing_session() {
-        let mut app = App::new_for_testing("/tmp".to_string());
+    fn share_opens_the_session_chooser_without_a_bound_session() {
+        let mut app = app_without_a_session();
         dispatch_share(&mut app);
-        let message = last_message(&app);
-        assert!(message.contains("existing session") && message.contains("/sessions"));
+        assert_chooser_opened(&app, "/share");
     }
 
     #[test]
-    fn unshare_prompts_for_an_existing_session() {
-        let mut app = App::new_for_testing("/tmp".to_string());
+    fn unshare_opens_the_session_chooser_without_a_bound_session() {
+        let mut app = app_without_a_session();
         dispatch_unshare(&mut app);
-        let message = last_message(&app);
-        assert!(message.contains("existing session") && message.contains("/sessions"));
+        assert_chooser_opened(&app, "/unshare");
     }
 
     #[test]
-    fn export_prompts_for_an_existing_session() {
-        let mut app = App::new_for_testing("/tmp".to_string());
+    fn export_opens_the_session_chooser_without_a_bound_session() {
+        let mut app = app_without_a_session();
         dispatch_export(&mut app, "");
-        let message = last_message(&app);
-        assert!(message.contains("existing session") && message.contains("/sessions"));
+        assert_chooser_opened(&app, "/export");
     }
 }
 
@@ -3272,9 +3287,7 @@ pub(crate) fn dispatch_share(app: &mut App) {
                 .error("Session store not available");
         }
     } else {
-        app.messages_state
-            .toasts
-            .info("Choose an existing session in /sessions to share");
+        dispatch_sessions(app);
     }
 }
 
@@ -3283,9 +3296,7 @@ pub(crate) fn dispatch_unshare(app: &mut App) {
         let session_id = session.id.clone();
         app.enqueue_tui_command(TuiCommand::UnshareSession { session_id });
     } else {
-        app.messages_state
-            .toasts
-            .info("Choose an existing session in /sessions before unsharing");
+        dispatch_sessions(app);
     }
 }
 
@@ -3304,8 +3315,6 @@ pub(crate) fn dispatch_export(app: &mut App, argument: &str) {
         let session_id = session.id.clone();
         app.enqueue_tui_command(TuiCommand::ExportSession { session_id });
     } else {
-        app.messages_state
-            .toasts
-            .info("Choose an existing session in /sessions before exporting");
+        dispatch_sessions(app);
     }
 }

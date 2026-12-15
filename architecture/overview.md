@@ -729,8 +729,8 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 19196 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,044 · `src/` 5,547 · `crates/` 9,605, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
-| Integration test files | 306 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
+| Test functions | 19372 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,063 · `src/` 5,567 · `crates/` 9,742, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Integration test files | 307 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 140 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 140 |
 | CI guard scripts | 120 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
 
@@ -1929,3 +1929,10 @@ table was remeasured against its listed source with
 with `scripts/measure_test_portfolio.py`. Updated the table for the changed
 `codegg-core` module, protocol variant, authorization-operation, storage, test
 function, and guard-script rows. All other rows matched their measured values.
+
+**2026-12-15 (S006).** Re-measured with `python3 scripts/measure_overview_counts.py`
+and `python3 scripts/measure_test_portfolio.py`: the new root integration test module
+`tests/core_daemon/run_rerun.inc` moves *Integration test files* from 306 to **307**, and
+the 39 new S006 test functions move *Test functions* to **19372** (`tests/` 4,063 · `src/`
+5,567 · `crates/` 9,742), banked in `docs/test-portfolio.toml`. Other rows were measured
+by the same script for this change and only these two rows are updated.

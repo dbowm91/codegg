@@ -661,7 +661,7 @@ impl CommandRegistry {
                 .with_description("GitHub issues")
                 .with_template("Use GitHub MCP (mcp__github) to {args}"),
             Command::new("/test", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Test))
-                .with_description("Run supervised tests (/test, /test workspace, /test changed, /test package <name>, /test file <path>, /test previous, /test custom <command>)"),
+                .with_description("Run supervised tests (/test, /test workspace, /test changed, /test package <name>, /test file <path>, /test previous, /test custom <command>); browse history with /test history"),
             Command::new("/revert", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Revert))
                 .with_description("Revert a file change (/revert <path>)"),
             Command::new("/research", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Research))

@@ -682,6 +682,7 @@ impl App {
             }
             Dialog::SourcePreview => {}
             Dialog::RunDetail => {}
+            Dialog::TestRunHistory => {}
             Dialog::TaskSchedule => {
                 // Mounted directly by the sheet-prefetch completion with
                 // a seeded snapshot; reopening here without a draft

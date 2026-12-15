@@ -446,11 +446,17 @@ pub enum TuiCommand {
         error: Option<String>,
         notice: Option<String>,
     },
+    TestRunHistoryLoaded {
+        request_id: u64,
+        route: crate::app::state::UiRouteToken,
+        runs: Result<Vec<codegg::protocol::dto::RunSummaryDto>, String>,
+    },
     /// Completion for a daemon-owned historical run rerun request.
     RunRerunFinished {
         parent_run_id: String,
         child_job_id: Option<String>,
         error: Option<String>,
+        clear_in_flight: bool,
     },
     /// Completion: sessions have been reloaded from core.
     SessionsReloaded {
@@ -986,6 +992,7 @@ pub enum TuiCommand {
         op: String,
         response: Option<CoreResponse>,
         error: Option<String>,
+        panel: bool,
     },
     /// Completion: the daemon's preview read for `/review-change` finished.
     ///

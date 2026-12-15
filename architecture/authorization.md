@@ -168,6 +168,51 @@ the handler runs, and the handler carries no authorization logic of its own to
 forget. A test asserts the capability directly, so folding diagnostics back
 into the generic subscribe fails rather than silently regressing the gate.
 
+
+### Historical test reruns: session locator, then recorded source (ADR-0093)
+
+`run_rerun` remains `via_session` + `agent.invoke`. The TUI never sends
+`RunRerun { session_id: None }`: it carries the validated `RunList` workspace
+from `/test history` and reuses a bound session only when that session's
+workspace id matches. With no matching session, it creates a
+`SessionOrigin::Action` locator through `CoreRequest::SessionCreate`, which has
+its own `direct_project` + `session.create` gate, then sends `RunRerun` with
+that locator id. Authorization dispatch for `RunRerun` runs before the handler:
+a denied request performs no run-store, manifest, or origin read and does not
+reveal whether the run exists.
+
+After authorization, the handler binds and checks the locator before loading
+the parent manifest: the session row must be live through the deleted-filtered
+`SessionStore::get`, `ProjectStorage::workspace_binding` and
+`ProjectStorage::session_binding` must both be `Resolved` to the selected
+workspace's project, and the bound runtime must carry the same workspace and
+project. Any missing or mismatched binding fails closed with
+`ineligible_authority_changed` before manifest lookup. When the parent manifest
+records a non-empty source session, the same live-row, canonical-binding, and
+runtime checks run for that source, which then becomes the effective validator
+and child-job session identity; an empty recorded source refuses closed and no
+recorded source falls back to the authorized locator. This is project-capability
+authority through the locator, not exact source-owner equality.
+
+The existing `run_rerun::validate` rules remain authoritative for Test-only
+kind/status, reconstructable argv, credential-redaction refusal, and canonical
+workspace/cwd. The child job is stamped with the requesting principal's
+execution policy and submitted directly to the scheduler. Immediately before
+submission the handler repeats the live-row, canonical-binding, and runtime
+check for the effective session; a deletion observed at that check refuses, but
+a deletion after it can still race with admission because deletion and
+admission are not serialized. There is no durable idempotency key and no
+automatic retry after an outcome-unknown response. No direct-project rerun path
+is added, and neither `RunSummaryDto` nor `RunRerunAccepted` carries a
+source-session id.
+
+If `SessionCreate` succeeds and the following `RunRerun` is denied, or if
+`SessionCreate` persists a row and then returns an error or unknown outcome, the
+empty unlisted Action locator is retained and reported (by id when known, or as
+an action session that may remain); it is not deleted or automatically retried.
+The TUI's `run_rerun_in_flight` reservation is in-memory only and does not
+survive restart.
+
 ## Attribution
 
 `OriginAttribution` is built from the bound principal plus the captured
@@ -902,6 +947,17 @@ scripts/verify.sh quick
 ```
 
 ## Source verification
+
+**2026-12-15 re-verification (S006 / ADR-0093).** Checked
+`operation_descriptor` (`run_rerun` stays `via_session` + `agent.invoke`;
+`session_create` stays `direct_project` + `session.create`),
+`src/core/daemon_jobs.rs` (`CoreRequest::RunRerun` handler and
+`rerun_session_matches_workspace`), `crates/codegg-tui/src/commands/run_rerun.rs`
+(`start_run_rerun`, `create_locator_and_rerun`, `resolve_rerun_workspace`),
+`RunSummaryDto`, `RunRerunAccepted`, and the rerun tests in
+`tests/core_daemon/run_rerun.inc` and `commands/run_rerun.rs`. No
+source-owner equality, direct-project rerun path, source-session DTO field, or
+deletion/admission serialization was added.
 
 **2026-12-11 re-verification (S004 WP-D and WP-B).** Six LSP descriptors now
 state `direct_project` + `file.read`: `lsp_read_get`, `lsp_completion_get`,

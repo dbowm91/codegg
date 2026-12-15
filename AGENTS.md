@@ -35,7 +35,7 @@ point the other three at it.
 | User guides (linked from the README) | `install.md`, `cli.md`, `configuration.md`, `providers.md`, `daemon.md`, `tui.md`, `agents-skills.md`, `tools.md` |
 | Integration notes | `LSP.md`, `MCP.md`, `PLUGINS.md`, `browser.md`, `themes.md`, `playwright.md`, `repository-init.md` |
 | Reference | `security-semantics.md`, `TROUBLESHOOTING.md`, `execution-ownership.md` (+ `.toml` manifest), `dependency-maintenance.md`, `windows-acl-leases.md` |
-| Guard manifests (machine-read; never hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `toast-disposition.toml`, `comment-budget.toml`, `legibility-baseline.toml` |
+| Guard manifests (machine-read; never hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `toast-disposition.toml`, `refusal-disposition.toml`, `comment-budget.toml`, `legibility-baseline.toml` |
 | Historical evidence | `validation/` (closure records; do not "refresh") |
 
 `codegg.example.jsonc` is the annotated config example; validate it with
@@ -215,6 +215,7 @@ undercounts `tests/` badly. Every guard that reads Rust source uses it.
 | `check_git_forbidden_patterns.py`, `check_git_consistency_consumers.py` | Hostile Git metadata is refused; every diff consumer fences its read. |
 | `check_command_catalog_ownership.py`, `check_frontend_action_set.py` | The daemon owns one command catalog; the frontend's action set is declared and non-mutating. |
 | `check_toast_disposition.py`, `docs/toast-disposition.toml` | Every toast has a recorded disposition, and a stale entry fails too. |
+| `check_no_session_named_refusals.py`, `docs/refusal-disposition.toml` | Refusals name data, permission or transport; stale entries fail. |
 | `check_comment_budget.py` | Comment mass is a ratchet, references resolve, and no comment cites a milestone, closure or section symbol. |
 | `check_doc_budget.py` | `AGENTS.md` fits the runtime byte budget and its Skills index is complete. |
 | `audit_legibility.py` | The legibility baseline is reproducible and may only fall. |
@@ -251,19 +252,17 @@ Rules that are easy to get wrong:
 
 ## Gotchas
 
-> This section is the working set of traps. The rules live in the
-> `architecture/` document each bullet names; load the skill behind a rule
-> (`tool-execution`, `permission`, `agent`, `tui`) rather than
-> re-reading this file. Local harness probes go in `agentfindings.md`
-> (git-ignored): scope, repro, fix.
+> Working set of traps: each bullet's rule lives in the `architecture/` doc
+> it names; load that skill rather than re-reading this file. Local harness
+> probes go in `agentfindings.md` (git-ignored): scope, repro, fix.
 
 - **A relative tool path is relative to the session's `workspace_root`**, never the
-  process cwd. Turns run in a user-scoped daemon whose cwd is wherever it was
-  launched, so resolving against it retargets a whole session. Walk the path you
-  validated — `glob` and `list` both validated a root and then walked the raw
-  request. See `architecture/tool.md`, `architecture/workspace.md`.
+  process cwd. Turns run in a daemon whose cwd is wherever it launched; resolving
+  against it retargets a session. Walk the path you validated — `glob` and `list`
+  validated a root then walked the raw request. See `architecture/tool.md`,
+  `architecture/workspace.md`.
 - **A missing workspace root is a refusal.** `ToolRegistry::with_options` registers
-  an `UnrootedTool` when the root is `None`, and the `Default` constructors seed
+  an `UnrootedTool` when the root is `None`; `Default` seeds
   `unresolved_workspace_root()`, which `validate_path` rejects. A tool built
   without a root fails typed instead of reading an unrelated tree. See
   `architecture/tool.md`.
@@ -316,9 +315,9 @@ Rules that are easy to get wrong:
 - **The shared checkout profile is opt-in and never inferred**
   (`codegg_core::run_placement::RunPlacement`; durable field `#[serde(default)]`).
   The group is the reservation, and the fence resolves a run's scope from the
-  run's own durable record, never a caller-supplied path. It is platform-gated by
-  a compile-time table: macOS is qualified on a hosted lane's evidence, Windows
-  has no filesystem-enforcement backend registered at all.
+  run's own durable record, never a caller-supplied path. Platform-gated by a
+  compile-time table: macOS is qualified on hosted-lane evidence; Windows has no
+  filesystem-enforcement backend registered.
 - **The build quota is admission, not the writer permit.** Counted and
   workspace-scoped (`codegg_core::jobs::quota`); the limit is
   configuration-owned (`scheduler.quota.max_concurrent_builds_per_workspace`,

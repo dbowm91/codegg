@@ -1,0 +1,37 @@
+[
+  {
+    "path": "crates/codegg-tui/src/commands/run_rerun.rs",
+    "symbol": "apply_test_run_history_loaded",
+    "constructor": "error",
+    "disposition": "alert",
+    "rule": "Async test-run history load failures and stale-view cancellations remain in retained toast history so the cause survives dialog closure."
+  },
+  {
+    "path": "crates/codegg-tui/src/commands/run_rerun.rs",
+    "symbol": "fail_history_request",
+    "constructor": "error",
+    "disposition": "alert",
+    "rule": "A test-run history request that cannot start keeps its cause in retained toast history."
+  },
+  {
+    "path": "crates/codegg-tui/src/commands/run_rerun.rs",
+    "symbol": "report_run_error",
+    "constructor": "error",
+    "disposition": "alert",
+    "rule": "Missing daemon connection, command channel, or workspace context keeps its cause in retained toast history so rerun can be retried."
+  },
+  {
+    "path": "crates/codegg-tui/src/commands/shell.rs",
+    "symbol": "handle_shell_include_inner",
+    "constructor": "error",
+    "disposition": "alert",
+    "rule": "Alert: this actionable failure or async completion remains in retained toast history."
+  },
+  {
+    "path": "crates/codegg-tui/src/commands/shell.rs",
+    "symbol": "handle_shell_include_inner",
+    "constructor": "warning",
+    "disposition": "alert",
+    "rule": "Alert: this actionable failure or async completion remains in retained toast history."
+  }
+]

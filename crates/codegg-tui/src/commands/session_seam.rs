@@ -31,6 +31,11 @@ pub(crate) enum DeferredAction {
         generation: u64,
     },
     ControlCommand(String),
+    PromoteShellOutput {
+        id: u64,
+        mode: String,
+        question: Option<String>,
+    },
     AskShellQuestion {
         id: u64,
         run_id: String,
@@ -410,7 +415,7 @@ fn run_deferred_action(app: &mut App, action: DeferredAction) {
                 .map(|session| session.id.clone())
                 .filter(|session_id| !session_id.is_empty())
             {
-                crate::commands::goals::start_goal_show(app, session_id);
+                crate::commands::goals::start_goal_show(app, session_id, true);
             } else {
                 app.messages_state
                     .toasts
@@ -450,6 +455,9 @@ fn run_deferred_action(app: &mut App, action: DeferredAction) {
         }
         DeferredAction::ControlCommand(args) => {
             crate::commands::control::dispatch_control_command(app, &args);
+        }
+        DeferredAction::PromoteShellOutput { id, mode, question } => {
+            crate::commands::shell::handle_deferred_shell_include(app, id, mode, question);
         }
         DeferredAction::AskShellQuestion {
             id,

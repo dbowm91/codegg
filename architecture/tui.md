@@ -8679,6 +8679,46 @@ not weaken a daemon-side `NeedsSession` answer. The frontend supplies an identit
 judges whether the request is well formed. Proved by `commands::session_seam::tests`, including
 `two_immediate_actions_share_one_session_create` and `daemon_failure_is_reported_and_clears_the_queue`.
 
+### Sessionless refusals name data, a permission, or a transport (S006)
+
+Every production refusal literal is recorded in `docs/refusal-disposition.toml` through
+`scripts/check_no_session_named_refusals.py --write --decisions FILE`; `--report` lists one line
+per recorded disposition, and the guard fails on an unrecorded site and on a stale entry. The
+recorded dispositions are data-state, binds-on-demand, authorization, transport, removed and
+TabCapacity; a retired session-named literal stays as a tombstone whose rule says where the
+condition is now stated. No refusal names a session or conversation, and the frontend never
+tells the user to go choose an existing one.
+
+- **`/reload` is project-scoped.** `commands::agents::refresh_assets_for_session` resolves the
+  active project/workspace and sends the same `AssetRefresh` scope as `project_init`; the
+  editor-save trigger sends `session_id: None`, and the command route carries no session when
+  none is bound. Only a missing project/workspace binding refuses.
+- **Session verbs open the chooser.** With no bound session, `/share`, `/unshare` and `/export`
+  (`commands::sessions::dispatch_share`/`dispatch_unshare`/`dispatch_export`) open
+  `Dialog::Session` instead of printing guidance.
+- **Shell promotion binds through the seam.** `handle_shell_include` and the automatic `!!`
+  promotion use `DeferredAction::PromoteShellOutput` when no session is bound; after the seam
+  creates the session the promotion resumes only for a sessionless run in the same workspace.
+  `submit_shell_ask_standalone` names the missing daemon or remote connection, and observer
+  refusals name observer mode.
+- **`/test history` and `/rerun` are workspace-scoped.** `commands::test` parses `/test history`
+  and `commands::run_rerun::start_test_run_history` captures the active composer or TaskView
+  route, validates the returned `RunList` workspace identity, keeps `kind == "test"` summaries,
+  and mounts `Dialog::TestRunHistory`. Selecting a run sends its validated workspace with the
+  rerun message. `start_run_rerun` reuses only a bound session with that workspace id; otherwise
+  it reserves `run_rerun_in_flight` and creates a `SessionOrigin::Action` locator through
+  `SessionCreate` before sending `RunRerun { session_id: Some(locator) }`. The marker is held
+  across create and rerun, coalesces duplicate same-parent requests, and is cleared only on a
+  definite outcome. A denial after create reports the retained locator; an ambiguous create or
+  rerun reports that an action session may remain and blocks automatic replay. No source-session
+  id is shown or returned.
+- **The Goal panel states absence.** `commands::goals::start_goal_show(..., panel: true)`
+  carries the panel origin to `GoalOperationFinished`; a completed inactive read sets
+  `PlaceholderState::Empty("the current project has no goal")` so the hosted panel body renders
+  "Nothing to show." with that scope instead of remaining `Loading`. A live read stays loading
+  until its response, and a failed panel read sets `Failed`.
+
+
 ### Stopping a turn and carrying on (`/stop`, `/start`, `x`)
 
 `CoreRequest::TurnCancel` is addressed by `(session_id, turn_id)` and the
@@ -10177,3 +10217,11 @@ Verified viewport ownership and observer-only header/content against
 `crates/codegg-tui/tests/tui_render/tui_render.inc`
 (`observer_lifecycle_status_is_visible_on_each_route`,
 `observer_status_survives_workspace_without_dashboard_and_early_returns`).
+
+Checked 2026-12-15 for S006: `commands/agents.rs::refresh_assets_for_session`,
+`commands/sessions.rs::{dispatch_share, dispatch_unshare, dispatch_export}`,
+`commands/shell.rs::{handle_shell_include, handle_deferred_shell_include, submit_shell_ask_standalone}`,
+`commands/run_rerun.rs::{start_test_run_history, apply_test_run_history_loaded, start_run_rerun, create_locator_and_rerun}`,
+`commands/goals.rs::{start_goal_show, apply_goal_operation_finished}`,
+`components/dialogs/test_run_history.rs`, `scripts/check_no_session_named_refusals.py`, and
+`docs/refusal-disposition.toml`.

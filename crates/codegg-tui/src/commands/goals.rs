@@ -48,6 +48,7 @@ fn start_goal_mutation(app: &mut App, session_id: String, op: &'static str, requ
                 op,
                 response,
                 error,
+                panel: false,
             })
         },
     );
@@ -89,7 +90,7 @@ pub(crate) fn handle_goal_from_file(
     );
 }
 
-pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
+pub(crate) fn start_goal_show(app: &mut App, session_id: String, panel: bool) {
     let core_client = app.core_client.clone();
     // The scope names the project, the workspace and the session
     // the command acts on. The command named the session, so the scope
@@ -110,6 +111,7 @@ pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
                     op: "show".to_string(),
                     response: None,
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
+                    panel,
                 });
             };
             // The daemon owns the effect. The goal read is executed
@@ -123,12 +125,14 @@ pub(crate) fn start_goal_show(app: &mut App, session_id: String) {
                     op: "show".to_string(),
                     response: Some(resp),
                     error: None,
+                    panel,
                 }),
                 Err(e) => Some(TuiCommand::GoalOperationFinished {
                     session_id,
                     op: "show".to_string(),
                     response: None,
                     error: Some(format!("Failed to show goal: {}", e)),
+                    panel,
                 }),
             }
         },
@@ -141,8 +145,15 @@ pub(crate) fn apply_goal_operation_finished(
     op: String,
     response: Option<CoreResponse>,
     error: Option<String>,
+    panel: bool,
 ) {
     if let Some(err) = error {
+        if panel {
+            app.panel_host.set_placeholder_state(
+                crate::panels::SidePanelId::Goal,
+                crate::panels::hosted::PlaceholderState::Failed(err.clone()),
+            );
+        }
         app.messages_state.toasts.warning(&err);
         return;
     }
@@ -151,10 +162,19 @@ pub(crate) fn apply_goal_operation_finished(
         "show" => {
             if let CoreResponse::Json { data } = response {
                 if data.get("active").and_then(|v| v.as_bool()) == Some(false) {
-                    app.open_info_dialog(
-                        crate::components::dialogs::info::InfoType::GoalShow,
-                        vec!["No active goal".to_string()],
-                    );
+                    if panel {
+                        app.panel_host.set_placeholder_state(
+                            crate::panels::SidePanelId::Goal,
+                            crate::panels::hosted::PlaceholderState::Empty(
+                                "the current project has no goal",
+                            ),
+                        );
+                    } else {
+                        app.open_info_dialog(
+                            crate::components::dialogs::info::InfoType::GoalShow,
+                            vec!["No active goal".to_string()],
+                        );
+                    }
                 } else if let Some(rendered) = data.get("rendered").and_then(|v| v.as_str()) {
                     let lines: Vec<String> = rendered.lines().map(|l| l.to_string()).collect();
                     app.open_info_dialog(
@@ -212,6 +232,7 @@ pub(crate) fn start_goal_checkpoint(app: &mut App, session_id: String, project_i
                     op: "checkpoint".to_string(),
                     response: None,
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
+                    panel: false,
                 });
             };
             let response = core_client
@@ -229,12 +250,14 @@ pub(crate) fn start_goal_checkpoint(app: &mut App, session_id: String, project_i
                     op: "checkpoint".to_string(),
                     response: Some(resp),
                     error: None,
+                    panel: false,
                 }),
                 Err(e) => Some(TuiCommand::GoalOperationFinished {
                     session_id,
                     op: "checkpoint".to_string(),
                     response: None,
                     error: Some(format!("Failed to create checkpoint: {}", e)),
+                    panel: false,
                 }),
             }
         },
@@ -266,6 +289,7 @@ pub(crate) fn start_goal_budget_raise(
                     op: "budget-raise".to_string(),
                     response: None,
                     error: Some("Core unavailable — check daemon status with /doctor".to_string()),
+                    panel: false,
                 });
             };
             let response = core_client
@@ -290,6 +314,7 @@ pub(crate) fn start_goal_budget_raise(
                         op: "budget-raise".to_string(),
                         response: Some(CoreResponse::Json { data: enriched }),
                         error: None,
+                        panel: false,
                     })
                 }
                 Ok(CoreResponse::Error { message, .. }) => {
@@ -298,6 +323,7 @@ pub(crate) fn start_goal_budget_raise(
                         op: "budget-raise".to_string(),
                         response: None,
                         error: Some(format!("Failed to update budget: {}", message)),
+                        panel: false,
                     })
                 }
                 Ok(_other) => Some(TuiCommand::GoalOperationFinished {
@@ -305,12 +331,14 @@ pub(crate) fn start_goal_budget_raise(
                     op: "budget-raise".to_string(),
                     response: None,
                     error: Some("Unexpected budget response".to_string()),
+                    panel: false,
                 }),
                 Err(e) => Some(TuiCommand::GoalOperationFinished {
                     session_id,
                     op: "budget-raise".to_string(),
                     response: None,
                     error: Some(format!("Budget update error: {}", e)),
+                    panel: false,
                 }),
             }
         },
@@ -691,6 +719,41 @@ mod goal_completion_tests {
     use std::sync::Arc;
     use tokio::sync::mpsc;
 
+    fn render_app_text(app: &mut App) -> String {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 45))
+            .expect("test terminal");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render the app");
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn bound_goal_app() -> App {
+        let mut app = App::new_for_testing("/tmp".into());
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active project tab");
+        tab.project_id = Some("project-1".into());
+        tab.workspace_id = Some("workspace-1".into());
+        tab.session_id = Some("session-1".into());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-1".into(),
+            project_id: "project-1".into(),
+            workspace_id: Some("workspace-1".into()),
+            ..Default::default()
+        });
+        app
+    }
+
     struct FixedGoalClient {
         response: CoreResponse,
     }
@@ -722,6 +785,7 @@ mod goal_completion_tests {
                 op,
                 response,
                 error,
+                panel: _,
             } => {
                 assert!(!session_id.is_empty());
                 (op, response, error)
@@ -771,6 +835,7 @@ mod goal_completion_tests {
                 op.clone(),
                 response,
                 error,
+                false,
             );
             let toast = app.messages_state.toasts.history().next().unwrap();
             assert_eq!(toast.level, crate::components::toast::ToastLevel::Success);
@@ -801,7 +866,7 @@ mod goal_completion_tests {
         assert_eq!(op, "set");
         assert!(response.is_none());
         assert!(error.as_deref().unwrap().contains("refused by daemon"));
-        apply_goal_operation_finished(&mut app, "session-1".into(), op, response, error);
+        apply_goal_operation_finished(&mut app, "session-1".into(), op, response, error, false);
         assert_eq!(
             app.messages_state.toasts.history().next().unwrap().level,
             crate::components::toast::ToastLevel::Warning
@@ -820,5 +885,89 @@ mod goal_completion_tests {
         assert_eq!(op, "set");
         assert!(response.is_none());
         assert!(error.as_deref().unwrap().contains("Core unavailable"));
+    }
+
+    #[test]
+    fn an_empty_goal_read_settles_the_goal_panel_in_place() {
+        use crate::panels::hosted::PlaceholderState;
+        use crate::panels::SidePanelId;
+
+        let mut app = App::new_for_testing("/tmp".into());
+        app.panel_host
+            .set_placeholder_state(SidePanelId::Goal, PlaceholderState::Loading);
+        app.panel_host
+            .dock(SidePanelId::Goal, app.panel_host.placement());
+
+        apply_goal_operation_finished(
+            &mut app,
+            "session-1".into(),
+            "show".into(),
+            Some(CoreResponse::Json {
+                data: serde_json::json!({ "active": false }),
+            }),
+            None,
+            true,
+        );
+
+        assert!(
+            !app.panel_host.panel_is_loading(SidePanelId::Goal),
+            "the completed empty read ends Loading"
+        );
+        assert_eq!(
+            app.panel_host.placeholder_state(SidePanelId::Goal),
+            Some(&PlaceholderState::Empty("the current project has no goal")),
+            "the panel states the absence it established"
+        );
+        assert_eq!(app.ui_state.dialog, crate::Dialog::None);
+        assert!(app.messages_state.toasts.is_empty());
+
+        let text = render_app_text(&mut app);
+        let normalized = text
+            .replace('│', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            normalized.contains("Nothing to show."),
+            "the panel body reads the empty state: {text}"
+        );
+        assert!(
+            normalized.contains("the current project has no goal"),
+            "the empty body names the scope: {text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_goal_read_keeps_the_panel_loading() {
+        use crate::commands::panels::{select_panel, SelectOutcome};
+        use crate::panels::hosted::PlaceholderState;
+        use crate::panels::SidePanelId;
+
+        let mut app = bound_goal_app();
+        app.ensure_tui_cmd_channel();
+        app.set_core_client(Arc::new(FixedGoalClient {
+            response: CoreResponse::Json {
+                data: serde_json::json!({ "active": false }),
+            },
+        }));
+
+        assert_eq!(
+            select_panel(&mut app, SidePanelId::Goal),
+            SelectOutcome::Selected
+        );
+        assert!(app.panel_host.panel_is_loading(SidePanelId::Goal));
+        assert_eq!(
+            app.panel_host.placeholder_state(SidePanelId::Goal),
+            Some(&PlaceholderState::Loading)
+        );
+        let text = render_app_text(&mut app);
+        assert!(
+            text.contains("Loading Goal"),
+            "a read still in flight stays Loading: {text}"
+        );
+        assert!(
+            !text.contains("Nothing to show."),
+            "loading must not claim an empty answer: {text}"
+        );
     }
 }

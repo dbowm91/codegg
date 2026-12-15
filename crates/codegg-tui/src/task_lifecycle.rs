@@ -76,6 +76,7 @@ pub enum TuiTaskKind {
     FileTree,
     /// Run-detail reads owned by the Run Detail dialog.
     RunDetail,
+    TestRunHistory,
     /// Bounded log-tail reads owned by the Logs dialog.
     LogTail,
 }
@@ -97,6 +98,7 @@ impl std::fmt::Display for TuiTaskKind {
             Self::Editor => write!(f, "Editor"),
             Self::FileTree => write!(f, "FileTree"),
             Self::RunDetail => write!(f, "RunDetail"),
+            Self::TestRunHistory => write!(f, "TestRunHistory"),
             Self::LogTail => write!(f, "LogTail"),
         }
     }

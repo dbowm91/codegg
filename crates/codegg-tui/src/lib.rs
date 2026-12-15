@@ -57,6 +57,66 @@ mod shell_dispatch_tests {
     };
     use std::time::Duration;
 
+    struct BindingShellClient {
+        payloads: tokio::sync::mpsc::UnboundedSender<codegg::protocol::core::CoreRequest>,
+    }
+
+    #[async_trait::async_trait]
+    impl codegg::core::CoreClient for BindingShellClient {
+        async fn request(
+            &self,
+            request: codegg::protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+        ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+            use codegg::protocol::core::{CoreRequest, CoreResponse};
+            let _ = self.payloads.send(request.payload.clone());
+            match request.payload {
+                CoreRequest::SessionCreate {
+                    directory,
+                    project_id,
+                    workspace_id,
+                    ..
+                } => Ok(CoreResponse::Session {
+                    session: codegg::protocol::dto::Session {
+                        id: "created-session".to_string(),
+                        directory,
+                        project_id: project_id.unwrap_or_default(),
+                        workspace_id,
+                        ..Default::default()
+                    },
+                }),
+                CoreRequest::HumanShellPromotionStage {
+                    session_id,
+                    promotion_id,
+                    source_id,
+                    projection,
+                } => Ok(CoreResponse::HumanShellPromotionStaged {
+                    promotion: codegg::protocol::core::HumanShellPromotionDto {
+                        id: promotion_id,
+                        source_id,
+                        session_id,
+                        projection_bytes: projection.len(),
+                        projection,
+                        status: "pending".into(),
+                        created_at_ms: 1,
+                        expires_at_ms: 2,
+                        consumed_turn_id: None,
+                    },
+                    duplicate: false,
+                }),
+                _ => Ok(CoreResponse::Ack),
+            }
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
     struct CapturingTurnClient(
         tokio::sync::mpsc::UnboundedSender<codegg::protocol::core::CoreRequest>,
     );
@@ -334,38 +394,132 @@ mod shell_dispatch_tests {
         );
     }
 
-    #[test]
-    fn shell_include_without_session_keeps_output_private() {
-        let mut app = make_test_app();
-        app.session_state.session = None;
+    #[tokio::test]
+    async fn shell_include_without_session_binds_and_stages_promotion() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active project tab");
+        tab.project_id = Some("project-1".to_string());
+        tab.workspace_id = Some("workspace-1".to_string());
+        let (payload_tx, mut payload_rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_core_client(std::sync::Arc::new(BindingShellClient {
+            payloads: payload_tx,
+        }));
+        app.ensure_tui_cmd_channel();
         insert_completed_entry(&mut app, 1, "echo private", b"private", b"", Some(0));
+        assert!(
+            app.session_state.session.is_none(),
+            "the premise: no session is bound"
+        );
 
         handle_shell_include(&mut app, 1, "all".to_string(), None);
 
-        assert!(get_user_messages(&app).is_empty());
-        assert!(app.pending_shell_promotions.is_empty());
-        assert!(
-            get_toasts(&app)
-                .iter()
-                .any(|toast| toast.contains("Choose an existing conversation")),
-            "the promotion states what to do without naming a missing session: {:?}",
-            get_toasts(&app)
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let completion = loop {
+            let command =
+                tokio::time::timeout_at(deadline, app.tui_cmd_rx.as_mut().unwrap().recv())
+                    .await
+                    .expect("SessionCreate answers within the timeout")
+                    .expect("the TUI command channel stays open");
+            if matches!(command, TuiCommand::SessionSeamCreated { .. }) {
+                break command;
+            }
+        };
+        crate::runtime::command_dispatch::dispatch_tui_command(&mut app, completion).await;
+        assert_eq!(
+            app.session_state.session.as_ref().map(|s| s.id.as_str()),
+            Some("created-session"),
+            "the seam bound the created session"
         );
+
+        let mut session_create = None;
+        let mut promotion_stage = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while session_create.is_none() || promotion_stage.is_none() {
+            let payload = tokio::time::timeout_at(deadline, payload_rx.recv())
+                .await
+                .expect("the bind and promotion requests arrive")
+                .expect("the request channel stays open");
+            match payload {
+                codegg::protocol::core::CoreRequest::SessionCreate {
+                    directory,
+                    project_id,
+                    workspace_id,
+                    origin,
+                    ..
+                } => {
+                    assert_eq!(
+                        directory,
+                        std::fs::canonicalize("/tmp")
+                            .expect("/tmp resolves on this host")
+                            .to_string_lossy()
+                    );
+                    assert_eq!(project_id.as_deref(), Some("project-1"));
+                    assert_eq!(workspace_id.as_deref(), Some("workspace-1"));
+                    assert_eq!(
+                        origin,
+                        codegg::protocol::core::SessionOrigin::Action,
+                        "the on-demand binding is an unlisted Action session"
+                    );
+                    session_create = Some(());
+                }
+                codegg::protocol::core::CoreRequest::HumanShellPromotionStage {
+                    session_id,
+                    source_id,
+                    projection,
+                    ..
+                } => {
+                    assert_eq!(session_id, "created-session");
+                    assert_eq!(source_id, "1", "the original run id travels intact");
+                    assert!(projection.contains("echo private"), "{projection}");
+                    assert!(projection.contains("private"), "{projection}");
+                    promotion_stage = Some(());
+                }
+                _ => {}
+            }
+        }
+
+        assert!(
+            get_user_messages(&app).is_empty(),
+            "the evidence is staged, not injected as a transcript message"
+        );
+        let toasts = get_toasts(&app);
+        for toast in &toasts {
+            let lower = toast.to_ascii_lowercase();
+            assert!(
+                !lower.contains("choose an existing conversation")
+                    && !lower.contains("existing session"),
+                "the include must not refuse around a missing conversation: {toast}"
+            );
+        }
     }
 
     #[test]
-    fn shell_include_after_session_switch_keeps_output_private() {
+    fn shell_include_after_binding_change_keeps_output_private() {
         let mut app = make_test_app();
-        insert_completed_entry(&mut app, 1, "echo old session", b"old-output", b"", Some(0));
+        insert_completed_entry(&mut app, 1, "echo old binding", b"old-output", b"", Some(0));
         app.session_state.session.as_mut().unwrap().id = "new-session".into();
 
         handle_shell_include(&mut app, 1, "all".to_string(), None);
 
         assert!(get_user_messages(&app).is_empty());
         assert!(app.pending_shell_promotions.is_empty());
-        assert!(get_toasts(&app)
-            .iter()
-            .any(|toast| toast.contains("different session")));
+        let toasts = get_toasts(&app);
+        assert!(
+            toasts
+                .iter()
+                .any(|toast| toast.contains("run or workspace binding changed")),
+            "the binding mismatch is named: {toasts:?}"
+        );
+        for toast in &toasts {
+            let lower = toast.to_ascii_lowercase();
+            assert!(
+                !lower.contains("session") && !lower.contains("conversation"),
+                "the binding refusal names the data condition, not a session: {toast}"
+            );
+        }
     }
 
     #[test]

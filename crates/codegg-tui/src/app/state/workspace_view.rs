@@ -115,6 +115,7 @@ pub struct PendingTaskScheduleConfirm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingComposerTargetIntent {
     SessionCreate,
+    TestRunHistory { history_request_id: u64 },
     PromptSubmit { prompt: String },
     TaskSheet { prompt: String },
     TaskModelPrefetch,

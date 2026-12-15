@@ -302,8 +302,8 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Version 22 adds `/snippet` and its `SnippetTitles` argument source;
-    // version 23 adds `/snippet import` and `/snippet export`.
-    version: 23,
+    // version 23 adds `/snippet import` and `/snippet export`; v24 `/test history`.
+    version: 24,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1650,7 +1650,7 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             command_id: "test",
             name: "/test",
             aliases: &[],
-            description: "Run supervised tests (/test, /test workspace, /test changed, /test package <name>, /test file <path>, /test previous, /test custom <command>)",
+            description: "Run supervised tests (/test, /test workspace, /test changed, /test package <name>, /test file <path>, /test previous, /test custom <command>); browse history with /test history",
             category: CommandCategory::Session,
             domain: CommandDomain::Execution,
             kind: CommandKind::DaemonEffect,
@@ -1662,6 +1662,15 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                     argument_hint: "",
                     argument_required: false,
                     ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "history",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    summary: "Browse recent test runs and rerun a run",
+                    capability: None,
+                    argument_source: None,
                 },
             ],
         },
@@ -3119,8 +3128,8 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_version_includes_snippets() {
-        assert_eq!(catalog_version(), 23);
+    fn the_catalog_version_includes_test_history() {
+        assert_eq!(catalog_version(), 24);
     }
 
     #[test]

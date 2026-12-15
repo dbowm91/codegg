@@ -37,41 +37,39 @@ pub(crate) enum AssetRefreshTrigger {
     Internal,
 }
 
-/// Refresh the asset registry, staying silent when nothing is bound.
-///
-/// The editor's `:wq` calls this after saving an agent config, and an editor
-/// user may have no session attached at all. Reporting that as an *error*
-/// would put a red toast on the screen after a save that actually succeeded;
-/// the refresh simply has nowhere to run. `report_unbound` is what the `/`
-/// command wants and the save path does not.
+/// Refresh assets for the active project and workspace; a session adds
+/// nothing. `/reload` reports a missing binding; the editor save stays silent.
 pub(crate) fn refresh_assets_for_session(
     app: &mut crate::app::App,
     report_unbound: bool,
     trigger: AssetRefreshTrigger,
 ) {
-    let Some(session) = app.session_state.session.as_ref() else {
-        if report_unbound {
-            app.messages_state
-                .toasts
-                .error("Cannot refresh assets without an attached session");
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            if report_unbound {
+                app.messages_state.toasts.error(&error);
+            }
+            return;
         }
-        return;
     };
-    let Some(workspace_id) = session.workspace_id.clone() else {
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         if report_unbound {
             app.messages_state
                 .toasts
-                .error("Asset refresh requires a canonical project/workspace binding");
+                .error("/reload requires a registered project and workspace");
         }
         return;
     };
     let core_client = app.core_client.clone();
-    // The scope names the project, the workspace and the session
-    // the command acts on.
-    let scope = crate::command_route::scope_for(app);
+    // The scope names the project and the workspace the command acts on;
+    // the attached session, when there is one, supplies only its id.
+    let scope = codegg::protocol::core::CommandCatalogScopeDto {
+        project_id: project_id.clone(),
+        workspace_id: workspace_id.clone(),
+        session_id: crate::command_route::scope_for(app).session_id,
+    };
     let tx = app.tui_cmd_tx.clone();
-    let session_id = session.id.clone();
-    let project_id = session.project_id.clone();
     spawn_registered_tui_task(
         tx,
         &mut app.task_registry,
@@ -101,7 +99,7 @@ pub(crate) fn refresh_assets_for_session(
                                 workspace_id,
                             },
                             reason: AssetRefreshReasonDto::Reload,
-                            session_id: Some(session_id),
+                            session_id: None,
                         },
                     },
                 ),
@@ -853,6 +851,133 @@ pub(crate) fn dispatch_agents(app: &mut App, argument: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codegg::core::CoreClient;
+    use codegg::protocol::core::{CoreEvent, EventEnvelope, RequestEnvelope};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::mpsc;
+
+    struct CapturingClient {
+        payloads: Arc<Mutex<Vec<CoreRequest>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl CoreClient for CapturingClient {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, codegg::error::AppError> {
+            self.payloads
+                .lock()
+                .expect("the capturing client is not poisoned")
+                .push(request.payload);
+            Ok(CoreResponse::Error {
+                code: "test_refusal".to_string(),
+                message: "test daemon failure".to_string(),
+            })
+        }
+
+        fn subscribe(&self) -> mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            mpsc::channel(1).1
+        }
+    }
+
+    async fn drain_refresh_completions(app: &mut App) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let command =
+                tokio::time::timeout_at(deadline, app.tui_cmd_rx.as_mut().unwrap().recv())
+                    .await
+                    .expect("asset refresh completes within the timeout")
+                    .expect("the TUI command channel stays open");
+            if matches!(command, TuiCommand::AssetRefreshFinished { .. }) {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn reload_without_a_session_refreshes_the_selected_project_scope() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active project tab");
+        tab.project_id = Some("project-1".to_string());
+        tab.workspace_id = Some("workspace-1".to_string());
+        assert!(
+            app.session_state.session.is_none(),
+            "the premise: no session is bound"
+        );
+        let payloads = Arc::new(Mutex::new(Vec::new()));
+        app.set_core_client(Arc::new(CapturingClient {
+            payloads: payloads.clone(),
+        }));
+        app.ensure_tui_cmd_channel();
+
+        start_refresh_assets(&mut app);
+        drain_refresh_completions(&mut app).await;
+
+        let reload_inner = {
+            let requests = payloads
+                .lock()
+                .expect("the capturing client is not poisoned");
+            let reload = requests
+                .iter()
+                .find_map(|payload| match payload {
+                    CoreRequest::CommandExecute { request } if request.command_id == "reload" => {
+                        Some(request)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    panic!("/reload routes through command.execute, saw {requests:?}")
+                });
+            assert_eq!(reload.form, "");
+            assert_eq!(reload.argument, "");
+            assert_eq!(reload.scope.project_id, "project-1");
+            assert_eq!(reload.scope.workspace_id, "workspace-1");
+            assert_eq!(
+                reload.scope.session_id, None,
+                "/reload needs no attached session"
+            );
+            crate::command_route::inner_request_for_test(reload)
+                .expect("the daemon builds reload's inner request")
+        };
+
+        crate::commands::project_init::start_project_init_refresh(
+            &mut app,
+            "project-1".to_string(),
+            "workspace-1".to_string(),
+        );
+        drain_refresh_completions(&mut app).await;
+
+        let project_init_request = {
+            let requests = payloads
+                .lock()
+                .expect("the capturing client is not poisoned");
+            requests
+                .iter()
+                .find_map(|payload| match payload {
+                    CoreRequest::AssetRefresh { request } => Some(request.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("project_init sends AssetRefresh, saw {requests:?}"))
+        };
+        let CoreRequest::AssetRefresh {
+            request: reload_request,
+        } = reload_inner
+        else {
+            panic!("/reload unwraps to AssetRefresh, saw {reload_inner:?}");
+        };
+        assert_eq!(reload_request.session_id, None);
+        assert_eq!(reload_request.reason, AssetRefreshReasonDto::Reload);
+        assert_eq!(
+            serde_json::to_value(&reload_request).unwrap(),
+            serde_json::to_value(&project_init_request).unwrap(),
+            "/reload's refresh payload is identical to the one /init sends"
+        );
+    }
+
     fn format_agents_list(agent_state: &AgentState, show_all: bool) -> Vec<String> {
         format_agents_list_for_root(agent_state, show_all, std::path::Path::new("."))
     }

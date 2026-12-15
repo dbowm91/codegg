@@ -38,6 +38,7 @@ pub mod status_line;
 pub mod task_schedule;
 pub mod task_view;
 pub mod template;
+pub mod test_run_history;
 pub mod theme;
 pub mod tree;
 pub mod trigger_secret;

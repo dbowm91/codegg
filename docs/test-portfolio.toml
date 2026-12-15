@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19333
-banked_on = "2026-12-14"
-banked_at = "8e8af4aa3386c2f474d68e30128d02c56a3aeab0"
-reason = "S007 resolver, task-materialization, stale-selection, capacity and route-refusal regressions plus observer lifecycle and read-only support"
+ceiling = 19372
+banked_on = "2026-12-15"
+banked_at = "96b56b0f62c1dba63f536332fa4402ab4f2902ca"
+reason = "S006: 39 tests for ADR-0093 rerun authority, refusal manifest, and sessionless surfaces"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

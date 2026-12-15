@@ -1182,6 +1182,9 @@ impl App {
             dialog_state: DialogState {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 run_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                test_run_history_request:
+                    crate::app::state::async_request::AsyncUiRequestState::new(),
+                run_rerun_in_flight: std::collections::HashSet::new(),
                 logs_tail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_agent_trust_read_request: crate::app::state::AsyncUiRequestState::new(),
                 project_agent_trust_record_request: crate::app::state::AsyncUiRequestState::new(),
@@ -1794,6 +1797,9 @@ impl App {
             dialog_state: DialogState {
                 job_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 run_detail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
+                test_run_history_request:
+                    crate::app::state::async_request::AsyncUiRequestState::new(),
+                run_rerun_in_flight: std::collections::HashSet::new(),
                 logs_tail_request: crate::app::state::async_request::AsyncUiRequestState::new(),
                 project_agent_trust_read_request: crate::app::state::AsyncUiRequestState::new(),
                 project_agent_trust_record_request: crate::app::state::AsyncUiRequestState::new(),
@@ -5433,6 +5439,17 @@ impl App {
             A::ShowPlan => crate::commands::session_report::dispatch_plan(self, argument),
             A::SearchTranscript => crate::commands::transcript::dispatch_search(self, argument),
             A::ShowResearchRuns => crate::commands::research::dispatch_research_runs(self),
+            A::ShowTestHistory => {
+                crate::commands::close_command_mode(self);
+                if argument.trim().is_empty() {
+                    crate::commands::run_rerun::start_test_run_history(self);
+                } else {
+                    self.show_short_or_info(
+                        crate::components::dialogs::info::InfoType::Usage,
+                        vec!["Usage: /test history".to_string()],
+                    );
+                }
+            }
             A::OpenResearchRun => crate::commands::research::dispatch_research_open(self, argument),
             A::ShowResearchSection => {
                 crate::commands::research::dispatch_research_show(self, argument)
@@ -5662,7 +5679,23 @@ impl App {
             B::Lsp => lsp::dispatch_lsp(self, argument),
             B::Nodes => diagnostics::dispatch_nodes(self),
             B::Review => change_review::dispatch_review(self, argument),
-            B::Test => test::dispatch_test(self, argument),
+            B::Test => {
+                let (form, no_rest) = test::split_test_command_form(argument);
+                match (form, no_rest) {
+                    ("history", true) => self.dispatch_frontend_action(
+                        codegg_core::frontend_action::FrontendAction::ShowTestHistory,
+                        "",
+                    ),
+                    ("history", false) => {
+                        crate::commands::close_command_mode(self);
+                        self.show_short_or_info(
+                            crate::components::dialogs::info::InfoType::Usage,
+                            vec!["Usage: /test history".to_string()],
+                        );
+                    }
+                    _ => test::dispatch_test(self, argument),
+                }
+            }
             B::Revert => revert::dispatch_revert(self, argument),
             B::Edit => {
                 let (form, rest) = crate::command_route::split_form("edit", argument);
@@ -6896,6 +6929,10 @@ impl App {
                 self.task_registry.cancel_kind(TuiTaskKind::RunDetail);
                 self.dialog_state.run_detail_request.cancel();
             }
+            Dialog::TestRunHistory => {
+                self.task_registry.cancel_kind(TuiTaskKind::TestRunHistory);
+                self.dialog_state.test_run_history_request.cancel();
+            }
             Dialog::Logs => {
                 self.task_registry.cancel_kind(TuiTaskKind::LogTail);
                 self.dialog_state.logs_tail_request.cancel();
@@ -6922,6 +6959,8 @@ impl App {
                     .project_resolution_request
                     .cancel();
                 self.dialog_state.task_view.pending_project_resolution = None;
+                self.dialog_state.test_run_history_request.cancel();
+                self.task_registry.cancel_kind(TuiTaskKind::TestRunHistory);
                 self.task_registry.cancel_kind(TuiTaskKind::Command);
                 self.dialog_state.work_order_list_request.cancel();
                 self.dialog_state.work_order_reorder_request.cancel();

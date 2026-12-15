@@ -46,6 +46,12 @@ the invariants that keep the matrix and the trail honest.
 - **Denials can be masked deliberately.** `denial_as_not_found`
   exists so an opaque/cross-project denial does not leak existence. Use it
   rather than inventing a new error shape for that case.
+- **`RunRerun` authorizes through a same-workspace locator before any manifest read.**
+  It stays `via_session` + `agent.invoke`; never send `session_id: None`. After the gate,
+  `src/core/daemon_jobs.rs::rerun_session_matches_workspace` checks the live locator, canonical
+  bindings and runtime, then lets a recorded source take precedence after the same checks. No
+  source-owner equality, direct-project path, or source-session DTO field. See
+  `architecture/authorization.md` and ADR-0093.
 - **The audit trail never fabricates success.** `AuditFailurePolicy` (`crates/codegg-core/src/audit.rs`) is `FailClosed` (surface the
   storage error) or `FailVisible` (record and report failed, never as
   appended) — and `AuditWriterConfig`'s `Default` impl selects `FailClosed`
@@ -121,4 +127,4 @@ matches nothing today.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-15: `run_rerun` descriptor, `src/core/daemon_jobs.rs::rerun_session_matches_workspace`, and `crates/codegg-tui/src/commands/run_rerun.rs::{start_run_rerun, create_locator_and_rerun}`; base review 2026-12-03 at d32161e877160c6a23bec09c594b911a6fd8b848. Re-verify the symbols this skill names before relying on a line number.

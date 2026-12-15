@@ -1720,12 +1720,30 @@ messages = ["&format!( \"Rerun accepted for {parent_run_id}; child job {child_jo
 
 [[site]]
 path = "crates/codegg-tui/src/commands/run_rerun.rs"
-symbol = "start_run_rerun"
+symbol = "apply_test_run_history_loaded"
 constructor = "error"
-count = 3
+count = 4
 disposition = "alert"
-rule = "Missing daemon connection remains in retained history so rerun can be retried after reconnecting."
-messages = ["\"A bound session is required to rerun this run\"", "\"Daemon connection unavailable; cannot rerun this run\"", "\"The current session has no canonical workspace binding\""]
+rule = "Async test-run history load failures and stale-view cancellations remain in retained toast history so the cause survives dialog closure."
+messages = ["\"Test-run history workspace identity is unavailable; reopen /test history.\"", "&error", "&stale_error()"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "fail_history_request"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A test-run history request that cannot start keeps its cause in retained toast history."
+messages = ["&error"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "report_run_error"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Missing daemon connection, command channel, or workspace context keeps its cause in retained toast history so rerun can be retried."
+messages = ["&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/security.rs"
@@ -1936,39 +1954,12 @@ messages = ["&format!(\"Session update failed: {e}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "dispatch_export"
-constructor = "info"
-count = 1
-disposition = "repeated"
-rule = "Repeated wording has call sites outside this assignment; retain it in this bounded scope."
-messages = ["\"No active session\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "dispatch_share"
 constructor = "error"
 count = 1
 disposition = "alert"
 rule = "Missable session-store failure; retain it as an alert in toast history."
 messages = ["\"Session store not available\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "dispatch_share"
-constructor = "info"
-count = 1
-disposition = "alert"
-rule = "Keep the direct share refusal; do not route it into an unsolicited dialog."
-messages = ["\"No active session to share\""]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/sessions.rs"
-symbol = "dispatch_unshare"
-constructor = "info"
-count = 1
-disposition = "repeated"
-rule = "Repeated wording has call sites outside this assignment; retain it in this bounded scope."
-messages = ["\"No active session\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
@@ -2064,7 +2055,7 @@ messages = ["&error"]
 path = "crates/codegg-tui/src/commands/shell.rs"
 symbol = "handle_shell_event"
 constructor = "warning"
-count = 3
+count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
 messages = ["\"Redacted shell evidence is an unsubmitted composer draft because no session owner is connected\",", "\"Shell output remains private because no session is bound; select a session before promoting it\",", "\"Shell output stayed private because the active session or workspace changed\","]
@@ -2077,24 +2068,6 @@ count = 3
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
 messages = ["&format!( \"Command {} has no durable output yet (still running or not captured)\", id )", "&format!( \"Invalid stream '{}' for command {}. Use stdout, stderr, or combined.\", stream, id )", "&format!(\"No shell command with id {}\", id)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/shell.rs"
-symbol = "handle_shell_include"
-constructor = "error"
-count = 3
-disposition = "alert"
-rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Shell output can only be promoted after the command exits\"", "&error", "&format!(\"Shell command {} not found\", id)"]
-
-[[site]]
-path = "crates/codegg-tui/src/commands/shell.rs"
-symbol = "handle_shell_include"
-constructor = "warning"
-count = 4
-disposition = "alert"
-rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Observer sessions cannot promote shell output into model context\"", "\"Redacted shell evidence is an unsubmitted composer draft because no session owner is connected\",", "\"Select a session before promoting shell output; the output remains private\"", "\"Shell output cannot be promoted into a different session or workspace\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2203,6 +2176,24 @@ count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
 messages = ["\"Select a session before asking about shell output; evidence remains in the composer\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_include_inner"
+constructor = "error"
+count = 5
+disposition = "alert"
+rule = "Alert: this actionable failure or async completion remains in retained toast history."
+messages = ["\"Shell output can only be promoted after the command exits\"", "&error", "&format!(\"Shell command {} not found\", id)"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_include_inner"
+constructor = "warning"
+count = 4
+disposition = "alert"
+rule = "Alert: this actionable failure or async completion remains in retained toast history."
+messages = ["\"Observer mode cannot promote shell output into model context\"", "\"Redacted shell evidence is an unsubmitted composer draft because no connected owner is available\",", "\"Shell output cannot be promoted because its run or workspace binding changed\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/snippet.rs"
