@@ -2,10 +2,13 @@
 
 Status: evidence package bound to the final S007+S006 candidate source HEAD
 `330d767d4711781ff08aceedf61b6a34b762260d`. It supersedes `s007-live-r3` as the
-candidate-bound S007 receipt for this HEAD; `s007-live-r3` remains the unedited package bound
-to `c0ddcfa9b` (before S006 landed), and `s007-live-r2` remains the historical mixed-tree
-package. Acceptance and closure are recorded in
+candidate-bound S007 receipt for this HEAD; `s007-live-r3` remains the package bound to
+`c0ddcfa9b` (before S006 landed) with its capture files unchanged since `fcf322a27` (only its
+README carries the earlier acceptance annotation), and `s007-live-r2` remains the historical
+mixed-tree package. Acceptance and closure are recorded in
 `plans/closure/sessionless-ide-surface-corrective/007-status.md`.
+
+Acceptance annotation (2026-12-15): independent re-acceptance on HEAD `a7c1204cf` returned PASS for S006 and S007 (and S002 ready to close); S006, S007 and S002 closed 2026-12-15 — see `007-status.md`. This annotation does not alter the capture files or `provenance.txt`.
 
 This package records one complete isolated four-surface capture run (fresh, prompt, observe, task)
 of the committed S007 TUI candidate on 2026-12-15, from `2026-12-15T02:35:45Z` to

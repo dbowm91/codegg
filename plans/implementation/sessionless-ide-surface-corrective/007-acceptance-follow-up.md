@@ -1,11 +1,11 @@
 # S007 — Acceptance follow-up handoff
 
-Status: active — implementation, committed candidate toast-manifest reconciliation and candidate-bound `s007-live-r3` receipts complete; ADR-0093 accepted 2026-12-14 and S006 refusal-manifest interface implementation active; independent re-acceptance outstanding; not a closure record
+Status: closed 2026-12-15 — discharged by the S007 closure (`plans/closure/sessionless-ide-surface-corrective/007-status.md`) after independent re-acceptance PASS on candidate HEAD `a7c1204cf` with `s007-live-r4` receipts; this follow-up is not itself a closure record
 Repository baseline: committed candidate `work/s007-reviewable-candidate-20261214` at `/Users/davidbowman/projects/codegg/.worktrees/s007cand`, implementation and receipt source baseline `c0ddcfa9b0499f891f05bbe4d2b3952eb763c744` (based on `8e8af4aa3386c2f474d68e30128d02c56a3aeab0`), followed by planning/record commits that do not alter the source or receipt binding; carrying the S007-only candidate. The final candidate-bound receipt provenance is `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/provenance.txt`; `s007-live-r2/provenance.txt` is the historical mixed-tree package. The mixed worktree (`feat/auto-20261128-eff72923`, >160 dirty entries at review) remains untouched and is not the review path.
 
 Source plan: `plans/implementation/sessionless-ide-surface-corrective/007-a-project-tab-is-not-a-permission.md` (S007 owns the acceptance contract). Status record: `plans/closure/sessionless-ide-surface-corrective/007-status.md` (actual outcome: not closed). Roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md`. Long-term direction: `plans/000-long-term-specification.md`, `plans/001-terminology-and-domain-model.md`, `plans/002-long-term-roadmap.md`. Applicable decisions: accepted ADR-0085 and ADR-0086. Primary class: invariant with user-visible capability evidence.
 
-This is an operational follow-up to the still-open S007, not a new milestone, replacement acceptance standard, or finding that S007 has closed. Keep all S007 requirements and the S006 refusal-manifest interface dependency. S002 has its own closure gate after S007.
+This was an operational follow-up to the then-open S007, not a new milestone, replacement acceptance standard, or finding that S007 had closed. It is now discharged: S007 closed 2026-12-15 (`007-status.md`), S006 closed at `3c5078a58` (`006-status.md`), and S002 closed the same day (`002-status.md`). Text below is kept as written at the time.
 
 ## Current evidence and gaps (updated 2026-12-14)
 
@@ -46,3 +46,5 @@ Use the exact commands in S007 §11; additionally run `python3 scripts/check_toa
 2026-12-14 (owner residue disposition recorded) — rechecked proposed ADR-0093 and the S006 plan: the owner answered "Retain and report it", recording retention plus reporting for the temporary Action-session residue with no automatic cleanup or retry; ADR-0093 remains proposed and unaccepted, S006 remains proposed, and the candidate still lacks the refusal-manifest interface. No code, manifest, or guard changed; S007 remains active and not closed.
 
 2026-12-14 (ADR-0093 acceptance recorded) — the owner instructed "Accept ADR-0093; proceed"; ADR-0093 is accepted and S006 is active on the isolated candidate branch. The S006 refusal-manifest interface and code remain to be implemented and receipted; no S007 code, manifest, or guard changed in this record update. S007 remains active and not closed.
+
+2026-12-15 (closure) — rechecked `s007-live-r4` receipts and verification logs on candidate HEAD `a7c1204cf`, `006-status.md`, and the independent re-acceptance verdict of 2026-12-15 (S006/S007/S002 PASS). The follow-up is discharged; S007 and S002 are closed.

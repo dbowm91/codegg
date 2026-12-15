@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 002 — Project identity and agent trust
 
-Status: implemented — production landed and receipted (§17, §18; `trust-*`, `trust2-*`, `probe-*`); closure record outstanding; milestone 007 is the remaining acceptance condition
+Status: closed 2026-12-15 — closure record `plans/closure/sessionless-ide-surface-corrective/002-status.md`; production landed and receipted (`trust-*`, `trust2-*`, `probe-*`); S007 (the remaining acceptance condition) closed 2026-12-15; independent re-acceptance PASS on candidate HEAD `a7c1204cf`
 Repository baseline: `f930830ae` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md#7-milestones`

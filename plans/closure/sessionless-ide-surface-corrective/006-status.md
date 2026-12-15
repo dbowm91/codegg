@@ -1,7 +1,8 @@
 # Sessionless IDE surface corrective Milestone S006 — Closure Status
 
-Status: implementation complete — closure pending independent re-acceptance (implementation commit
-`3c5078a58`; receipt `s006-live-r1`; one base-recorded scoped failure carried forward, see §4.2)
+Status: closed 2026-12-15 (implementation commit `3c5078a58`; receipt `s006-live-r1`;
+independent re-acceptance PASS on candidate HEAD `a7c1204cf`; one base-recorded scoped failure
+carried forward, see §4.2)
 
 This is the §15 closure record for the S006 plan. It records the actual outcome: the seven
 session-named refusal literals are removed or recorded as tombstones, the manifest-backed guard
@@ -148,7 +149,7 @@ run's own provenance and logs are under `receipts/s006-live-r1/`.
 | `python3 scripts/check_doc_budget.py` | passed |
 | `python3 scripts/check_comment_budget.py` | passed |
 | `python3 scripts/check_test_portfolio.py` | passed: 19,372 functions, ceiling 19,372, banked 2026-12-15 at `96b56b0f62c1` |
-| `scripts/verify.sh quick` | **148 guards passed, 0 failed in 85.5s** (log `evidence/s006-final-verification/verify-quick.log`; rerun after the closure edits is recorded with the commit) |
+| `scripts/verify.sh quick` | **148 guards passed, 0 failed in 85.5s** (log `evidence/s006-final-verification/verify-quick.log`); rerun after the closure edits at final HEAD: **148/0 in 77.5s** (log `evidence/closure-final/verify-quick.log`) |
 
 ### 4.2 The scoped tier's measured stop
 
@@ -237,12 +238,53 @@ runtime's sandboxed process and `cargo test` dispatch fail before the product pa
 
 ## 8. Roadmap disposition
 
-S006 is implementation-complete and awaits independent re-acceptance; the verdict is recorded in
-this file when it lands. Its predecessor S001's F2 is discharged; S005 already closed F1. S007
-remains the last acceptance condition for S002 and is closed by
-`plans/closure/sessionless-ide-surface-corrective/007-status.md` on the same candidate after
-independent re-acceptance. The roadmap row, registry rows and addendum §12 are updated to point at
-this record and the `s006-live-r1` package.
+S006 is closed 2026-12-15 after independent re-acceptance (§9). Its predecessor S001's F2 is
+discharged; S005 already closed F1. S007 was the last acceptance condition for S002 and is closed
+by `plans/closure/sessionless-ide-surface-corrective/007-status.md` on the same candidate with
+the `s007-live-r4` receipts, and S002 is closed by
+`plans/closure/sessionless-ide-surface-corrective/002-status.md`. The roadmap row, registry rows
+and addendum §12 point at this record and the `s006-live-r1` package.
+
+## 9. Independent re-acceptance and closure (2026-12-15)
+
+A fresh independent verifier reviewed candidate HEAD `a7c1204cf` (source identical to
+`3c5078a58`), the `s006-live-r1` package and this record on 2026-12-15. Verdict: **S006 PASS to
+close**, S007 PASS to close, S002 PASS ready to close; no blocker or high finding. It
+independently reran the TUI rerun suite (14 passed), the core daemon rerun suite (16 passed), both
+disposition guards and their self-tests, the core trust matrix (9 passed), and inspected the guard
+implementation, manifest history, ADR-0093 ordering in `src/core/daemon_jobs.rs`, and the r2/r3
+receipt immutability.
+
+Findings and their disposition on closure:
+
+- **Scoped tier not green (medium, recorded).** Accepted as the base-failure exception in §4.2:
+  `session_prompt_submit_duplicate_while_active_rejected` fails alone at this HEAD with
+  `agent_trust_unanswered` (`evidence/s006-final-verification/scoped-failure-duplicate-submit.log`)
+  and `poolless_standalone_human_shell_uses_registered_workspace` passes alone in 0.06s
+  (`scoped-failure-poolless-shell.log`); the focused S006 suites pass. The verifier recommends a
+  `--no-fail-fast` sweep before merge; it was not run here, and the scoped tier is not claimed
+  green.
+- **Registry/addendum wording (medium).** §8 previously said the rows were updated before they
+  were; they are updated in the closure commit alongside this record.
+- **Rerun tombstone rule text (low, retained with correction).** `docs/refusal-disposition.toml`
+  records the `start_run_rerun` tombstone with the rule "Rerun now defers through the session
+  seam, which binds a session for the action." That describes the wrong mechanism: ADR-0093 keeps
+  `RunRerun` at the action path (`ViaSession + AgentInvoke`), and the TUI either reuses a
+  same-workspace session or reserves an Action locator; it does not enter the deferred seam. The
+  guard's sanctioned writer (`--write --decisions FILE`) carries `removed` entries unchanged and
+  rejects `retire` decisions for them, so there is no sanctioned path to reword a tombstone; the
+  manifest was not hand-edited. This paragraph is the correction of record.
+- **Guard scan scope (info).** The manifest-backed refusal guard scans `crates/codegg-tui/src`
+  only (the fragment guard it replaced also scanned `src/`). The refusal sinks live in TUI
+  constructors, the closed constructor set the guard enforces; no production refusal site is
+  claimed outside that tree.
+
+The `--no-fail-fast` recommendation is recorded as a pre-merge recommendation, not a closure
+condition. No guard was weakened, no manifest was hand-edited, and the mixed worktree was not
+touched. A final `scripts/verify.sh quick` after the closure edits exited 0 at **148/0 in 77.5s**
+(`evidence/closure-final/verify-quick.log`); an initial run of that gate caught a
+`registry_longest_row` legibility overage from the updated S001 registry row, which was resolved
+by shortening the row rather than raising the banked ceiling.
 
 ## Source verification
 

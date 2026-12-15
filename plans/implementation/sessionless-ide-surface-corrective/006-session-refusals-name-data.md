@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 006 — Session refusals name data, not a session
 
-Status: active — implementation in progress (ADR-0093 accepted 2026-12-14)
+Status: closed 2026-12-15 — closure record `plans/closure/sessionless-ide-surface-corrective/006-status.md`; implementation `3c5078a58`, receipt `s006-live-r1`, independent re-acceptance PASS on candidate HEAD `a7c1204cf` (ADR-0093 accepted 2026-12-14; recorded scoped-tier base-failure exception in `006-status.md` §4.2/§9)
 Repository baseline: isolated candidate branch `work/s007-reviewable-candidate-20261214` at `/Users/davidbowman/projects/codegg/.worktrees/s007cand` (based on `8e8af4aa3386c2f474d68e30128d02c56a3aeab0`; re-derive before final closure). The mixed tree is not the implementation baseline.
 Owner disposition: 2026-12-14 — "Retain and report it" for the temporary Action-session residue; ADR-0093 accepted 2026-12-14 on "Accept ADR-0093; proceed".
 
@@ -357,3 +357,5 @@ proposed and not ready for handoff.
 2026-12-14 (owner residue disposition) — recorded the owner's answer "Retain and report it" to the empty Action-session residue question. The plan now states retention and reporting for a locator left after a denied RunRerun or ambiguous/persist-then-error SessionCreate; no cleanup or automatic replay is assumed. ADR-0093 remains proposed pending owner acceptance, and S006 remains not ready for handoff.
 
 2026-12-14 (owner acceptance) — recorded the owner's instruction "Accept ADR-0093; proceed". ADR-0093 is accepted, S006 is active on the isolated candidate branch, and the handoff gate is satisfied; implementation and closure verification remain outstanding.
+
+2026-12-15 (closure) — verified on candidate HEAD `a7c1204cf` (source identical to `3c5078a58`): implementation `3c5078a58` covers WP-A–G, the closure record `006-status.md` records WP-A–G evidence and the seven-literal map, refusal guard 104 observed/119 recorded, toast guard 556/55/644, quick 148/0 in 76.7s, and independent re-acceptance returned PASS. S006 is closed.

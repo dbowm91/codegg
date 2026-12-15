@@ -1,9 +1,9 @@
 # Sessionless IDE Surface Milestone 007 — A project tab is not a permission
 
-Status: active — implementation, committed candidate toast-manifest reconciliation and candidate-bound `s007-live-r3` receipts complete; focus ADR-0093 accepted 2026-12-14 and S006 refusal interface implementation active; independent re-acceptance outstanding; not closed
+Status: closed 2026-12-15 — closure record `plans/closure/sessionless-ide-surface-corrective/007-status.md`; final-HEAD receipts `s007-live-r4` (source `330d767d4` = `3c5078a58`); independent re-acceptance PASS on candidate HEAD `a7c1204cf`; S006 and S002 closed the same day
 Acceptance follow-up: `plans/implementation/sessionless-ide-surface-corrective/007-acceptance-follow-up.md` (records the committed candidate baseline and outstanding evidence).
-Acceptance status: `plans/closure/sessionless-ide-surface-corrective/007-status.md` (actual non-closed outcome).
-Receipt packages: `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r3/` (candidate-bound) and `receipts/s007-live-r2/` (historical mixed-tree evidence).
+Acceptance status: `plans/closure/sessionless-ide-surface-corrective/007-status.md` (actual outcome: closed 2026-12-15 after independent re-acceptance PASS).
+Receipt packages: `plans/closure/sessionless-ide-surface-corrective/receipts/s007-live-r4/` (final-HEAD candidate-bound), `receipts/s007-live-r3/` (candidate-bound at `c0ddcfa9b`) and `receipts/s007-live-r2/` (historical mixed-tree evidence).
 Repository baseline: `58a98df44` on `feat/auto-20261128-eff72923`
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md` §2 (I3), §7
@@ -285,3 +285,5 @@ scripts/verify.sh quick
 2026-12-14 (owner residue disposition recorded) — rechecked proposed ADR-0093 and the S006 plan: the owner answered "Retain and report it", recording retention plus reporting for the temporary Action-session residue with no automatic cleanup or retry; ADR-0093 remains proposed and unaccepted, S006 remains proposed, and the candidate still lacks the refusal-manifest interface. No S007 code or guard changed; S007 remains active and not closed.
 
 2026-12-14 (ADR-0093 acceptance recorded) — the owner instructed "Accept ADR-0093; proceed"; ADR-0093 is accepted and S006 is active on the isolated candidate branch. The S006 refusal-manifest interface is being implemented; no S007 code or guard changed in this record update. S007 remains active and not closed pending S006's interface and independent re-acceptance.
+
+2026-12-15 (closure) — rechecked final-HEAD `s007-live-r4` receipts (fresh/prompt/observe/task; provenance `330d767d4`, binary `ad5c91bf…`), `s007-live-r4/verification/` (composer 133, seam 9, workspace_dashboard 83, task 108, observe 38, prompt 126, presence 10; refusal guard 104/119; toast guard 556/55/644; quick 148/0 in 76.7s), `s006-live-r1` and `006-status.md`, and the independent re-acceptance verdict of 2026-12-15 (S006 PASS, S007 PASS, S002 PASS). S007 is closed.
