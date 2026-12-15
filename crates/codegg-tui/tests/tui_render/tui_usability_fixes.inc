@@ -874,22 +874,125 @@ fn completion_popup_scrolls_so_the_selection_stays_visible() {
 
 #[test]
 fn live_activity_line_reports_what_the_model_is_doing() {
+    use codegg_tui::components::messages::ActivityPhase;
+    use codegg_tui::components::spinner::thinking_phrase;
+    use std::time::Duration;
+
     let mut app = app_with_chat();
     app.messages_state
         .messages
-        .begin_activity(codegg_tui::components::messages::ActivityPhase::Thinking);
+        .add_streaming_token("partial streamed reply");
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Thinking);
+    let first_phrase = thinking_phrase(Duration::ZERO, 0);
+    let next_phrase = thinking_phrase(Duration::ZERO, 1);
+    assert_ne!(
+        first_phrase, next_phrase,
+        "precondition: a phase seed changes the phrase"
+    );
     let buf = render_to_buffer(&mut app, 100, 30);
     let text = buffer_text(&buf);
     assert!(
-        text.contains("thinking"),
+        text.contains(first_phrase),
         "the chat area must show what the model is doing:\n{text}"
+    );
+    let streamed_at = text
+        .find("partial streamed reply")
+        .expect("the streamed assistant text is painted");
+    let spinner_at = text
+        .find(&format!("{first_phrase} 0s"))
+        .expect("the spinner phrase is painted beside its elapsed time");
+    assert!(
+        spinner_at > streamed_at,
+        "the thinking spinner must sit below the streamed text:\n{text}"
+    );
+
+    // A phase transition changes the phrase at once and still draws the glyph
+    // and elapsed seconds at the shared cadence.
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Writing);
+    let buf = render_to_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buf);
+    assert!(
+        text.contains(next_phrase),
+        "a phase transition must change the thinking phrase:\n{text}"
+    );
+
+    // Phase-accurate states keep their exact labels rather than a mood phrase.
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::WaitingForApproval {
+            tool: "bash".into(),
+        });
+    let wait_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        wait_text.contains("awaiting your approval · bash"),
+        "approval wait keeps its exact label:\n{wait_text}"
+    );
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Retrying {
+            attempt: 2,
+            total: 3,
+            class: "rate_limit".into(),
+        });
+    let retry_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        retry_text.contains("retrying 2/3 · rate_limit"),
+        "retry backoff keeps its exact label:\n{retry_text}"
+    );
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::RunningTool {
+            name: "bash".into(),
+            summary: String::new(),
+        });
+    let tool_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        tool_text.contains("running bash"),
+        "a running tool keeps its exact label:\n{tool_text}"
+    );
+
+    // A full transcript must not clip the activity line off the bottom row.
+    app.messages_state.messages.end_activity();
+    for index in 0..30 {
+        app.messages_state
+            .messages
+            .add_user_message(format!("filler row {index}"), None);
+    }
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Thinking);
+    let buf = render_to_buffer(&mut app, 100, 30);
+    let viewport = app.frame_plan.viewport;
+    let last_row: String = (viewport.x..viewport.x + viewport.width)
+        .map(|x| buf[(x, viewport.y + viewport.height - 1)].symbol())
+        .collect::<Vec<_>>()
+        .join("");
+    assert!(
+        last_row.contains(first_phrase),
+        "the activity line must stay visible at the bottom of a full viewport: {last_row:?}"
     );
 
     app.messages_state.messages.end_activity();
     let buf = render_to_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buf);
     assert!(
-        !buffer_text(&buf).contains("thinking 0s"),
-        "the indicator must clear when the agent goes idle"
+        !text.contains("thinking 0s")
+            && !text.contains("awaiting your approval")
+            && !text.contains("running bash"),
+        "the indicator must clear when the agent goes idle:\n{text}"
+    );
+    // A new turn resets the phrase seed to the opening phrase.
+    app.messages_state
+        .messages
+        .begin_activity(ActivityPhase::Thinking);
+    let reset_text = buffer_text(&render_to_buffer(&mut app, 100, 30));
+    assert!(
+        reset_text.contains(first_phrase),
+        "a new turn reopens on the first thinking phrase:\n{reset_text}"
     );
 }
 

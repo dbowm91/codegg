@@ -4369,16 +4369,18 @@ impl App {
         }
 
         // An open subagent buffer is a view *over* the main buffer, so Esc
-        // returns to the transcript. It sits below the modal short-circuit
-        // so Esc still closes a dialog in front of it, and above everything
-        // else so no later handler can consume the key that dismisses it.
+        // returns to the transcript without closing the tab: the run and its
+        // tab stay open and reselectable, and only Shift+X removes the tab.
+        // It sits below the modal short-circuit so Esc still closes a dialog
+        // in front of it, and above everything else so no later handler can
+        // consume the key that returns to the main buffer.
         if self.ui_state.subagents.active_tab().is_some() {
             if let Some(InputAction::Cancel) = crate::input::handle_key_with_bindings(
                 key,
                 Some(&self.ui_state.bindings),
                 self.ui_state.input_mode,
             ) {
-                self.ui_state.subagents.close();
+                self.activate_center_tab(CenterTabRef::Main);
                 return;
             }
         }

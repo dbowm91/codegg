@@ -1029,7 +1029,7 @@ async fn the_session_panel_walk_skips_todo_rows_but_keeps_their_header() {
     // where the panel happened to leave the cursor.
     app.on_key(plain('k'));
     let mut walk = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..8 {
         walk.push(app.sidebar.focused_target().cloned());
         app.on_key(plain('j'));
     }
@@ -1042,17 +1042,19 @@ async fn the_session_panel_walk_skips_todo_rows_but_keeps_their_header() {
             Some(SidebarFocusTarget::Subagent("42".to_string())),
             Some(SidebarFocusTarget::Section(SidebarSection::Jobs)),
             Some(SidebarFocusTarget::Job("j1".to_string())),
+            Some(SidebarFocusTarget::Section(SidebarSection::Mcp)),
+            Some(SidebarFocusTarget::Section(SidebarSection::Skills)),
+            Some(SidebarFocusTarget::Section(SidebarSection::Snippets)),
         ],
-        "the walk skips the two todo rows and keeps the header"
+        "the walk skips the two todo rows and follows the six-section order"
     );
 
-    // And the walk is exhausted: there is no sixth stop for a todo row to
-    // hide behind.
-    app.on_key(plain('j'));
+    // Focus navigation wraps: there is no hidden todo row between the last
+    // section and the first.
     assert_eq!(
         app.sidebar.focused_target(),
-        Some(&SidebarFocusTarget::Job("j1".to_string())),
-        "the walk ran past the last actionable row"
+        Some(&SidebarFocusTarget::Section(SidebarSection::Todos)),
+        "the walk wraps from the last section back to the first"
     );
 }
 

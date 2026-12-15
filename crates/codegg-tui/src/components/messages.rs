@@ -423,6 +423,9 @@ pub struct ActivityIndicator {
     pub phase: ActivityPhase,
     /// Monotonic start of the current activity.
     pub started: std::time::Instant,
+    /// Seed for the thinking phrase pool. Advances with the activity phase, so
+    /// a phase transition visibly changes the phrase.
+    pub seed: u64,
 }
 
 impl ActivityIndicator {
@@ -431,10 +434,27 @@ impl ActivityIndicator {
         self.started.elapsed().as_secs()
     }
 
+    /// The rendered one-line form at a given elapsed time.
+    ///
+    /// A pure function of the elapsed time and the indicator's seed, so a
+    /// test can pin the phrase without racing the clock. `Thinking` and
+    /// `Writing` draw from the bounded thinking phrase pool; every other phase
+    /// keeps its exact label, because a waiting-for-approval or retry line is
+    /// a fact the user acts on and must not be replaced with a mood.
+    pub fn line_at(&self, elapsed: std::time::Duration) -> String {
+        let glyph = crate::components::spinner::spinner_frame(elapsed);
+        let label = match &self.phase {
+            ActivityPhase::Thinking | ActivityPhase::Writing => {
+                crate::components::spinner::thinking_phrase(elapsed, self.seed).to_string()
+            }
+            other => other.label(),
+        };
+        format!("{glyph} {label} {}s", elapsed.as_secs())
+    }
+
     /// The rendered one-line form, e.g. `⠋ thinking 3s`.
     pub fn line(&self) -> String {
-        let glyph = crate::components::spinner::spinner_frame_since(self.started);
-        format!("{glyph} {} {}s", self.phase.label(), self.elapsed_secs())
+        self.line_at(self.started.elapsed())
     }
 }
 
@@ -491,6 +511,10 @@ pub struct MessagesWidget {
     pub assistant_is_thinking: bool,
     /// Live "what the model is doing" line, or `None` when idle.
     pub activity: Option<ActivityIndicator>,
+    /// How many activity phases this widget has announced. The next activity
+    /// takes this as its phrase seed, so each phase transition changes the
+    /// phrase deterministically. Reset when the indicator clears.
+    activity_seq: u64,
     /// Wall-clock duration of each finished reasoning block, keyed by
     /// message index, so the collapsed header can read "Thought for 3.2s".
     /// Held beside the messages rather than inside `MsgPart` because that
@@ -846,6 +870,7 @@ impl MessagesWidget {
             lowercase_search_cache_bytes: Cell::new(0),
             assistant_is_thinking: false,
             activity: None,
+            activity_seq: 0,
             reasoning_durations: std::collections::HashMap::new(),
             reasoning_started_at: None,
             search_query: None,
@@ -1380,9 +1405,12 @@ impl MessagesWidget {
         match &self.activity {
             Some(existing) if existing.phase == phase => {}
             _ => {
+                let seed = self.activity_seq;
+                self.activity_seq = self.activity_seq.wrapping_add(1);
                 self.activity = Some(ActivityIndicator {
                     phase,
                     started: std::time::Instant::now(),
+                    seed,
                 });
             }
         }
@@ -1391,6 +1419,7 @@ impl MessagesWidget {
     /// Clear the live activity indicator (the agent went idle).
     pub fn end_activity(&mut self) {
         self.activity = None;
+        self.activity_seq = 0;
     }
 
     /// Start timing a reasoning block. Safe to call repeatedly; the first
@@ -2260,7 +2289,14 @@ impl Widget for &MessagesWidget {
 
         let available = area.height as usize;
         let search_chrome_height = self.search_chrome_rows();
-        let message_available = available.saturating_sub(search_chrome_height);
+        // The live activity line owns one row at the tail while it is shown.
+        // It is appended after the window, so without reserving its row a
+        // full transcript would push it past the Paragraph's last row and
+        // clip the spinner off the bottom exactly when it matters most.
+        let activity_rows = usize::from(self.activity.is_some());
+        let message_available = available
+            .saturating_sub(search_chrome_height)
+            .saturating_sub(activity_rows);
 
         // The rows drawn below are exactly the rows the offsets were measured
         // from, so `scroll` is a true row index. It used to be converted to an
@@ -2282,9 +2318,11 @@ impl Widget for &MessagesWidget {
 
         // Live activity line. Appended after the window so it always trails
         // the newest output — while the user is scrolled to the bottom (the
-        // auto-scroll default) this is the last row on screen. It deliberately
-        // sits OUTSIDE the row index, which covers message rows only; the line
-        // is always at the tail, so adding it never shifts anything above it.
+        // auto-scroll default) this is the last row on screen, and the row it
+        // reserves above keeps it from being clipped when the window is full.
+        // It deliberately sits OUTSIDE the row index, which covers message
+        // rows only; the line is always at the tail, so adding it never shifts
+        // the message index itself.
         let mut display_lines: Vec<Line<'static>> = visible;
         if let Some(activity) = &self.activity {
             display_lines.push(Line::from(Span::styled(

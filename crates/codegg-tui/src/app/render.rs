@@ -868,12 +868,15 @@ impl App {
         // modal over it: Esc then has exactly one meaning — return to the
         // main buffer — instead of being ambiguous between "close a dialog"
         // and "go back". The change review is modal and outranks the tab.
-        // The scrollbar belongs to the transcript, and only the transcript
-        // draws one. Clear the rect before the dispatch so an owner that does
-        // not paint a scrollbar cannot inherit the last frame's — a rect that
-        // names a surface that is not on screen is a rect that mis-resolves a
-        // click. The plan is rebuilt from `None` every frame, and the session
-        // route records it again below.
+        // `frame_plan.scrollbar` is the transcript's click-routing gutter.
+        // Clear the rect before the dispatch so an owner that does not paint
+        // the transcript's scrollbar cannot inherit the last frame's — a rect
+        // that names a surface that is not on screen is a rect that
+        // mis-resolves a click. The subagent view paints the same shared
+        // scrollbar primitive into its own conditional gutter, but does not
+        // record it here: a click on that column still belongs to the viewport.
+        // The plan is rebuilt from `None` every frame, and the session route
+        // records the transcript gutter again below.
         let viewport_owner = self.viewport_owner();
         let viewport_result =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
@@ -2540,6 +2543,26 @@ impl App {
         frame.render_widget(Paragraph::new(lines), area);
     }
 
+    /// Paint the one vertical scrollbar primitive the transcript and the
+    /// subagent view share, so the two gutters cannot drift apart.
+    fn render_vertical_scrollbar(
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        state: &mut ratatui::widgets::ScrollbarState,
+    ) {
+        frame.render_stateful_widget(
+            Scrollbar::default()
+                .orientation(ScrollbarOrientation::VerticalRight)
+                .thumb_style(Style::default().fg(theme.foreground))
+                .track_style(Style::default().fg(theme.border))
+                .begin_symbol(None)
+                .end_symbol(None),
+            area,
+            state,
+        );
+    }
+
     fn render_session(&mut self, frame: &mut Frame, area: Rect) {
         if self.observer.is_observing() {
             // An observer must never fall through to this frontend's transcript.
@@ -2570,14 +2593,10 @@ impl App {
                 .messages_state
                 .messages
                 .scrollbar_state(scrollbar_area.height as usize);
-            frame.render_stateful_widget(
-                Scrollbar::default()
-                    .orientation(ScrollbarOrientation::VerticalRight)
-                    .thumb_style(Style::default().fg(self.ui_state.theme.foreground))
-                    .track_style(Style::default().fg(self.ui_state.theme.border))
-                    .begin_symbol(None)
-                    .end_symbol(None),
+            Self::render_vertical_scrollbar(
+                frame,
                 scrollbar_area,
+                &self.ui_state.theme,
                 &mut state,
             );
         }
@@ -2970,7 +2989,7 @@ impl App {
         lines.extend(self.delegated_transcript_lines(tab));
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(
-            " Esc returns to the main buffer".to_string(),
+            " Esc returns to the main buffer · Shift+X closes the tab".to_string(),
             Style::default().fg(theme.muted),
         )));
         // The scroll offset is the renderer's to clamp: it is the only place
@@ -2983,8 +3002,24 @@ impl App {
         // stop short of the real end — and would claim a line count the
         // screen never showed.
         let viewport = area.height as usize;
-        let probe = Paragraph::new(lines.clone()).wrap(ratatui::widgets::Wrap { trim: false });
-        let content_height = probe.line_count(area.width);
+        let full_probe = Paragraph::new(lines.clone()).wrap(ratatui::widgets::Wrap { trim: false });
+        let full_height = full_probe.line_count(area.width);
+        // The scrollbar gutter is conditional: content that fits keeps the
+        // whole width, while overflow reserves the shared one-column gutter
+        // and re-measures the wrapped height at the narrowed width.
+        let show_scrollbar = full_height > viewport && area.width > 1;
+        let (content_area, scrollbar_area) = if show_scrollbar {
+            self.ui_state.layout.viewport_with_scrollbar(area)
+        } else {
+            (area, Rect::default())
+        };
+        let content_height = if show_scrollbar {
+            Paragraph::new(lines.clone())
+                .wrap(ratatui::widgets::Wrap { trim: false })
+                .line_count(content_area.width)
+        } else {
+            full_height
+        };
         let max_scroll = content_height.saturating_sub(viewport);
         // Whether the view was at the bottom **before** this frame's content
         // grew. A view that was at the bottom follows the new rows; a view
@@ -2999,6 +3034,11 @@ impl App {
         } else {
             (tab.scroll as usize).min(max_scroll)
         };
+        let scrollbar = crate::app::state::center_tabs::subagent_scrollbar_geometry(
+            content_height,
+            viewport,
+            scroll,
+        );
         // Say how much is below the fold. A transcript longer than the
         // viewport that says nothing about it reads as a complete
         // conversation, and the user never learns to scroll.
@@ -3022,13 +3062,20 @@ impl App {
                 tab.follow_bottom = true;
             }
         }
-        // The full width of the rect. A one-column inset left the last
-        // column of the viewport unpainted, which read as the transcript
-        // showing through the tab.
+        // The full width of the content rect. A one-column inset left the
+        // last column of the viewport unpainted, which read as the transcript
+        // showing through the tab; when content overflows, that column is the
+        // scrollbar gutter instead.
         let paragraph = Paragraph::new(lines)
             .wrap(ratatui::widgets::Wrap { trim: false })
             .scroll((scroll as u16, 0));
-        frame.render_widget(paragraph, area);
+        frame.render_widget(paragraph, content_area);
+        if scrollbar.visible && scrollbar_area.width > 0 {
+            let mut state = ratatui::widgets::ScrollbarState::new(scrollbar.content_length)
+                .position(scrollbar.position)
+                .viewport_content_length(scrollbar.viewport_length);
+            Self::render_vertical_scrollbar(frame, scrollbar_area, &theme, &mut state);
+        }
     }
     /// The delegated run's recorded transcript, as view lines.
     ///

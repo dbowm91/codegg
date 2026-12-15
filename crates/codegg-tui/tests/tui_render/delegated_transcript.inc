@@ -292,6 +292,19 @@ fn a_transcript_longer_than_the_viewport_is_navigable_and_says_more_exists() {
         "a transcript taller than the viewport must say that more exists"
     );
 
+    // The overflowing view reserves the shared scrollbar gutter and paints
+    // it in the viewport's last column, driven by the tab's clamped extent and
+    // scroll position.
+    let tab = app
+        .ui_state
+        .subagents
+        .active_tab()
+        .expect("the tab is open");
+    assert!(
+        tab.scroll_max.unwrap_or(0) > 0,
+        "precondition: the transcript overflows the view"
+    );
+
     // The tab is navigable: scrolling moves the view, and the row that was
     // below the fold becomes visible.
     app.ui_state.subagents.tabs.scroll_active(12);
@@ -299,6 +312,44 @@ fn a_transcript_longer_than_the_viewport_is_navigable_and_says_more_exists() {
     assert!(
         buffer_contains(&scrolled, "conversation row 1"),
         "the scrolled view shows the rows the fold was hiding"
+    );
+
+    use ratatui::widgets::{Scrollbar, ScrollbarOrientation, ScrollbarState, StatefulWidget};
+    let tab = app
+        .ui_state
+        .subagents
+        .active_tab()
+        .expect("the tab is open");
+    let scroll_max = tab.scroll_max.expect("the render recorded the extent") as usize;
+    let scroll = tab.scroll as usize;
+    let viewport = app.frame_plan.viewport;
+    let painted: Vec<String> = (viewport.y..viewport.y + viewport.height)
+        .map(|y| {
+            scrolled[(viewport.x + viewport.width - 1, y)]
+                .symbol()
+                .to_string()
+        })
+        .collect();
+    let bar_area = ratatui::layout::Rect::new(0, 0, 1, viewport.height);
+    let mut reference = Buffer::empty(bar_area);
+    let mut state = ScrollbarState::new(scroll_max)
+        .position(scroll)
+        .viewport_content_length(viewport.height as usize);
+    Scrollbar::default()
+        .orientation(ScrollbarOrientation::VerticalRight)
+        .begin_symbol(None)
+        .end_symbol(None)
+        .render(bar_area, &mut reference, &mut state);
+    let expected: Vec<String> = (0..viewport.height)
+        .map(|y| reference[(0, y)].symbol().to_string())
+        .collect();
+    assert_eq!(
+        painted, expected,
+        "the overflowing subagent view must paint the shared scrollbar driven by its extent"
+    );
+    assert!(
+        painted.iter().any(|symbol| symbol == "█"),
+        "the overflow scrollbar must show a thumb: {painted:?}"
     );
 }
 

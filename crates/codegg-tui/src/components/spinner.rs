@@ -36,6 +36,48 @@ pub fn spinner_frame_since(started: std::time::Instant) -> &'static str {
     spinner_frame(started.elapsed())
 }
 
+/// The bounded pool of phrases shown beside the spinner while the model is
+/// thinking or streaming text. The first entry is the established label, so a
+/// fresh turn opens on the word the activity line has always shown.
+pub const THINKING_PHRASES: [&str; 12] = [
+    "thinking",
+    "considering",
+    "working it out",
+    "reasoning",
+    "connecting the dots",
+    "weighing options",
+    "drafting a reply",
+    "plotting the next step",
+    "checking the details",
+    "piecing it together",
+    "shaping the answer",
+    "almost there",
+];
+
+/// How many spinner frames one thinking phrase is held.
+///
+/// Thirty frames of [`SPINNER_FRAME_INTERVAL`] is three seconds — slow enough
+/// to read, and a whole number of frames so the phrase rides the one frame
+/// clock rather than arming a second timer of its own. The relationship is
+/// pinned by a test, the same way [`CURSOR_BLINK_PHASE`] is.
+pub const PHRASE_HOLD_FRAMES: usize = 30;
+
+/// The thinking phrase to show for an elapsed duration and a seed.
+///
+/// A pure function of the two, like [`spinner_frame`]: the same instant and
+/// seed always produce the same phrase, so two renders of one frame agree and
+/// there is no mutable phrase counter to drift. The seed advances with the
+/// activity phase, so a phase transition changes the phrase immediately; time
+/// rotates it again every [`PHRASE_HOLD_FRAMES`] frames while one phase runs.
+pub fn thinking_phrase(elapsed: Duration, seed: u64) -> &'static str {
+    // `SPINNER_FRAME_INTERVAL` is a non-zero const, so this cannot divide by zero.
+    let ticks = elapsed.as_millis() / SPINNER_FRAME_INTERVAL.as_millis();
+    let hold = PHRASE_HOLD_FRAMES as u128;
+    let pool = THINKING_PHRASES.len() as u128;
+    let index = ((seed as u128).wrapping_add(ticks / hold) % pool) as usize;
+    THINKING_PHRASES[index]
+}
+
 /// How long each phase of the terminal caret's blink lasts — visible, then
 /// hidden.
 ///
@@ -127,6 +169,45 @@ mod tests {
     fn the_function_is_pure_so_renders_are_reproducible() {
         let at = Duration::from_millis(1_234);
         assert_eq!(spinner_frame(at), spinner_frame(at));
+        assert_eq!(
+            thinking_phrase(at, 0),
+            thinking_phrase(at, 0),
+            "the phrase is a pure function of elapsed time and seed too"
+        );
+        assert_eq!(
+            thinking_phrase(Duration::ZERO, 0),
+            "thinking",
+            "a fresh turn opens on the established label"
+        );
+        assert!(
+            THINKING_PHRASES.len() >= 8 && THINKING_PHRASES.len() <= 32,
+            "the pool stays bounded and varied: {} phrases",
+            THINKING_PHRASES.len()
+        );
+        assert_ne!(
+            thinking_phrase(Duration::ZERO, 0),
+            thinking_phrase(Duration::ZERO, 1),
+            "a phase transition (the next seed) changes the phrase at once"
+        );
+        let later_in_hold = SPINNER_FRAME_INTERVAL * (PHRASE_HOLD_FRAMES as u32 - 1);
+        assert_eq!(
+            thinking_phrase(Duration::from_millis(100) * 10, 0),
+            thinking_phrase(later_in_hold, 0),
+            "a phrase is held for whole spinner frames, not a second cadence"
+        );
+        let next_phrase_at = SPINNER_FRAME_INTERVAL * PHRASE_HOLD_FRAMES as u32;
+        assert_ne!(
+            thinking_phrase(Duration::ZERO, 0),
+            thinking_phrase(next_phrase_at, 0),
+            "progress rotates the phrase on the spinner cadence"
+        );
+        let cycle =
+            SPINNER_FRAME_INTERVAL * (PHRASE_HOLD_FRAMES as u32 * THINKING_PHRASES.len() as u32);
+        assert_eq!(
+            thinking_phrase(Duration::ZERO, 0),
+            thinking_phrase(cycle, 0),
+            "the phrase pool wraps rather than indexing out of bounds"
+        );
     }
 
     // ── Caret blink ───────────────────────────────────────────────────

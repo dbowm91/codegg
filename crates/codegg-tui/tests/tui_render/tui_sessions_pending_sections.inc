@@ -380,6 +380,35 @@ fn enter_on_a_subagent_row_opens_the_same_tab_the_sidebar_opens() {
             .map(|t| t.tab_id.as_str().to_string()),
         "the dialog and the sidebar opened different tabs for the same subagent"
     );
+
+    use codegg_tui::app::state::center_tabs::CenterTabRef;
+    assert!(
+        matches!(from_sidebar.active_center_tab(), CenterTabRef::Subagent(_)),
+        "opening a subagent from the sessions panel selects its center tab"
+    );
+    assert_eq!(
+        from_sidebar.ui_state.subagents.tabs.len(),
+        1,
+        "the panel's open action creates one tab for the subject"
+    );
+    from_sidebar.cycle_center_tab(1);
+    assert_eq!(
+        from_sidebar.active_center_tab(),
+        CenterTabRef::Main,
+        "cycling moves off the subagent tab to the main buffer"
+    );
+    from_sidebar.process_msg(codegg_tui::app::TuiMsg::OpenSubagentTab {
+        task_id: "42".to_string(),
+    });
+    assert!(
+        matches!(from_sidebar.active_center_tab(), CenterTabRef::Subagent(_)),
+        "reopening the same row selects the existing tab again"
+    );
+    assert_eq!(
+        from_sidebar.ui_state.subagents.tabs.len(),
+        1,
+        "reopening must focus the existing tab rather than duplicate it"
+    );
 }
 
 /// `Enter` on a job row does nothing at all: no destination exists to invent,

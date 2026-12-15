@@ -741,6 +741,18 @@ ones: a turn parked on a permission prompt, and a provider backing off between
 retries. Both read as a silent screen. A closed set also means the renderer
 cannot be handed a phase it does not know how to draw.
 
+**Thinking phrases ride the same cadence.** While the phase is `Thinking` or
+`Writing`, `ActivityIndicator::line_at` takes its label from the bounded
+`spinner::THINKING_PHRASES` pool through the pure `thinking_phrase(elapsed,
+seed)` — `SPINNER_FRAME_INTERVAL` ticks divided by `PHRASE_HOLD_FRAMES` (30
+frames, three seconds), so the phrase rotates on the one 100 ms clock and a
+test can pin any instant. `MessagesWidget` seeds each activity from a monotonic
+`activity_seq`: a new phase advances the seed (changing the phrase at once) and
+`end_activity` resets it. Approval wait, retrying, tool and queued phases keep
+their exact `ActivityPhase` labels; a phrase never replaces a fact the user acts
+on. The renderer reserves the activity row before sizing the message window so
+a full transcript cannot clip the spinner off the tail.
+
 Every phase describes the **main agent's own stream**, and each is announced by
 an event that has to be wired to it. A main agent **blocked on delegated work is
 deliberately not a phase here**: it emits nothing while it waits, so an
@@ -1090,6 +1102,14 @@ wraps onto three visual rows is three rows on screen; a count taken from the
 number of logical lines would let the view stop short of the real end and
 would claim a line count the screen never showed.
 
+**The subagent view shares the transcript's scrollbar.** When wrapped content
+exceeds the viewport the renderer reserves the same one-column gutter
+(`viewport_with_scrollbar`), re-measures at the narrowed width, and paints the
+same `render_vertical_scrollbar` primitive from `subagent_scrollbar_geometry`;
+content that fits keeps the full width and paints no bar, and the thumb position
+clamps to the scroll extent. The transcript still owns `frame_plan.scrollbar`
+for click routing, so the subagent gutter does not claim clicks.
+
 **The scroll position is anchored.** A view pinned to the bottom follows
 newly recorded rows; a view the reader scrolled **up** from stays exactly
 where they left it, because a new row must not yank the view away from what
@@ -1138,13 +1158,16 @@ two-character persona reads as a rendering fault. The glyph is counted in the
 same arithmetic, because a marker that is painted but not measured is a marker
 that paints past the width the budget promised.
 
-**Subagent buffer** (`SubagentState::open`). Clicking a row replaces the
-transcript in the viewport rect rather than opening a modal, so `Esc` has one
-unambiguous meaning — return to the main buffer. The `Esc` arm sits below the
-modal short-circuit (so `Esc` still closes a dialog in front of it) and above
-every other handler (so nothing can swallow the key that dismisses it). The
-view holds its own captured row, so a run dropping out of the next snapshot
-does not yank the buffer out from under the reader.
+**Subagent buffer** (`SubagentState::open`). Clicking a row or opening the
+row from the sessions panel replaces the transcript in the viewport rect, and
+`open_subagent_tab` activates the center tab so the opened run is the one on
+screen. `Esc` returns to the main buffer without closing the tab or stopping
+its run; the tab stays open and reselectable, and only `Shift+X`
+(`CloseCenterTab`) removes it. The `Esc` arm sits below the modal
+short-circuit (so `Esc` still closes a dialog in front of it) and above every
+other handler (so nothing can swallow the key that returns to Main). The view
+holds its own captured row, so a run dropping out of the next snapshot does not
+yank the buffer out from under the reader.
 
 **The viewport rect has exactly one owner.** `render()` decides between three
 candidates and renders exactly one of them into the rect: the route's own view
@@ -6684,6 +6707,12 @@ transcript, so an element says the shortest thing that is still unambiguous:
 `build` rather than `agent:build`, `minimal` rather than `reasoning:minimal`,
 `tasks 3` rather than `tasks:3`.
 
+**Model and reasoning are adjacent regardless of stored order.** When both
+segments render, `compose` applies `place_reasoning_after_model`: visible
+reasoning is placed immediately to the right of the visible model, whether the
+persisted selection stored them reversed or separated. An absent model or
+reasoning fact still drops only itself.
+
 **A segment owns its word, and nothing else says it twice.** The row's
 segments and the activity chain used to overlap: the footer rendered `build`
 (the agent segment) *and* `agent build` (the raw `agent:build` chip leaking
@@ -9276,11 +9305,13 @@ The same handoff applies to command-opened views. `/toast` opens Notifications i
   (`completion_scroll_offset`) so a selection past the 8-row window stays
   on screen and click hit-testing matches the drawn window.
 - **The chat tail carries a live activity line**: `MessagesWidget::activity`
-  renders `⠋ thinking 3s` / `⠹ running bash 12s` while the agent works, and
-  a finished reasoning block's collapsed header reads `Thought for 3.2s`
+  renders a spinner, label and elapsed seconds while the agent works — a
+  bounded thinking phrase on the one 100 ms cadence for `Thinking`/`Writing`,
+  and the exact phase label for approval wait, retries, tools and queued work —
+  and a finished reasoning block's collapsed header reads `Thought for 3.2s`
   (`reasoning_durations`, click to expand via `message_has_reasoning` ->
-  `toggle_reasoning`). Spinner frames are derived from elapsed whole
-  seconds, not a per-frame counter, so the animation is frame-rate
+  `toggle_reasoning`). Both frames and phrases are pure functions of elapsed
+  time and the phase seed, not per-frame counters, so renders are frame-rate
   independent and reproducible under a `TestBackend`.
 - **Completion popups resolve foreground against the selection fill**:
   `render_completions` picks label/description foregrounds via
@@ -9344,6 +9375,20 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Checked 2026-12-15 the plan-002 display polish against
+`crates/codegg-tui/src/components/status_segments.rs` (`compose`,
+`place_reasoning_after_model`),
+`crates/codegg-tui/src/components/dialogs/project_agent_trust.rs`
+(`ProjectAgentTrustDialog::{preferred_area, render, handle_key}`),
+`crates/codegg-tui/src/components/spinner.rs` (`THINKING_PHRASES`,
+`PHRASE_HOLD_FRAMES`, `thinking_phrase`),
+`crates/codegg-tui/src/components/messages.rs` (`ActivityIndicator::line_at`,
+`MessagesWidget::{begin_activity, end_activity}` and activity-row reservation),
+`crates/codegg-tui/src/app/mod.rs` (Esc on an active subagent tab selects
+`CenterTabRef::Main`), `crates/codegg-tui/src/app/render.rs`
+(`render_subagent_view`, `render_vertical_scrollbar`), and
+`crates/codegg-tui/src/app/state/center_tabs.rs` (`subagent_scrollbar_geometry`).
 
 Checked 2026-12-15 the sessions-panel six-section contract against
 `crates/codegg-tui/src/components/sidebar.rs` (`content_lines`, `line_targets`,

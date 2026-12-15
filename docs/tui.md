@@ -43,6 +43,11 @@ shell, the editor, the files, the panels and the session list all keep working, 
 says which directory is blocked rather than failing quietly. The question returns on the next launch
 until it is answered, and a directory you blocked says so and offers to allow it.
 
+The **Agent Access** box says that agents can read, edit and run commands in
+the directory and spells out its keys: `Enter` or `y` on **Yes** allows, `n`
+denies, and `Esc` dismisses without granting trust. A previously blocked
+directory says so and offers the same choices.
+
 The answer belongs to the launch directory's repository, so a **new worktree of an allowed project
 does not ask again**. Worktrees of a blocked or unanswered directory do ask.
 
@@ -78,7 +83,9 @@ Keybindings depend on the focused surface and mode. These common bindings are av
 |---|---|
 | `Enter` | Send the prompt or activate the selected item |
 | `Shift+Enter` | Insert a newline in the composer |
-| `Esc` | Leave Insert mode or dismiss the current surface; it does not quit |
+| `Esc` | Leave Insert mode, dismiss the current surface, or return from a subagent tab to the main buffer without closing the tab; it does not quit |
+| `Shift+N` / `Shift+P` | Move between center tabs (main conversation, subagent runs and open files) |
+| `Shift+X` | Close the active center tab without stopping its subagent run |
 | `Ctrl+T` | Open the tasks overlay |
 | `Ctrl+B` | Toggle the sidebar |
 | `Shift+S` | Open the panel manager in Normal mode |
@@ -301,6 +308,8 @@ and the active session is never included.
 
 Tool calls and reasoning details are collapsed by default. Select a row to expand it. Use `Ctrl+Alt+O` to expand or collapse all details.
 
+While the model is thinking or streaming, an activity line sits at the bottom of the transcript beneath the streamed text: a spinner, a thinking phrase from a bounded pool that changes as the phase progresses and rotates about every three seconds, and the elapsed seconds. The same 100 ms spinner cadence drives the glyph and phrase. Waiting-for-approval, retry and running-tool lines keep their exact labels so a wait or retry is never hidden behind a phrase.
+
 Opening a previous session reloads its saved messages from the daemon. The transcript is populated only from rows the daemon returns; if reading or decoding those rows fails, the TUI shows an error instead of presenting the failure as an empty conversation.
 
 A persisted media transcript part renders as a bounded placeholder naming its kind, the available dimensions or size, and its artifact handle. The payload itself is never rendered inline.
@@ -376,7 +385,7 @@ write reports the path it refused.
 
 ## Tasks and subagents
 
-Press `Ctrl+T` to see todos, active subagents, and live jobs. Center tabs use `Shift+N` and `Shift+P` to move between them and `Shift+X` to close the active one. The strip above the transcript carries the main conversation, every open subagent run and every open file, so a reader can move between a run and the file it is changing without leaving the center. Use the tab or task view to inspect work without treating its display name as a durable identifier.
+Press `Ctrl+T` to see todos, active subagents, and live jobs. Center tabs use `Shift+N` and `Shift+P` to move between them and `Shift+X` to close the active one. Opening a subagent from the sessions panel or the task overlay selects its center tab. `Esc` in a subagent tab returns to the main buffer without closing the tab or stopping its run; the tab remains open until `Shift+X` closes it. The strip above the transcript carries the main conversation, every open subagent run and every open file, so a reader can move between a run and the file it is changing without leaving the center. A subagent view longer than its viewport shows a scrollbar in a one-column gutter and scrolls with the viewport keys and `PageUp`/`PageDown`; content that fits uses the full width and shows no scrollbar. Use the tab or task view to inspect work without treating its display name as a durable identifier.
 
 Use `/subagent-send` to address a running subagent through the current turn. The message is sent to the agent running that turn, which decides whether to relay it; it is not delivered directly to the child.
 
@@ -1370,3 +1379,17 @@ against `crates/codegg-tui/src/app/modal.rs::App::open_dialog`,
 `crates/codegg-tui/src/components/dialogs/session_panel_sections.rs`. The dialog
 uses the same daemon list as the panel; missing summary fields are not presented
 as empty data, and reordering is a flat selected-list operation.
+
+Checked 2026-12-15 for plan 002 display polish against
+`crates/codegg-tui/src/components/status_segments.rs` (`compose`,
+`place_reasoning_after_model`),
+`crates/codegg-tui/src/components/dialogs/project_agent_trust.rs`
+(`ProjectAgentTrustDialog::{preferred_area, render, handle_key}`),
+`crates/codegg-tui/src/components/spinner.rs` (`THINKING_PHRASES`,
+`PHRASE_HOLD_FRAMES`, `thinking_phrase`),
+`crates/codegg-tui/src/components/messages.rs` (`ActivityIndicator::line_at`,
+`MessagesWidget::{begin_activity, end_activity}`),
+`crates/codegg-tui/src/app/mod.rs` (Esc on an active subagent tab selects
+`CenterTabRef::Main`), `crates/codegg-tui/src/app/render.rs`
+(`render_subagent_view`, `render_vertical_scrollbar`), and
+`crates/codegg-tui/src/app/state/center_tabs.rs` (`subagent_scrollbar_geometry`).

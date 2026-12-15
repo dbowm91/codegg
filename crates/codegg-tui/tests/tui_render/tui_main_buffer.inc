@@ -17,7 +17,7 @@
 //! 3. **Subagents were a bare count.** `[...3]` in the header states how many
 //!    delegated runs exist and nothing about who they are. The tasks overlay
 //!    (`Ctrl+T`) lists them, and the subagent tab opens a buffer that `Esc`
-//!    closes.
+//!    leaves for the main buffer while the tab stays open; `Shift+X` closes it.
 //!
 //! The working strip that used to sit between the transcript and the composer
 //! is **gone**: it reserved a row that read `idle` most of the time, and the
@@ -820,6 +820,55 @@ fn the_tasks_overlay_opens_a_subagent_buffer_and_esc_returns_to_main() {
     assert!(
         app.ui_state.subagents.active_tab().is_none(),
         "Esc must return to the main buffer"
+    );
+    assert!(
+        app.ui_state.subagents.has_tab("7") && app.ui_state.subagents.tabs.len() == 1,
+        "Esc must leave the subagent tab open, not close it"
+    );
+    assert_eq!(
+        app.ui_state.subagents.rows.len(),
+        1,
+        "Esc must leave the underlying run untouched"
+    );
+
+    // A second Esc (the Esc-plus-arm path) still must not close the tab.
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(
+        app.ui_state.subagents.active_tab().is_none()
+            && app.ui_state.subagents.has_tab("7")
+            && app.ui_state.subagents.tabs.len() == 1,
+        "repeated Esc must never close the subagent tab"
+    );
+
+    // The tab stays reselectable, and only Shift+X removes it.
+    app.ui_state.input_mode = InputMode::Normal;
+    app.on_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT));
+    assert_eq!(
+        app.ui_state
+            .subagents
+            .active_tab()
+            .map(|tab| tab.tab_id.as_str().to_string()),
+        Some("7".to_string()),
+        "Shift+P reselects the tab that Esc left open"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT));
+    assert!(
+        app.ui_state.subagents.active_tab().is_none(),
+        "Shift+X closes the active subagent tab"
+    );
+    assert!(
+        !app.ui_state.subagents.has_tab("7") && app.ui_state.subagents.tabs.is_empty(),
+        "Shift+X is the one key that removes the subagent tab"
+    );
+    assert_eq!(
+        app.ui_state.subagents.rows.len(),
+        1,
+        "closing the tab must not clear the run's row"
+    );
+    assert_eq!(
+        app.ui_state.subagents.running_count(),
+        1,
+        "closing the tab must not stop the run"
     );
 }
 
@@ -2245,7 +2294,7 @@ fn the_subagent_view_fills_the_viewport_to_its_last_column() {
     let mut app = app_with_transcript_marker();
     let rows = vec![SubagentRow {
         transcript: None,
-        description: EDGE_FILLER.repeat(40),
+        description: EDGE_FILLER.repeat(10),
         ..tabbed_subagent()
     }];
     seed_projection_with_subagents(&mut app, &rows);
@@ -2262,6 +2311,14 @@ fn the_subagent_view_fills_the_viewport_to_its_last_column() {
     assert!(
         column.chars().any(|c| EDGE_FILLER.contains(c)),
         "the subagent's own text never reaches the last column of the viewport: {column:?}"
+    );
+    assert_eq!(
+        app.ui_state
+            .subagents
+            .active_tab()
+            .and_then(|tab| tab.scroll_max),
+        Some(0),
+        "short content has no scroll extent and paints no scrollbar gutter"
     );
 }
 

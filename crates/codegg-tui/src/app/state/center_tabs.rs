@@ -1073,6 +1073,39 @@ fn directory_of(path: &str) -> Option<&str> {
     path.rsplit_once('/').map(|(directory, _)| directory)
 }
 
+/// The subagent view's scrollbar geometry, derived from its wrapped extent.
+///
+/// The renderer owns this because only it knows how tall the wrapped content
+/// is; the tab stores the last scatter extent it was told. Hidden when the
+/// content fits the viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubagentScrollbarGeometry {
+    /// Whether the content overflows the viewport and a scrollbar is called for.
+    pub visible: bool,
+    /// The scrollable extent: content height minus viewport height.
+    pub content_length: usize,
+    /// The clamped scroll position for the thumb.
+    pub position: usize,
+    /// The painted viewport height.
+    pub viewport_length: usize,
+}
+
+/// Derive the subagent view's scrollbar geometry from its wrapped content
+/// height, viewport height and requested scroll offset.
+pub fn subagent_scrollbar_geometry(
+    content_height: usize,
+    viewport_height: usize,
+    scroll: usize,
+) -> SubagentScrollbarGeometry {
+    let max_scroll = content_height.saturating_sub(viewport_height);
+    SubagentScrollbarGeometry {
+        visible: max_scroll > 0,
+        content_length: max_scroll,
+        position: scroll.min(max_scroll),
+        viewport_length: viewport_height,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CenterTabRef {
     Main,
@@ -1394,6 +1427,34 @@ mod tests {
         // inheriting the previous visit's scroll.
         tabs.open_or_focus(row("1", "running"));
         assert_eq!(tabs.active().map(|tab| tab.scroll), Some(0));
+
+        // The scrollbar is geometry derived from the same clamped scroll: no
+        // bar when the content fits, a clamped thumb when it overflows.
+        let fits = subagent_scrollbar_geometry(10, 10, 0);
+        assert!(!fits.visible, "content that fits shows no scrollbar");
+        assert_eq!(fits.content_length, 0);
+        assert_eq!(fits.viewport_length, 10);
+
+        let overflow = subagent_scrollbar_geometry(100, 20, 150);
+        assert!(
+            overflow.visible,
+            "content past the view shows the scrollbar"
+        );
+        assert_eq!(
+            overflow.content_length, 80,
+            "the scrollable extent is content minus viewport"
+        );
+        assert_eq!(
+            overflow.position, 80,
+            "a position past the end clamps to the last scroll row"
+        );
+        assert_eq!(overflow.viewport_length, 20);
+
+        assert_eq!(subagent_scrollbar_geometry(100, 20, 12).position, 12);
+        assert!(
+            !subagent_scrollbar_geometry(0, 20, 5).visible,
+            "an empty view hides the scrollbar"
+        );
     }
 
     #[test]

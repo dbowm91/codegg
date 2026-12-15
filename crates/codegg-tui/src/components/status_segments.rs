@@ -494,17 +494,46 @@ pub fn effective_selection(selection: &[SegmentId]) -> Vec<SegmentId> {
     }
 }
 
-/// Render the selection against the facts, in the stored order.
+/// Render the selection against the facts, in the stored order, with one
+/// ordering contract applied: when both `model` and `reasoning` are shown,
+/// reasoning is placed immediately to the right of the model.
 ///
 /// A selected segment whose fact is absent is skipped: an absent fact is not a
 /// blank cell and not a placeholder, it is nothing at all. The result is one
 /// flat list carrying each segment's slot; the bar partitions it.
 pub fn compose(facts: &StatusFacts, selection: &[SegmentId]) -> Vec<RenderedSegment> {
-    let mut rendered = Vec::with_capacity(selection.len());
+    let mut rendered: Vec<(SegmentId, RenderedSegment)> = Vec::with_capacity(selection.len());
     for id in effective_selection(selection) {
-        rendered.extend(segments_for(id, facts));
+        for segment in segments_for(id, facts) {
+            rendered.push((id, segment));
+        }
     }
-    rendered
+    place_reasoning_after_model(&mut rendered);
+    rendered.into_iter().map(|(_, segment)| segment).collect()
+}
+
+/// Keep a visible reasoning segment immediately right of a visible model
+/// segment, whatever order the stored selection has them in.
+fn place_reasoning_after_model(rendered: &mut Vec<(SegmentId, RenderedSegment)>) {
+    let model_id = SegmentId::parse("model").expect("the build table owns model");
+    let level_id = SegmentId::parse("reasoning").expect("the build table owns reasoning");
+    let Some(model_index) = rendered.iter().position(|(id, _)| *id == model_id) else {
+        return;
+    };
+    let Some(level_index) = rendered.iter().position(|(id, _)| *id == level_id) else {
+        return;
+    };
+    let target = model_index + 1;
+    if level_index == target {
+        return;
+    }
+    let entry = rendered.remove(level_index);
+    let insert_at = if level_index < target {
+        target - 1
+    } else {
+        target
+    };
+    rendered.insert(insert_at, entry);
 }
 
 /// Whether a chip's tag is already spoken by a segment of its own.
@@ -1302,6 +1331,41 @@ mod tests {
         assert_eq!(slots, ordered, "compose must not interleave the slots");
         assert_eq!(slots[0], Slot::Left);
         assert_eq!(*slots.last().expect("non-empty"), Slot::Right);
+
+        // Model → reasoning adjacency holds even when the stored selection has
+        // the pair reversed or separated by another middle element.
+        let reversed = vec![
+            SegmentId::parse("reasoning").expect("known"),
+            SegmentId::parse("agent").expect("known"),
+            SegmentId::parse("model").expect("known"),
+        ];
+        let rendered = compose(&facts(), &reversed);
+        let texts: Vec<&str> = rendered.iter().map(|seg| seg.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec!["build", "big-pickle", "minimal"],
+            "reasoning must sit immediately right of the model: {texts:?}"
+        );
+        assert!(
+            rendered.iter().all(|segment| segment.slot == Slot::Middle),
+            "all three are middle-slot segments"
+        );
+        let separated = compose(
+            &facts(),
+            &[
+                SegmentId::parse("model").expect("known"),
+                SegmentId::parse("agent").expect("known"),
+                SegmentId::parse("reasoning").expect("known"),
+            ],
+        );
+        assert_eq!(
+            separated
+                .into_iter()
+                .map(|segment| segment.text)
+                .collect::<Vec<_>>(),
+            vec!["big-pickle", "minimal", "build"],
+            "reasoning separated from the model must be pulled next to it"
+        );
     }
 
     #[test]
