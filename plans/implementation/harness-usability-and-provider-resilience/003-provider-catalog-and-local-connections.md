@@ -1,6 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 003 — Provider catalog and local connections
 
-Status: ready for handoff
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/003-status.md`
 
 Repository baseline: `work/workorder2-20261215` at `7d6ecfe39`
 
