@@ -1,0 +1,32 @@
+legibility baseline
+
+metric                      measured  banked  delta  ceiling  status
+--------------------------------------------------------------------
+comment_artifact_lines           197     197     +0      197  ok
+history_narration_lines          958     964     -6      964  ok
+dead_code_allows                 163     163     +0      163  ok
+dead_widget_bodies                 1       1     +0        1  ok
+unwired_guards                     0       0     +0        0  ok
+wired_without_self_test            0       0     +0        0  ok
+agents_md_bytes                25186   25188     -2    25188  ok
+rust_files_scanned              1637    1582    +55     1582  ok
+registry_longest_row            1987    1987     +0     1987  ok
+
+recorded, not gated
+comment_lines                 143386  142636   +750
+skill_bytes                   323279  312444 +10835
+tui_skill_lines                  649     634    +15
+
+coverage
+  files_scanned              1637
+  dialogs_with_dead_bodies   1
+  dead_widget_lines          12
+  guards_on_disk             140
+  guards_in_quick            140
+  guards_in_ci               120
+  agents_md_budget           32768
+
+detail
+  comment_artifact_lines: 1637 files scanned
+  dead_widget_bodies: crates/codegg-tui/src/components/dialogs/share.rs: ShareDialog (12 lines)
+  agents_md_bytes: budget 32768
