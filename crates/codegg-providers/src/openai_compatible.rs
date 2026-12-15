@@ -236,34 +236,31 @@ impl OpenAiCompatibleProvider {
                     "configured authentication header is invalid",
                 )
             })?;
-        let auth_value = HeaderValue::from_str(
-            &self.config.credential.authorization_header_value(),
-        )
-        .map_err(|_| {
-            ProviderError::api(
-                "invalid_header",
-                "configured authentication value is invalid",
-            )
-        })?;
-
         let mut reserved = vec![auth_name.clone(), HeaderName::from_static("content-type")];
         reserved.push(HeaderName::from_static("user-agent"));
         for declared in &self.declared_headers {
             reserved.push(declared.name().clone());
         }
 
-        let auth_value = auth_value.to_str().map_err(|_| {
-            ProviderError::api(
-                "invalid_header",
-                "configured authentication value is invalid",
-            )
-        })?;
-        let mut builder = self
-            .client
-            .post(url)
-            .map_err(ProviderError::from)?
-            .header(auth_name.as_str(), auth_value)
-            .header("content-type", "application/json");
+        let mut builder = self.client.post(url).map_err(ProviderError::from)?;
+        if !self.config.credential.secret.is_empty() {
+            let auth_value =
+                HeaderValue::from_str(&self.config.credential.authorization_header_value())
+                    .map_err(|_| {
+                        ProviderError::api(
+                            "invalid_header",
+                            "configured authentication value is invalid",
+                        )
+                    })?;
+            let auth_value = auth_value.to_str().map_err(|_| {
+                ProviderError::api(
+                    "invalid_header",
+                    "configured authentication value is invalid",
+                )
+            })?;
+            builder = builder.header(auth_name.as_str(), auth_value);
+        }
+        let mut builder = builder.header("content-type", "application/json");
 
         let mut extra_names = Vec::with_capacity(self.config.extra_headers.len());
         for (name, value) in &self.config.extra_headers {
@@ -712,16 +709,18 @@ impl Provider for OpenAiCompatibleProvider {
         // probe).
         let options = crate::eggpool::EggpoolProbeOptions::default();
 
-        let request = self
+        let mut request = self
             .client
             .request(endpoint.method.clone(), &endpoint.url)
             .map_err(ProviderError::from)?
             .timeout(crate::provider_core::non_streaming_timeout())
-            .max_decoded_body_size(options.response_byte_limit)
-            .header(
+            .max_decoded_body_size(options.response_byte_limit);
+        if !self.config.credential.secret.is_empty() {
+            request = request.header(
                 &self.config.auth_header,
                 &self.config.credential.authorization_header_value(),
             );
+        }
 
         if self.id == "opencode_go" {
             crate::request_budget::admit_opencode_go_request(false)?;

@@ -680,7 +680,9 @@ pub struct CreateProviderConnectionRequest {
     #[serde(default)]
     pub tls_policy: Option<ProviderTlsPolicy>,
     /// The credential secret. Never logged, never stored in SQLite.
-    pub credential: SecretInput,
+    /// Absent for endpoints whose catalog entry does not require a credential.
+    #[serde(default)]
+    pub credential: Option<SecretInput>,
     /// Which credential kind `credential` carries.
     #[serde(default)]
     pub credential_kind: ProviderCredentialKind,
@@ -717,7 +719,7 @@ impl From<CreateEggpoolConnectionRequest> for CreateProviderConnectionRequest {
             endpoint: Some(request.host),
             port: request.port,
             tls_policy: Some(request.tls_policy.into()),
-            credential: request.api_key,
+            credential: Some(request.api_key),
             credential_kind: ProviderCredentialKind::ApiKey,
             display_name: request.display_name,
             scope: request.scope.into(),
@@ -754,6 +756,14 @@ pub struct ProviderSetupEntryDto {
     pub requires_endpoint: bool,
     #[serde(default)]
     pub env_var: Option<String>,
+    /// Whether provisioning requires a credential. Local and custom
+    /// OpenAI-compatible endpoints accept a blank credential.
+    #[serde(default = "default_true")]
+    pub credential_required: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// What one import run did, or would have done.

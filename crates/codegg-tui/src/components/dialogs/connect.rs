@@ -48,6 +48,9 @@ pub struct ProviderInfo {
     /// Non-secret default endpoint/origin when the catalog pins one.
     pub default_endpoint: Option<String>,
     pub connectable: bool,
+    /// Whether provisioning requires a credential. Local and custom
+    /// endpoints accept a blank credential.
+    pub credential_required: bool,
 }
 
 /// Typed `/connect` form selected from the daemon-owned setup catalog.
@@ -92,6 +95,7 @@ impl ProviderInfo {
             requires_endpoint: dto.requires_endpoint,
             default_endpoint: dto.default_endpoint.clone(),
             connectable: dto.connectable,
+            credential_required: dto.credential_required,
         }
     }
 
@@ -150,6 +154,7 @@ impl ProviderInfo {
             requires_endpoint: false,
             default_endpoint: None,
             connectable: true,
+            credential_required: true,
         }
     }
 
@@ -171,6 +176,7 @@ impl ProviderInfo {
             requires_endpoint: false,
             default_endpoint: None,
             connectable: true,
+            credential_required: false,
         }
     }
 
@@ -348,6 +354,15 @@ impl ConnectDialog {
             ProviderCredentialKind::ApiKey => "API key",
             ProviderCredentialKind::Bearer => "Bearer token",
         }
+    }
+
+    /// Whether a blank credential is admissible for the selected provider.
+    /// Rotation editors always edit an existing credential and stay required.
+    fn credential_is_optional(&self) -> bool {
+        self.rotation_target.is_none()
+            && self
+                .selected_entry()
+                .is_some_and(|entry| !entry.credential_required)
     }
 
     pub fn set_theme(&mut self, theme: &Arc<Theme>) {
@@ -1008,7 +1023,7 @@ impl Component for ConnectDialog {
                 }
                 ConnectStep::EnterApiKey => {
                     let api_key = self.get_api_key();
-                    if api_key.trim().is_empty() {
+                    if api_key.trim().is_empty() && !self.credential_is_optional() {
                         let label = match self.credential_kind {
                             ProviderCredentialKind::Bearer => "Bearer token",
                             ProviderCredentialKind::ApiKey => "API key",
@@ -1185,13 +1200,20 @@ impl Component for ConnectDialog {
                     } else if provider.credential_kinds.iter().any(|k| k == "bearer")
                         && provider.credential_kinds.iter().any(|k| k == "api_key")
                     {
-                        if let Some(env_var) = &provider.env_var_name {
-                            format!("Credential: API key or bearer (or {env_var})")
+                        let optional = if provider.credential_required {
+                            ""
                         } else {
-                            "Credential: API key or bearer".to_string()
+                            " (optional)"
+                        };
+                        if let Some(env_var) = &provider.env_var_name {
+                            format!("Credential: API key or bearer{optional} (or {env_var})")
+                        } else {
+                            format!("Credential: API key or bearer{optional}")
                         }
                     } else if provider.requires_api_key {
-                        if let Some(env_var) = &provider.env_var_name {
+                        if !provider.credential_required {
+                            "API Key: Optional".to_string()
+                        } else if let Some(env_var) = &provider.env_var_name {
                             format!("API Key: {} environment variable", env_var)
                         } else {
                             "API Key: Required".to_string()
@@ -1277,12 +1299,21 @@ impl Component for ConnectDialog {
                         ("Credential kind: choose with ↑/↓, press Enter", "")
                     }
                     ConnectStep::EnterApiKey => {
+                        let optional = self.credential_is_optional();
                         let label = match self.credential_kind {
                             codegg_protocol::provider::ProviderCredentialKind::Bearer => {
-                                "Bearer token (masked):"
+                                if optional {
+                                    "Bearer token (masked, optional):"
+                                } else {
+                                    "Bearer token (masked):"
+                                }
                             }
                             codegg_protocol::provider::ProviderCredentialKind::ApiKey => {
-                                "API key (masked):"
+                                if optional {
+                                    "API key (masked, optional):"
+                                } else {
+                                    "API key (masked):"
+                                }
                             }
                         };
                         (label, self.api_key_input.as_str())
@@ -1363,8 +1394,14 @@ impl Component for ConnectDialog {
                         }
                         ConnectFormKind::Fixed => {}
                     }
+                    let credential_label =
+                        if self.credential_is_optional() && self.api_key_input.trim().is_empty() {
+                            "none (optional)".to_string()
+                        } else {
+                            self.credential_kind_label().to_string()
+                        };
                     lines.push(Line::from(Span::styled(
-                        format!("Credential: {}", self.credential_kind_label()),
+                        format!("Credential: {credential_label}"),
                         Style::default().fg(theme.muted),
                     )));
                     if !self.display_name.trim().is_empty() {
@@ -1549,6 +1586,7 @@ mod connect_restoration_tests {
             default_endpoint: None,
             requires_endpoint,
             env_var: None,
+            credential_required: true,
         }
     }
 
@@ -1557,6 +1595,23 @@ mod connect_restoration_tests {
         let mut dialog = ConnectDialog::new_loading(Arc::clone(&theme));
         dialog.set_setup_entries(dtos);
         dialog
+    }
+
+    fn rendered_text(dialog: &mut ConnectDialog, height: u16) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let theme = Arc::clone(&dialog.theme);
+        let mut terminal = Terminal::new(TestBackend::new(120, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw connect dialog");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect()
     }
 
     #[test]
@@ -1586,6 +1641,82 @@ mod connect_restoration_tests {
         assert_eq!(
             dialog.providers[1].form_kind(),
             ConnectFormKind::EggpoolProxy
+        );
+
+        let mut new_entries = vec![
+            dto("orcarouter", "fixed", &["api_key", "bearer"], false),
+            dto("openscale", "fixed", &["api_key", "bearer"], false),
+            dto("fireworks", "fixed", &["api_key", "bearer"], false),
+            dto("neuralwatt", "fixed", &["api_key", "bearer"], false),
+            dto("ollama", "optional_override", &["api_key", "bearer"], false),
+            dto(
+                "lm_studio",
+                "optional_override",
+                &["api_key", "bearer"],
+                false,
+            ),
+            dto("custom", "required", &["api_key", "bearer"], true),
+        ];
+        let names = [
+            ("orcarouter", "OrcaRouter"),
+            ("openscale", "OpenScale"),
+            ("fireworks", "Fireworks"),
+            ("neuralwatt", "Neuralwatt"),
+            ("ollama", "Ollama"),
+            ("lm_studio", "LM Studio"),
+            ("custom", "Custom OpenAI-compatible"),
+        ];
+        for (entry, (id, display)) in new_entries.iter_mut().zip(names) {
+            assert_eq!(entry.id, id);
+            entry.display_name = display.to_string();
+            entry.description = format!("{display} description");
+            if id == "orcarouter" {
+                entry.env_var = Some("ORCAROUTER_API_KEY".to_string());
+            }
+        }
+        for entry in new_entries.iter_mut().skip(4) {
+            entry.credential_required = false;
+        }
+        let optional_ids = ["ollama", "lm_studio", "custom"];
+        for (entry, id) in new_entries.iter().zip([
+            "orcarouter",
+            "openscale",
+            "fireworks",
+            "neuralwatt",
+            "ollama",
+            "lm_studio",
+            "custom",
+        ]) {
+            assert_eq!(
+                entry.credential_required,
+                !optional_ids.contains(&id),
+                "credential requirement mapping for {id}"
+            );
+        }
+        let mut catalog_dialog = dialog_with(&new_entries);
+        assert_eq!(
+            catalog_dialog.providers[4].form_kind(),
+            ConnectFormKind::OptionalOverride
+        );
+        assert_eq!(
+            catalog_dialog.providers[5].form_kind(),
+            ConnectFormKind::OptionalOverride
+        );
+        assert_eq!(
+            catalog_dialog.providers[6].form_kind(),
+            ConnectFormKind::RequiredEndpoint
+        );
+        let text = rendered_text(&mut catalog_dialog, 44);
+        for (_, display) in names {
+            assert!(text.contains(display), "provider {display} renders: {text}");
+        }
+        assert!(
+            text.contains("Credential: API key or bearer (or ORCAROUTER_API_KEY)"),
+            "cloud provider renders its env-var hint: {text}"
+        );
+        assert!(
+            text.contains("Credential: API key or bearer (optional)"),
+            "local/custom providers render optional credentials: {text}"
         );
     }
 
@@ -1627,6 +1758,16 @@ mod connect_restoration_tests {
         dialog.cursor_pos = dialog.form_input.len();
         assert!(dialog.next_after_endpoint());
         assert_eq!(dialog.step, ConnectStep::SelectCredentialKind);
+
+        // The custom endpoint admits optional credentials: choosing the
+        // default kind and pressing Enter on an empty key advances.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        dialog.providers[0].credential_required = false;
+        dialog.next_after_credential_kind();
+        assert_eq!(dialog.step, ConnectStep::EnterApiKey);
+        dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(dialog.step, ConnectStep::EnterDisplayName);
+        assert_eq!(dialog.error_message, None);
     }
 
     #[test]
@@ -1638,6 +1779,53 @@ mod connect_restoration_tests {
         assert!(dialog.next_after_endpoint());
         assert_eq!(dialog.step, ConnectStep::EnterApiKey);
         assert!(dialog.endpoint.is_empty());
+
+        // A local provider entry needs no credential: a blank key advances
+        // the form instead of refusing it, and the review names the absence.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut local = dto("ollama", "optional_override", &["api_key", "bearer"], false);
+        local.credential_required = false;
+        local.display_name = "Ollama".to_string();
+        local.default_endpoint = Some("http://127.0.0.1:11434/v1".to_string());
+        let mut local_dialog = dialog_with(&[local]);
+        assert!(local_dialog.advance_from_provider_selection());
+        assert_eq!(local_dialog.step, ConnectStep::EnterEndpoint);
+        assert!(local_dialog.next_after_endpoint());
+        assert_eq!(local_dialog.step, ConnectStep::SelectCredentialKind);
+        local_dialog.next_after_credential_kind();
+        assert_eq!(local_dialog.step, ConnectStep::EnterApiKey);
+        let key_text = rendered_text(&mut local_dialog, 30);
+        assert!(
+            key_text.contains("API key (masked, optional):"),
+            "the optional label is visible: {key_text}"
+        );
+        local_dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            local_dialog.step,
+            ConnectStep::EnterDisplayName,
+            "a blank credential advances for an optional provider"
+        );
+        assert_eq!(local_dialog.error_message, None);
+        local_dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(local_dialog.step, ConnectStep::SelectScope);
+        local_dialog.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(local_dialog.step, ConnectStep::Review);
+        let review_text = rendered_text(&mut local_dialog, 30);
+        assert!(
+            review_text.contains("Credential: none (optional)"),
+            "the review states the credential is absent: {review_text}"
+        );
+
+        // A required provider still refuses a blank credential.
+        let mut required = dialog_with(&[dto("openai", "fixed", &["api_key"], false)]);
+        assert!(required.advance_from_provider_selection());
+        assert_eq!(required.step, ConnectStep::EnterApiKey);
+        required.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(required.step, ConnectStep::EnterApiKey);
+        assert_eq!(
+            required.error_message.as_deref(),
+            Some("API key cannot be empty")
+        );
     }
 
     #[test]
@@ -1892,6 +2080,25 @@ mod connect_restoration_tests {
         // provisioning TLS flow.
         assert!(!dialog.back_step());
         assert!(dialog.get_api_key().is_empty());
+
+        // Rotation always edits an existing credential, so a blank key is
+        // refused even when the provider's create form accepts none.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let theme = Arc::new(Theme::dark());
+        let mut optional = ConnectDialog::new(
+            vec![ProviderInfo {
+                credential_required: false,
+                ..ProviderInfo::api_key("ollama", "Ollama", "Local", None)
+            }],
+            theme,
+        );
+        optional.set_rotation_target("connection-2".to_string(), 1);
+        optional.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(optional.step, ConnectStep::EnterApiKey);
+        assert_eq!(
+            optional.error_message.as_deref(),
+            Some("API key cannot be empty")
+        );
     }
 }
 #[cfg(test)]

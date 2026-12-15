@@ -119,6 +119,13 @@ global config before storing the secret; its `account_id` is declared with
 Removing a declared connection removes its entry and uses the provisioner for
 credential cleanup; disabling is represented by `enabled: false`.
 
+A local or custom endpoint that needs no credential uses
+`"auth": { "type": "none" }`. The daemon materializes it without resolving or
+storing a secret, and its health records `no_credential_required`. A file
+declaration always requires an explicit `endpoint`, even for `ollama` or
+`lm_studio`; the `/connect` form fills their loopback defaults when the field
+is left blank. Omitting `auth` still defaults to `stored`.
+
 The declaration is the authority for the connection's definition. The
 connection's row in the catalog database is its projection: the daemon
 writes it from the file, and nothing else writes it. Health, discovered
@@ -315,3 +322,10 @@ Verified 2026-12-10 for the two-store split against `apply_definition` in
 `src/core/eggpool.rs`.
 
 Corrected: `deny_unknown_fields` applies to the nested `ReasoningCapabilityRecord`, not to the top-level config.
+
+Verified 2026-12-15 for the `auth: { "type": "none" }` credentialless
+declaration against `ConnectionDeclaration::resolve` in
+`crates/codegg-config/src/schema.rs` and `declaration_input` in
+`src/core/eggpool.rs`; the provider definitions in
+`crates/codegg-providers/src/setup_catalog.rs`; and
+`codegg.example.jsonc`.

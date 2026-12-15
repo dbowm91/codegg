@@ -197,6 +197,26 @@
       "scope": { "kind": "personal", "owner": "local-user" },
       "auth": { "type": "api_key", "env": "ANTHROPIC_API_KEY" },
       "enabled": true
+    },
+    // A local OpenAI-compatible server needs no credential: auth none
+    // materializes the connection without storing a secret. The file still
+    // declares the endpoint explicitly; /connect fills the loopback default
+    // for ollama and lm_studio when the endpoint field is left blank.
+    "local-ollama": {
+      "provider_kind": "ollama",
+      "endpoint": "http://127.0.0.1:11434/v1",
+      "scope": { "kind": "personal", "owner": "local-user" },
+      "auth": { "type": "none" },
+      "enabled": true
+    },
+    // A custom OpenAI-compatible endpoint requires an endpoint and accepts an
+    // optional credential; use auth none for a gateway that checks none.
+    "local-gateway": {
+      "provider_kind": "custom",
+      "endpoint": "http://127.0.0.1:8080/v1",
+      "scope": { "kind": "personal", "owner": "local-user" },
+      "auth": { "type": "none" },
+      "enabled": true
     }
   },
 

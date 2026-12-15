@@ -6203,7 +6203,7 @@ mod tests {
                 endpoint: None,
                 port: None,
                 tls_policy: None,
-                credential: secret(),
+                credential: Some(secret()),
                 credential_kind: ProviderCredentialKind::ApiKey,
                 display_name: None,
                 scope: scope(),
@@ -6268,7 +6268,7 @@ mod tests {
             endpoint: None,
             port: None,
             tls_policy: Some(ProviderTlsPolicy::Required),
-            credential: SecretInput::new("super-secret-credential").unwrap(),
+            credential: Some(SecretInput::new("super-secret-credential").unwrap()),
             credential_kind: ProviderCredentialKind::ApiKey,
             display_name: Some("Work".to_string()),
             scope: ProviderConnectionScope::Personal {
@@ -6338,6 +6338,7 @@ mod tests {
                 default_endpoint: Some("https://api.openai.com/v1".to_string()),
                 requires_endpoint: false,
                 env_var: Some("OPENAI_API_KEY".to_string()),
+                credential_required: true,
             }],
         };
         let json = serde_json::to_string(&response).unwrap();

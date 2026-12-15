@@ -97,6 +97,19 @@ holds live instances only; the setup catalog describes providers before
 credentials exist and drives `/connect` selection plus durable
 provisioning.
 
+Each definition carries `credential_required`. Hosted catalog entries
+(`orcarouter`, `openscale`, `fireworks`, `neuralwatt`) pin a fixed endpoint
+and require a credential; `ollama`, `lm_studio`, and `custom` set it to
+`false`, so `/connect` admits a blank credential. An `OptionalOverride`
+endpoint policy supplies the catalog's loopback default
+(`OLLAMA_BASE_URL` or `LM_STUDIO_BASE_URL`) when the endpoint is left blank,
+while `RequiredEndpoint` (`custom`) refuses a blank or malformed URL. A
+credentialless durable connection is declared with `auth: none`, binds
+without resolving or storing a credential, records `no_credential_required`
+in provider health, and its OpenAI-compatible transport omits the
+`Authorization` header. Rotation over an endpoint-only connection rewrites
+the endpoint without storing a secret.
+
 If the registry is still empty after config-based registration, falls back
 to `register_builtin()` for env-var-only registration. This means:
 **adding any provider via config does NOT disable others**. Each provider
@@ -2727,3 +2740,12 @@ Verified 2026-12-10 for the two stores and the one write against
 `src/core/eggpool.rs`; `ConnectionDeclaration::resolve` in
 `crates/codegg-config/src/schema.rs`; and
 `scripts/check_provider_connection_definition_authority.py`.
+
+Verified 2026-12-15 for the catalog entries, `credential_required`, local
+endpoint defaults, credentialless declarations, and Authorization omission
+against `ProviderDefinition`, `credential_optional`, `setup_definition`, and
+`build_durable_provider` in `crates/codegg-providers/src/setup_catalog.rs`;
+`normalize_generic`, `declaration_input`, `create_connection`, `create_inner`,
+`refresh_inner`, and `rotate_transaction` in `src/core/eggpool.rs`; the
+empty-secret request path in `crates/codegg-providers/src/openai_compatible.rs`;
+and the optional-credential fallback in `crates/codegg-providers/src/connection.rs`.

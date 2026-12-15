@@ -5775,6 +5775,7 @@ pub(crate) fn eggpool_error_code(error: &crate::core::eggpool::EggpoolError) -> 
         crate::core::eggpool::EggpoolError::UnsupportedCredentialKind => {
             "unsupported_credential_kind"
         }
+        crate::core::eggpool::EggpoolError::CredentialRequired => "credential_required",
         crate::core::eggpool::EggpoolError::CredentialStore => "credential_store_unavailable",
         crate::core::eggpool::EggpoolError::MasterKeyMissing => "master_key_missing",
         crate::core::eggpool::EggpoolError::Conflict => "connection_conflict",
@@ -5858,6 +5859,9 @@ pub(crate) fn eggpool_error_message(error: &crate::core::eggpool::EggpoolError) 
         }
         crate::core::eggpool::EggpoolError::UnsupportedCredentialKind => {
             "Credential kind is not supported by this provider"
+        }
+        crate::core::eggpool::EggpoolError::CredentialRequired => {
+            "This provider requires a credential; enter an API key or bearer token"
         }
         crate::core::eggpool::EggpoolError::Rotation(_) => "Provider connection rotation failed",
         crate::core::eggpool::EggpoolError::Refresh(_) => "Provider connection refresh failed",

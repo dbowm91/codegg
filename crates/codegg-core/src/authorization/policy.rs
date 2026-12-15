@@ -2963,7 +2963,9 @@ fn dummy_provider_connection_create() -> codegg_protocol::provider::CreateProvid
         endpoint: None,
         port: None,
         tls_policy: None,
-        credential: codegg_protocol::provider::SecretInput::new("placeholder").expect("literal"),
+        credential: Some(
+            codegg_protocol::provider::SecretInput::new("placeholder").expect("literal"),
+        ),
         credential_kind: codegg_protocol::provider::ProviderCredentialKind::default(),
         display_name: None,
         scope: codegg_protocol::provider::ProviderConnectionScope::Personal {

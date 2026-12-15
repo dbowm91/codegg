@@ -86,6 +86,7 @@ fn catalog_dtos() -> Vec<ProviderSetupEntryDto> {
                 default_endpoint,
                 requires_endpoint: definition.requires_endpoint(),
                 env_var: definition.env_var.map(str::to_string),
+                credential_required: definition.credential_required,
             }
         })
         .collect()
@@ -123,11 +124,16 @@ impl CoreClient for FakeConnectDaemon {
                 // Redacted-debug guard: the request Debug must never carry
                 // the plaintext credential.
                 let debug = format!("{request:?}");
-                let secret = request.credential.expose().to_string();
-                assert!(
-                    !debug.contains(&secret),
-                    "generic create request Debug leaked the secret"
-                );
+                let secret = request
+                    .credential
+                    .as_ref()
+                    .map(|credential| credential.expose().to_string());
+                if let Some(secret) = secret.as_deref() {
+                    assert!(
+                        !debug.contains(secret),
+                        "generic create request Debug leaked the secret"
+                    );
+                }
                 self.request_debugs.lock().unwrap().push(debug);
                 // Policy-shape validation mirroring the daemon provisioner.
                 let dtos = catalog_dtos();
@@ -152,7 +158,15 @@ impl CoreClient for FakeConnectDaemon {
                         message: "credential kind not admitted".to_string(),
                     });
                 }
-                if request.credential.expose().trim().is_empty() {
+                let credential_text = secret.as_deref().map(str::trim).unwrap_or("");
+                if credential_text.is_empty() {
+                    if dto.credential_required {
+                        return Ok(CoreResponse::Error {
+                            code: "invalid_credential".to_string(),
+                            message: "credential is required".to_string(),
+                        });
+                    }
+                } else if secret.is_none() {
                     return Ok(CoreResponse::Error {
                         code: "invalid_credential".to_string(),
                         message: "credential is empty".to_string(),
@@ -269,7 +283,7 @@ impl CoreClient for FakeConnectDaemon {
                 self.received_credentials
                     .lock()
                     .unwrap()
-                    .push(request.credential.expose().to_string());
+                    .push(secret.unwrap_or_default());
                 self.connections
                     .lock()
                     .unwrap()
@@ -597,6 +611,24 @@ async fn connect_tui_restoration_keyboard_mouse_cancel_and_secrecy() {
         providers.iter().any(|entry| entry.id == "eggpool"),
         "catalog carries Eggpool as one selectable upstream"
     );
+    for (id, credential_required) in [
+        ("orcarouter", true),
+        ("openscale", true),
+        ("fireworks", true),
+        ("neuralwatt", true),
+        ("ollama", false),
+        ("lm_studio", false),
+        ("custom", false),
+    ] {
+        let entry = providers
+            .iter()
+            .find(|entry| entry.id == id)
+            .unwrap_or_else(|| panic!("catalog is missing '{id}'"));
+        assert_eq!(
+            entry.credential_required, credential_required,
+            "credential requirement for '{id}'"
+        );
+    }
     apply_setup_loaded(&mut app, &providers);
 
     // 3. Ordinary provider by keyboard: openai is an optional-override
@@ -676,6 +708,56 @@ async fn connect_tui_restoration_keyboard_mouse_cancel_and_secrecy() {
     app.dialog_state.connect_dialog = None;
     app.process_msg(TuiMsg::CloseDialog);
 
+    // 4b. Local provider by keyboard: Ollama needs no credential, so pressing
+    // Enter on the empty secret step advances and the daemon receives an
+    // absent credential with the catalog's loopback default.
+    dispatch_connect(&mut app);
+    let providers = recv_setup(&mut rx).await;
+    apply_setup_loaded(&mut app, &providers);
+    let ollama_idx = index_of(&app, "ollama");
+    move_selection_to(&mut app, ollama_idx);
+    assert_eq!(live_selected_id(&app), "ollama");
+    press_key(&mut app, KeyCode::Enter);
+    assert_eq!(live_step(&app), ConnectStep::EnterEndpoint);
+    press_key(&mut app, KeyCode::Enter);
+    assert_eq!(live_step(&app), ConnectStep::SelectCredentialKind);
+    press_key(&mut app, KeyCode::Enter);
+    assert_eq!(live_step(&app), ConnectStep::EnterApiKey);
+    press_key(&mut app, KeyCode::Enter);
+    assert_eq!(
+        live_step(&app),
+        ConnectStep::EnterDisplayName,
+        "a blank optional credential advances the form"
+    );
+    paste_form_text(&mut app, "ci-ollama");
+    press_key(&mut app, KeyCode::Enter);
+    assert_eq!(live_step(&app), ConnectStep::SelectScope);
+    press_key(&mut app, KeyCode::Enter);
+    assert_eq!(live_step(&app), ConnectStep::Review);
+    press_key(&mut app, KeyCode::Enter);
+    let ollama = recv_finished(&mut rx)
+        .await
+        .expect("credentialless ollama fake validation succeeds");
+    assert_eq!(ollama.connection.provider_kind, "ollama");
+    assert_eq!(
+        ollama.connection.endpoint, "http://127.0.0.1:11434/v1",
+        "the loopback default endpoint is used when none is typed"
+    );
+    assert!(!ollama.models.is_empty());
+    assert_eq!(
+        daemon
+            .received_credentials
+            .lock()
+            .unwrap()
+            .last()
+            .map(String::as_str),
+        Some(""),
+        "an optional blank credential travels as no credential"
+    );
+    assert_eq!(daemon.connections.lock().unwrap().len(), 3);
+    app.dialog_state.connect_dialog = None;
+    app.process_msg(TuiMsg::CloseDialog);
+
     // 5. Provider-row selection through mouse hit testing.
     dispatch_connect(&mut app);
     let providers = recv_setup(&mut rx).await;
@@ -714,7 +796,7 @@ async fn connect_tui_restoration_keyboard_mouse_cancel_and_secrecy() {
     app.process_msg(TuiMsg::CloseDialog);
     assert_eq!(
         daemon.connections.lock().unwrap().len(),
-        2,
+        3,
         "mouse-path cancel creates nothing"
     );
 
@@ -749,12 +831,12 @@ async fn connect_tui_restoration_keyboard_mouse_cancel_and_secrecy() {
     // Drain any stray completions (none expected: nothing was submitted).
     assert_eq!(
         daemon.connections.lock().unwrap().len(),
-        2,
+        3,
         "secret-entry cancel creates no durable connection"
     );
     assert!(
-        daemon.creates.lock().unwrap().len() == 2,
-        "only the two submitted provisions reached the daemon"
+        daemon.creates.lock().unwrap().len() == 3,
+        "only the three submitted provisions reached the daemon"
     );
 
     // 7. Secret-free snapshots: redacted request debugs, clean render,

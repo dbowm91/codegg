@@ -28,6 +28,28 @@ depends on your configuration and resolved credentials.
 Environment variables generally follow `{PROVIDER_UPPER}_API_KEY`. One
 exception is `together`, which uses `TOGETHERAI_API_KEY`.
 
+### Catalog connection providers
+
+`/connect` also offers additional OpenAI-compatible providers through the
+setup catalog. They become durable connections when you connect them:
+
+| Id | Display name | Default endpoint | Environment hint |
+|---|---|---|---|
+| `orcarouter` | OrcaRouter | `https://api.orcarouter.ai/v1` | `ORCAROUTER_API_KEY` |
+| `openscale` | OpenScale | `https://api.openscale.so/v1` | `OPENSCALE_API_KEY` |
+| `fireworks` | Fireworks | `https://api.fireworks.ai/inference/v1` | `FIREWORKS_API_KEY` |
+| `neuralwatt` | Neuralwatt | `https://api.neuralwatt.com/v1` | `NEURALWATT_API_KEY` |
+| `ollama` | Ollama | `http://127.0.0.1:11434/v1` | none (credential optional) |
+| `lm_studio` | LM Studio | `http://127.0.0.1:1234/v1` | none (credential optional) |
+| `custom` | Custom OpenAI-compatible | none (endpoint required) | credential optional |
+
+The four hosted entries use a fixed catalog endpoint and require an API key or
+bearer token. `ollama` and `lm_studio` point at their standard loopback server
+by default; you may override the endpoint, and an empty credential is accepted.
+`custom` requires an `http://` or `https://` endpoint and accepts an optional
+credential for local gateways that do not check one. A malformed endpoint is
+refused.
+
 ### OpenCode Go model support
 
 CodeGG chooses OpenCode Go's endpoint from a reviewed model mapping. Models
@@ -296,6 +318,19 @@ field. The secret is not echoed into prompt history, command text, toasts, or
 debug output. Use `/connections` to choose the provider connection and model
 for the current session. That command does not collect credentials.
 
+For `ollama`, `lm_studio`, and `custom`, pressing Enter on an empty credential
+step advances instead of refusing the form. The review shows the credential as
+omitted, and the daemon provisions the connection without storing a secret. A
+credentialless connection sends no `Authorization` header to its endpoint, and
+its health records `no_credential_required`. A hosted provider still refuses a
+blank credential, and rotating an existing connection always requires a new
+credential.
+
+Deleting one connection removes only that connection and its own credential;
+sibling connections of the same provider stay active. When session or tool
+references still block deletion, `/connections` reports the blocking references
+truthfully and keeps the row tombstoned until those references clear.
+
 ### Catalog status and credential status
 
 A successful `/connect` reports catalog reachability separately from
@@ -451,3 +486,14 @@ Corrected: only Anthropic, OpenAI, Google, and OpenRouter honor a custom `auth.e
 Verified 2026-12-10 for the removal contract against `release_session_references`
 and `delete_permanently` in `crates/codegg-core/src/provider_connections.rs` and
 the `ConnectionMissing` arm in `src/core/daemon_turns.rs`.
+
+Verified 2026-12-15 for the catalog entries, endpoints, credential
+requirements, and optional-credential flow against `ProviderDefinition`,
+`setup_definition`, `build_durable_provider`, and the `ORCAROUTER_BASE_URL`,
+`OPENSCALE_BASE_URL`, `FIREWORKS_BASE_URL`, `NEURALWATT_BASE_URL`,
+`OLLAMA_BASE_URL`, and `LM_STUDIO_BASE_URL` constants in
+`crates/codegg-providers/src/setup_catalog.rs`; `normalize_generic`,
+`declaration_input`, `create_connection`, and `refresh_inner` in
+`src/core/eggpool.rs`; the empty-secret header omission in
+`crates/codegg-providers/src/openai_compatible.rs`; and `ConnectDialog` in
+`crates/codegg-tui/src/components/dialogs/connect.rs`.

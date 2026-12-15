@@ -37,6 +37,7 @@ fn dto(id: &str, kinds: &[&str], policy: &str) -> ProviderSetupEntryDto {
         default_endpoint: Some("https://example.test/v1".to_string()),
         requires_endpoint: false,
         env_var: None,
+        credential_required: true,
     }
 }
 

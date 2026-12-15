@@ -45,7 +45,7 @@ fn create_request(base_url: &str, operation_id: &str) -> CreateProviderConnectio
         endpoint: Some(base_url.to_string()),
         port: None,
         tls_policy: Some(ProviderTlsPolicy::Disabled),
-        credential: SecretInput::new("sk-e2e-readd-secret").expect("secret"),
+        credential: Some(SecretInput::new("sk-e2e-readd-secret").expect("secret")),
         credential_kind: ProviderCredentialKind::ApiKey,
         display_name: None,
         scope: ProviderConnectionScope::Personal {

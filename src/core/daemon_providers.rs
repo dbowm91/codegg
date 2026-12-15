@@ -577,6 +577,7 @@ fn provider_setup_catalog_dtos() -> Vec<codegg_protocol::provider::ProviderSetup
                 default_endpoint,
                 requires_endpoint: definition.requires_endpoint(),
                 env_var: definition.env_var.map(str::to_string),
+                credential_required: definition.credential_required,
             }
         })
         .collect()

@@ -437,8 +437,16 @@ impl ProviderFactory for ProviderConnectionFactory {
         descriptor: &ProviderConnectionDescriptor,
     ) -> Result<Box<dyn Provider>, ConnectionError> {
         descriptor.validate()?;
-        let credential = self.resolver.resolve(&descriptor.secret_ref)?;
         let provider_id = descriptor.provider.implementation_id().to_string();
+        let credential = match self.resolver.resolve(&descriptor.secret_ref) {
+            Ok(credential) => credential,
+            Err(SecretResolutionError::Missing { .. })
+                if credential_is_optional(descriptor, &provider_id) =>
+            {
+                Credential::api_key(String::new())
+            }
+            Err(error) => return Err(error.into()),
+        };
         let name = descriptor
             .display_name
             .as_deref()
@@ -469,6 +477,17 @@ impl ProviderFactory for ProviderConnectionFactory {
             name,
         )
     }
+}
+
+fn credential_is_optional(
+    descriptor: &ProviderConnectionDescriptor,
+    implementation_id: &str,
+) -> bool {
+    let optional = |id: &str| {
+        crate::setup_catalog::setup_definition(id)
+            .is_some_and(|definition| !definition.credential_required)
+    };
+    optional(implementation_id) || optional(&descriptor.secret_ref.provider_id)
 }
 
 fn matches_secret_ref(record: &StoredCredentialRecord, secret_ref: &SecretRef) -> bool {

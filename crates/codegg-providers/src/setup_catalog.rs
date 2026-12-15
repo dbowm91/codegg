@@ -53,6 +53,12 @@ pub const MINIMAX_BASE_URL: &str = "https://api.minimax.io/anthropic";
 /// connection record, and it must never drift from the shared profile.
 /// `opencode_go_base_url_mirrors_the_shared_profile` pins the two together.
 pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/zen/go/v1";
+pub const ORCAROUTER_BASE_URL: &str = "https://api.orcarouter.ai/v1";
+pub const OPENSCALE_BASE_URL: &str = "https://api.openscale.so/v1";
+pub const FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
+pub const NEURALWATT_BASE_URL: &str = "https://api.neuralwatt.com/v1";
+pub const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+pub const LM_STUDIO_BASE_URL: &str = "http://127.0.0.1:1234/v1";
 
 /// Default port for the Eggpool local/shared proxy preset.
 pub const EGGPOOL_PRESET_DEFAULT_PORT: u16 = crate::EGGPOOL_DEFAULT_PORT;
@@ -160,6 +166,9 @@ pub struct ProviderDefinition {
     pub connectable: bool,
     /// Accepted credential capability/kind.
     pub credential_capability: CredentialCapability,
+    /// Whether provisioning must be handed a credential. Local or custom
+    /// OpenAI-compatible endpoints commonly run without one.
+    pub credential_required: bool,
     /// How the endpoint is supplied.
     pub endpoint_policy: SetupEndpointPolicy,
     /// Which implementation the durable builder must construct.
@@ -219,12 +228,18 @@ const fn definition(
         display_name,
         connectable: true,
         credential_capability,
+        credential_required: true,
         endpoint_policy,
         construction,
         probe_strategy,
         env_var,
         description,
     }
+}
+
+const fn credential_optional(mut definition: ProviderDefinition) -> ProviderDefinition {
+    definition.credential_required = false;
+    definition
 }
 
 /// The canonical pre-credential provider catalog.
@@ -440,6 +455,78 @@ pub fn provider_setup_catalog() -> &'static [ProviderDefinition] {
             "GeneralCompute API (OpenAI-compatible)",
         ),
         definition(
+            "orcarouter",
+            "OrcaRouter",
+            ApiKeyOrBearer,
+            SetupEndpointPolicy::Fixed {
+                base_url: ORCAROUTER_BASE_URL,
+            },
+            SetupConstruction::OpenAiCompatibleFixed,
+            SetupProbeStrategy::ProviderCatalog,
+            Some("ORCAROUTER_API_KEY"),
+            "OrcaRouter API (OpenAI-compatible)",
+        ),
+        definition(
+            "openscale",
+            "OpenScale",
+            ApiKeyOrBearer,
+            SetupEndpointPolicy::Fixed {
+                base_url: OPENSCALE_BASE_URL,
+            },
+            SetupConstruction::OpenAiCompatibleFixed,
+            SetupProbeStrategy::ProviderCatalog,
+            Some("OPENSCALE_API_KEY"),
+            "OpenScale API (OpenAI-compatible)",
+        ),
+        definition(
+            "fireworks",
+            "Fireworks",
+            ApiKeyOrBearer,
+            SetupEndpointPolicy::Fixed {
+                base_url: FIREWORKS_BASE_URL,
+            },
+            SetupConstruction::OpenAiCompatibleFixed,
+            SetupProbeStrategy::ProviderCatalog,
+            Some("FIREWORKS_API_KEY"),
+            "Fireworks API (OpenAI-compatible)",
+        ),
+        definition(
+            "neuralwatt",
+            "Neuralwatt",
+            ApiKeyOrBearer,
+            SetupEndpointPolicy::Fixed {
+                base_url: NEURALWATT_BASE_URL,
+            },
+            SetupConstruction::OpenAiCompatibleFixed,
+            SetupProbeStrategy::ProviderCatalog,
+            Some("NEURALWATT_API_KEY"),
+            "Neuralwatt API (OpenAI-compatible)",
+        ),
+        credential_optional(definition(
+            "ollama",
+            "Ollama",
+            ApiKeyOrBearer,
+            SetupEndpointPolicy::OptionalOverride {
+                default_base_url: Some(OLLAMA_BASE_URL),
+            },
+            SetupConstruction::CustomCompatible,
+            SetupProbeStrategy::ProviderCatalog,
+            None,
+            "Local Ollama server (OpenAI-compatible, no credential required)",
+        )),
+        credential_optional(definition(
+            "lm_studio",
+            "LM Studio",
+            ApiKeyOrBearer,
+            SetupEndpointPolicy::OptionalOverride {
+                default_base_url: Some(LM_STUDIO_BASE_URL),
+            },
+            SetupConstruction::CustomCompatible,
+            SetupProbeStrategy::ProviderCatalog,
+            None,
+            "Local LM Studio server (OpenAI-compatible, no credential required)",
+        )),
+        definition(
             EGGPOOL_PRESET_ID,
             "Eggpool",
             ApiKeyOrBearer,
@@ -451,7 +538,7 @@ pub fn provider_setup_catalog() -> &'static [ProviderDefinition] {
             None,
             "Eggpool local/shared proxy (OpenAI-compatible)",
         ),
-        definition(
+        credential_optional(definition(
             CUSTOM_COMPATIBLE_ID,
             "Custom OpenAI-compatible",
             ApiKeyOrBearer,
@@ -459,8 +546,8 @@ pub fn provider_setup_catalog() -> &'static [ProviderDefinition] {
             SetupConstruction::CustomCompatible,
             SetupProbeStrategy::AuthenticatedCompatibleCatalog,
             None,
-            "Any OpenAI-compatible upstream with an endpoint",
-        ),
+            "Any OpenAI-compatible endpoint (credentials optional)",
+        )),
         definition(
             AZURE_ID,
             "Azure OpenAI",
@@ -615,6 +702,7 @@ pub fn build_durable_provider(
             SetupConstruction::CompatibleProxy | SetupConstruction::CustomCompatible => {
                 let base_url = base_url
                     .filter(|url| !url.trim().is_empty())
+                    .or_else(|| definition.fixed_base_url())
                     .ok_or_else(|| {
                         ConnectionError::InvalidDescriptor(format!(
                             "{provider_id} connections require base_url"
@@ -733,6 +821,12 @@ mod tests {
             ("minimax", ApiKeyOnly),
             ("opencode_go", ApiKeyOrBearer),
             ("generalcompute", ApiKeyOrBearer),
+            ("orcarouter", ApiKeyOrBearer),
+            ("openscale", ApiKeyOrBearer),
+            ("fireworks", ApiKeyOrBearer),
+            ("neuralwatt", ApiKeyOrBearer),
+            ("ollama", ApiKeyOrBearer),
+            ("lm_studio", ApiKeyOrBearer),
             ("eggpool", ApiKeyOrBearer),
             ("custom", ApiKeyOrBearer),
             ("azure", ApiKeyOnly),
@@ -748,6 +842,27 @@ mod tests {
             assert_eq!(
                 definition.credential_capability, *capability,
                 "capability changed for '{provider_id}'"
+            );
+            let optional = matches!(*provider_id, "custom" | "ollama" | "lm_studio");
+            assert_eq!(
+                definition.credential_required, !optional,
+                "credential requirement changed for '{provider_id}'"
+            );
+        }
+        for (provider_id, expected_base_url) in [
+            ("orcarouter", ORCAROUTER_BASE_URL),
+            ("openscale", OPENSCALE_BASE_URL),
+            ("fireworks", FIREWORKS_BASE_URL),
+            ("neuralwatt", NEURALWATT_BASE_URL),
+            ("ollama", OLLAMA_BASE_URL),
+            ("lm_studio", LM_STUDIO_BASE_URL),
+        ] {
+            let definition = setup_definition(provider_id)
+                .unwrap_or_else(|| panic!("catalog is missing '{provider_id}'"));
+            assert_eq!(
+                definition.fixed_base_url(),
+                Some(expected_base_url),
+                "default endpoint changed for '{provider_id}'"
             );
         }
     }
@@ -853,6 +968,17 @@ mod tests {
                 "'{}' bearer disposition drifted",
                 definition.id
             );
+            if !definition.credential_required {
+                let provider =
+                    build_durable_provider(definition.id, api_key(""), base_url, "Catalog")
+                        .unwrap_or_else(|error| {
+                            panic!(
+                                "'{}' did not build without a credential: {error:?}",
+                                definition.id
+                            )
+                        });
+                assert_eq!(provider.id(), definition.id);
+            }
         }
     }
 
@@ -1033,8 +1159,13 @@ mod tests {
     fn every_fixed_definition_has_a_non_empty_http_prefix() {
         for definition in provider_setup_catalog() {
             if let Some(base_url) = definition.fixed_base_url() {
+                let loopback_http = matches!(
+                    definition.endpoint_policy,
+                    SetupEndpointPolicy::OptionalOverride { .. }
+                ) && (base_url.starts_with("http://127.0.0.1:")
+                    || base_url.starts_with("http://localhost:"));
                 assert!(
-                    base_url.starts_with("https://"),
+                    base_url.starts_with("https://") || loopback_http,
                     "'{}' fixed endpoint must be https: {base_url}",
                     definition.id
                 );

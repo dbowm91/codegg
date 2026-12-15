@@ -66,6 +66,8 @@ pub enum EggpoolError {
     UnsupportedProvider(String),
     #[error("credential kind is not supported by this provider")]
     UnsupportedCredentialKind,
+    #[error("credential is required for this provider")]
+    CredentialRequired,
     #[error("credential store unavailable")]
     CredentialStore,
     #[error(
@@ -199,6 +201,7 @@ struct NormalizedSpec {
     display_name: String,
     credential_kind: codegg_providers::CredentialKind,
     probe_strategy: SetupProbeStrategy,
+    has_credential: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -612,9 +615,13 @@ impl ProviderConnectionProvisioner {
             .await
             .map_err(|_| EggpoolError::Storage)?;
         self.operations.insert(operation_id.clone(), cancel.clone());
+        let secret = request
+            .credential
+            .as_ref()
+            .map(|credential| credential.expose());
         let result = self
             .create_inner(
-                request.credential.expose(),
+                secret,
                 &spec,
                 ProvisioningTarget {
                     operation_id: &operation_id,
@@ -628,8 +635,24 @@ impl ProviderConnectionProvisioner {
             .await;
         self.operations.remove(&operation_id);
         if result.is_err() {
-            self.mark_declaration_credential_missing(&connection_id, &connection_input)
-                .await;
+            if spec.has_credential {
+                self.mark_declaration_credential_missing(&connection_id, &connection_input)
+                    .await;
+            } else {
+                if let Err(error) = remove_global_declaration(
+                    self.declaration_config_path.as_deref(),
+                    &connection_id,
+                ) {
+                    tracing::warn!(
+                        %error,
+                        %connection_id,
+                        reason = "declaration_removal_failed",
+                        "credentialless provider declaration could not be removed"
+                    );
+                }
+                self.mark_declaration_failed(&connection_id, &connection_input)
+                    .await;
+            }
         }
         if let Err(error) = store
             .remove_reference(
@@ -646,7 +669,7 @@ impl ProviderConnectionProvisioner {
 
     async fn create_inner(
         &self,
-        secret: &str,
+        secret: Option<&str>,
         spec: &NormalizedSpec,
         target: ProvisioningTarget<'_>,
         superseded: Option<(String, i64)>,
@@ -658,34 +681,46 @@ impl ProviderConnectionProvisioner {
             account_id,
             connection,
         } = target;
-        let store = self
-            .credential_store
-            .clone()
-            .ok_or(EggpoolError::CredentialStore)?;
+        let store = match secret {
+            Some(_) => Some(
+                self.credential_store
+                    .clone()
+                    .ok_or(EggpoolError::CredentialStore)?,
+            ),
+            None => None,
+        };
         // Credential write uses the canonical create-on-write resolver: a
         // fresh local store bootstraps the managed key, while pre-existing
         // encrypted material without a usable key fails closed with
         // `MasterKeyMissing` (never a silent replacement key). The write is
         // operation-owned: compensation below removes exactly this binding.
-        if let Err(error) = store.put(
-            &spec.provider_id,
-            Some(account_id),
-            spec.credential_kind,
-            secret,
-            None,
-            Vec::new(),
-        ) {
-            self.fail(operation_id, ProbeReason::AuthenticationFailed.code())
-                .await;
-            return Err(match error {
-                codegg_providers::AuthError::MasterKeyMissing => EggpoolError::MasterKeyMissing,
-                _ => EggpoolError::CredentialStore,
-            });
+        if let (Some(secret), Some(store)) = (secret, store.as_ref()) {
+            if let Err(error) = store.put(
+                &spec.provider_id,
+                Some(account_id),
+                spec.credential_kind,
+                secret,
+                None,
+                Vec::new(),
+            ) {
+                self.fail(operation_id, ProbeReason::AuthenticationFailed.code())
+                    .await;
+                return Err(match error {
+                    codegg_providers::AuthError::MasterKeyMissing => EggpoolError::MasterKeyMissing,
+                    _ => EggpoolError::CredentialStore,
+                });
+            }
         }
 
         if cancel.is_cancelled() {
-            self.compensate(operation_id, &spec.provider_id, account_id, &store, None)
-                .await;
+            self.compensate(
+                operation_id,
+                &spec.provider_id,
+                account_id,
+                store.as_ref(),
+                None,
+            )
+            .await;
             return Err(EggpoolError::Cancelled);
         }
         if sqlx::query(
@@ -701,7 +736,7 @@ impl ProviderConnectionProvisioner {
                 operation_id,
                 &spec.provider_id,
                 account_id,
-                &store,
+                store.as_ref(),
                 Some("connection_storage_error"),
             )
             .await;
@@ -710,12 +745,13 @@ impl ProviderConnectionProvisioner {
 
         // Bounded validation/model discovery selected by the provider
         // definition. Both strategies run outside the final transaction.
+        let probe_secret = secret.unwrap_or("");
         let probe = match spec.probe_strategy {
             SetupProbeStrategy::AuthenticatedCompatibleCatalog => tokio::time::timeout(
                 WORKFLOW_TIMEOUT,
                 probe(
                     spec.endpoint.as_str(),
-                    secret,
+                    probe_secret,
                     Some(spec.provider_id.as_str()),
                     cancel.clone(),
                 ),
@@ -724,16 +760,22 @@ impl ProviderConnectionProvisioner {
             .map_err(|_| EggpoolError::Probe(ProbeReason::Timeout))?
             .map_err(EggpoolError::Probe),
             SetupProbeStrategy::ProviderCatalog => {
-                probe_provider_catalog(spec, secret, cancel.clone())
+                probe_provider_catalog(spec, probe_secret, cancel.clone())
                     .await
                     .map_err(EggpoolError::Probe)
             }
         };
-        let probe = match probe {
+        let mut probe = match probe {
             Ok(value) => value,
             Err(EggpoolError::Probe(ProbeReason::Cancelled)) => {
-                self.compensate(operation_id, &spec.provider_id, account_id, &store, None)
-                    .await;
+                self.compensate(
+                    operation_id,
+                    &spec.provider_id,
+                    account_id,
+                    store.as_ref(),
+                    None,
+                )
+                .await;
                 return Err(EggpoolError::Cancelled);
             }
             Err(error) => {
@@ -741,17 +783,26 @@ impl ProviderConnectionProvisioner {
                     operation_id,
                     &spec.provider_id,
                     account_id,
-                    &store,
+                    store.as_ref(),
                     Some(error_code(&error)),
                 )
                 .await;
                 return Err(error);
             }
         };
+        if secret.is_none() {
+            probe.credential = CredentialVerification::NoCredentialRequired;
+        }
 
         if cancel.is_cancelled() {
-            self.compensate(operation_id, &spec.provider_id, account_id, &store, None)
-                .await;
+            self.compensate(
+                operation_id,
+                &spec.provider_id,
+                account_id,
+                store.as_ref(),
+                None,
+            )
+            .await;
             return Err(EggpoolError::Cancelled);
         }
 
@@ -770,7 +821,7 @@ impl ProviderConnectionProvisioner {
                 operation_id,
                 &spec.provider_id,
                 account_id,
-                &store,
+                store.as_ref(),
                 Some("connection_storage_error"),
             )
             .await;
@@ -994,11 +1045,13 @@ impl ProviderConnectionProvisioner {
         operation_id: &str,
         provider_ref: &str,
         account_id: &str,
-        store: &codegg_providers::CredentialStore,
+        store: Option<&std::sync::Arc<codegg_providers::CredentialStore>>,
         failure_code: Option<&str>,
     ) {
-        if let Err(error) = store.remove(provider_ref, Some(account_id)) {
-            tracing::warn!(?error, %operation_id, "eggpool compensate credential removal failed");
+        if let Some(store) = store {
+            if let Err(error) = store.remove(provider_ref, Some(account_id)) {
+                tracing::warn!(?error, %operation_id, "eggpool compensate credential removal failed");
+            }
         }
         let (state, code) =
             failure_code.map_or(("cancelled", "cancelled"), |code| ("failed", code));
@@ -1334,10 +1387,7 @@ impl ProviderConnectionProvisioner {
             }
         };
 
-        let credential_store = self
-            .credential_store
-            .clone()
-            .ok_or(RotationError::Storage)?;
+        let credential_store = self.credential_store.clone();
         // Staged rotation credentials live under the connection's own
         // provider namespace (Eggpool rows keep `eggpool`, so historical
         // behavior is unchanged while catalog rows stay coherent).
@@ -1345,7 +1395,10 @@ impl ProviderConnectionProvisioner {
             .as_ref()
             .map(|binding| binding.provider_ref.clone())
             .unwrap_or_else(|| EGGPOOL_PRESET_ID.to_string());
-        let (binding, probe_secret) = if let Some(value) = staged_secret.as_deref() {
+        let optional_credential = provider_is_credential_optional(&provider_ref);
+        let (binding, probe_secret, used_credential) = if let Some(value) = staged_secret.as_deref()
+        {
+            let credential_store = credential_store.as_ref().ok_or(RotationError::Storage)?;
             let account = format!("rot-{}", uuid::Uuid::new_v4());
             let secret_ref = SecretRef::new();
             credential_store
@@ -1366,16 +1419,24 @@ impl ProviderConnectionProvisioner {
                 )
                 .map_err(|_| RotationError::Storage)?,
                 value.to_owned(),
+                true,
             )
         } else {
             let binding = old_binding
                 .clone()
                 .ok_or(RotationError::SecretUnavailable)?;
-            let value = credential_store
-                .get_plaintext(&provider_ref, Some(&binding.account_ref), |_| true)
-                .map_err(|_| RotationError::Storage)?
-                .ok_or(RotationError::SecretUnavailable)?;
-            (binding, value)
+            let stored = match credential_store.as_ref() {
+                Some(store) => store
+                    .get_plaintext(&provider_ref, Some(&binding.account_ref), |_| true)
+                    .map_err(|_| RotationError::Storage)?,
+                None => None,
+            };
+            match stored {
+                Some(value) => (binding, value, true),
+                None if optional_credential => (binding, String::new(), false),
+                None if credential_store.is_none() => return Err(RotationError::Storage),
+                None => return Err(RotationError::SecretUnavailable),
+            }
         };
         let probe_result = tokio::time::timeout(
             WORKFLOW_TIMEOUT,
@@ -1397,19 +1458,24 @@ impl ProviderConnectionProvisioner {
             ProbeReason::AuthenticationFailed => RotationError::CredentialRejected,
             _ => RotationError::ProbeFailed,
         });
-        let probe_result = match probe_result {
+        let mut probe_result = match probe_result {
             Ok(result) => result,
             Err(error) => {
                 if staged_secret.is_some() {
-                    if let Err(error) =
-                        credential_store.remove(&provider_ref, Some(&binding.account_ref))
-                    {
-                        tracing::warn!(?error, "eggpool staged credential cleanup failed");
+                    if let Some(credential_store) = credential_store.as_ref() {
+                        if let Err(error) =
+                            credential_store.remove(&provider_ref, Some(&binding.account_ref))
+                        {
+                            tracing::warn!(?error, "eggpool staged credential cleanup failed");
+                        }
                     }
                 }
                 return Err(error);
             }
         };
+        if !used_credential {
+            probe_result.credential = CredentialVerification::NoCredentialRequired;
+        }
 
         let new_revision = current.revision.saturating_add(1);
         // The configuration file is the authority for a connection's
@@ -1424,6 +1490,7 @@ impl ProviderConnectionProvisioner {
             tls_policy,
             &display_name,
             &binding,
+            used_credential,
         )
         .map_err(RotationError::DeclarationInvalid)?;
         let mut tx = self
@@ -1453,7 +1520,9 @@ impl ProviderConnectionProvisioner {
         if updated != 1 {
             drop(tx);
             if staged_secret.is_some() {
-                let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+                if let Some(credential_store) = credential_store.as_ref() {
+                    let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+                }
             }
             return Err(RotationError::StaleRevision);
         }
@@ -1469,7 +1538,9 @@ impl ProviderConnectionProvisioner {
         ) {
             let _ = tx.rollback().await;
             if staged_secret.is_some() {
-                let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+                if let Some(credential_store) = credential_store.as_ref() {
+                    let _ = credential_store.remove(&provider_ref, Some(&binding.account_ref));
+                }
             }
             return Err(rotation_declaration_error(error));
         }
@@ -1572,9 +1643,9 @@ impl ProviderConnectionProvisioner {
         tx.commit().await.map_err(|_| RotationError::Storage)?;
 
         if staged_secret.is_some() && delete_previous_on_commit {
-            if let Some(old) = old_binding {
+            if let (Some(old), Some(credential_store)) = (old_binding, credential_store.as_ref()) {
                 self.prune_superseded_credential(
-                    &credential_store,
+                    credential_store,
                     &old.provider_ref,
                     &old.account_ref,
                     Some(connection_id.as_str()),
@@ -1875,15 +1946,20 @@ impl ProviderConnectionProvisioner {
         }
         let binding = current
             .secret_binding
-            .ok_or(RefreshError::CredentialMissing)?;
-        let store_credentials = self
-            .credential_store
             .clone()
             .ok_or(RefreshError::CredentialMissing)?;
-        let api_key = store_credentials
-            .get_plaintext(&binding.provider_ref, Some(&binding.account_ref), |_| true)
-            .map_err(|_| RefreshError::CredentialMissing)?
-            .ok_or(RefreshError::CredentialMissing)?;
+        let optional_credential = provider_is_credential_optional(&binding.provider_ref);
+        let stored_key = match self.credential_store.clone() {
+            Some(store) => store
+                .get_plaintext(&binding.provider_ref, Some(&binding.account_ref), |_| true)
+                .map_err(|_| RefreshError::CredentialMissing)?,
+            None => None,
+        };
+        let (api_key, used_credential) = match stored_key {
+            Some(value) => (value, true),
+            None if optional_credential => (String::new(), false),
+            None => return Err(RefreshError::CredentialMissing),
+        };
         let config = super::load_config_or_default();
         let refresh_config = config.provider_connections.unwrap_or_default();
         let probe_options = codegg_providers::EggpoolProbeOptions {
@@ -1892,7 +1968,7 @@ impl ProviderConnectionProvisioner {
             overall_timeout: Duration::from_millis(refresh_config.refresh_overall_timeout_ms),
             ..codegg_providers::EggpoolProbeOptions::default()
         };
-        let probe_result = tokio::time::timeout(
+        let mut probe_result = tokio::time::timeout(
             Duration::from_millis(refresh_config.refresh_overall_timeout_ms),
             probe_with_options(
                 current.endpoint.as_str(),
@@ -1916,6 +1992,9 @@ impl ProviderConnectionProvisioner {
             }
             _ => RefreshError::Unknown,
         })?;
+        if !used_credential {
+            probe_result.credential = CredentialVerification::NoCredentialRequired;
+        }
         let mut tx = self.pool.begin().await.map_err(|_| RefreshError::Storage)?;
         let old_catalog = sqlx::query_scalar::<_, Option<String>>(
             "SELECT catalog_revision FROM provider_connection_health WHERE connection_id = ?",
@@ -1979,10 +2058,15 @@ impl ProviderConnectionProvisioner {
         // `authentication_failed`) that came from real inference. Rotation is
         // different: it installs a new credential, so the verdict is re-derived
         // from that probe.
+        let promotes_credential = probe_result.credential.is_verified()
+            || matches!(
+                probe_result.credential,
+                CredentialVerification::NoCredentialRequired
+            );
         sqlx::query("UPDATE provider_connection_health SET revision = ?, status = 'healthy', credential_status = CASE WHEN ? THEN ? ELSE credential_status END, reason_code = NULL, duration_ms = ?, checked_at = ?, catalog_revision = ? WHERE connection_id = ?")
             .bind(revision as i64)
-            .bind(i64::from(probe_result.credential.is_verified()))
-            .bind(CredentialVerification::Verified.code())
+            .bind(i64::from(promotes_credential))
+            .bind(probe_result.credential.code())
             .bind(probe_result.duration_ms as i64)
             .bind(now_millis())
             .bind(&probe_result.catalog_revision)
@@ -2196,6 +2280,25 @@ impl ProviderConnectionProvisioner {
             .await
         {
             tracing::warn!(?error, %connection_id, "provider declaration credential-missing state could not be retained");
+        }
+    }
+
+    async fn mark_declaration_failed(
+        &self,
+        connection_id: &ProviderConnectionId,
+        connection: &NewProviderConnection,
+    ) {
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        if let Err(error) = store
+            .materialize_declaration(
+                connection_id,
+                connection.clone(),
+                ProviderConnectionState::Error,
+            )
+            .await
+        {
+            tracing::warn!(?error, %connection_id, "failed provider declaration state could not be retained");
         }
     }
 
@@ -2593,6 +2696,7 @@ fn declaration_for_rotation(
     tls_policy: TlsPolicy,
     display_name: &str,
     binding: &codegg_core::provider_connections::SecretBindingLocator,
+    has_credential: bool,
 ) -> Result<ConnectionDeclaration, String> {
     let declaration = ConnectionDeclaration {
         provider_kind: Some(binding.provider_ref.clone()),
@@ -2604,8 +2708,12 @@ fn declaration_for_rotation(
             TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
         }),
         scope: Some(connection_scope(&current.scope)),
-        auth: Some(ConfigAuthConfig::Stored {
-            account_id: Some(binding.account_ref.clone()),
+        auth: Some(if has_credential {
+            ConfigAuthConfig::Stored {
+                account_id: Some(binding.account_ref.clone()),
+            }
+        } else {
+            ConfigAuthConfig::None
         }),
         account_id: Some(binding.account_ref.clone()),
         enabled: Some(true),
@@ -2630,8 +2738,12 @@ fn declaration_for_spec(spec: &NormalizedSpec, account_id: &str) -> ConnectionDe
             TlsPolicy::Disabled => ConnectionTlsPolicy::Disabled,
         }),
         scope: Some(connection_scope(&spec.scope)),
-        auth: Some(ConfigAuthConfig::Stored {
-            account_id: Some(account_id.to_owned()),
+        auth: Some(if spec.has_credential {
+            ConfigAuthConfig::Stored {
+                account_id: Some(account_id.to_owned()),
+            }
+        } else {
+            ConfigAuthConfig::None
         }),
         account_id: Some(account_id.to_owned()),
         enabled: Some(true),
@@ -2774,6 +2886,11 @@ fn write_file_atomically(path: &Path, contents: &[u8]) -> Result<(), EggpoolErro
     Ok(())
 }
 
+fn provider_is_credential_optional(provider_id: &str) -> bool {
+    setup_catalog::setup_definition(provider_id)
+        .is_some_and(|definition| !definition.credential_required)
+}
+
 fn provider_connection_input(
     spec: &NormalizedSpec,
     account_id: &str,
@@ -2869,6 +2986,7 @@ fn declaration_input(
     )
     .map_err(|_| EggpoolError::InvalidDeclaration)?;
     let stored_auth = matches!(auth, ConfigAuthConfig::Stored { .. });
+    let credential_optional = provider_is_credential_optional(provider_id);
     let provider_auth = provider_auth_config(auth);
     let resolver_context = codegg_providers::ResolverContext {
         provider_id: provider_id.to_owned(),
@@ -2883,61 +3001,66 @@ fn declaration_input(
     };
     let mut secret_binding = None;
     let mut credential_reason = None;
-    match codegg_providers::AuthResolver::new().resolve(Some(&provider_auth), &resolver_context) {
-        Ok(Some(resolved)) if !resolved.credential.secret.is_empty() => {
-            if let Some(credentials) = credentials {
-                let existing = credentials
-                    .get_credential(provider_id, Some(&account_id))
-                    .ok()
-                    .flatten();
-                let unchanged = existing.as_ref().is_some_and(|credential| {
-                    credential.secret == resolved.credential.secret
-                        && credential.kind == resolved.credential.kind
-                        && credential.expires_at == resolved.credential.expires_at
-                });
-                if !unchanged {
-                    if credentials
-                        .find_record(provider_id, Some(&account_id))
-                        .is_some()
-                    {
-                        tracing::info!(
-                            %id,
-                            provider_id,
-                            account_id,
-                            "config-materialized connection overwrites an existing credential"
-                        );
-                    }
-                    if let Err(error) = credentials.put(
-                        provider_id,
-                        Some(&account_id),
-                        resolved.credential.kind,
-                        &resolved.credential.secret,
-                        resolved.credential.expires_at,
-                        Vec::new(),
-                    ) {
-                        credential_reason = Some(declaration_auth_failure_reason(&error));
-                        if credentials.remove(provider_id, Some(&account_id)).is_err() {
-                            tracing::warn!(
+    if matches!(auth, ConfigAuthConfig::None) && credential_optional {
+        secret_binding = Some(desired_binding);
+    } else {
+        match codegg_providers::AuthResolver::new().resolve(Some(&provider_auth), &resolver_context)
+        {
+            Ok(Some(resolved)) if !resolved.credential.secret.is_empty() => {
+                if let Some(credentials) = credentials {
+                    let existing = credentials
+                        .get_credential(provider_id, Some(&account_id))
+                        .ok()
+                        .flatten();
+                    let unchanged = existing.as_ref().is_some_and(|credential| {
+                        credential.secret == resolved.credential.secret
+                            && credential.kind == resolved.credential.kind
+                            && credential.expires_at == resolved.credential.expires_at
+                    });
+                    if !unchanged {
+                        if credentials
+                            .find_record(provider_id, Some(&account_id))
+                            .is_some()
+                        {
+                            tracing::info!(
                                 %id,
                                 provider_id,
                                 account_id,
-                                reason = "credential_store_cleanup_failed",
-                                "provider declaration credential cleanup failed"
+                                "config-materialized connection overwrites an existing credential"
                             );
+                        }
+                        if let Err(error) = credentials.put(
+                            provider_id,
+                            Some(&account_id),
+                            resolved.credential.kind,
+                            &resolved.credential.secret,
+                            resolved.credential.expires_at,
+                            Vec::new(),
+                        ) {
+                            credential_reason = Some(declaration_auth_failure_reason(&error));
+                            if credentials.remove(provider_id, Some(&account_id)).is_err() {
+                                tracing::warn!(
+                                    %id,
+                                    provider_id,
+                                    account_id,
+                                    reason = "credential_store_cleanup_failed",
+                                    "provider declaration credential cleanup failed"
+                                );
+                            }
+                        } else {
+                            secret_binding = Some(desired_binding);
                         }
                     } else {
                         secret_binding = Some(desired_binding);
                     }
                 } else {
-                    secret_binding = Some(desired_binding);
+                    credential_reason = Some("credential_store_unavailable");
                 }
-            } else {
-                credential_reason = Some("credential_store_unavailable");
             }
+            Ok(Some(_)) => credential_reason = Some("empty_credential"),
+            Ok(None) => credential_reason = Some("no_credential_resolved"),
+            Err(error) => credential_reason = Some(declaration_auth_failure_reason(&error)),
         }
-        Ok(Some(_)) => credential_reason = Some("empty_credential"),
-        Ok(None) => credential_reason = Some("no_credential_resolved"),
-        Err(error) => credential_reason = Some(declaration_auth_failure_reason(&error)),
     }
     if let Some(reason) = credential_reason {
         tracing::warn!(
@@ -3067,6 +3190,9 @@ fn normalize_generic(
     if !definition.credential_capability.accepts(credential_kind) {
         return Err(EggpoolError::UnsupportedCredentialKind);
     }
+    if definition.credential_required && request.credential.is_none() {
+        return Err(EggpoolError::CredentialRequired);
+    }
     let mut display_name =
         display_name_for(request.display_name.as_deref(), definition.display_name)?;
     let mut scope = scope_from_generic(&request.scope)?;
@@ -3103,9 +3229,7 @@ fn normalize_generic(
                     let base_url = default_base_url.ok_or_else(|| {
                         EggpoolError::InvalidEndpoint("provider has no default endpoint".into())
                     })?;
-                    let endpoint = Endpoint::new(base_url, TlsPolicy::Required)
-                        .map_err(|error| EggpoolError::InvalidEndpoint(error.to_string()))?;
-                    (endpoint, TlsPolicy::Required)
+                    endpoint_from_user_url(base_url, None)?
                 }
             }
         }
@@ -3130,7 +3254,10 @@ fn normalize_generic(
                     .tls_policy
                     .unwrap_or(ProviderTlsPolicy::Required)
                     .into(),
-                api_key: request.credential.clone(),
+                api_key: request
+                    .credential
+                    .clone()
+                    .ok_or(EggpoolError::CredentialRequired)?,
                 display_name: Some(display_name.clone()),
                 scope: request.scope.clone().into(),
                 operation_id: request.operation_id.clone(),
@@ -3152,6 +3279,7 @@ fn normalize_generic(
         display_name,
         credential_kind,
         probe_strategy: definition.probe_strategy,
+        has_credential: request.credential.is_some(),
     })
 }
 
@@ -3821,6 +3949,7 @@ fn error_code(error: &EggpoolError) -> &'static str {
         EggpoolError::InvalidScope(_) => "invalid_scope",
         EggpoolError::UnsupportedProvider(_) => "unsupported_provider",
         EggpoolError::UnsupportedCredentialKind => "unsupported_credential_kind",
+        EggpoolError::CredentialRequired => "credential_required",
         EggpoolError::Conflict => "connection_conflict",
         EggpoolError::NameTaken(_) => "connection_name_taken",
         EggpoolError::Storage => "connection_storage_error",
@@ -4267,7 +4396,7 @@ mod tests {
             endpoint: None,
             port: None,
             tls_policy: None,
-            credential: SecretInput::new("generic-test-key").unwrap(),
+            credential: Some(SecretInput::new("generic-test-key").unwrap()),
             credential_kind: ProviderCredentialKind::ApiKey,
             display_name: None,
             scope: ProviderConnectionScope::Personal {
@@ -5773,13 +5902,13 @@ mod tests {
         );
         let pool = migrated_pool().await;
         let provisioner =
-            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store.clone()));
         let (host, server) = fake_eggpool_repeating(PROBE_REQUEST_COUNT * 2, Duration::ZERO);
 
         let mut personal = request(&host);
         personal.display_name = Some("personal".to_string());
         personal.operation_id = Some("prov-two-names-1".to_string());
-        provisioner
+        let first = provisioner
             .create(personal)
             .await
             .expect("the first name provisions");
@@ -5787,7 +5916,7 @@ mod tests {
         let mut work = request(&host);
         work.display_name = Some("work".to_string());
         work.operation_id = Some("prov-two-names-2".to_string());
-        provisioner
+        let second = provisioner
             .create(work)
             .await
             .expect("a second name provisions beside the first");
@@ -5814,6 +5943,41 @@ mod tests {
             journal, 2,
             "the second name must not retire the first connection's provisioning record"
         );
+
+        // Removing one same-kind connection must leave its sibling live and
+        // its sibling's credential intact.
+        let first_id = ProviderConnectionId::parse(&first.connection.id).unwrap();
+        let outcome = provisioner
+            .delete(&first_id, first.connection.revision)
+            .await
+            .expect("the first connection removes");
+        assert!(
+            matches!(
+                outcome,
+                codegg_core::provider_connections::PurgeOutcome::Purged
+            ),
+            "an unreferenced connection purges cleanly"
+        );
+        let remaining: Vec<String> = sqlx::query_scalar(
+            "SELECT display_name FROM provider_connections WHERE state = 'active' ORDER BY display_name",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("remaining active names");
+        assert_eq!(remaining, vec!["work".to_string()]);
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "only the removed sibling's credential is dropped"
+        );
+        let survivor: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_connections WHERE id = ? AND display_name = 'work' AND state = 'active'",
+        )
+        .bind(&second.connection.id)
+        .fetch_one(&pool)
+        .await
+        .expect("the sibling row");
+        assert_eq!(survivor, 1, "the sibling keeps its own identity");
     }
 
     /// Reusing a name rotates that connection rather than adding one.
@@ -5960,21 +6124,59 @@ mod tests {
             "the provisioned connection holds exactly one credential"
         );
 
-        provisioner
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        store
+            .add_reference(
+                &connection_id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-delete",
+            )
+            .await
+            .unwrap();
+        let blocked = provisioner
             .delete(&connection_id, result.connection.revision)
             .await
-            .expect("the removal succeeds");
+            .expect("a blocked removal reports its blocker");
+        let codegg_core::provider_connections::PurgeOutcome::Blocked(blockers) = blocked else {
+            panic!("a referenced connection must not purge silently");
+        };
+        assert!(
+            blockers.contains(
+                &codegg_core::provider_connections::PurgeBlocker::ProvisioningOperation {
+                    operation_id: "blocked-delete".to_string(),
+                }
+            ),
+            "the blocking reference must be named: {blockers:?}"
+        );
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "a blocked removal keeps the credential it still references"
+        );
+        let tombstone = store
+            .get(&connection_id)
+            .await
+            .unwrap()
+            .expect("a blocked removal leaves a tombstone");
+        store
+            .remove_reference(
+                &connection_id,
+                codegg_core::provider_connections::ProviderConnectionReferenceKind::ProvisioningOperation,
+                "blocked-delete",
+            )
+            .await
+            .unwrap();
+        provisioner
+            .purge(&connection_id, tombstone.revision)
+            .await
+            .expect("the removal succeeds once the blocker clears");
 
         assert!(
             credential_store.list().is_empty(),
             "the credential must be dropped with the row that referenced it"
         );
         assert!(
-            codegg_core::provider_connections::ProviderConnectionStore::new(pool)
-                .get(&connection_id)
-                .await
-                .unwrap()
-                .is_none(),
+            store.get(&connection_id).await.unwrap().is_none(),
             "the removed row must be gone"
         );
     }
@@ -7076,6 +7278,33 @@ mod tests {
             setup_catalog::OPENAI_BASE_URL.trim_end_matches('/'),
             "the fallback endpoint is the catalog's"
         );
+        for (provider_id, expected) in [
+            ("ollama", setup_catalog::OLLAMA_BASE_URL),
+            ("lm_studio", setup_catalog::LM_STUDIO_BASE_URL),
+        ] {
+            let mut local = generic_request(provider_id);
+            local.credential = None;
+            let spec = normalize_generic(&local).unwrap_or_else(|error| {
+                panic!("{provider_id} resolves without a credential: {error:?}")
+            });
+            assert_eq!(
+                spec.endpoint.as_str().trim_end_matches('/'),
+                expected.trim_end_matches('/'),
+                "{provider_id} uses its loopback default"
+            );
+            assert_eq!(
+                spec.tls_policy,
+                TlsPolicy::Disabled,
+                "{provider_id} loopback default is plain HTTP"
+            );
+            assert!(!spec.has_credential);
+        }
+        let mut local_custom = generic_request("custom");
+        local_custom.credential = None;
+        local_custom.endpoint = Some("http://127.0.0.1:9000/v1".to_string());
+        let spec = normalize_generic(&local_custom).expect("custom accepts no credential");
+        assert!(!spec.has_credential);
+        assert_eq!(spec.tls_policy, TlsPolicy::Disabled);
     }
 
     /// The declaration the connect path resolves reaches the configuration
@@ -7204,6 +7433,124 @@ mod tests {
         assert_eq!(result.connection.endpoint, format!("{host}/"));
         assert_eq!(result.models.len(), 1);
         assert_eq!(result.models[0].id, "custom-model");
+
+        // Credentialless custom endpoint: local gateways that do not require
+        // an API key still provision, refresh, and record the honest verdict.
+        let (anonymous_host, anonymous_server) = spawn_fake_endpoint(
+            "credentialless-custom",
+            PROBE_REQUEST_COUNT,
+            Duration::ZERO,
+            |_| {
+                http_response(
+                    200,
+                    r#"{"data":[{"id":"local-model","name":"Local Model"}]}"#,
+                )
+            },
+        );
+        let mut anonymous = generic_request("custom");
+        anonymous.credential = None;
+        anonymous.endpoint = Some(anonymous_host.clone());
+        anonymous.tls_policy = Some(ProviderTlsPolicy::Disabled);
+        anonymous.display_name = Some("local-gateway".to_string());
+        anonymous.operation_id = Some("prov-anonymous-custom".to_string());
+        let anonymous_result = provisioner
+            .create_connection(anonymous)
+            .await
+            .expect("custom endpoint provisions without a credential");
+        assert_eq!(
+            anonymous_result.connection.provider_kind,
+            "openai_compatible"
+        );
+        assert_eq!(anonymous_result.models.len(), 1);
+        assert_eq!(anonymous_result.models[0].id, "local-model");
+        let credential_status: String = sqlx::query_scalar(
+            "SELECT credential_status FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(&anonymous_result.connection.id)
+        .fetch_one(&pool)
+        .await
+        .expect("health row");
+        assert_eq!(credential_status, "no_credential_required");
+        let declarations = read_global_declarations(provisioner.declaration_config_path.as_deref())
+            .expect("read declarations");
+        assert_eq!(
+            declarations
+                .get(&anonymous_result.connection.id)
+                .and_then(|declaration| declaration.auth.clone()),
+            Some(ConfigAuthConfig::None),
+            "a credentialless connection declares auth: none"
+        );
+        let anonymous_id = ProviderConnectionId::parse(&anonymous_result.connection.id).unwrap();
+        provisioner
+            .reconcile_once()
+            .await
+            .expect("reconcile keeps a credentialless declaration active");
+        let row = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone())
+            .get(&anonymous_id)
+            .await
+            .unwrap()
+            .expect("credentialless row remains");
+        assert_eq!(row.state, ProviderConnectionState::Active);
+        let refreshed = provisioner
+            .refresh(&anonymous_id, row.revision)
+            .await
+            .expect("a credentialless connection refreshes");
+        assert_eq!(refreshed.state, "completed");
+        let raw_requests = anonymous_server
+            .join()
+            .expect("anonymous fake server joins");
+        assert!(
+            !raw_requests.to_ascii_lowercase().contains("authorization:"),
+            "a credentialless probe must not send an Authorization header: {raw_requests}"
+        );
+        assert_eq!(
+            credential_store.list().len(),
+            1,
+            "credentialless provisioning stores no credential"
+        );
+
+        // A local provider entry (Ollama) builds through its catalog
+        // definition and the generic compatible transport without a key.
+        let (local_host, local_server) = spawn_fake_endpoint_with_idle(
+            "credentialless-ollama",
+            1,
+            Duration::ZERO,
+            Duration::ZERO,
+            |_| {
+                http_response(
+                    200,
+                    r#"{"data":[{"id":"llama-local","name":"Llama Local"}]}"#,
+                )
+            },
+        );
+        let mut local = generic_request("ollama");
+        local.credential = None;
+        local.endpoint = Some(local_host);
+        local.tls_policy = Some(ProviderTlsPolicy::Disabled);
+        local.display_name = Some("ollama-local".to_string());
+        local.operation_id = Some("prov-local-ollama".to_string());
+        let local_result = provisioner
+            .create_connection(local)
+            .await
+            .expect("local provider provisions without a credential");
+        let local_requests = local_server.join().expect("local fake server joins");
+        assert_eq!(local_result.connection.provider_kind, "ollama");
+        assert_eq!(local_result.models.len(), 1);
+        assert_eq!(local_result.models[0].id, "llama-local");
+        assert!(
+            !local_requests
+                .to_ascii_lowercase()
+                .contains("authorization:"),
+            "a credentialless local probe must not send an Authorization header: {local_requests}"
+        );
+        let local_status: String = sqlx::query_scalar(
+            "SELECT credential_status FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(&local_result.connection.id)
+        .fetch_one(&pool)
+        .await
+        .expect("local health row");
+        assert_eq!(local_status, "no_credential_required");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -7447,6 +7794,21 @@ mod tests {
         let secret_leak = normalize_generic(&generic_request("azure"))
             .expect_err("azure without an endpoint must fail");
         assert!(!format!("{secret_leak:?}").contains("generic-test-key"));
+
+        let mut missing_credential = generic_request("openai");
+        missing_credential.credential = None;
+        assert!(matches!(
+            normalize_generic(&missing_credential),
+            Err(EggpoolError::CredentialRequired)
+        ));
+
+        let mut malformed_custom = generic_request("custom");
+        malformed_custom.credential = None;
+        malformed_custom.endpoint = Some("ftp://local.example/v1".to_string());
+        assert!(matches!(
+            normalize_generic(&malformed_custom),
+            Err(EggpoolError::InvalidEndpoint(_))
+        ));
     }
     #[test]
     fn direct_probe_error_mapping_is_bounded() {

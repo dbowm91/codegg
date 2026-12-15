@@ -8630,29 +8630,34 @@ impl App {
                 return;
             }
         }
-        let Ok(credential) = SecretInput::new(api_key_text.clone()) else {
-            let label = match credential_kind {
-                codegg_protocol::provider::ProviderCredentialKind::Bearer => "Bearer token",
-                codegg_protocol::provider::ProviderCredentialKind::ApiKey => "API key",
-            };
-            // `SecretInput::new` rejects control characters, so a value
-            // carrying a stray line break lands here. Name that cause
-            // instead of implying the credential itself was rejected.
-            let message = format!(
-                "{label} is invalid — remove any line breaks (a pasted key often \
-                 carries a trailing newline)"
-            );
-            if let Some(dialog) = self.dialog_state.connect_dialog.as_mut() {
-                dialog.set_error(message.clone());
-            }
-            self.focus_manager
-                .with_dialog_mut::<crate::components::dialogs::connect::ConnectDialog, _>(
-                    crate::components::component::DialogType::Connect,
-                    |live| {
-                        live.set_error(message.clone());
-                    },
+        let credential = if !entry.credential_required && api_key_text.trim().is_empty() {
+            None
+        } else {
+            let Ok(credential) = SecretInput::new(api_key_text.clone()) else {
+                let label = match credential_kind {
+                    codegg_protocol::provider::ProviderCredentialKind::Bearer => "Bearer token",
+                    codegg_protocol::provider::ProviderCredentialKind::ApiKey => "API key",
+                };
+                // `SecretInput::new` rejects control characters, so a value
+                // carrying a stray line break lands here. Name that cause
+                // instead of implying the credential itself was rejected.
+                let message = format!(
+                    "{label} is invalid — remove any line breaks (a pasted key often \
+                     carries a trailing newline)"
                 );
-            return;
+                if let Some(dialog) = self.dialog_state.connect_dialog.as_mut() {
+                    dialog.set_error(message.clone());
+                }
+                self.focus_manager
+                    .with_dialog_mut::<crate::components::dialogs::connect::ConnectDialog, _>(
+                        crate::components::component::DialogType::Connect,
+                        |live| {
+                            live.set_error(message.clone());
+                        },
+                    );
+                return;
+            };
+            Some(credential)
         };
         let operation_id = format!("prov-{}", uuid::Uuid::new_v4());
         if let Some(dialog) = self.dialog_state.connect_dialog.as_mut() {
