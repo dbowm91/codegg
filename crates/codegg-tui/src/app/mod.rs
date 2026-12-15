@@ -6099,8 +6099,8 @@ impl App {
     ) {
         use crate::components::sidebar::SidebarActivation;
         match activation {
-            SidebarActivation::InspectRun(run_id) => {
-                self.process_msg(TuiMsg::OpenRunDetail { run_id });
+            SidebarActivation::OpenMcp => {
+                self.process_msg(TuiMsg::OpenMcpDialog);
             }
             SidebarActivation::InspectSubagent(task_id) => {
                 self.process_msg(TuiMsg::OpenSubagentTab { task_id });
@@ -6116,9 +6116,7 @@ impl App {
             SidebarActivation::Skill(name) => {
                 crate::commands::skills::dispatch_skills(self, &name);
             }
-            SidebarActivation::None
-            | SidebarActivation::ToggleSection
-            | SidebarActivation::ToggleAgentNode(_) => {}
+            SidebarActivation::None | SidebarActivation::ToggleSection => {}
         }
     }
 
@@ -6198,8 +6196,7 @@ impl App {
                 }
                 let activation = self.sidebar.activate_focused();
                 match activation {
-                    crate::components::sidebar::SidebarActivation::ToggleSection
-                    | crate::components::sidebar::SidebarActivation::ToggleAgentNode(_) => {
+                    crate::components::sidebar::SidebarActivation::ToggleSection => {
                         self.sidebar.toggle_focused();
                     }
                     activation => self.dispatch_sidebar_activation(activation),

@@ -39,7 +39,7 @@ use ratatui::Terminal;
 
 /// One `J` moves Todos below Subagents in the current default selection.
 const REORDERED: &str = "vitals,goal,plan,subagents,todos,jobs,mcp,skills,\
-                         snippets,file-changes,tool-programs,agent-runs,convergences";
+                         snippets,file-changes,tool-programs,convergences";
 
 fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
     KeyEvent {
@@ -397,7 +397,7 @@ fn enter_commits_the_reordered_selection_and_the_panel_paints_the_new_order() {
     assert_eq!(
         app.sidebar.sections().stored(),
         "vitals,goal,plan,subagents,todos,jobs,mcp,skills,\
-         snippets,file-changes,tool-programs,agent-runs,convergences",
+         snippets,file-changes,tool-programs,convergences",
         "the live preview must already carry the gesture's order before Enter"
     );
 

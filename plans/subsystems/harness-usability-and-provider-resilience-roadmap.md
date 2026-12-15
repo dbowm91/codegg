@@ -17,11 +17,11 @@ Long-term references:
 
 Related ADRs:
 
-- `plans/adrs/ADR-0094-embedded-eggpass-oauth-provider-connections.md` — proposed (owned OAuth connections).
-- `plans/adrs/ADR-0095-provider-inference-idle-bounds-and-preoutput-retries.md` — proposed (slow-provider resilience).
-- `plans/adrs/ADR-0096-subagent-autonomy-opt-in-wall-clock-and-orchestrator-control.md` — proposed (subagent lifecycle and /retry).
-- `plans/adrs/ADR-0097-sandbox-scoped-approval-policy-and-live-mode-changes.md` — proposed (approvals).
-- `plans/adrs/ADR-0098-unbounded-execution-budgets-with-opt-in-caps.md` — proposed (execution budget).
+- `plans/adrs/ADR-0094-embedded-eggpass-oauth-provider-connections.md` — accepted (owned OAuth connections).
+- `plans/adrs/ADR-0095-provider-inference-idle-bounds-and-preoutput-retries.md` — accepted (slow-provider resilience).
+- `plans/adrs/ADR-0096-subagent-autonomy-opt-in-wall-clock-and-orchestrator-control.md` — accepted (subagent lifecycle and /retry).
+- `plans/adrs/ADR-0097-sandbox-scoped-approval-policy-and-live-mode-changes.md` — accepted (approvals).
+- `plans/adrs/ADR-0098-unbounded-execution-budgets-with-opt-in-caps.md` — accepted (execution budget).
 
 Originating directive: the repository owner's work order 2 at
 `/Users/davidbowman/projects/screenshots/workorder2/work_order_2.md` (2026-12-15), and

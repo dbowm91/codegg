@@ -514,7 +514,6 @@ mod tests {
             "skills",
             "file-changes",
             "tool-programs",
-            "agent-runs",
             "convergences",
         ]);
         dialog.handle_key(key(KeyCode::Char('l')));

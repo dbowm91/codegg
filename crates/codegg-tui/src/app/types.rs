@@ -608,6 +608,7 @@ pub enum TuiMsg {
         name: String,
         scope: codegg_protocol::document::DocumentScope,
     },
+    OpenMcpDialog,
     OpenRunDetail {
         run_id: String,
     },

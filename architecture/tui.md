@@ -1182,7 +1182,7 @@ when it is accurate. Group order is a property of `build_task_rows`, not of the
 order the sources happen to arrive in.
 
 Filtering here is by *liveness*, and it is deliberately different from the
-session panel's (§ "Keyboard sidebar and agent-tree inspection"). The overlay
+session panel's (§ "Keyboard sidebar and subagent inspection"). The overlay
 answers "what is this turn waiting on", so finished subagents and completed
 jobs are dropped; the panel is a persistent index, where a row disappearing
 while you read it would be worse than a stale one. `is_live_state` is the
@@ -5751,7 +5751,7 @@ pre-filter dialog.
 `HelpDialog::new` accepts pre-rendered `Vec<String>` lines and therefore has no
 structured rows; filtering is inert there and scrolling still works.
 
-### Keyboard sidebar and agent-tree inspection (M009)
+### Keyboard sidebar and subagent inspection (M009)
 
 ### Session panel vitals and ordered sections (P001)
 
@@ -5772,10 +5772,12 @@ structured rows; filtering is inert there and scrolling still works.
 
 `SidebarWidget` is a bounded projection/index, not an owner of run, job, or
 worktree state. Its `SidebarFocusTarget` identities are logical rows (section,
-task, run, tool-program, or convergence IDs), so keyboard navigation and mouse
-hit testing resolve the same target even when scrolling or collapse changes
-rendered line positions. Selection is presentation-only and is cleared when
-the active project scope changes.
+subagent task, job, MCP server, file-change, tool-program, convergence, snippet
+or skill IDs), so keyboard navigation and mouse hit testing resolve the same
+target even when scrolling or collapse changes rendered line positions. Paint,
+hit testing and keyboard focus all walk the same `SessionPanelSelection` order,
+so the rows a user walks are the rows they see. Selection is presentation-only
+and is cleared when the active project scope changes.
 
 **A focusable row has an action** (invariant I5). The focus list is built
 from the rows whose activation is not a no-op, and the `SidebarFocusTarget`
@@ -5794,25 +5796,36 @@ opposite: there a todo row *is* actionable, so it stays selectable there.
 
 Normal-mode `Space` opens help — a **searchable** keybinding list (see
 [Help dialog search](#help-dialog-search)) — and `Ctrl+Alt+S` enters
-sidebar focus; `j/k` or the arrow keys move, PageUp/PageDown move by a bounded
-viewport step, `h/l` collapse/expand or move to an agent parent, Space toggles
-a collapsible row, Enter inspects, and Esc returns focus to the prompt.
-`Ctrl+B` toggles the sidebar and focuses it when opened; `Ctrl+T` is reserved
-for the todo strip above the input. `Ctrl+Alt+S` is used for sidebar focus
-under the chord contract above. Modal dialogs remain above this surface under
-the canonical `FocusManager`.
+sidebar focus; `j/k` or the arrow keys move and wrap at the first and last
+focusable row, PageUp/PageDown move by a bounded viewport step, `h/l`
+collapse/expand the focused section, Space toggles a collapsible section,
+Enter activates the focused row (toggling a section, opening a subagent tab,
+job detail or the MCP servers dialog, activating a skill, or inserting a
+snippet), and Esc returns focus to the prompt. `Ctrl+B` toggles the sidebar
+and focuses it when opened; `Ctrl+T` is reserved for the todo strip above the
+input. `Ctrl+Alt+S` is used for sidebar focus under the chord contract above.
+Modal dialogs remain above this surface under the canonical `FocusManager`.
 
-The Agent Runs section renders the active projection turn's bounded
-`agent_tree` in deterministic parent-first order with indentation, status,
-attention, progress, and joined branch/worktree/result-commit hints. A tree
-node joins a durable run only when its projection `task_id` exactly matches
-the durable summary's `task_id`; otherwise it remains a partial task row.
-Detached durable runs remain inspectable. Enter delegates to the existing lazy
-`OpenRunDetail`/RunStore surface and never copies transcripts, logs, or diffs
-into sidebar state. The tree is capped independently at 64 source nodes and
-inherits the projection's reconnect/replay bounds.
+The Session panel's primary sections are **Todos, Subagents, Jobs, MCP
+servers, Skills and Snippets**, in that order in the default
+`SessionPanelSelection`; the section editor can reorder them, and paint,
+hit-testing and keyboard focus all follow the selection order. Every one of
+the six uses the same collapsible header (`collapsible_header_for`), focus
+highlight (`with_row_style`) and row layout: its header is focusable, Enter or
+Space toggles collapse, `h`/`l` folds or unfolds it, and a collapsed section
+keeps its header while hiding its rows. Empty or unavailable sections keep
+their header and render their existing empty-state row. MCP server rows are
+focusable and Enter opens the MCP servers dialog (`TuiMsg::OpenMcpDialog`);
+Skills rows activate the named skill; Snippet rows insert their title; a
+toggled section header returns to the same activation. The former **Agent
+Runs** section is removed from the sessions panel: `agent-runs` is no longer a
+registered section ID, its paint, hit targets, focus targets and activation
+variant are gone, and Subagents is the panel's single delegated-run surface.
+The projection's `agent_runs`, `run_groups` and `agent_tree` fields remain
+available to other surfaces, including the run-detail dialog opened from the
+sessions overlay.
 
-**Subagent and job sections** sit between `Todos` and the file-change/MCP
+**Subagent and job sections** sit between `Todos` and the MCP/Skills/Snippets
 sections, so the three "what is this waiting on" surfaces read as one block and
 match the overlay's todos → subagents → jobs order. Rows come from the **same
 `SubagentRow` vector** already handed to `SubagentState::set_rows` for the main
@@ -5821,17 +5834,11 @@ what guarantees one name per subagent across surfaces. Jobs come from
 `snapshot.jobs` filtered by the shared `state::tasks::is_live_state`, so
 "waiting on" is one rule rather than two that drift.
 
-Four properties here are deliberate, and each has a test named after it:
+Three properties here are deliberate, and each has a test named after it:
 
-- **The agent tree keeps `Enter`.** Adding a second adjacent subagent surface
-  made reusing `Enter` on the tree rows tempting; refusing it keeps a working
-  surface working. "What happened to this run" (run-detail dialog) and "show me
-  its run view" (buffer tab) stay separate questions on separate rows
-  (`the_new_sections_do_not_take_over_the_agent_tree_activation`).
-- **A job row activates to nothing.** There is no job transcript and no job
-  dialog, so `Enter` consumes the key via `SidebarActivation::None` rather than
-  fabricating a destination
-  (`a_job_row_is_read_only_and_never_reaches_the_composer`).
+- **A job row opens job detail.** `Enter` on a job row resolves to
+  `SidebarActivation::InspectJob` → `TuiMsg::OpenJobDetail`, the same lazy
+  job-detail dialog the overlay opens; it never reaches the composer.
 - **Job focus targets key on `job_id`, not list index.** Jobs are upserted
   *and* filtered to live states, so an earlier job finishing shifts every
   later index down by one; an index-keyed target would silently move focus onto
@@ -5840,8 +5847,9 @@ Four properties here are deliberate, and each has a test named after it:
 - **The subagent section keeps terminal rows.** Filtering here — as the overlay
   does — would make a finished subagent vanish while its tab may still be open,
   which is the exact failure D3 asks to watch for. Status is drawn per row
-  instead, and when the tree drops the node the row goes and the tab shows its
-  `Detached` state. This settles D3 in favour of agreement with the tab set.
+  instead, and when the projection drops the subagent the row goes and the tab
+  shows its `Detached` state. This settles D3 in favour of agreement with the
+  tab set.
 
 A missing snapshot does **not** clear the subagent section: `set_subagents` is
 called only with rows an arriving snapshot reported, matching
@@ -5905,12 +5913,15 @@ applicable, and tool count. The daemon and sidebar each bound rows to 64
 full table size. The header counts painted rows, and a remainder line states how
 many rows were omitted. An authoritative empty table says "No MCP servers"; a
 missing service, refusal, unexpected response or transport failure says "MCP
-servers unavailable". Neither state is represented as a zero count. The section
-is read-only and adds no activation behavior. `/mcps` consumes the same
-daemon-backed list cached by `SidebarWidget::mcp_server_list`: an unavailable
-snapshot is distinct from an authoritative empty list. The daemon summary does
-not include tool/resource names or OAuth capability, so the dialog marks those
-details unavailable rather than reporting an empty inventory.
+servers unavailable". Neither state is represented as a zero count. The header
+is collapsible and each row is focusable; Enter on a row resolves to
+`SidebarActivation::OpenMcp` → `TuiMsg::OpenMcpDialog` and opens `/mcps`'s MCP
+servers dialog, which consumes the same daemon-backed list cached by
+`SidebarWidget::mcp_server_list`: an unavailable snapshot is distinct from an
+authoritative empty list. The section itself does not connect, disconnect or
+mutate servers. The daemon summary does not include tool/resource names or
+OAuth capability, so the dialog marks those details unavailable rather than
+reporting an empty inventory.
 
 ### Skills catalogue section (P002)
 
@@ -5940,7 +5951,9 @@ The section renders a bounded row per skill. A missing catalogue (absent
 daemon, refusal, unexpected response, or a catalogue for another project) says
 "Skills unavailable"; an authoritative empty catalogue says "No skills";
 otherwise the header counts the rows shown and a remainder line states how many
-were omitted. The section never reports a loaded-skill count.
+were omitted. The section never reports a loaded-skill count. Its header is
+collapsible and each row is focusable; Enter on a row activates the named
+skill through `SidebarActivation::Skill` and `dispatch_skills`.
 
 ### UiState (`crates/codegg-tui/src/app/state/ui.rs:41`)
 
@@ -9331,6 +9344,15 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Checked 2026-12-15 the sessions-panel six-section contract against
+`crates/codegg-tui/src/components/sidebar.rs` (`content_lines`, `line_targets`,
+`focus_targets`, `order_sidebar_rows`, `collapsible_header_for`, `toggle_section`,
+`move_focus`), `crates/codegg-tui/src/components/session_sections.rs::SPECS`,
+`crates/codegg-tui/src/panels/session.rs::SessionPanel::handle_key`,
+`crates/codegg-tui/src/app/input.rs` (`TuiMsg::OpenMcpDialog`), and
+`crates/codegg-tui/src/app/render.rs` (sidebar population no longer reads
+`snapshot.agent_runs`, `run_groups` or `agent_tree`).
 
 Checked 2026-12-14 the S007 project-tab non-permission contract against
 `crates/codegg-tui/src/commands/workspace_dashboard.rs`

@@ -4553,9 +4553,7 @@ impl App {
 
         // Populate tool programs from projection snapshot
         if let Some((_, snapshot)) = self.projection_client.active_snapshot() {
-            use crate::components::sidebar::{
-                SidebarAgentRun, SidebarConvergence, SidebarJob, SidebarToolProgram,
-            };
+            use crate::components::sidebar::{SidebarConvergence, SidebarJob, SidebarToolProgram};
             self.sidebar.set_tool_programs(
                 snapshot
                     .tool_programs
@@ -4567,50 +4565,6 @@ impl App {
                         calls_completed: p.calls_completed,
                         summary: p.last_progress.clone(),
                     })
-                    .collect(),
-            );
-            self.sidebar.set_agent_runs(
-                snapshot
-                    .agent_runs
-                    .iter()
-                    .map(|run| SidebarAgentRun {
-                        run_id: run.run_id.clone(),
-                        task_id: Some(run.task_id.clone()),
-                        agent: run.agent.clone(),
-                        status: run.status.clone(),
-                        worktree: run.worktree_id.clone(),
-                        branch: run.branch.clone(),
-                        read_only_worktree: run.read_only_worktree,
-                        result_commit: run.result_commit.clone(),
-                        attention_required: run.attention_required,
-                        progress: run.progress.clone(),
-                    })
-                    .collect(),
-            );
-            self.sidebar.set_run_groups(
-                snapshot
-                    .run_groups
-                    .iter()
-                    .take(crate::components::sidebar::MAX_SIDEBAR_RUN_GROUPS)
-                    .cloned()
-                    .collect(),
-            );
-            let agent_tree = snapshot
-                .active_turn
-                .as_ref()
-                .map(|turn| turn.agent_tree.iter())
-                .or_else(|| {
-                    snapshot
-                        .recent_turns
-                        .front()
-                        .map(|turn| turn.agent_tree.iter())
-                });
-            self.sidebar.set_agent_tree(
-                agent_tree
-                    .into_iter()
-                    .flatten()
-                    .take(crate::components::sidebar::MAX_SIDEBAR_AGENT_TREE_NODES)
-                    .cloned()
                     .collect(),
             );
             self.sidebar.set_convergences(
@@ -4664,8 +4618,6 @@ impl App {
             );
         } else {
             self.sidebar.set_tool_programs(Vec::new());
-            self.sidebar.set_agent_runs(Vec::new());
-            self.sidebar.set_agent_tree(Vec::new());
             self.sidebar.set_convergences(Vec::new());
             self.sidebar.set_jobs(Vec::new());
         }

@@ -190,6 +190,17 @@ labels each source. It distinguishes an unavailable catalogue from an empty one,
 bounds the rows with an omitted-row note, and never reports a loaded-skill
 count.
 
+The Session panel's selectable sections share one collapsible presentation. In
+the default order, Todos, Subagents, Jobs, MCP servers, Skills and Snippets
+each have a focusable header that folds and unfolds its rows with Enter, Space
+or `h`/`l`; a collapsed or empty section keeps its header, and the header
+stays selectable. Rows keep their actions: Enter on a subagent opens its tab,
+on a job opens job detail, on an MCP server opens the `/mcps` dialog, on a
+skill activates that skill, and on a snippet inserts its title. Keyboard focus,
+click targets and painting follow the same configured section order, and
+navigation wraps at the first and last row. The former Agent Runs section is no
+longer shown; Subagents is the panel's delegated-run surface.
+
 ### Editing Session panel sections
 
 With the Session panel focused in Normal mode, press `e` to edit its visible
@@ -1348,6 +1359,8 @@ Checked 2026-12-04 for the snippet import and export forms against
 The two forms are slash commands reachable only through the daemon:
 `crates/codegg-cli/src/` carries no snippet surface, so `docs/cli.md` is
 unchanged by this note.
+
+Checked 2026-12-15 for the Session panel six-section collapse and activation wording against `crates/codegg-tui/src/components/sidebar.rs` (`content_lines`, `line_targets`, `focus_targets`, `order_sidebar_rows`, `collapsible_header_for`, `toggle_section`, `move_focus`), `crates/codegg-tui/src/components/session_sections.rs::SPECS`, `crates/codegg-tui/src/panels/session.rs::SessionPanel::handle_key`, and `crates/codegg-tui/src/app/input.rs` (`TuiMsg::OpenMcpDialog`). Agent Runs removal is covered by the sidebar and section-registry regressions; external UI receipts are recorded in plan 001's closure record.
 
 Checked 2026-12-05 for the Session panel MCP dialog and section-ordering wording
 against `crates/codegg-tui/src/app/modal.rs::App::open_dialog`,

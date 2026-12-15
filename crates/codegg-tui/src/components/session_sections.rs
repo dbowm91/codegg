@@ -115,12 +115,6 @@ pub const SPECS: &[SectionSpec] = &[
         default_on: true,
     },
     SectionSpec {
-        id: SectionId("agent-runs"),
-        label: "Agent runs",
-        required: false,
-        default_on: true,
-    },
-    SectionSpec {
         id: SectionId("convergences"),
         label: "Convergences",
         required: false,
@@ -236,6 +230,11 @@ mod tests {
     fn parser_has_distinct_panel_vocabulary() {
         assert!(SectionId::parse("status").is_none());
         assert!(SectionId::parse("reasoning").is_none());
+        assert!(SectionId::parse("agent-runs").is_none());
+        assert!(SPECS.iter().all(|spec| spec.id.as_str() != "agent-runs"));
+        assert!(!SessionPanelSelection::default()
+            .stored()
+            .contains("agent-runs"));
         assert_eq!(SectionId::parse("vitals"), Some(SectionId::VITALS));
         assert_eq!(SectionId::parse("skills"), Some(SectionId::SKILLS));
     }

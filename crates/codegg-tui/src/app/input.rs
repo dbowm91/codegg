@@ -83,6 +83,7 @@ impl App {
             TuiMsg::OpenSessionPanelSections => {
                 crate::commands::appearance::dispatch_session_panel_sections(self);
             }
+            TuiMsg::OpenMcpDialog => self.open_dialog(Dialog::Mcp),
             TuiMsg::SessionPanelSectionsPreview { sections } => {
                 self.sidebar.set_sections(
                     crate::components::session_sections::SessionPanelSelection::from_ids(&sections),

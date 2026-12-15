@@ -92,9 +92,7 @@ impl SidePanel for SessionPanel {
             Some(InputAction::PageDown) => ctx.session.focus_page_next(ctx.area),
             Some(InputAction::Left) => ctx.session.collapse_or_parent(),
             Some(InputAction::Right) => ctx.session.expand_focused(),
-            // Normal-mode Space is the sidebar toggle row and Enter is
-            // `Send`; both act on the focused row, which is why they are
-            // matched separately rather than through one action.
+            // Normal-mode Space toggles the focused row; Enter (`Send`) activates it.
             Some(InputAction::ToggleSection) | Some(InputAction::FocusSidebar)
                 if key.code == KeyCode::Char(' ') =>
             {
@@ -103,13 +101,11 @@ impl SidePanel for SessionPanel {
             Some(InputAction::ToggleSection) => return toggle_focused_row(ctx),
             Some(InputAction::Send) => {
                 return match ctx.session.activate_focused() {
-                    SidebarActivation::ToggleSection | SidebarActivation::ToggleAgentNode(_) => {
+                    SidebarActivation::ToggleSection => {
                         ctx.session.toggle_focused();
                         PanelKey::Consumed
                     }
-                    SidebarActivation::InspectRun(run_id) => {
-                        PanelKey::Intent(TuiMsg::OpenRunDetail { run_id })
-                    }
+                    SidebarActivation::OpenMcp => PanelKey::Intent(TuiMsg::OpenMcpDialog),
                     // Opens the addressed subagent as a tab in the main buffer.
                     // Routed as an `Intent` rather than applied here: the panel
                     // does not own the tab set, and calling into the app
