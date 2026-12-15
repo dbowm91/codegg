@@ -311,3 +311,7 @@ composer's `✗` glyph and the status strip) and has to be what a full row drops
 `app::turn_submit::tests::a_long_failure_cannot_erase_the_blocked_project`, verified to fail against
 the pre-fix composition. Receipt `trust2-20261211T034627` is **16/16**, including the check that had
 been failing.
+
+## Source verification
+
+2026-12-15 — rechecked for closure on candidate HEAD `a7c1204cf` (source identical to `3c5078a58`): `crates/codegg-core/src/project_agent_trust.rs` (`AgentTrustState`, `ProjectAgentTrustStore`), `crates/codegg-tui/src/commands/startup_panels.rs::prepare_startup_panels`, `crates/codegg-tui/src/commands/agent_trust.rs`, `crates/codegg-tui/src/components/dialogs/project_agent_trust.rs`, `src/core/daemon_turns.rs` trust gate and its 7 tests, `architecture/workspace.md` create-on-miss registration, the copy-inventory commits, the external `trust2-20261211T034627` verdict (16/16), and the `s002-final-verification` logs. Closure record: `plans/closure/sessionless-ide-surface-corrective/002-status.md`.
