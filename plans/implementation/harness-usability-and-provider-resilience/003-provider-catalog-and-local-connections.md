@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Milestone 003 — Provider catalog and local connections
 
-Status: proposed
+Status: ready for handoff
 
 Repository baseline: `work/workorder2-20261215` at `7d6ecfe39`
 

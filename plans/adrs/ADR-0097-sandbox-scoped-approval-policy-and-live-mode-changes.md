@@ -1,8 +1,9 @@
 # ADR-0097: Sandbox-scoped approval policy and live approval-mode changes
 
-Status: proposed
+Status: accepted — owner acceptance recorded 2026-12-15
 
 Date: 2026-12-15
+Accepted: 2026-12-15
 
 Decision owners: repository owner (David Bowman)
 
@@ -110,6 +111,10 @@ Unit tests for category mapping, inside/outside sandbox read and write, stored D
 preflight finding gating, live policy revision at permission decision and pending approval
 re-evaluation; interactive-mode audit; live `tui-test` mid-turn /approval change during an agent
 turn; architecture/permission.md updated; policy/approval/sandbox guards and self-tests.
+
+## Acceptance record
+
+Accepted by the repository owner (David Bowman) on 2026-12-15 under work order 2, following the owner's direction that read-only and sandbox-abiding write events not require tool approvals and that /approval changes apply immediately during a turn. Acceptance authorizes M007 only; stored denials and sandbox enforcement remain unweakened.
 
 ## Supersession
 

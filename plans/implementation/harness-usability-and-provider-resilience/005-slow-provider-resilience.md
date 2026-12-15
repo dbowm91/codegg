@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Milestone 005 — Slow-provider resilience
 
-Status: proposed
+Status: ready for handoff
 
 Repository baseline: `work/workorder2-20261215` at `7d6ecfe39`
 

@@ -1,8 +1,9 @@
 # ADR-0098: Unbounded execution budgets with opt-in caps
 
-Status: proposed
+Status: accepted — owner acceptance recorded 2026-12-15
 
 Date: 2026-12-15
+Accepted: 2026-12-15
 
 Decision owners: repository owner (David Bowman)
 
@@ -98,6 +99,10 @@ Unit tests proving default limits never stop a turn on turn count/tokens/time; c
 at exact thresholds; compaction/continuation does not reset configured caps; progress-recovery
 still stops repeated no-progress loops; config schema/example validation; live multi-hour OpenScale
 run completes without budget stop.
+
+## Acceptance record
+
+Accepted by the repository owner (David Bowman) on 2026-12-15 under work order 2, after the owner answered the design question: no default cap, opt-in config only. Acceptance authorizes the execution-budget work of M006 only.
 
 ## Supersession
 

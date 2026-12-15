@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 
@@ -251,6 +251,17 @@ Repository baseline `7d6ecfe39` on branch `work/workorder2-20261215`.
 
 ## 10. Risks and decision points
 
+### Owner decisions recorded 2026-12-15
+
+1. Goal 2 is folded into Goal 6 display polish; no separate Goal 2 plan.
+2. Remove the Agent Runs section from the sessions panel; keep Subagents.
+3. Execution budget: no default cap; opt-in configuration.
+4. Eggpass integration: embed eggpass-auth OAuth (codegg owns OAuth UI, callbacks and persistence).
+5. Slow providers: no total deadline; long idle bound; cancellable at any time.
+6. /retry retries the failed orchestrator turn and shows failed subagents; no auto-restart.
+7. Wall-clock timeout: opt-in only, off by default (explicit config or guarded per-spawn).
+8. /models favorites: global user preferences.
+
 - OpenScale queue/TTFS can exceed 220 s; any idle bound below observed worst-case TTFS would recreate
   the failure. Defaults must be long and configurable, and total deadlines must not exist.
 - eggpass-auth dependency resolution may bring a second eggfetch-core version. If the workspace
@@ -277,15 +288,15 @@ honestly rather than claimed.
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| 001 | proposed | `plans/implementation/harness-usability-and-provider-resilience/001-session-panel-sections.md` | — | — |
-| 002 | proposed | `plans/implementation/harness-usability-and-provider-resilience/002-display-polish-and-subagent-tab.md` | — | — |
-| 003 | proposed | `plans/implementation/harness-usability-and-provider-resilience/003-provider-catalog-and-local-connections.md` | — | — |
-| 004 | proposed | `plans/implementation/harness-usability-and-provider-resilience/004-eggpass-oauth-providers.md` | — | 003, ADR-0094 |
-| 005 | proposed | `plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md` | — | ADR-0095 |
-| 006 | proposed | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | — | ADR-0096, ADR-0098 |
-| 007 | proposed | `plans/implementation/harness-usability-and-provider-resilience/007-approval-policy-and-live-mode.md` | — | ADR-0097 |
-| 008 | proposed | `plans/implementation/harness-usability-and-provider-resilience/008-model-display-and-picker.md` | — | — |
-| 009 | proposed | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | 003, 005, 006, 007, 008 |
+| 001 | ready | `plans/implementation/harness-usability-and-provider-resilience/001-session-panel-sections.md` | — | — |
+| 002 | ready | `plans/implementation/harness-usability-and-provider-resilience/002-display-polish-and-subagent-tab.md` | — | — |
+| 003 | ready | `plans/implementation/harness-usability-and-provider-resilience/003-provider-catalog-and-local-connections.md` | — | — |
+| 004 | ready | `plans/implementation/harness-usability-and-provider-resilience/004-eggpass-oauth-providers.md` | — | 003, ADR-0094 |
+| 005 | ready | `plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md` | — | ADR-0095 |
+| 006 | ready | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | — | ADR-0096, ADR-0098 |
+| 007 | ready | `plans/implementation/harness-usability-and-provider-resilience/007-approval-policy-and-live-mode.md` | — | ADR-0097 |
+| 008 | ready | `plans/implementation/harness-usability-and-provider-resilience/008-model-display-and-picker.md` | — | — |
+| 009 | ready | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | 003, 005, 006, 007, 008 |
 
 ## Source verification
 

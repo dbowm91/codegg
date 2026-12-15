@@ -1,8 +1,9 @@
 # ADR-0094: Embedded Eggpass OAuth provider connections
 
-Status: proposed
+Status: accepted — owner acceptance recorded 2026-12-15
 
 Date: 2026-12-15
+Accepted: 2026-12-15
 
 Decision owners: repository owner (David Bowman)
 
@@ -118,6 +119,10 @@ exchange, refresh, cancel), credential persistence/redaction tests, adapter wire
 field stripping/stream/store and x.ai chat completions, setup catalog and provider guards, and
 `scripts/verify.sh quick`. Any live interactive sign-in evidence is recorded separately with its
 limits.
+
+## Acceptance record
+
+Accepted by the repository owner (David Bowman) on 2026-12-15 under work order 2, after the owner answered the design question by selecting embedded eggpass-auth OAuth over using the local eggpass proxy as an upstream or rewriting OAuth. Acceptance authorizes M004 only; it adds no OAuth provider beyond x.ai and ChatGPT and does not change existing API-key/bearer/local connection semantics.
 
 ## Supersession
 

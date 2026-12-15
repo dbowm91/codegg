@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Milestone 007 — Approval policy and live mode
 
-Status: proposed
+Status: ready for handoff
 
 Repository baseline: `work/workorder2-20261215` at `7d6ecfe39`
 

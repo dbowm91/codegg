@@ -1,8 +1,9 @@
 # ADR-0095: Provider inference idle bounds and pre-output retry policy
 
-Status: proposed
+Status: accepted — owner acceptance recorded 2026-12-15
 
 Date: 2026-12-15
+Accepted: 2026-12-15
 
 Decision owners: repository owner (David Bowman)
 
@@ -100,6 +101,10 @@ Unit tests for timeout classification, idle reset on stream events, retry before
 output, Retry-After handling, attempt bounds, cancellation during each wait phase and config
 overrides; architecture docs re-checked; a live OpenScale `deepseek/deepseek-v4.1-flash` call with
 long TTFS completes without timeout and is captured in receipts.
+
+## Acceptance record
+
+Accepted by the repository owner (David Bowman) on 2026-12-15 under work order 2, after the owner answered the design question: no total deadline and a long idle bound, cancellable at any time. Acceptance authorizes M005 only.
 
 ## Supersession
 

@@ -1,8 +1,9 @@
 # ADR-0096: Subagent autonomy, opt-in wall clock, and orchestrator control
 
-Status: proposed
+Status: accepted — owner acceptance recorded 2026-12-15
 
 Date: 2026-12-15
+Accepted: 2026-12-15
 
 Decision owners: repository owner (David Bowman)
 
@@ -106,6 +107,10 @@ Tests for default no timeout, config opt-in, per-spawn floor refusal, timeout fa
 notification persistence/delivery when orchestrator fails and later retries, restart of a
 provider-timeout child, no auto-restart by /retry, stopped-status display, task action ownership
 and duplication guards; live OpenScale subagent/orchestrator runs.
+
+## Acceptance record
+
+Accepted by the repository owner (David Bowman) on 2026-12-15 under work order 2, after the owner answered the design questions: wall-clock timeout opt-in only, off by default; /retry retries the failed orchestrator turn and shows failed subagents without auto-restarting them; all terminal outcomes are reported. Acceptance authorizes M006 together with ADR-0098.
 
 ## Supersession
 
