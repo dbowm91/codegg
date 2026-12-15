@@ -1,6 +1,8 @@
 # Sessionless IDE surface corrective Milestone S001 — Closure Status
 
-Status: corrective pass required
+Status: corrective pass complete — F1 (the listing rule) closed by S005 (`005-status.md`);
+F2 (the Goal panel placeholder) discharged by S006 (`006-status.md`). The findings and
+measurements below are retained as the historical 2026-12-11 review record.
 
 Source implementation plan:
 
