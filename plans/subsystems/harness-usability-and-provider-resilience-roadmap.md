@@ -293,10 +293,10 @@ honestly rather than claimed.
 | 003 | closed | `plans/implementation/harness-usability-and-provider-resilience/003-provider-catalog-and-local-connections.md` | `plans/closure/harness-usability-and-provider-resilience/003-status.md` | — |
 | 004 | closed | `plans/implementation/harness-usability-and-provider-resilience/004-eggpass-oauth-providers.md` | `plans/closure/harness-usability-and-provider-resilience/004-status.md` | — |
 | 005 | closed | `plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md` | `plans/closure/harness-usability-and-provider-resilience/005-status.md` | — |
-| 006 | ready | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | — | ADR-0096, ADR-0098 |
+| 006 | closed | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | `plans/closure/harness-usability-and-provider-resilience/006-status.md` | — |
 | 007 | ready | `plans/implementation/harness-usability-and-provider-resilience/007-approval-policy-and-live-mode.md` | — | ADR-0097 |
 | 008 | ready | `plans/implementation/harness-usability-and-provider-resilience/008-model-display-and-picker.md` | — | — |
-| 009 | ready | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | 003, 005, 006, 007, 008 |
+| 009 | ready | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | 003, 005, 007, 008 |
 | 010 | closed | `plans/implementation/harness-usability-and-provider-resilience/010-durable-provider-registration-and-openscale-reasoning-wire.md` | `plans/closure/harness-usability-and-provider-resilience/010-status.md` | — |
 
 ## Source verification
@@ -306,3 +306,5 @@ Verified 2026-12-15 against repository baseline `7d6ecfe39` for the named module
 against the cited external sources in the plans and ADRs. Status rows for 005 and 010 verified
 closed 2026-12-16 against `9d945e8b4` (Milestone 005 + Milestone 010 implementation) and the
 live receipt under `/Users/davidbowman/projects/screenshots/workorder2/receipts/005-slow-provider/`.
+Status row 006 verified closed 2026-12-16 against `9b48c2bf0` and the clean receipt under
+`/Users/davidbowman/projects/screenshots/workorder2/receipts/006-subagent-retry/`.

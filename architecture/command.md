@@ -405,8 +405,9 @@ without removing a behaviour. M003 of
 spellings and added the two parents `/edit` and `/tool`, taking it to **81**,
 and M007 of the same line added `/statusline`, taking it to **82** at catalog
 version **20**. The snippet line then added `/snippet`, taking it to **83** at
-catalog version **23**. The retry line then added `/retry`, taking it to **84**
-at catalog version **24**.
+catalog version **23**. The `/test history` line then took the catalog to
+version **24**. The retry line then added `/retry`, taking it to **84** at
+catalog version **25**.
 The two rows the reconciliation restores are `/advisor`, a daemon effect on
 the shared advisor resolver, and `/toast`, a frontend effect that reads the
 retained notification history.
@@ -915,3 +916,14 @@ argument forms (`""`, `add`, `edit`, `delete`, `import`, `export`) and one
 pass replaced were **82** built-in rows, **77** variants, **152** argument
 forms and **64** frontend-effect forms; every one of them was measured against
 the source rather than adjusted to make a test pass.
+
+Re-verified 2026-12-16 for Milestone 006: `/retry` is the **84**th built-in row
+over **79** `BuiltinSlashAction` variants, and the daemon catalog carries **84**
+identities over **159** forms at catalog version **25** (`catalog_ids=84`,
+`composer_rows=84`, `builtin_rows=79`, `dispatch_arms=79`, `effect_rows=89` from
+`scripts/command_surface_census.py`). The catalog-version sentence was corrected
+from 24 to 25 after `/test history` was found to hold version 24; the retry line
+added `/retry`, one daemon-effect command form at catalog id `retry`, and one
+`BuiltinSlashAction::Retry` variant, verified against
+`crates/codegg-core/src/command_catalog.rs` and
+`crates/codegg-tui/src/command.rs`.
