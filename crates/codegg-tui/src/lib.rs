@@ -3523,6 +3523,173 @@ mod async_cmd_tests {
     }
 
     #[test]
+    fn reasoning_write_refreshes_policy_revision_for_the_next_approval_change() {
+        use codegg::protocol::core::{ApprovalModeDto, ReasoningOverride, SandboxProfileDto};
+        let mut app = make_test_app();
+        let snapshot_request = app.policy_ui.request.begin();
+        crate::commands::policy::apply_snapshot_loaded(
+            &mut app,
+            snapshot_request,
+            crate::commands::policy::PolicySnapshotReason::StartupRestore,
+            Some(live_policy_preference(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                0,
+            )),
+            Some(live_policy_snapshot(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                0,
+            )),
+            None,
+        );
+
+        let reasoning_request = app.ui_state.reasoning_request.begin();
+        let previous = app.ui_state.reasoning_mode.clone();
+        let mut preference = live_policy_preference(
+            ApprovalModeDto::Interactive,
+            SandboxProfileDto::WorkspaceWrite,
+            1,
+        );
+        preference.reasoning_selection = Some(ReasoningOverride::Effort {
+            level: "max".to_string(),
+        });
+        crate::commands::reasoning::apply_preference_updated(
+            &mut app,
+            reasoning_request,
+            Some(preference),
+            previous,
+            None,
+        );
+
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(1),
+            "the policy cache must adopt the reasoning write's revision"
+        );
+        crate::commands::policy::request_policy_change(
+            &mut app,
+            Some(codegg_core::approval::ApprovalMode::Yolo),
+            None,
+        );
+        assert_eq!(
+            app.dialog_state
+                .pending_policy_confirm
+                .as_ref()
+                .and_then(|pending| pending.expected_revision),
+            Some(1),
+            "the approval confirmation must carry the revision the reasoning write produced"
+        );
+    }
+
+    #[test]
+    fn model_and_task_model_writes_adopt_across_the_shared_preference_revision() {
+        use codegg::protocol::core::{
+            ApprovalModeDto, ReasoningMode, ReasoningOverride, SandboxProfileDto,
+        };
+        let mut app = make_test_app();
+        let snapshot_request = app.policy_ui.request.begin();
+        crate::commands::policy::apply_snapshot_loaded(
+            &mut app,
+            snapshot_request,
+            crate::commands::policy::PolicySnapshotReason::StartupRestore,
+            Some(live_policy_preference(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                2,
+            )),
+            Some(live_policy_snapshot(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                2,
+            )),
+            None,
+        );
+        app.prompt_state.task_model_choice = Some(crate::app::state::TaskModelChoice {
+            connection: Some("openscale-live".to_string()),
+            model: Some("deepseek/deepseek-v4.1-flash".to_string()),
+            revision: 2,
+            from_preference: true,
+        });
+
+        let mut model_preference = live_policy_preference(
+            ApprovalModeDto::Interactive,
+            SandboxProfileDto::WorkspaceWrite,
+            8,
+        );
+        model_preference.reasoning_selection = Some(ReasoningOverride::Effort {
+            level: "max".to_string(),
+        });
+        app.apply_model_select_persisted(
+            "openscale/deepseek/deepseek-v4.1-flash".to_string(),
+            Some(model_preference),
+            None,
+        );
+        assert_eq!(app.ui_state.reasoning_preference_revision, Some(8));
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(8)
+        );
+        assert_eq!(
+            app.prompt_state
+                .task_model_choice
+                .as_ref()
+                .map(|choice| choice.revision),
+            Some(8)
+        );
+        assert_eq!(
+            app.ui_state.reasoning_mode,
+            ReasoningMode::Effort("max".to_string())
+        );
+
+        let saved_request = app.dialog_state.task_model_pref_request.begin();
+        crate::commands::work_orders::apply_task_model_pref_saved(
+            &mut app,
+            saved_request,
+            Some(9),
+            None,
+        );
+        assert_eq!(app.ui_state.reasoning_preference_revision, Some(9));
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(9)
+        );
+        assert_eq!(
+            app.prompt_state
+                .task_model_choice
+                .as_ref()
+                .map(|choice| choice.revision),
+            Some(9)
+        );
+
+        app.apply_model_select_persisted(
+            "openscale/deepseek/deepseek-v4.1-flash".to_string(),
+            Some(live_policy_preference(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                5,
+            )),
+            None,
+        );
+        assert_eq!(
+            app.ui_state.reasoning_preference_revision,
+            Some(9),
+            "a late completion with an old revision must not move the cache backwards"
+        );
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(9)
+        );
+        assert_eq!(
+            app.prompt_state
+                .task_model_choice
+                .as_ref()
+                .map(|choice| choice.revision),
+            Some(9)
+        );
+    }
+
+    #[test]
     fn a_live_interactive_policy_update_keeps_pending_permission_dialogs() {
         use codegg::protocol::core::{ApprovalModeDto, SandboxProfileDto};
         let mut app = make_test_app();

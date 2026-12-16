@@ -1837,6 +1837,7 @@ pub enum TuiCommand {
     /// snapshotted its model.
     TaskModelPrefSaved {
         request_id: u64,
+        revision: Option<u64>,
         error: Option<String>,
     },
     /// Global dashboard page completion. One

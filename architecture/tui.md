@@ -876,6 +876,17 @@ write puts the daemon's last known value back and surfaces the typed refusal
 `reasoning_vocabulary_unsupported`, `reasoning_capability_unsupported`) instead
 of swallowing it.
 
+**One revision backs every runtime preference (M011).** `RuntimePreferenceStore`
+keeps approval mode, sandbox profile, network intent, last model, task model and
+reasoning selection in one row, so any successful preference read or write
+advances the same revision and invalidates every other axis's cached
+compare-and-set value. The TUI therefore adopts each daemon-returned revision
+across the reasoning, policy and task-model caches through
+`App::adopt_runtime_preference_revision` (monotonic, so a late completion never
+moves a cache backwards). Without that, `/reasoning` followed by `/approval` —
+or the reverse — fails with `preference_conflict` before the daemon has any
+genuine concurrent writer.
+
 Because the selection is daemon state, the turn carries **no** explicit
 override: `TurnSubmit.reasoning` is `None`, so the daemon's persisted
 selection applies. Sending the frontend's copy as an override made the local
@@ -10422,3 +10433,12 @@ CoreResponse::ModelFavorites, CoreRequest::ModelFavoritesGet,
 CoreRequest::ModelFavoritesSet}`, `src/core/daemon_ops.rs`,
 `scripts/check_model_select_convergence.py`, and
 `crates/codegg-tui/tests/tui_render/tui_model_selection_persist.inc`.
+
+Verified 2026-12-16 for shared runtime-preference revisions against
+`crates/codegg-core/src/approval.rs::RuntimePreferenceStore`,
+`crates/codegg-tui/src/app/mod.rs::adopt_runtime_preference_revision`,
+`crates/codegg-tui/src/commands/reasoning.rs::{apply_preference_updated,apply_preference_loaded}`,
+`crates/codegg-tui/src/commands/policy.rs::{apply_snapshot_loaded,apply_policy_updated}`,
+`crates/codegg-tui/src/commands/work_orders.rs::{apply_task_model_prefetched,apply_sheet_prefetched,apply_task_model_pref_saved}`,
+`crates/codegg-tui/src/app/commands.rs::TuiCommand::TaskModelPrefSaved`, and
+`crates/codegg-tui/src/runtime/command_dispatch.rs`.

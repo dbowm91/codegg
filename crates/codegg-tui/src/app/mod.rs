@@ -10776,6 +10776,38 @@ impl App {
         );
     }
 
+    /// Adopt a daemon runtime-preference revision across every compare-and-set cache; monotonic.
+    pub fn adopt_runtime_preference_revision(&mut self, revision: u64) -> u64 {
+        let mut adopted = revision;
+        if let Some(current) = self.ui_state.reasoning_preference_revision {
+            adopted = adopted.max(current);
+        }
+        if let Some(current) = self
+            .policy_ui
+            .cached
+            .as_ref()
+            .and_then(|view| view.revision)
+        {
+            adopted = adopted.max(current);
+        }
+        if let Some(current) = self
+            .prompt_state
+            .task_model_choice
+            .as_ref()
+            .map(|choice| choice.revision)
+        {
+            adopted = adopted.max(current);
+        }
+        self.ui_state.reasoning_preference_revision = Some(adopted);
+        if let Some(view) = self.policy_ui.cached.as_mut() {
+            view.revision = Some(adopted);
+        }
+        if let Some(choice) = self.prompt_state.task_model_choice.as_mut() {
+            choice.revision = adopted;
+        }
+        adopted
+    }
+
     /// Completion for [`Self::persist_model_selection`].
     ///
     /// The daemon's durable selection is what actually runs, so a refused
@@ -10789,11 +10821,9 @@ impl App {
         error: Option<String>,
     ) {
         let Some(error) = error else {
-            // The daemon returned the row it wrote; adopt its revision and
-            // reasoning selection so the *next* selection carries a current
-            // expected revision instead of a stale one.
+            // The daemon returned the row it wrote; adopt it so the next write is current.
             if let Some(preference) = preference {
-                self.ui_state.reasoning_preference_revision = Some(preference.revision);
+                self.adopt_runtime_preference_revision(preference.revision);
                 self.ui_state.reasoning_mode =
                     codegg::protocol::core::ReasoningMode::from(preference.reasoning_selection);
             }

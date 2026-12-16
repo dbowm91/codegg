@@ -199,6 +199,7 @@ pub(crate) fn apply_task_model_prefetched(
     if !route.matches(&check) {
         return;
     }
+    let revision = app.adopt_runtime_preference_revision(revision);
     app.prompt_state.task_model_choice = Some(TaskModelChoice {
         connection,
         model,
@@ -484,10 +485,11 @@ pub(crate) fn apply_sheet_prefetched(
         return;
     };
     // Cache the daemon preference for model resolution.
+    let task_pref_revision = app.adopt_runtime_preference_revision(data.task_pref_revision);
     app.prompt_state.task_model_choice = Some(TaskModelChoice {
         connection: data.task_connection.clone(),
         model: data.task_model.clone(),
-        revision: data.task_pref_revision,
+        revision: task_pref_revision,
         from_preference: data.task_model.is_some(),
     });
     let (model, from_pref, fallback_notice) = resolve_task_model(app);
@@ -2369,6 +2371,7 @@ fn persist_task_model_best_effort(app: &mut App, model: Option<String>) {
             let Some(core_client) = core_client else {
                 return Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some("Core unavailable; Task model was not remembered".to_string()),
                 });
             };
@@ -2384,22 +2387,25 @@ fn persist_task_model_best_effort(app: &mut App, model: Option<String>) {
                 .await
             {
                 Ok(CoreResponse::ApprovalPreference { preference }) => {
-                    let _ = preference;
                     Some(TuiCommand::TaskModelPrefSaved {
                         request_id,
+                        revision: Some(preference.revision),
                         error: None,
                     })
                 }
                 Ok(CoreResponse::Error { code, message }) => Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some(format!("{code}: {message}")),
                 }),
                 Ok(_) => Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some("Unexpected response while saving Task model".to_string()),
                 }),
                 Err(error) => Some(TuiCommand::TaskModelPrefSaved {
                     request_id,
+                    revision: None,
                     error: Some(error.to_string()),
                 }),
             }
@@ -2415,7 +2421,12 @@ fn persist_task_model_best_effort(app: &mut App, model: Option<String>) {
 
 /// Apply the best-effort Task-model persist. Warn-only; never touches
 /// the prompt, the transcript, or the created WorkOrder.
-pub(crate) fn apply_task_model_pref_saved(app: &mut App, request_id: u64, error: Option<String>) {
+pub(crate) fn apply_task_model_pref_saved(
+    app: &mut App,
+    request_id: u64,
+    revision: Option<u64>,
+    error: Option<String>,
+) {
     if let Some(error) = error {
         if app
             .dialog_state
@@ -2427,6 +2438,9 @@ pub(crate) fn apply_task_model_pref_saved(app: &mut App, request_id: u64, error:
             ));
         }
         return;
+    }
+    if let Some(revision) = revision {
+        app.adopt_runtime_preference_revision(revision);
     }
     let _ = app.dialog_state.task_model_pref_request.finish(request_id);
 }

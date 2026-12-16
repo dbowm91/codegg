@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19537
+ceiling = 19540
 banked_on = "2026-12-16"
-banked_at = "56c6a39c23035842eb497c7a2d2124604ec54fcf"
-reason = "Milestone 008 model display reconciliation and /models favorites tests"
+banked_at = "03a3dbb2417774d8c27b1e25c3781de6d527c6aa"
+reason = "M011 shared runtime-preference revision adoption: three focused regression tests for cross-cache revision adoption in TUI policy/reasoning/model/task-model preferences"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -327,7 +327,8 @@ pub(crate) fn apply_snapshot_loaded(
     if !app.policy_ui.request.finish(request_id) {
         return;
     }
-    let view = view_from_dtos(&preference, &snapshot);
+    let mut view = view_from_dtos(&preference, &snapshot);
+    view.revision = Some(app.adopt_runtime_preference_revision(preference.revision));
     app.policy_ui.cached_model = Some((
         preference.last_provider_connection_id.clone(),
         preference.last_model_id.clone(),
@@ -744,7 +745,8 @@ pub(crate) fn apply_policy_updated(
     }
     // Prefer the refreshed effective snapshot; fall back to rendering the
     // confirmed preference with unknown enforcement (marked as such).
-    let view = match snapshot {
+    let adopted_revision = app.adopt_runtime_preference_revision(preference.revision);
+    let mut view = match snapshot {
         Some(ref snapshot) => view_from_dtos(&preference, snapshot),
         None => EffectivePolicyView {
             requested_mode: ApprovalMode::parse(preference.approval_mode.as_str())
@@ -760,9 +762,10 @@ pub(crate) fn apply_policy_updated(
             enforcement_summary: String::new(),
             reviewer_available: false,
             reviewer_detail: "effective snapshot refresh pending".to_string(),
-            revision: Some(preference.revision),
+            revision: Some(adopted_revision),
         },
     };
+    view.revision = Some(adopted_revision);
     app.policy_ui.cached_model = Some((
         preference.last_provider_connection_id.clone(),
         preference.last_model_id.clone(),

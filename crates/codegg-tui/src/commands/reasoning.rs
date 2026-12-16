@@ -225,7 +225,7 @@ pub(crate) fn apply_preference_updated(
     if !app.ui_state.reasoning_request.finish(request_id) {
         return;
     }
-    app.ui_state.reasoning_preference_revision = Some(preference.revision);
+    app.adopt_runtime_preference_revision(preference.revision);
     let daemon_mode = ReasoningMode::from(preference.reasoning_selection.clone());
     let corrected = daemon_mode != app.ui_state.reasoning_mode;
     app.ui_state.reasoning_mode = daemon_mode.clone();
@@ -336,7 +336,7 @@ pub(crate) fn apply_preference_loaded(
     if !app.ui_state.reasoning_request.finish(request_id) {
         return;
     }
-    app.ui_state.reasoning_preference_revision = Some(preference.revision);
+    app.adopt_runtime_preference_revision(preference.revision);
     app.ui_state.reasoning_mode = ReasoningMode::from(preference.reasoning_selection.clone());
 }
 
@@ -405,6 +405,7 @@ mod tests {
     /// with a canned answer.
     struct ReasoningDaemon {
         writes: RecordedWrites,
+        expected_revisions: Arc<Mutex<Vec<Option<u64>>>>,
         reply: Arc<Mutex<CoreResponse>>,
         /// How many catalog refreshes it was asked for.
         model_refreshes: Arc<Mutex<u32>>,
@@ -425,6 +426,7 @@ mod tests {
             (
                 Arc::new(Self {
                     writes: Arc::clone(&writes),
+                    expected_revisions: Arc::new(Mutex::new(Vec::new())),
                     reply: Arc::new(Mutex::new(reply)),
                     model_refreshes: Arc::new(Mutex::new(0)),
                     publish_capability,
@@ -459,8 +461,15 @@ mod tests {
             request: RequestEnvelope<CoreRequest>,
         ) -> Result<CoreResponse, AppError> {
             match request.payload {
-                CoreRequest::ReasoningPreferenceSet { selection, .. } => {
+                CoreRequest::ReasoningPreferenceSet {
+                    selection,
+                    expected_revision,
+                } => {
                     self.writes.lock().expect("writes lock").push(selection);
+                    self.expected_revisions
+                        .lock()
+                        .expect("revisions lock")
+                        .push(expected_revision);
                     Ok(self.reply.lock().expect("reply lock").clone())
                 }
                 CoreRequest::CommandExecute { request } if request.command_id == "models" => {
@@ -576,6 +585,77 @@ mod tests {
             "the daemon's response drives the local display"
         );
         assert_eq!(app.ui_state.reasoning_preference_revision, Some(7));
+    }
+
+    #[tokio::test]
+    async fn a_policy_update_refreshes_the_expected_revision_for_the_next_reasoning_write() {
+        let mut reply_preference = preference(Some(ReasoningOverride::Effort {
+            level: "max".to_string(),
+        }));
+        reply_preference.revision = 12;
+        let (daemon, _writes) = ReasoningDaemon::new(CoreResponse::ReasoningPreference {
+            preference: reply_preference,
+        });
+        let expected_revisions = Arc::clone(&daemon.expected_revisions);
+        let (mut app, mut rx) = app_with_daemon(daemon);
+        app.agent_state.current_model = "minimax/minimax-m3".to_string();
+        app.record_reasoning_capability(
+            "minimax-m3",
+            Some(capability(
+                ReasoningCapabilityAxis::Supported,
+                &["low", "medium", "high"],
+                ReasoningCapabilityAxis::Supported,
+            )),
+        );
+
+        let request_id = app.policy_ui.request.begin();
+        let mut policy_preference = preference(None);
+        policy_preference.revision = 11;
+        policy_preference.approval_mode = codegg::protocol::core::ApprovalModeDto::Yolo;
+        crate::commands::policy::apply_policy_updated(
+            &mut app,
+            request_id,
+            Some(policy_preference),
+            None,
+            None,
+        );
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(11)
+        );
+        assert_eq!(app.ui_state.reasoning_preference_revision, Some(11));
+
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
+        let command = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a completion arrives")
+            .expect("the channel is open");
+        let TuiCommand::ReasoningPreferenceUpdated {
+            request_id,
+            preference,
+            previous,
+            error,
+        } = command
+        else {
+            panic!("expected a reasoning preference completion");
+        };
+        assert!(error.is_none(), "the write was refused: {error:?}");
+        assert_eq!(
+            expected_revisions
+                .lock()
+                .expect("revisions lock")
+                .as_slice(),
+            &[Some(11)],
+            "the reasoning write must carry the revision the policy update returned"
+        );
+
+        apply_preference_updated(&mut app, request_id, preference, previous, None);
+        assert_eq!(app.ui_state.reasoning_preference_revision, Some(12));
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(12),
+            "the reasoning update's revision must reach the policy cache"
+        );
     }
 
     #[tokio::test]

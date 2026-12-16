@@ -2012,9 +2012,13 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app, request_id, route, connection, model, revision, error,
             );
         }
-        TuiCommand::TaskModelPrefSaved { request_id, error } => {
+        TuiCommand::TaskModelPrefSaved {
+            request_id,
+            revision,
+            error,
+        } => {
             super::super::commands::work_orders::apply_task_model_pref_saved(
-                app, request_id, error,
+                app, request_id, revision, error,
             );
         }
         TuiCommand::WorkOrderTriggerCreated {
