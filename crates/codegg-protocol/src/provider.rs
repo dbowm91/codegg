@@ -1229,6 +1229,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_openscale_ladder_offers_its_efforts_and_disable() {
+        let capability = capability(
+            ReasoningCapabilityAxis::Supported,
+            &["low", "high", "max"],
+            ReasoningCapabilityAxis::Supported,
+            ReasoningCapabilityAxis::Unknown,
+        );
+        let set = reasoning_options(Some(&capability));
+        assert!(!set.fallback);
+        assert_eq!(
+            set.options,
+            vec![
+                ReasoningMode::Inherit,
+                ReasoningMode::Effort("low".to_string()),
+                ReasoningMode::Effort("high".to_string()),
+                ReasoningMode::Effort("max".to_string()),
+                ReasoningMode::Off,
+            ]
+        );
+    }
+
     /// A model that permits no disable offers no disable.
     #[test]
     fn capability_without_disable_offers_no_off_option() {

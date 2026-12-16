@@ -646,7 +646,7 @@ impl AgentLoop {
         let tools = request.tools.take();
         self.lifecycle
             .set_phase(crate::agent::coordinator::TurnPhase::ProviderInvocation);
-        let turn_retry = crate::provider::RetryContext::for_operation();
+        let turn_retry = crate::provider::RetryContext::for_provider_inference();
         let received =
             crate::agent::provider_turn::ProviderTurnAdapter::receive_with_retry_context(
                 self,

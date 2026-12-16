@@ -504,12 +504,22 @@ authority" in `architecture/provider.md`.
 inline `api_key` field.
 
 **There is no per-provider chunk deadline, and none is configurable.**
-Per-chunk stream deadlines are owned by the agent layer, which already bounds
-a long stream (`STREAM_SETUP_TIMEOUT` of 120 s for the first event and
-`STREAM_IDLE_TIMEOUT` of 90 s between events). A provider-level deadline
-below the agent's own idle timeout fires first and reports a slow but valid
-stream as a provider error, so no provider sets one — and there is no
-configuration key that could reintroduce one.
+Per-chunk stream deadlines are owned by the agent layer. The legacy
+`chunk_timeout` key is retired and inert: it is not a `ProviderConfig`
+field, a legacy key is ignored on load and reload, and it must not be
+reintroduced as a working setting.
+
+`timeout: Option<ProviderTimeout>` configures the agent-layer inference
+bounds additively. `ProviderTimeout` is an untagged enum with three shapes:
+an integer `Ms(u64)` (one inactivity bound in milliseconds applied to setup,
+first event and inter-event idle), `Disabled(bool)` (`true` removes the
+inactivity bounds; `false` selects defaults), and
+`Phases(ProviderTimeoutPhases)` with optional `setup_ms`, `first_event_ms`,
+`idle_ms` and `retry_attempts`. Omitted phase fields default to 300000 ms,
+300000 ms, 180000 ms, and 3 attempts (ceiling 8). `deny_unknown_fields`
+rejects any other key such as `total_ms`; `Config::validate` rejects zero
+bounds and `retry_attempts` outside 1-8. No shape represents a total request
+deadline.
 
 ### AuthConfig (`schema.rs:16`)
 
@@ -869,6 +879,15 @@ cargo test -p codegg-config -- validation   # validation tests
 - `docs/browser.md` — browser review settings and the review loop
 
 ## Source verification
+
+Verified 2026-12-16 for `ProviderTimeout`, `ProviderTimeoutPhases`,
+`ResolvedProviderTimeout`, the configurable inference defaults and
+`Config::validate` checks against `crates/codegg-config/src/schema.rs`;
+retired-key inertness against `retired_chunk_timeout_key_is_inert_when_loaded`
+in `crates/codegg-config/src/paths.rs` and
+`watcher_reloads_yaml_and_ignores_retired_config_keys` in
+`crates/codegg-config/src/watcher.rs`; and the resolved per-provider bounds
+in `src/agent/provider_turn.rs`. `chunk_timeout` is not a schema field.
 
 Verified 2026-12-09 against `ConnectionDeclaration::resolve`, `ConnectionDeclaration::validation_errors`, `Config::validate`, and `is_grammar_safe_name` in `crates/codegg-config/src/schema.rs`; `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `qualified_model::is_grammar_safe_name` and `model_address` in `crates/codegg-core/src/session/qualified_model.rs`; and the `connections.work-anthropic` block in `codegg.example.jsonc`.
 

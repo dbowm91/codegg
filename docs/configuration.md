@@ -157,7 +157,7 @@ the file from loading. Validate changes before relying on them.
 | Key | Accepted shapes |
 |---|---|
 | `autoupdate` | `true` / `false`, or a string. **Not** an object. This setting is inert; run `codegg upgrade` explicitly. |
-| `provider.<id>.timeout` | An integer number of **milliseconds**, or a boolean. `"60s"` is rejected. |
+| `provider.<id>.timeout` | An integer number of **milliseconds** (one inactivity bound applied to setup, first event and idle), a boolean (`true` disables inactivity bounds; `false` uses defaults), or an object with optional positive `setup_ms`, `first_event_ms`, `idle_ms`, and `retry_attempts` (1-8). Defaults: 300000 / 300000 / 180000 ms and 3 attempts. A duration string such as `"60s"` is rejected; no shape is a total deadline. |
 | `lsp` | `false`, or a map keyed by **server id**. |
 | `formatter` | `false`, or a map keyed by **file extension**. |
 | `plugin` | An array of path strings or `[path, options]` entries. |
@@ -335,3 +335,9 @@ Verified 2026-12-16 against `ConnectionDeclaration::resolve` in
 `src/core/eggpool.rs`: OAuth providers (`xai_oauth`, `chatgpt_oauth`) have no
 config declaration; `codegg.example.jsonc` states that they are connected
 through `/connect` and never declares OAuth token material.
+
+Verified 2026-12-16 for `provider.<id>.timeout` accepted shapes, defaults and
+validation against `ProviderTimeout`, `ProviderTimeoutPhases`,
+`ResolvedProviderTimeout` and `Config::validate` in
+`crates/codegg-config/src/schema.rs`; `provider_timeout_bounds` in
+`src/agent/provider_turn.rs`; and `codegg.example.jsonc`.

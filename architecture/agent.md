@@ -238,8 +238,9 @@ one.
 
 ### Provider-turn attempt safety (execution-reliability M001)
 
-Each logical turn runs at most 3 attempts under one UUID-scoped attempt
-chain. Every attempt publishes `ProviderAttemptStarted`; failures publish
+Each logical provider call runs up to the configured attempt bound (default
+3, ceiling 8) under one UUID-scoped attempt chain, with no wall-clock chain
+deadline. Every attempt publishes `ProviderAttemptStarted`; failures publish
 `ProviderAttemptFailed` (secret-safe `error_class`, `visible_output`,
 `will_retry`); abandonment after visible output publishes
 `ProviderAttemptSuperseded` instead of replaying.
@@ -250,10 +251,15 @@ chain. Every attempt publishes `ProviderAttemptStarted`; failures publish
   `interrupted after visible output (attempt <id>, class <class>)` stream
   error. The partial buffer is discarded, so an abandoned tool-call start
   is never executed and two generations never merge.
+- Provider inference has no total wall-clock deadline. Inactivity bounds
+  resolve per selected provider (`provider.<id>.timeout`, default 300 s
+  setup, 300 s first event, 180 s inter-event idle) and the idle timer resets
+  on every decoded event; `Disabled(true)` removes the inactivity bounds.
 - Backoff is bounded exponential (1s/2s/4s, 30s cap) with full jitter;
-  a capped server `Retry-After` hint raises the floor. Sleeps and the
-  inter-event loop observe the turn `cancel_rx`; cancellation returns a
-  `provider turn cancelled` error with no further attempt.
+  a server `Retry-After` hint, honored up to 60 s, raises the floor. Sleeps,
+  setup/first-event waits, the inter-event loop and active streams observe
+  the turn `cancel_rx`; cancellation returns a prompt cancellation error with
+  no further attempt.
 - The same provider object and request are reused; session-selected
   provider/model never changes here. Attempt diagnostics log only
   provider/model logical IDs plus error class — never credentials or URLs.
@@ -1655,6 +1661,15 @@ verification remains authoritative.
 - [scheduler.md](scheduler.md) — global admission scheduler
 
 ## Source Verification
+
+Verified 2026-12-16 for provider-turn timeout and retry policy against
+`ProviderTimeout`, `ProviderTimeoutPhases` and `ResolvedProviderTimeout` in
+`crates/codegg-config/src/schema.rs`; `provider_timeout_bounds`,
+`stream_idle_timeout`, `next_event_with_idle_timeout` and `retry_delay` in
+`src/agent/provider_turn.rs`; and `RetryContext::for_provider_inference` /
+`for_operation` in `crates/codegg-providers/src/retry.rs`. This supersedes
+the fixed `MAX_ATTEMPTS` 3 and fixed timeout constants recorded in the
+2026-10-06 and 2026-10-23 entries below.
 
 Verified 2026-10-06 against source. Corrected: `AgentLoop` field count
 32 → 34 (all 34 names now listed, `src/agent/loop.rs:86` — the count has

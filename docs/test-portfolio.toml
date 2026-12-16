@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19404
+ceiling = 19442
 banked_on = "2026-12-16"
-banked_at = "fefd41d512733c072363de99cc54998bf3ff160c"
-reason = "Plan 004 OAuth providers: credential/OAuth storage, eggpass-provider adapter shaping, daemon OAuth flow integration (x.ai device, ChatGPT loopback), TUI /connect OAuth flow states + completion dispatch"
+banked_at = "a9818a64d385663bc4d4fd4f5c981ad71c87d164"
+reason = "plan 010 durable provider registration, OpenScale reasoning wire, and capability regression tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

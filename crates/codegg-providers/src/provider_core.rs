@@ -27,10 +27,12 @@ pub const MAX_BUFFER_SIZE: usize = 1024 * 1024;
 /// client-level absolute `total`: Eggfetch 0.2.0 enforces `Timeout.total`
 /// as one absolute deadline through response-body EOF (including
 /// `bytes_stream()`), so a client-global 60s total would terminate healthy
-/// long model streams. Long-stream liveness is owned by the agent layer
-/// (`STREAM_SETUP_TIMEOUT = 120s`, `STREAM_IDLE_TIMEOUT = 90s`,
-/// cancellation, retry-chain budget). Non-streaming call sites apply this
-/// bound explicitly per request via `non_streaming_timeout()`.
+/// long model streams. Long-stream liveness is owned by the agent layer:
+/// per-provider configurable inactivity bounds (`setup_ms`, `first_event_ms`,
+/// `idle_ms`; defaults 300s / 300s / 180s), prompt cancellation, and an
+/// attempt-bounded pre-output retry policy with no wall-clock chain deadline.
+/// Non-streaming call sites apply this bound explicitly per request via
+/// `non_streaming_timeout()`.
 pub(crate) const NON_STREAMING_PROVIDER_TOTAL: Duration = Duration::from_secs(60);
 
 /// Request-level timeout for finite non-streaming provider operations.
@@ -175,14 +177,19 @@ pub struct ProviderCapabilities {
 /// contract.
 ///
 /// That contract intentionally omits `reasoning_effort` from the encoded
-/// body, so every provider built on it drops the field — silently. The
-/// list is the *coverage* half of `ProviderCapabilities::strips_reasoning_effort`:
-/// a provider that is not listed does not strip, and a provider that is
-/// listed but does not strip is a bug the behaviour test catches.
+/// body, so every provider built on it drops the field — silently — except
+/// the reviewed ids in
+/// `openai_compatible::OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS`
+/// (currently OpenScale). The list is the *coverage* half of
+/// `ProviderCapabilities::strips_reasoning_effort`: a provider that is not
+/// listed does not strip, and a provider that is listed but does not strip is
+/// a bug the behaviour test catches.
 ///
 /// `openai_compatible` is the canonical id of a custom OpenAI-compatible
 /// connection, and `eggpool` is deliberately **absent**: it is its own
-/// adapter, not the generic contract.
+/// adapter, not the generic contract. `openscale` is deliberately **absent**
+/// because its pin forwards the field; the capability test pins the two lists
+/// disjoint and each id's behaviour.
 const OPENAI_COMPATIBLE_STRIPPING_PROVIDERS: &[&str] = &[
     "openai_compatible",
     "xai",
@@ -197,7 +204,6 @@ const OPENAI_COMPATIBLE_STRIPPING_PROVIDERS: &[&str] = &[
     "venice",
     "generalcompute",
     "orcarouter",
-    "openscale",
     "fireworks",
     "neuralwatt",
     "ollama",
@@ -1429,11 +1435,12 @@ pub fn register_builtin_with_config_connections(
     };
     let mut pins: Vec<TurnCredentialPin> = Vec::with_capacity(locators.len());
     for (registration_key, locator) in locators {
-        let Ok(Some(credential)) =
-            resolved.get_credential(&locator.provider_ref, Some(&locator.account_ref))
-        else {
-            continue;
-        };
+        let credential =
+            match resolved.get_credential(&locator.provider_ref, Some(&locator.account_ref)) {
+                Ok(Some(credential)) => credential,
+                Ok(None) if locator.credential_is_optional() => Credential::api_key(String::new()),
+                _ => continue,
+            };
         // An expired bound record is dead material. It is left unpinned so the
         // ordinary resolution order reports it as missing rather than letting a
         // turn fail later as an opaque upstream 401. OAuth records are
@@ -1449,6 +1456,7 @@ pub fn register_builtin_with_config_connections(
             provider_id: locator.provider_ref.clone(),
             registration_key: registration_key.clone(),
             credential,
+            connection: locator.connection.clone(),
         });
     }
     if pins.is_empty() {
@@ -1696,10 +1704,84 @@ pub(crate) fn register_builtins_with_store(
         &scope,
     );
 
+    register_durable_connection_pins(registry, disabled, &scope);
+
     if registry.list().is_empty() {
         register_builtin(registry);
     }
     scope.failures.into_inner()
+}
+
+/// Register durable connections the builtin branch list does not construct.
+///
+/// The setup catalog defines more providers than the builtin helpers know:
+/// OpenScale, OrcaRouter, Fireworks, Neuralwatt, Ollama, LM Studio, custom
+/// endpoints, Azure and the Eggpool preset are reachable only through a durable
+/// connection row. A pin carrying that row's route is built through the one
+/// canonical `build_durable_provider` so a selected connection can run a turn
+/// and a process-wide listing can see it. Pins without a route keep the
+/// historical builtin-only behavior, and a provider already registered by its
+/// builtin or OAuth branch is left untouched.
+fn register_durable_connection_pins(
+    registry: &mut ProviderRegistry,
+    disabled: Option<&Vec<String>>,
+    scope: &RegistrationScope<'_>,
+) {
+    for pin in scope.pins {
+        let Some(route) = pin.connection.as_ref() else {
+            continue;
+        };
+        if registry.get(&pin.registration_key).is_some() {
+            continue;
+        }
+        if disabled.is_some_and(|disabled| {
+            disabled.contains(&route.provider_id) || disabled.contains(&pin.provider_id)
+        }) {
+            continue;
+        }
+        let credential_required = crate::setup_catalog::setup_definition(&route.provider_id)
+            .is_none_or(|definition| definition.credential_required);
+        if credential_required && pin.credential.secret.is_empty() {
+            tracing::warn!(
+                "register_durable_connection_pin: provider '{}' requires a credential, but its pinned connection has no secret",
+                route.provider_id
+            );
+            scope.failures.borrow_mut().push((
+                pin.registration_key.clone(),
+                crate::auth_types::AuthError::Invalid(format!(
+                    "provider '{}' requires a credential, but its bound connection has no secret",
+                    route.provider_id
+                )),
+            ));
+            continue;
+        }
+        match crate::setup_catalog::build_durable_provider(
+            &route.provider_id,
+            pin.credential.clone(),
+            route.base_url.as_deref(),
+            &route.display_name,
+        ) {
+            Ok(provider) => {
+                tracing::debug!(
+                    "register_durable_connection_pin: registering provider '{}' under '{}'",
+                    route.provider_id,
+                    pin.registration_key
+                );
+                registry.register_as(pin.registration_key.clone(), provider);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "register_durable_connection_pin: provider '{}' could not be built: {}",
+                    route.provider_id,
+                    error
+                );
+                scope.failures.borrow_mut().push((
+                    pin.registration_key.clone(),
+                    crate::auth_types::AuthError::Invalid(error.to_string()),
+                ));
+            }
+        }
+    }
 }
 
 /// One provider's credential, already read from the store by the caller that
@@ -1714,6 +1796,8 @@ pub(crate) struct TurnCredentialPin {
     /// Registry key under which this connection's provider instance is registered.
     pub registration_key: String,
     pub credential: Credential,
+    /// The connection row's construction route, when the pin came from one.
+    pub connection: Option<TurnConnectionRoute>,
 }
 
 /// Shared inputs for one [`register_builtins_with_store`] pass.
@@ -1727,6 +1811,24 @@ struct RegistrationScope<'a> {
     failures: std::cell::RefCell<Vec<(String, crate::auth_types::AuthError)>>,
 }
 
+/// The durable connection fields a registration pass needs to construct the
+/// provider instance the connection row owns.
+///
+/// The credential locator names only the secret account; a catalog-only
+/// provider (OpenScale, custom endpoints, Azure, local servers) additionally
+/// needs the row's kind, display name and stored endpoint. Carrying them on the
+/// locator keeps the connection row as the single authority for those facts
+/// without widening the credential boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnConnectionRoute {
+    /// Provider implementation id from the connection's `provider_kind`.
+    pub provider_id: String,
+    /// Operator-facing connection name used as the provider's display name.
+    pub display_name: String,
+    /// The connection's stored endpoint.
+    pub base_url: Option<String>,
+}
+
 /// A durable provider connection's own credential-store account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnCredentialLocator {
@@ -1734,6 +1836,20 @@ pub struct TurnCredentialLocator {
     pub provider_ref: String,
     /// `provider_connections.secret_account_ref` — the store's account key.
     pub account_ref: String,
+    /// The connection row this locator belongs to, when it came from one.
+    /// Locators built only from a credential binding leave this `None` and keep
+    /// the builtin-only registration behavior.
+    pub connection: Option<TurnConnectionRoute>,
+}
+
+impl TurnCredentialLocator {
+    /// Whether this locator's connection definition permits no stored credential.
+    fn credential_is_optional(&self) -> bool {
+        self.connection.as_ref().is_some_and(|route| {
+            crate::setup_catalog::setup_definition(&route.provider_id)
+                .is_some_and(|definition| !definition.credential_required)
+        })
+    }
 }
 
 /// Why one turn could not be given a provider credential.
@@ -1815,16 +1931,21 @@ pub fn register_builtin_with_config_for_turn(
                     provider_id: provider_id.to_string(),
                     reason: "the user credential store could not be opened".to_string(),
                 })?;
-            let credential = store
+            let credential = match store
                 .get_credential(&locator.provider_ref, Some(&locator.account_ref))
                 .map_err(|error| TurnCredentialError::Unresolved {
                     provider_id: provider_id.to_string(),
                     reason: error.to_string(),
-                })?
-                .ok_or_else(|| TurnCredentialError::Missing {
-                    provider_id: provider_id.to_string(),
-                    account_id: locator.account_ref.clone(),
-                })?;
+                })? {
+                Some(credential) => credential,
+                None if locator.credential_is_optional() => Credential::api_key(String::new()),
+                None => {
+                    return Err(TurnCredentialError::Missing {
+                        provider_id: provider_id.to_string(),
+                        account_id: locator.account_ref.clone(),
+                    });
+                }
+            };
             // An expired bound record is dead material, not a usable one. It
             // is reported as missing rather than pinned, because sending it
             // would fail later as an opaque provider 401 instead of naming the
@@ -1844,6 +1965,7 @@ pub fn register_builtin_with_config_for_turn(
                 provider_id: provider_id.to_string(),
                 registration_key: registration_key.to_string(),
                 credential,
+                connection: locator.connection.clone(),
             })
         }
         None => None,
@@ -2492,6 +2614,57 @@ mod tests {
             body.get("reasoning_effort").is_none(),
             "the generic compatible contract is declared as stripping reasoning_effort but kept it"
         );
+        for id in OPENAI_COMPATIBLE_STRIPPING_PROVIDERS {
+            let provider = crate::openai_compatible::OpenAiCompatibleProvider::simple(
+                id,
+                "Compatible",
+                "k",
+                "https://example.invalid/v1",
+            );
+            assert!(
+                provider
+                    .build_body(&effort_request())
+                    .get("reasoning_effort")
+                    .is_none(),
+                "{id} is declared as stripping reasoning_effort but kept it"
+            );
+        }
+    }
+
+    #[test]
+    fn reviewed_passthrough_providers_forward_reasoning_effort_verbatim() {
+        let mut request = effort_request();
+        request.reasoning_effort = Some("max".to_string());
+        for id in crate::openai_compatible::OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS
+        {
+            let provider = crate::openai_compatible::OpenAiCompatibleProvider::simple(
+                id,
+                "Reviewed",
+                "k",
+                "https://example.invalid/v1",
+            );
+            let body = provider.build_body(&request);
+            assert_eq!(
+                body.get("reasoning_effort"),
+                Some(&serde_json::json!("max")),
+                "{id} is a reviewed passthrough provider and must carry the effort verbatim"
+            );
+            for omitted in ["temperature", "top_p", "max_tokens", "response_format"] {
+                assert!(
+                    body.get(omitted).is_none(),
+                    "{id} must keep the generic compatible omission of {omitted}"
+                );
+            }
+            assert!(
+                !OPENAI_COMPATIBLE_STRIPPING_PROVIDERS.contains(id),
+                "{id} cannot be both a passthrough and a stripping provider"
+            );
+        }
+        assert!(
+            crate::openai_compatible::OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS
+                .contains(&"openscale"),
+            "the reviewed OpenScale adapter must be on the passthrough list"
+        );
     }
 
     #[test]
@@ -2515,6 +2688,20 @@ mod tests {
         assert!(!ProviderCapabilities::for_provider("anthropic").strips_reasoning_effort);
         // `eggpool` is its own adapter, not the generic compatible contract.
         assert!(!ProviderCapabilities::for_provider("eggpool").strips_reasoning_effort);
+        // Reviewed compatible passthrough providers forward the field, so a
+        // stale stripping flag would warn users unnecessarily.
+        assert!(!ProviderCapabilities::for_provider("openscale").strips_reasoning_effort);
+        for id in crate::openai_compatible::OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS
+        {
+            assert!(
+                !ProviderCapabilities::for_provider(id).strips_reasoning_effort,
+                "{id} forwards reasoning_effort but the capability flag claims it strips it"
+            );
+            assert!(
+                !OPENAI_COMPATIBLE_STRIPPING_PROVIDERS.contains(id),
+                "{id} appears on both the stripping and passthrough lists"
+            );
+        }
         // Unknown providers default to not stripping rather than warning
         // speculatively.
         assert!(
@@ -3547,6 +3734,7 @@ mod tests {
                     TurnCredentialLocator {
                         provider_ref: "openai".to_string(),
                         account_ref: "primary-account".to_string(),
+                        connection: None,
                     },
                 ),
                 (
@@ -3554,6 +3742,7 @@ mod tests {
                     TurnCredentialLocator {
                         provider_ref: "openai".to_string(),
                         account_ref: "secondary-account".to_string(),
+                        connection: None,
                     },
                 ),
             ];
@@ -3625,6 +3814,7 @@ mod tests {
             TurnCredentialLocator {
                 provider_ref: "openai".to_string(),
                 account_ref: "only-account".to_string(),
+                connection: None,
             },
         )];
         let mut registry = ProviderRegistry::new();
@@ -3648,6 +3838,341 @@ mod tests {
         );
     }
 
+    #[test]
+    fn register_connections_builds_openscale_from_the_connection_route() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var("CODEGG_MASTER_KEY", "durable-openscale-master");
+        let saved = m010_clear_env(&["OPENSCALE_API_KEY"]);
+        let (_dir, store) = turn_store(&[
+            ("openscale", TURN_DEAD_ACCOUNT, "dead-openscale-key"),
+            ("openscale", TURN_BOUND_ACCOUNT, "live-openscale-key"),
+        ]);
+        let locators = [(
+            "openscale".to_string(),
+            TurnCredentialLocator {
+                provider_ref: "openscale".to_string(),
+                account_ref: TURN_BOUND_ACCOUNT.to_string(),
+                connection: Some(TurnConnectionRoute {
+                    provider_id: "openscale".to_string(),
+                    display_name: "openscale-live".to_string(),
+                    base_url: Some("https://api.openscale.so/v1".to_string()),
+                }),
+            },
+        )];
+        let mut registry = ProviderRegistry::new();
+        let failures = register_builtin_with_config_connections(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            &locators,
+            Some(Arc::clone(&store)),
+        );
+        m010_restore_env(saved);
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        assert!(failures.is_empty(), "registration errors: {failures:?}");
+        let provider = registry
+            .get("openscale")
+            .expect("a pinned OpenScale connection must register");
+        assert_eq!(provider.id(), "openscale");
+        assert_eq!(provider.name(), "openscale-live");
+    }
+
+    #[test]
+    fn turn_registers_openscale_from_the_pinned_connection_route() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var("CODEGG_MASTER_KEY", "durable-openscale-turn-master");
+        let saved = m010_clear_env(&["OPENSCALE_API_KEY"]);
+        let (_dir, store) = turn_store(&[("openscale", TURN_BOUND_ACCOUNT, "live-openscale-key")]);
+        let route = TurnConnectionRoute {
+            provider_id: "openscale".to_string(),
+            display_name: "openscale-live".to_string(),
+            base_url: Some("https://api.openscale.so/v1".to_string()),
+        };
+        let locator = TurnCredentialLocator {
+            provider_ref: "openscale".to_string(),
+            account_ref: TURN_BOUND_ACCOUNT.to_string(),
+            connection: Some(route.clone()),
+        };
+        let mut registry = ProviderRegistry::new();
+        let outcome = register_builtin_with_config_for_turn(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            "openscale",
+            "openscale:live",
+            Some(&locator),
+            Some(&store),
+        );
+        assert!(
+            outcome.is_ok(),
+            "a pinned OpenScale connection must build its turn provider: {outcome:?}"
+        );
+        let provider = registry
+            .get("openscale:live")
+            .expect("the named registration key must be present");
+        assert_eq!(provider.id(), "openscale");
+        assert_eq!(provider.name(), "openscale-live");
+        assert_eq!(
+            registry.list().len(),
+            1,
+            "a named connection registers under its own key only"
+        );
+
+        let missing = TurnCredentialLocator {
+            provider_ref: "openscale".to_string(),
+            account_ref: TURN_DEAD_ACCOUNT.to_string(),
+            connection: Some(route),
+        };
+        let mut registry = ProviderRegistry::new();
+        let error = register_builtin_with_config_for_turn(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            "openscale",
+            "openscale:live",
+            Some(&missing),
+            Some(&store),
+        )
+        .expect_err("OpenScale requires its bound credential");
+        assert_eq!(error.code(), "connection_credential_missing");
+        assert!(registry.get("openscale:live").is_none());
+
+        m010_restore_env(saved);
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+    }
+
+    #[tokio::test]
+    async fn register_connections_builds_credentialless_custom_connection_from_route() {
+        let (base_url, authorization) = capture_models_server();
+        let (registry, failures) = {
+            let _guard = crate::auth_types::test_support::lock_env();
+            let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+            std::env::set_var("CODEGG_MASTER_KEY", "durable-custom-master");
+            let (_dir, store) = turn_store(&[]);
+            let locators = [(
+                "custom".to_string(),
+                TurnCredentialLocator {
+                    provider_ref: "custom".to_string(),
+                    account_ref: "absent-account".to_string(),
+                    connection: Some(TurnConnectionRoute {
+                        provider_id: "custom".to_string(),
+                        display_name: "local-custom".to_string(),
+                        base_url: Some(base_url.clone()),
+                    }),
+                },
+            )];
+            let mut registry = ProviderRegistry::new();
+            let failures = register_builtin_with_config_connections(
+                &mut registry,
+                &codegg_config::schema::Config::default(),
+                &locators,
+                Some(Arc::clone(&store)),
+            );
+            if let Some(value) = prev_master {
+                std::env::set_var("CODEGG_MASTER_KEY", value);
+            } else {
+                std::env::remove_var("CODEGG_MASTER_KEY");
+            }
+            (registry, failures)
+        };
+
+        assert!(failures.is_empty(), "registration errors: {failures:?}");
+        let provider = registry
+            .get("custom")
+            .expect("a credentialless connection must register without a stored secret");
+        assert_eq!(provider.id(), "custom");
+        assert_eq!(provider.name(), "local-custom");
+        provider
+            .models()
+            .await
+            .expect("the stored connection endpoint must receive the request");
+        let sent =
+            tokio::task::spawn_blocking(move || authorization.recv_timeout(Duration::from_secs(5)))
+                .await
+                .expect("join")
+                .expect("captured authorization header");
+        assert_eq!(
+            sent, "",
+            "a credentialless endpoint must send no Authorization header"
+        );
+    }
+
+    #[test]
+    fn turn_registers_credentialless_custom_connection_from_route() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var("CODEGG_MASTER_KEY", "durable-custom-turn-master");
+        let (_dir, store) = turn_store(&[]);
+        let locator = TurnCredentialLocator {
+            provider_ref: "custom".to_string(),
+            account_ref: "absent-account".to_string(),
+            connection: Some(TurnConnectionRoute {
+                provider_id: "custom".to_string(),
+                display_name: "local-custom".to_string(),
+                base_url: Some("http://127.0.0.1:9/v1".to_string()),
+            }),
+        };
+        let mut registry = ProviderRegistry::new();
+        let outcome = register_builtin_with_config_for_turn(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            "custom",
+            "custom",
+            Some(&locator),
+            Some(&store),
+        );
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        outcome.expect("a credentialless connection needs no stored secret for a turn");
+        let provider = registry.get("custom").expect("custom must be registered");
+        assert_eq!(provider.id(), "custom");
+        assert_eq!(provider.name(), "local-custom");
+    }
+
+    #[test]
+    fn register_connections_refuses_custom_route_without_endpoint() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var(
+            "CODEGG_MASTER_KEY",
+            "durable-custom-missing-endpoint-master",
+        );
+        let (_dir, store) = turn_store(&[]);
+        let locators = [(
+            "custom".to_string(),
+            TurnCredentialLocator {
+                provider_ref: "custom".to_string(),
+                account_ref: "absent-account".to_string(),
+                connection: Some(TurnConnectionRoute {
+                    provider_id: "custom".to_string(),
+                    display_name: "local-custom".to_string(),
+                    base_url: None,
+                }),
+            },
+        )];
+        let mut registry = ProviderRegistry::new();
+        let failures = register_builtin_with_config_connections(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            &locators,
+            Some(Arc::clone(&store)),
+        );
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        assert_eq!(failures.len(), 1, "registration errors: {failures:?}");
+        assert_eq!(failures[0].0, "custom");
+        assert!(
+            matches!(failures[0].1, crate::auth_types::AuthError::Invalid(_)),
+            "expected an invalid construction error, got {:?}",
+            failures[0].1
+        );
+        assert!(
+            failures[0].1.to_string().contains("base_url"),
+            "error should name the missing endpoint: {}",
+            failures[0].1
+        );
+        assert!(registry.get("custom").is_none());
+    }
+
+    #[test]
+    fn register_connections_skips_durable_route_for_disabled_provider() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var("CODEGG_MASTER_KEY", "durable-disabled-master");
+        let saved = m010_clear_env(&["OPENSCALE_API_KEY"]);
+        let (_dir, store) = turn_store(&[("openscale", TURN_BOUND_ACCOUNT, "live-openscale-key")]);
+        let config = codegg_config::schema::Config {
+            disabled_providers: Some(vec!["openscale".to_string()]),
+            ..Default::default()
+        };
+        let locators = [(
+            "openscale".to_string(),
+            TurnCredentialLocator {
+                provider_ref: "openscale".to_string(),
+                account_ref: TURN_BOUND_ACCOUNT.to_string(),
+                connection: Some(TurnConnectionRoute {
+                    provider_id: "openscale".to_string(),
+                    display_name: "openscale-live".to_string(),
+                    base_url: Some("https://api.openscale.so/v1".to_string()),
+                }),
+            },
+        )];
+        let mut registry = ProviderRegistry::new();
+        let failures = register_builtin_with_config_connections(
+            &mut registry,
+            &config,
+            &locators,
+            Some(Arc::clone(&store)),
+        );
+        m010_restore_env(saved);
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        assert!(failures.is_empty(), "registration errors: {failures:?}");
+        assert!(
+            registry.get("openscale").is_none(),
+            "a disabled provider must not be registered from a durable connection"
+        );
+    }
+
+    #[test]
+    fn durable_pin_with_empty_secret_is_refused_for_required_provider() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var("CODEGG_MASTER_KEY", "durable-empty-secret-master");
+        let (_dir, store) = turn_store(&[]);
+        let pins = [TurnCredentialPin {
+            provider_id: "openscale".to_string(),
+            registration_key: "openscale".to_string(),
+            credential: Credential::api_key(String::new()),
+            connection: Some(TurnConnectionRoute {
+                provider_id: "openscale".to_string(),
+                display_name: "openscale-live".to_string(),
+                base_url: Some("https://api.openscale.so/v1".to_string()),
+            }),
+        }];
+        let mut registry = ProviderRegistry::new();
+        let failures = register_builtins_with_store(
+            &mut registry,
+            &codegg_config::schema::Config::default(),
+            Some(Arc::clone(&store)),
+            &pins,
+        );
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        assert_eq!(failures.len(), 1, "registration errors: {failures:?}");
+        assert_eq!(failures[0].0, "openscale");
+        assert!(
+            matches!(failures[0].1, crate::auth_types::AuthError::Invalid(_)),
+            "expected an invalid credential error, got {:?}",
+            failures[0].1
+        );
+        assert!(registry.get("openscale").is_none());
+    }
+
     /// The regression guard: a turn bound to one connection must authenticate
     /// with that connection's account while two other records for the same
     /// provider sit in the store, one of them first on disk. Reading the key
@@ -3660,6 +4185,7 @@ mod tests {
         let locator = TurnCredentialLocator {
             provider_ref: "openai".to_string(),
             account_ref: TURN_BOUND_ACCOUNT.to_string(),
+            connection: None,
         };
         let (registry, outcome) = turn_registry(
             &[
@@ -3696,6 +4222,7 @@ mod tests {
         let locator = TurnCredentialLocator {
             provider_ref: "opencode_go".to_string(),
             account_ref: TURN_BOUND_ACCOUNT.to_string(),
+            connection: None,
         };
         let (registry, outcome) = turn_registry(
             &[

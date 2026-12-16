@@ -567,12 +567,9 @@ impl CoreDaemon {
                                         Some(connection.provider_kind.as_str().to_string());
                                     pinned_display_name = Some(connection.display_name.clone());
                                     pinned_credential_locator =
-                                        connection.secret_binding.map(|binding| {
-                                            crate::provider::TurnCredentialLocator {
-                                                provider_ref: binding.provider_ref,
-                                                account_ref: binding.account_ref,
-                                            }
-                                        });
+                                        crate::core::session_selection::connection_credential_locator(
+                                            &connection,
+                                        );
                                 }
                                 Ok(None) => {
                                     return Ok(CoreResponse::Error {
@@ -692,14 +689,9 @@ impl CoreDaemon {
                         ) {
                             Ok(connection_id) => {
                                 match selection_service.connection_store.get(&connection_id).await {
-                                    Ok(Some(connection)) => {
-                                        connection.secret_binding.map(|binding| {
-                                            crate::provider::TurnCredentialLocator {
-                                                provider_ref: binding.provider_ref,
-                                                account_ref: binding.account_ref,
-                                            }
-                                        })
-                                    }
+                                    Ok(Some(connection)) => crate::core::session_selection::connection_credential_locator(
+                                        &connection,
+                                    ),
                                     Ok(None) => None,
                                     Err(error) => {
                                         tracing::debug!(
@@ -4791,6 +4783,49 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn openscale_max_reasoning_is_admitted_without_a_notice() {
+        let (_env, daemon, _runtime, _pool, _session_id) = daemon_with_selected_model().await;
+        let config = crate::config::schema::Config::default();
+        let selection = crate::protocol::core::ReasoningOverride::Effort {
+            level: "max".to_string(),
+        };
+        for model in [
+            "openscale/deepseek/deepseek-v4.1-flash",
+            "openscale:live/deepseek/deepseek-v4.1-flash",
+        ] {
+            let admitted = daemon
+                .admit_reasoning_capability(&config, model, Some(&selection))
+                .expect("a declared OpenScale effort must be admitted");
+            assert_eq!(admitted.selection, Some(selection.clone()), "{model}");
+            assert!(
+                admitted.notice.is_none(),
+                "{model} was admitted with a drop notice: {:?}",
+                admitted.notice
+            );
+        }
+        let dropped = daemon
+            .admit_reasoning_capability(
+                &config,
+                "openscale/deepseek/deepseek-v4.1-flash",
+                Some(&crate::protocol::core::ReasoningOverride::Effort {
+                    level: "medium".to_string(),
+                }),
+            )
+            .expect("an undeclared label is dropped with a notice, not refused");
+        assert!(
+            dropped.notice.is_some(),
+            "an undeclared OpenScale label must produce a drop notice"
+        );
+        let unknown = daemon
+            .admit_reasoning_capability(&config, "unknown/thing", Some(&selection))
+            .expect("unknown models keep the shipped admission policy");
+        assert!(
+            unknown.notice.is_some(),
+            "an undeclared effort on an unknown model keeps the shipped drop notice"
+        );
+    }
+
     /// The same selection reaches a
     /// **queued-prompt delivery**, the second of the three paths that used
     /// to drop it on the floor.
@@ -5125,10 +5160,12 @@ mod tests {
         let pinned = crate::provider::TurnCredentialLocator {
             provider_ref: "provider-ref".to_string(),
             account_ref: "pinned-account".to_string(),
+            connection: None,
         };
         let pooled = crate::provider::TurnCredentialLocator {
             provider_ref: "provider-ref".to_string(),
             account_ref: "pooled-account".to_string(),
+            connection: None,
         };
 
         let seeded = turn_registry_locators(Vec::new(), Some("minimax"), None, Some(&pinned));
@@ -5141,6 +5178,7 @@ mod tests {
         let peer = crate::provider::TurnCredentialLocator {
             provider_ref: "provider-ref".to_string(),
             account_ref: "peer-account".to_string(),
+            connection: None,
         };
         let named = turn_registry_locators(
             vec![("minimax:peer".to_string(), peer)],

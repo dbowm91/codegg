@@ -518,7 +518,7 @@ impl AgentLoop {
                     ContextPackObservationPhase::BeforeProviderCall,
                 );
                 self.lifecycle.set_phase(TurnPhase::ProviderInvocation);
-                let turn_retry = crate::provider::RetryContext::for_operation();
+                let turn_retry = crate::provider::RetryContext::for_provider_inference();
                 let events = match crate::agent::provider_turn::ProviderTurnAdapter::receive_with_retry_context(
                     self,
                     request,

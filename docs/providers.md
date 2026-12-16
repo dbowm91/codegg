@@ -50,6 +50,10 @@ by default; you may override the endpoint, and an empty credential is accepted.
 credential for local gateways that do not check one. A malformed endpoint is
 refused.
 
+OpenScale's `deepseek/deepseek-v4.1-flash` accepts `reasoning_effort` values
+`low`, `high`, and `max`, plus an explicit off switch; CodeGG publishes that
+ladder for the model and forwards the selected effort verbatim.
+
 ### OAuth sign-in providers
 
 `/connect` offers two OAuth sign-in entries in addition to the API-key and
@@ -128,6 +132,49 @@ Provider adapters can encode these input kinds; this is not a claim that every m
 | Gemini | Image | Document | Audio | `video/*` document |
 
 For the wire shapes, per-part limits, and refusal codes, see [Provider media encoding](../architecture/provider.md#provider-media-encoding).
+
+## Slow providers, timeouts, and retries
+
+CodeGG puts no total wall-clock deadline on a model request. A healthy but slow
+provider can stay queued and then stream for as long as it keeps making
+progress. Only inactivity and your cancellation stop a waiting request:
+
+- Setup (waiting for response headers) defaults to 300 seconds.
+- The first streamed event defaults to a 300-second wait.
+- The gap between streamed events defaults to 180 seconds; the timer resets
+  each time an event arrives.
+
+Override these per provider under `provider.<id>.timeout` with an object:
+
+```jsonc
+{
+  "provider": {
+    "openscale": {
+      "timeout": {
+        "setup_ms": 300000,
+        "first_event_ms": 300000,
+        "idle_ms": 180000,
+        "retry_attempts": 3
+      }
+    }
+  }
+}
+```
+
+All fields are optional; omitted fields keep their defaults. Bounds must be
+positive milliseconds, and `retry_attempts` is 1 to 8 (default 3). No field
+sets a total deadline. A legacy integer sets all three inactivity bounds in
+milliseconds (for example `60000`); `true` disables the inactivity bounds;
+`false` selects the defaults. Duration strings such as `"60s"` are rejected.
+
+Before any output is visible, transient failures (rate limits, timeouts,
+connection errors, 5xx) retry the same provider and model up to
+`retry_attempts`. Backoff uses exponential full jitter capped at 30 seconds,
+and a server `Retry-After` hint raises the wait up to 60 seconds. Once any
+output is visible (text, reasoning, or a tool-call start), a failure stops the
+turn without replaying, so two generations cannot merge. CodeGG never swaps in
+a different provider. Cancelling the turn aborts setup, event waits, backoff
+sleeps, and active streams promptly.
 
 ## Checking what is actually available
 
@@ -553,3 +600,11 @@ requirements, and optional-credential flow against `ProviderDefinition`,
 `src/core/eggpool.rs`; the empty-secret header omission in
 `crates/codegg-providers/src/openai_compatible.rs`; and `ConnectDialog` in
 `crates/codegg-tui/src/components/dialogs/connect.rs`.
+
+Verified 2026-12-16 for the slow-provider timeout and retry guidance against
+`ProviderTimeout`, `ProviderTimeoutPhases`, `ResolvedProviderTimeout` and
+`Config::validate` in `crates/codegg-config/src/schema.rs`;
+`provider_timeout_bounds`, `retry_delay`, `stream_idle_timeout` and the
+visible-output gate in `src/agent/provider_turn.rs`;
+`MAX_RETRY_AFTER_HINT` in `crates/codegg-providers/src/error.rs`; and
+`codegg.example.jsonc`.

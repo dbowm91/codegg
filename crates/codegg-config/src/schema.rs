@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const CONFIG_VERSION: &str = "1";
 pub const MIN_SUPPORTED_VERSION: &str = "1";
@@ -2005,16 +2006,161 @@ impl ProviderConfig {
     }
 }
 
+/// Default setup (response headers) inactivity bound in milliseconds.
+pub const DEFAULT_PROVIDER_SETUP_TIMEOUT_MS: u64 = 300_000;
+/// Default first-event inactivity bound in milliseconds.
+pub const DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS: u64 = 300_000;
+/// Default inter-event stream inactivity bound in milliseconds.
+pub const DEFAULT_PROVIDER_IDLE_TIMEOUT_MS: u64 = 180_000;
+/// Default total attempts for one provider inference request, including the first.
+pub const DEFAULT_PROVIDER_RETRY_ATTEMPTS: u8 = 3;
+/// Hard ceiling for configured provider retry attempts.
+pub const MAX_PROVIDER_RETRY_ATTEMPTS: u8 = 8;
+
+/// Configurable per-provider inference inactivity bounds.
+///
+/// Every bound is optional and defaults to the value above. No field accepts a
+/// total request deadline; `deny_unknown_fields` rejects a key such as
+/// `total_ms` instead of silently ignoring it.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderTimeoutPhases {
+    /// Setup (response headers) inactivity bound in milliseconds.
+    pub setup_ms: Option<u64>,
+    /// First streamed event inactivity bound in milliseconds.
+    pub first_event_ms: Option<u64>,
+    /// Inter-event stream inactivity bound in milliseconds.
+    pub idle_ms: Option<u64>,
+    /// Total attempts including the first, bounded by the retry-chain ceiling.
+    pub retry_attempts: Option<u8>,
+}
+
+impl Default for ProviderTimeoutPhases {
+    fn default() -> Self {
+        Self {
+            setup_ms: Some(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS),
+            first_event_ms: Some(DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS),
+            idle_ms: Some(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS),
+            retry_attempts: Some(DEFAULT_PROVIDER_RETRY_ATTEMPTS),
+        }
+    }
+}
+
+/// Fully resolved provider inference bounds. `None` means that phase has no
+/// inactivity bound (disabled); retries remain attempt-bounded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedProviderTimeout {
+    pub setup: Option<Duration>,
+    pub first_event: Option<Duration>,
+    pub idle: Option<Duration>,
+    pub retry_attempts: u8,
+}
+
+impl Default for ResolvedProviderTimeout {
+    fn default() -> Self {
+        Self {
+            setup: Some(Duration::from_millis(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS)),
+            first_event: Some(Duration::from_millis(
+                DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS,
+            )),
+            idle: Some(Duration::from_millis(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS)),
+            retry_attempts: DEFAULT_PROVIDER_RETRY_ATTEMPTS,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum ProviderTimeout {
+    /// Legacy shape: one inactivity bound in milliseconds for setup,
+    /// first-event and inter-event waits. It is not a total deadline.
     Ms(u64),
+    /// `true` disables all inactivity bounds; `false` selects defaults.
     Disabled(bool),
+    /// Phase-specific inactivity bounds.
+    Phases(ProviderTimeoutPhases),
 }
 
 impl Default for ProviderTimeout {
     fn default() -> Self {
-        ProviderTimeout::Ms(300000)
+        ProviderTimeout::Phases(ProviderTimeoutPhases::default())
+    }
+}
+
+impl ProviderTimeout {
+    /// Resolve configured bounds, applying long defaults for omitted fields.
+    /// No value maps to a total wall-clock deadline.
+    pub fn resolve(&self) -> ResolvedProviderTimeout {
+        match self {
+            Self::Ms(ms) => {
+                let bound = Some(Duration::from_millis(*ms));
+                ResolvedProviderTimeout {
+                    setup: bound,
+                    first_event: bound,
+                    idle: bound,
+                    retry_attempts: DEFAULT_PROVIDER_RETRY_ATTEMPTS,
+                }
+            }
+            Self::Disabled(true) => ResolvedProviderTimeout {
+                setup: None,
+                first_event: None,
+                idle: None,
+                retry_attempts: DEFAULT_PROVIDER_RETRY_ATTEMPTS,
+            },
+            Self::Disabled(false) => ResolvedProviderTimeout::default(),
+            Self::Phases(phases) => ResolvedProviderTimeout {
+                setup: Some(Duration::from_millis(
+                    phases.setup_ms.unwrap_or(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS),
+                )),
+                first_event: Some(Duration::from_millis(
+                    phases
+                        .first_event_ms
+                        .unwrap_or(DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS),
+                )),
+                idle: Some(Duration::from_millis(
+                    phases.idle_ms.unwrap_or(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS),
+                )),
+                retry_attempts: phases
+                    .retry_attempts
+                    .unwrap_or(DEFAULT_PROVIDER_RETRY_ATTEMPTS)
+                    .clamp(1, MAX_PROVIDER_RETRY_ATTEMPTS),
+            },
+        }
+    }
+
+    /// Validate configured bounds. Every bound must be positive; no field
+    /// represents a total deadline.
+    pub fn validate(&self) -> Vec<String> {
+        let mut errors = Vec::new();
+        match self {
+            Self::Ms(ms) => {
+                if *ms == 0 {
+                    errors.push("timeout must be positive".to_string());
+                }
+            }
+            Self::Disabled(_) => {}
+            Self::Phases(phases) => {
+                for (name, value) in [
+                    ("setup_ms", phases.setup_ms),
+                    ("first_event_ms", phases.first_event_ms),
+                    ("idle_ms", phases.idle_ms),
+                ] {
+                    if value == Some(0) {
+                        errors.push(format!("{name} must be positive"));
+                    }
+                }
+                if let Some(attempts) = phases.retry_attempts {
+                    if attempts == 0 {
+                        errors.push("retry_attempts must be positive".to_string());
+                    } else if attempts > MAX_PROVIDER_RETRY_ATTEMPTS {
+                        errors.push(format!(
+                            "retry_attempts must be at most {MAX_PROVIDER_RETRY_ATTEMPTS}"
+                        ));
+                    }
+                }
+            }
+        }
+        errors
     }
 }
 
@@ -3807,6 +3953,11 @@ impl Config {
 
         if let Some(ref providers) = self.provider {
             for (name, provider) in providers {
+                if let Some(ref timeout) = provider.timeout {
+                    for problem in timeout.validate() {
+                        errors.push(format!("provider.{name}.timeout: {problem}"));
+                    }
+                }
                 if let Some(ref models) = provider.models {
                     for (model_name, model_cfg) in models {
                         if let Some(ref variants) = model_cfg.variants {
@@ -6745,6 +6896,122 @@ mod media_capability_config_tests {
         let model = &older.provider["openai"].models["gpt-4o"];
         assert_eq!(model.name.as_deref(), Some("GPT-4o"));
         assert_eq!(model.variants, None);
+    }
+}
+
+#[cfg(test)]
+mod provider_timeout_config_tests {
+    use super::*;
+
+    fn timeout_for(json: &str) -> ProviderTimeout {
+        let config: Config = serde_json::from_str(&format!(
+            r#"{{"provider":{{"demo":{{"timeout":{json}}}}}}}"#
+        ))
+        .expect("provider timeout config parses");
+        config
+            .provider
+            .expect("provider map")
+            .get("demo")
+            .expect("demo provider")
+            .timeout
+            .clone()
+            .expect("timeout is present")
+    }
+
+    #[test]
+    fn phase_bounds_apply_long_defaults_and_legacy_shapes_remain_valid() {
+        let defaults = ProviderTimeout::default().resolve();
+        assert_eq!(
+            defaults.setup,
+            Some(Duration::from_millis(DEFAULT_PROVIDER_SETUP_TIMEOUT_MS))
+        );
+        assert_eq!(
+            defaults.first_event,
+            Some(Duration::from_millis(
+                DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS
+            ))
+        );
+        assert_eq!(
+            defaults.idle,
+            Some(Duration::from_millis(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS))
+        );
+        assert_eq!(defaults.retry_attempts, DEFAULT_PROVIDER_RETRY_ATTEMPTS);
+        assert_eq!(defaults.setup, Some(Duration::from_secs(300)));
+        assert_eq!(defaults.first_event, Some(Duration::from_secs(300)));
+        assert_eq!(defaults.idle, Some(Duration::from_secs(180)));
+        assert_eq!(defaults.retry_attempts, 3);
+
+        let partial = timeout_for(r#"{"idle_ms":2500}"#).resolve();
+        assert_eq!(partial.setup, defaults.setup);
+        assert_eq!(partial.first_event, defaults.first_event);
+        assert_eq!(partial.idle, Some(Duration::from_millis(2500)));
+        assert_eq!(partial.retry_attempts, 3);
+
+        let legacy_ms = timeout_for("5000").resolve();
+        assert_eq!(legacy_ms.setup, Some(Duration::from_millis(5000)));
+        assert_eq!(legacy_ms.first_event, Some(Duration::from_millis(5000)));
+        assert_eq!(legacy_ms.idle, Some(Duration::from_millis(5000)));
+
+        let disabled = timeout_for("true").resolve();
+        assert_eq!(disabled.setup, None);
+        assert_eq!(disabled.first_event, None);
+        assert_eq!(disabled.idle, None);
+        assert_eq!(disabled.retry_attempts, 3);
+
+        let enabled_defaults = timeout_for("false").resolve();
+        assert_eq!(enabled_defaults, defaults);
+    }
+
+    #[test]
+    fn phase_configuration_rejects_total_deadline_fields_and_non_positive_bounds() {
+        let total_deadline: Result<Config, _> =
+            serde_json::from_str(r#"{"provider":{"demo":{"timeout":{"total_ms":60000}}}}"#);
+        assert!(
+            total_deadline.is_err(),
+            "a total deadline key must be rejected, not silently ignored"
+        );
+        let unknown_phase: Result<Config, _> = serde_json::from_str(
+            r#"{"provider":{"demo":{"timeout":{"setup_ms":1000,"deadline_ms":60000}}}}"#,
+        );
+        assert!(unknown_phase.is_err());
+
+        for invalid in [
+            ProviderTimeout::Ms(0),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                setup_ms: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                first_event_ms: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                idle_ms: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                retry_attempts: Some(0),
+                ..Default::default()
+            }),
+            ProviderTimeout::Phases(ProviderTimeoutPhases {
+                retry_attempts: Some(MAX_PROVIDER_RETRY_ATTEMPTS + 1),
+                ..Default::default()
+            }),
+        ] {
+            assert!(
+                !invalid.validate().is_empty(),
+                "invalid timeout must fail validation: {invalid:?}"
+            );
+        }
+
+        let config: Config = serde_json::from_str(
+            r#"{"provider":{"demo":{"timeout":{"setup_ms":0,"idle_ms":1000}}}}"#,
+        )
+        .expect("zero bound parses so validation can report it");
+        let errors = config.validate().expect_err("zero bound is rejected");
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("provider.demo.timeout") && error.contains("setup_ms")));
     }
 }
 

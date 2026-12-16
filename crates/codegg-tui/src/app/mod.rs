@@ -17315,7 +17315,7 @@ mod reasoning_strip_warning_tests {
                 "{provider} removes reasoning_effort on the wire"
             );
         }
-        for provider in ["openai", "anthropic", "some-future-provider"] {
+        for provider in ["openai", "anthropic", "openscale", "some-future-provider"] {
             let app = app_with_model(&format!("{provider}/some-model"));
             assert!(
                 !app.selected_provider_strips_reasoning(),

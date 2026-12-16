@@ -86,7 +86,7 @@ pub enum RetryDisposition {
 
 /// Upper bound applied to server `Retry-After` hints before they influence
 /// backoff. Hints above the cap are clamped rather than honored verbatim.
-pub const MAX_RETRY_AFTER_HINT: Duration = Duration::from_secs(30);
+pub const MAX_RETRY_AFTER_HINT: Duration = Duration::from_secs(60);
 
 impl ProviderError {
     pub fn api(code: impl Into<String>, message: impl Into<String>) -> Self {
@@ -687,9 +687,14 @@ mod tests {
         );
         assert_eq!(ProviderError::parse_retry_after("nope"), None);
         assert_eq!(
+            ProviderError::parse_retry_after("45"),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(
             ProviderError::parse_retry_after("3600"),
             Some(MAX_RETRY_AFTER_HINT)
         );
+        assert_eq!(MAX_RETRY_AFTER_HINT, Duration::from_secs(60));
         let limited = ProviderError::rate_limited(Some(Duration::from_secs(3600)));
         assert_eq!(limited.retry_after(), Some(MAX_RETRY_AFTER_HINT));
         assert!(ProviderError::RateLimit.retry_after().is_none());

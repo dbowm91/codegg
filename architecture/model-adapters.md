@@ -12,7 +12,7 @@ branching with a single, auditable, fingerprinted resolution surface.
 
 | File | Role |
 |------|------|
-| `crates/codegg-core/assets/model-adapters/*.toml` | 7 adapter definitions (build-time source) |
+| `crates/codegg-core/assets/model-adapters/*.toml` | 10 adapter definitions (build-time source) |
 | `crates/codegg-core/src/model_profile/adapter.rs` | `AdapterDefinition`, `ResolvedModelAdapter`, `resolve_adapter()` |
 | `crates/codegg-core/src/model_profile/capability.rs` | Reasoning-capability record resolution, merge rule, local admission policy |
 | `crates/codegg-core/src/model_profile/resolve.rs` | `ModelProfileResolver`, config override application |
@@ -34,6 +34,12 @@ branching with a single, auditable, fingerprinted resolution surface.
 | `minimax.toml` | `minimax-fast-executor` | 20 | MiniMax models | `fast_executor` | always-reasons |
 | `local.toml` | `local-strict` | 5 | Ollama/Qwen/DeepSeek/Kimi | `local_strict` | none |
 | `laguna.toml` | `poolside-laguna-agentic` | 40 | Poolside Laguna M/XS/S | `local_strict` | none |
+| `openscale.toml` | `openscale-deepseek` | 10 | OpenScale `deepseek/deepseek-v4.1-flash` | `default` (published context/output bounds) | effort `low, high, max`; disable supported |
+| `opencode_go.toml`, `opencode_go_deepseek.toml` | `opencode-go`, `opencode-go-deepseek` | 5 | OpenCode Go per-model records (see below) | inherited | per-model |
+
+The `opencode_go` assets carry per-model records generated from the captured
+OpenCode Go catalog; they are described under "The `opencode_go` Per-Model
+Records" below.
 
 `generic` carries `priority = -1000` — every other adapter outranks it,
 and it is the merge base for all of them. `poolside-laguna-agentic`
@@ -81,8 +87,12 @@ What the build rejects (a build failure, not a runtime skip):
 `ResolvedModelAdapter`. Resolution steps:
 
 1. Infer provider from the model string if not explicit. A `provider/model`
-   form is used verbatim; otherwise the model id is matched by family
-   substring (`gpt`/`o1`/`o3`/`o4`/`codex` → `openai`;
+   form uses the provider **kind**: the segment before the first `/` is
+   normalised through `qualified_model::provider_segment` and
+   `kind_of_segment`, so a named connection (`openscale:live/MODEL`) and the
+   `other:` storage prefix (`other:openscale/MODEL`) resolve as `openscale`.
+   Unqualified model ids are matched by the legacy family substrings
+   (`gpt`/`o1`/`o3`/`o4`/`codex` → `openai`;
    `claude`/`sonnet`/`opus`/`haiku` → `anthropic`; `gemini` → `google`;
    `minimax` → `minimax`; `qwen`/`qwq`/`deepseek`/`kimi` → `local`).
    An unmatched model falls back to the model string itself as the
@@ -411,6 +421,24 @@ record in `opencode_go.toml` and `opencode_go_deepseek.toml`, and uses
 remains present and not ignored. It does not recreate the offer rule in
 Python.
 
+### The `openscale` Per-Model Record
+
+OpenScale publishes per-model facts in its catalog listing and is a
+setup-catalog durable connection rather than a builtin provider. Its adapter
+(`assets/model-adapters/openscale.toml`, id `openscale-deepseek`, priority 10)
+matches provider `openscale` and exact models `deepseek/deepseek-v4.1-flash`
+and `deepseek-v4.1-flash`. It publishes the model's context window
+(`1048568`) and max output (`384000`), and a match-level reasoning record:
+effort `supported` with labels `low, high, max`, disable `supported`,
+budget `unknown`. The labels are the published `reasoning_effort` values
+(`none` is the disable dimension); no fixed thinking-budget range is
+published, so that dimension stays unestablished. The record is keyed to the
+provider kind, so `openscale/deepseek/deepseek-v4.1-flash`,
+`openscale:live/deepseek/deepseek-v4.1-flash`, and
+`other:openscale/deepseek/deepseek-v4.1-flash` all resolve to it, while
+another OpenScale model and unqualified legacy model strings keep their
+existing adapter resolution.
+
 ## Key Types & APIs
 
 ### AdapterDefinition (`adapter.rs:14`)
@@ -628,6 +656,14 @@ tool-call parsers, reasoning parsers, or auto-tool-choice settings.
 - [config.md](config.md) — the `[model_profile.<model>]` config schema
 
 ## Source verification
+
+2026-12-16 — added the `openscale` per-model record and provider-segment
+normalisation; re-read `provider_for`, `exact_model_candidates`, `match_score`,
+and `resolve_adapter` in `crates/codegg-core/src/model_profile/adapter.rs`,
+`provider_segment` and `kind_of_segment` in
+`crates/codegg-core/src/session/qualified_model.rs`,
+`crates/codegg-core/build.rs`, and
+`crates/codegg-core/assets/model-adapters/openscale.toml`.
 
 2026-12-04 — re-read `ReasoningCapabilityRecord::validate` in
 `crates/codegg-config/src/schema.rs`, `evaluate_reasoning_selection` in

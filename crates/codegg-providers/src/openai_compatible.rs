@@ -102,6 +102,24 @@ impl DeclaredHeader {
     }
 }
 
+/// Reviewed provider ids built on the generic OpenAI-compatible transport
+/// whose upstream forwards `reasoning_effort` verbatim.
+///
+/// The generic contract strips generation controls (temperature, top_p,
+/// max_tokens, response_format) for every provider and strips
+/// `reasoning_effort` except for this reviewed allow-list. OpenScale accepts
+/// `reasoning_effort` for its DeepSeek reasoning models (`none`/`low`/
+/// `high`/`max`), and the work-order live proof requires a max-reasoning
+/// request to carry the field. Adding an id here requires evidence that the
+/// upstream accepts the field; `provider_core` tests pin this list against
+/// `ProviderCapabilities::strips_reasoning_effort`.
+pub(crate) const OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS: &[&str] = &["openscale"];
+
+/// Whether this compatible provider id forwards `reasoning_effort` verbatim.
+pub(crate) fn forwards_reasoning_effort(provider_id: &str) -> bool {
+    OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS.contains(&provider_id)
+}
+
 #[derive(Clone)]
 pub struct OpenAiCompatibleProvider {
     pub id: String,
@@ -378,17 +396,14 @@ impl OpenAiCompatibleProvider {
         let mut body =
             crate::wire::encode_openai_chat(request, Some(&self.config.tool_choice), false)?;
         // The generic compatible contract intentionally did not forward
-        // generation controls; preserve that per the provider matrix.
-        crate::wire::omit_openai_fields(
-            &mut body,
-            &[
-                "temperature",
-                "top_p",
-                "max_tokens",
-                "response_format",
-                "reasoning_effort",
-            ],
-        );
+        // generation controls; preserve that per the provider matrix. The
+        // reviewed OpenScale adapter is the one exception for
+        // `reasoning_effort`; see `forwards_reasoning_effort`.
+        let mut omitted = vec!["temperature", "top_p", "max_tokens", "response_format"];
+        if !forwards_reasoning_effort(&self.id) {
+            omitted.push("reasoning_effort");
+        }
+        crate::wire::omit_openai_fields(&mut body, &omitted);
         if request.tools.is_none() {
             body["tools"] = serde_json::Value::Null;
         }

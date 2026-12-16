@@ -1662,6 +1662,19 @@ mod tests {
         assert!(generic.get("response_format").is_none());
         assert!(generic.get("reasoning_effort").is_none());
 
+        let openscale = crate::openai_compatible::OpenAiCompatibleProvider::simple(
+            "openscale",
+            "OpenScale",
+            "key",
+            "https://example.test/v1",
+        )
+        .build_body(&request);
+        assert!(openscale.get("temperature").is_none());
+        assert!(openscale.get("top_p").is_none());
+        assert!(openscale.get("max_tokens").is_none());
+        assert!(openscale.get("response_format").is_none());
+        assert_eq!(openscale["reasoning_effort"], "high");
+
         let mut empty_tools = request.clone();
         empty_tools.tools = Some(Vec::new());
         let openai = crate::openai::OpenAiProvider::new(crate::openai::OpenAiConfig::default())

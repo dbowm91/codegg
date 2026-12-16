@@ -113,6 +113,21 @@ in provider health, and its OpenAI-compatible transport omits the
 `Authorization` header. Rotation over an endpoint-only connection rewrites
 the endpoint without storing a secret.
 
+Both the turn pass and the process-wide pass share `register_builtins_with_store`.
+After the builtin and OAuth branches, `register_durable_connection_pins` builds
+each remaining pin that carries a `TurnConnectionRoute` through the single
+canonical `build_durable_provider(provider_id, credential, base_url, display_name)`
+and registers it under the pin's registration key (`KIND` or `KIND:NAME`). That
+is how `openscale`, `orcarouter`, `fireworks`, `neuralwatt`, `ollama`,
+`lm_studio`, `custom`, and `azure` connections reach a turn or a
+`codegg providers` listing at all: they have no builtin registration branch.
+When the bound record is absent, a missing credential is accepted only when
+the setup definition declares `credential_required = false`, synthesising an
+empty key (the request sends no `Authorization` header); a required empty
+secret is refused, a disabled provider is skipped, a registration key already
+filled by a builtin or OAuth branch is left untouched, and a build failure is
+recorded under the registration key so the turn caller reports `Unresolved`.
+
 If the registry is still empty after config-based registration, falls back
 to `register_builtin()` for env-var-only registration. This means:
 **adding any provider via config does NOT disable others**. Each provider
@@ -275,12 +290,17 @@ account. This is the rule the store fallback cannot express, so it is threaded
 explicitly:
 
 - `daemon_turns.rs` reads the selected connection's `secret_binding` and hands
-  the turn a `TurnCredentialLocator { provider_ref, account_ref }` through
-  `TurnRunInput::credential_locator`. The durable pin's own locator wins over
-  the fallback chain; a session with no durable selection falls back to
-  `unbound_turn_credential_locator`. Plaintext never crosses this boundary:
-  the locator is a store address, and the credential is resolved inside the
-  turn's own registration pass.
+  the turn a `TurnCredentialLocator { provider_ref, account_ref, connection }`
+  through `TurnRunInput::credential_locator`. The optional `connection` is a
+  `TurnConnectionRoute { provider_id, display_name, base_url }` populated from
+  the connection row (by `session_selection::connection_credential_locator`) so
+  the registration pass can construct catalog-only and optional-credential
+  providers through the one canonical `build_durable_provider`. The durable
+  pin's own locator wins over the fallback chain; a session with no durable
+  selection falls back to `unbound_turn_credential_locator`. Plaintext never
+  crosses this boundary: the locator is a store address plus non-secret route
+  metadata, and the credential is resolved inside the turn's own registration
+  pass.
 - **An unbound session still has connection authority.** Having no durable
   *model* selection is not the same as having no connection: the user connected
   the provider, and that connection names the exact account the turn must use.
@@ -1325,11 +1345,19 @@ OpenAI also has `max_tools_per_request: Some(128)`,
 `max_nested_calls: Some(50)`, `requires_fingerprint: false`,
 `supports_output_schema: true`, `max_result_size: Some(1024 * 1024)` (1 MB),
 `max_tool_calls_per_program: Some(50)`. **Azure, OpenRouter, and OpenCode
-Zen** get `strips_reasoning_effort: true` and otherwise default. Any other
-id returns `Self::default()` (all flags false, all limits `None`).
+Zen** get `strips_reasoning_effort: true` and otherwise default, and every id
+in `OPENAI_COMPATIBLE_STRIPPING_PROVIDERS` gets the same flag because the
+generic compatible contract strips the field for it. Any other id returns
+`Self::default()` (all flags false, all limits `None`). The reviewed
+passthrough ids in
+`openai_compatible::OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS`
+(currently `openscale`) are deliberately not in the stripping list, so the
+flag stays `false` for them.
 
-The three stripping ids must stay in lockstep with the `omit_openai_fields`
-calls in `azure.rs` / `openrouter.rs` / `opencode_zen.rs`.
+The three adapter ids must stay in lockstep with the `omit_openai_fields`
+calls in `azure.rs` / `openrouter.rs` / `opencode_zen.rs`; the compatible
+list and the passthrough list are pinned to the real `build_body` behaviour and
+to each other by the `provider_core` tests.
 
 ### EventStream (`provider_core.rs:67`)
 
@@ -1382,17 +1410,21 @@ compatibility surface (`true` only for Transient):
 
 `Transport { kind }` carries only the secret-safe eggfetch category
 (never URLs/keys). `RateLimited { retry_after }` preserves a bounded
-`Retry-After` hint (clamped to 30s); adapters extract it from response
-headers where available. `from_http_status()` maps 401/403 to `Auth`
+`Retry-After` hint (clamped to `MAX_RETRY_AFTER_HINT = 60s`); adapters
+extract it from response headers where available. `from_http_status()` maps 401/403 to `Auth`
 and preserves numeric status codes so the taxonomy survives.
 
 ### Unified retry chain (M002) — single production owner
 
-See [retry.md](retry.md). `RetryContext` (`retry.rs`) bounds the whole
-turn: the provider loop consumes the caller chain
-(`receive_with_retry_context`, effective `min(3, remaining)`) and never
-replenishes it. `UnifiedRetryDisposition` composes the taxonomy above
-with tool/scheduler outcomes; `UncertainSideEffect` wins over Transient.
+See [retry.md](retry.md). `RetryContext` (`retry.rs`) bounds retries:
+the provider loop consumes the caller chain
+(`receive_with_retry_context`, effective attempts
+`min(configured retry_attempts, remaining)`, default 3, ceiling 8) and
+never replenishes it. Provider inference clears any passed wall-clock
+deadline (`RetryContext::for_provider_inference`) while tool and
+scheduler retries keep the 300s `for_operation()` chain ceiling.
+`UnifiedRetryDisposition` composes the taxonomy above with tool/scheduler
+outcomes; `UncertainSideEffect` wins over Transient.
 
 C003: `src/agent/provider_turn.rs` is the sole production
 provider-turn retry/failover owner. It preserves the session-selected
@@ -1470,7 +1502,10 @@ caller anywhere in the tree. They are therefore not reachable through
 config today — a `provider.<id>` config entry alone will not register them.
 The generic OpenAI-compatible path for an operator-supplied upstream is
 the `custom` catalog entry (`CUSTOM_COMPATIBLE_ID`), which requires an
-explicit endpoint.
+explicit endpoint. The setup-catalog entries (`openscale`, `orcarouter`,
+`fireworks`, `neuralwatt`, `ollama`, `lm_studio`, `custom`, `azure`) are
+likewise not config-registered providers: they register only from a durable
+connection row, through the route pin pass described under Registration Flow.
 
 The same is true of four whole provider modules: `vertex.rs`,
 `copilot.rs`, `cloudflare.rs`, and `gitlab.rs` define a `Provider`
@@ -1495,11 +1530,14 @@ authority. The profile carries no secrets and never owns a credential.
 
 **Stream liveness.** The provider imposes **no per-chunk deadline** on any of
 its three surfaces, and that is a policy statement rather than an omission.
-Long-stream liveness is owned by the agent layer (`STREAM_SETUP_TIMEOUT` of
-120 s for the first event, `STREAM_IDLE_TIMEOUT` of 90 s between events,
-plus cancellation and the retry-chain budget). A provider-level chunk
-deadline *below* the agent's own idle timeout fires first and reports a slow
-but valid stream as a provider error, so the agent's bound never applies.
+Long-stream liveness is owned by the agent layer: per-provider configurable
+inactivity bounds whose defaults are 300 s for stream setup, 300 s for the
+first streamed event, and 180 s between events (`ProviderTimeout`, resolved
+by `provider_timeout_bounds` in `src/agent/provider_turn.rs`), plus prompt
+cancellation and an attempt-bounded pre-output retry policy. There is no
+total provider inference deadline. A provider-level chunk deadline *below*
+the agent's own idle bound fires first and reports a slow but valid stream as
+a provider error, so the agent's bound never applies.
 That is how nine of the twelve `worklog` trials failed in the harness's
 sustained scenario. Every sibling streaming surface — `openai`, `anthropic`,
 `google` — passes no chunk deadline either, so OpenCode Go does not invent
@@ -2085,25 +2123,35 @@ wire value as `request.thinking_budget != Some(0)`, which could never be false �
 a zero budget is not a request the kernel accepts — so "off" could not be
 expressed there at all.
 
-**Adapter divergence is intentional and unmodified.** Azure, OpenRouter, and
-Zen strip the reasoning projection (`azure.rs`, `openrouter.rs`,
-`opencode_zen.rs`), with tests asserting the fields are absent. The generic
-compatible transport (`openai_compatible.rs`) omits `reasoning_effort` (along
-with `temperature`, `top_p`, `max_tokens`, and `response_format`) for every
-provider that uses it, because the generic compatible contract intentionally
-does not forward generation controls. A `/reasoning` selection therefore has
-no effect on those providers; this is a wire-shape decision, not a TUI bug,
-and changing it would need a per-adapter justification.
+**Adapter divergence is intentional; OpenScale is the reviewed exception.**
+Azure, OpenRouter, and Zen strip the reasoning projection (`azure.rs`,
+`openrouter.rs`, `opencode_zen.rs`), with tests asserting the fields are
+absent. The generic compatible transport (`openai_compatible.rs`) omits
+`temperature`, `top_p`, `max_tokens`, `response_format`, and
+`reasoning_effort` for every provider that uses it, because the generic
+compatible contract intentionally does not forward generation controls — with
+one reviewed exception: the provider ids in
+`OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS` (currently only
+`openscale`) keep `reasoning_effort` verbatim, because OpenScale accepts the
+field (`none`/`low`/`high`/`max`) and the work-order live proof requires a
+max-reasoning request to carry it. The other four fields are still omitted for
+OpenScale. A `/reasoning` selection therefore has no effect on the other
+providers; this is a wire-shape decision, not a TUI bug, and widening the
+exception needs a per-adapter justification.
 
 Because that failure is silent, `ProviderCapabilities` exposes
-`strips_reasoning_effort` for exactly those three providers, and the TUI raises
-a **warning** instead of an info toast when a reasoning-requesting mode is
+`strips_reasoning_effort` for the three stripping adapters and the
+`OPENAI_COMPATIBLE_STRIPPING_PROVIDERS` family, and the TUI raises a
+**warning** instead of an info toast when a reasoning-requesting mode is
 selected against one (`App::selected_provider_strips_reasoning`). The flag
 lives beside the other per-provider capabilities rather than in a TUI list, so
-it cannot drift from the adapters: `strips_reasoning_effort_matches_real_adapter_behavior`
-runs each adapter's `build_body` and asserts the field is actually gone, and
+it cannot drift from the adapters:
+`strips_reasoning_effort_matches_real_adapter_behavior` runs each adapter's
+`build_body` and asserts the field is actually gone,
+`reviewed_passthrough_providers_forward_reasoning_effort_verbatim` asserts the
+reviewed ids keep it and are not on the stripping list, and
 `strips_reasoning_effort_flag_matches_the_declared_provider_list` pins the
-flag to that set. `false` means "does not strip", never "cannot reason" —
+flag to both sets. `false` means "does not strip", never "cannot reason" —
 most providers simply pass the field through without declaring anything, so
 over-reporting would warn users who are getting what they asked for.
 
@@ -2370,7 +2418,7 @@ instruction's surrounding document text nor the generated text.
 
 The provider-owned configuration keys live under `[provider.<id>]` in the
 config file (`codegg_config::schema::ProviderConfig`,
-`crates/codegg-config/src/schema.rs:1612`):
+`crates/codegg-config/src/schema.rs`):
 
 | Key | Meaning |
 |-----|---------|
@@ -2380,8 +2428,8 @@ config file (`codegg_config::schema::ProviderConfig`,
 | `base_url` | Endpoint override. Honoured only where the setup definition's endpoint policy allows it. |
 | `enterprise_url` | Enterprise endpoint override. |
 | `set_cache_key` | Whether the provider's results are cache-keyed. |
-| `timeout` | `ProviderTimeout` — untagged enum `Ms(u64)` or `Disabled(bool)`; default `Ms(300000)`. |
-| `chunk_timeout` | Per-chunk idle deadline, in seconds. |
+| `timeout` | `ProviderTimeout` — untagged enum: `Ms(u64)` (one inactivity bound in ms for setup, first event and inter-event idle), `Disabled(bool)` (`true` disables inactivity bounds; `false` selects defaults), or `Phases { setup_ms, first_event_ms, idle_ms, retry_attempts }`. Defaults 300000 / 300000 / 180000 ms and 3 attempts (ceiling 8); every bound must be positive; no field accepts a total deadline (`deny_unknown_fields`). |
+| `chunk_timeout` | Retired and inert. It is not a `ProviderConfig` field; a legacy key is ignored on load and reload and is not a working setting. |
 | `whitelist` / `blacklist` | Model id filters applied to the discovered catalog. |
 | `models` | `HashMap<String, ModelConfig>` — **additive** model declarations (see "Model discovery authority"); never a replacement for discovery. |
 | `options` | `HashMap<String, serde_json::Value>` — provider-specific extras. |
@@ -2432,7 +2480,8 @@ pub fn create_http_client() -> eggfetch_core::Client {
     // 10s connect, 32 idle per host, 30s idle-pool timeout,
     // explicit ordinary-client redirect following capped at 10 hops.
     // No client-global absolute total: long model streams are bounded by
-    // the agent-level 120s setup / 90s idle / cancellation policy.
+    // agent-level configurable setup / first-event / idle inactivity bounds
+    // (defaults 300s / 300s / 180s) and prompt cancellation.
     // Bounded metadata calls apply `non_streaming_timeout()` (60s total)
     // per request.
 }
@@ -2602,6 +2651,21 @@ OpenAI Chat and Responses audio use the `input_audio` member with base64 `data` 
 - [model-adapters.md](model-adapters.md) — resolved model adapter and wire policy
 
 ## Source verification
+
+Verified 2026-12-16 for provider inference inactivity bounds and retry policy
+against `ProviderTimeout`, `ProviderTimeoutPhases` and
+`ResolvedProviderTimeout` in `crates/codegg-config/src/schema.rs`;
+`provider_timeout_bounds`, `stream_idle_timeout`,
+`next_event_with_idle_timeout`, `retry_delay` and `stream_with_retry_inner`
+in `src/agent/provider_turn.rs`; `MAX_RETRY_AFTER_HINT`,
+`RetryContext::for_provider_inference`, `RetryContext::for_operation` and
+`RetryContext::clear_deadline` in
+`crates/codegg-providers/src/{error,retry}.rs`; and the retired-key tests in
+`crates/codegg-config/src/{paths,watcher}.rs`. Provider inference has no total
+deadline; setup/first-event/idle defaults are 300 s / 300 s / 180 s,
+configurable; retries are attempt-bounded and Retry-After is honored up to
+60 s. This supersedes the 30 s Retry-After clamp and fixed setup/idle
+constants recorded in older entries below.
 
 Verified 2026-12-16 for embedded Eggpass OAuth provider connections against
 `SetupAuthFlow`, `SetupConstruction::XaiOAuth`, `SetupConstruction::ChatGptOAuth`,
@@ -2875,3 +2939,18 @@ against `ProviderDefinition`, `credential_optional`, `setup_definition`, and
 `refresh_inner`, and `rotate_transaction` in `src/core/eggpool.rs`; the
 empty-secret request path in `crates/codegg-providers/src/openai_compatible.rs`;
 and the optional-credential fallback in `crates/codegg-providers/src/connection.rs`.
+
+Verified 2026-12-16 for durable connection registration, the reviewed OpenScale
+reasoning passthrough, and capability truth against `TurnConnectionRoute`,
+`TurnCredentialLocator::credential_is_optional`,
+`register_builtin_with_config_connections`,
+`register_durable_connection_pins`, `register_builtins_with_store`, and
+`register_builtin_with_config_for_turn` in
+`crates/codegg-providers/src/provider_core.rs`; `connection_route` and
+`connection_credential_locator` in `src/core/session_selection.rs`;
+`OPENAI_COMPATIBLE_REASONING_EFFORT_PASSTHROUGH_PROVIDERS`,
+`forwards_reasoning_effort`, and `try_build_body` in
+`crates/codegg-providers/src/openai_compatible.rs`;
+`OPENAI_COMPATIBLE_STRIPPING_PROVIDERS` and `ProviderCapabilities::for_provider`
+in `provider_core.rs`; and the provider registration tests in
+`provider_core.rs` plus the capability tests in `wire.rs`.

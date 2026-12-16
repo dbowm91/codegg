@@ -85,7 +85,7 @@ Variants: `NotFound`, `Api { code, message, url }`, `Stream`, `RateLimit`,
 Constructors: `api()` (empty URL), `api_with_url()`, `rate_limited()`,
 `rate_limit_from_headers()`, `from_http_status()`. `parse_retry_after()`
 and `retry_after_from_headers()` produce a bounded `Retry-After` hint
-(clamped to `MAX_RETRY_AFTER_HINT = 30s`; HTTP-date forms are
+(clamped to `MAX_RETRY_AFTER_HINT = 60s`; HTTP-date forms are
 deliberately unsupported so an adapter never blocks on a far-future server
 clock).
 
@@ -316,6 +316,11 @@ transport or URL coupling.
 - [retry.md](retry.md) — the bounded retry chain these dispositions feed
 
 ## Source verification
+
+Verified 2026-12-16 for the `Retry-After` cap against
+`MAX_RETRY_AFTER_HINT`, `parse_retry_after`, `retry_after_from_headers` and
+`rate_limited` in `crates/codegg-providers/src/error.rs`. The cap is 60 s;
+this supersedes the 30 s recorded in the 2026-10-23 entry below.
 
 Verified 2026-10-23 against `crates/codegg-core/src/error.rs`,
 `crates/codegg-providers/src/error.rs`, `crates/codegg-config/src/error.rs`,

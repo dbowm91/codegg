@@ -779,6 +779,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_openscale_model_cycles_its_published_ladder_including_disable() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.agent_state.current_model = "openscale/deepseek/deepseek-v4.1-flash".to_string();
+        app.record_reasoning_capability(
+            "deepseek/deepseek-v4.1-flash",
+            Some(capability(
+                ReasoningCapabilityAxis::Supported,
+                &["low", "high", "max"],
+                ReasoningCapabilityAxis::Supported,
+            )),
+        );
+        let options = option_set(&app);
+        assert_eq!(
+            options.options,
+            vec![
+                ReasoningMode::Inherit,
+                ReasoningMode::Effort("low".to_string()),
+                ReasoningMode::Effort("high".to_string()),
+                ReasoningMode::Effort("max".to_string()),
+                ReasoningMode::Off,
+            ]
+        );
+        assert!(
+            !app.selected_provider_strips_reasoning(),
+            "OpenScale forwards reasoning_effort on the wire"
+        );
+        assert_eq!(
+            next_mode(&ReasoningMode::Effort("max".to_string()), &options),
+            ReasoningMode::Off
+        );
+    }
+
     /// The catalog's ladder must reach the cycle without opening `/models`.
     #[tokio::test]
     async fn the_level_is_offered_without_opening_the_model_dialog() {

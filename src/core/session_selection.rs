@@ -1456,6 +1456,31 @@ pub async fn unbound_turn_credential_locator(
 /// The exclusion rules are the turn's rules, unchanged: only `Active`
 /// connections speak, and two active connections for one provider stay a
 /// genuine ambiguity that yields no entry rather than a coin flip.
+/// The connection row's provider route for provider registration.
+///
+/// The implementation id comes from [`ProviderKind::as_str`] so a row stored
+/// as `other:openscale` routes to the catalog id `openscale`.
+pub fn connection_route(connection: &ProviderConnection) -> crate::provider::TurnConnectionRoute {
+    crate::provider::TurnConnectionRoute {
+        provider_id: connection.provider_kind.as_str().to_string(),
+        display_name: connection.display_name.clone(),
+        base_url: Some(connection.endpoint.as_str().to_string()),
+    }
+}
+
+/// The credential locator a connection row owns, carrying its construction
+/// route so a turn or process-wide listing can register catalog-only providers.
+pub fn connection_credential_locator(
+    connection: &ProviderConnection,
+) -> Option<crate::provider::TurnCredentialLocator> {
+    let binding = connection.secret_binding.as_ref()?;
+    Some(crate::provider::TurnCredentialLocator {
+        provider_ref: binding.provider_ref.clone(),
+        account_ref: binding.account_ref.clone(),
+        connection: Some(connection_route(connection)),
+    })
+}
+
 pub async fn connection_credential_locators(
     connection_store: &ProviderConnectionStore,
 ) -> Vec<(String, crate::provider::TurnCredentialLocator)> {
@@ -1499,6 +1524,7 @@ pub async fn connection_credential_locators(
             crate::provider::TurnCredentialLocator {
                 provider_ref: binding.provider_ref.clone(),
                 account_ref: binding.account_ref.clone(),
+                connection: Some(connection_route(connection)),
             },
         ));
     }
@@ -1567,14 +1593,7 @@ pub async fn session_connection_credential_locator(
     let connection_store =
         codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
     match connection_store.get(&connection_id).await {
-        Ok(Some(connection)) => {
-            connection
-                .secret_binding
-                .map(|binding| crate::provider::TurnCredentialLocator {
-                    provider_ref: binding.provider_ref,
-                    account_ref: binding.account_ref,
-                })
-        }
+        Ok(Some(connection)) => connection_credential_locator(&connection),
         Ok(None) => None,
         Err(error) => {
             tracing::debug!(
@@ -2117,6 +2136,39 @@ mod tests {
             unestablished.accepted_effort_labels.is_empty(),
             "a model nobody published a contract for must offer no label",
         );
+    }
+
+    #[test]
+    fn an_openscale_model_publishes_its_published_ladder() {
+        use codegg_protocol::provider::ReasoningCapabilityAxis;
+
+        let config = crate::config::schema::Config::default();
+        for model in [
+            "openscale/deepseek/deepseek-v4.1-flash",
+            "openscale:live/deepseek/deepseek-v4.1-flash",
+        ] {
+            let capability = super::reasoning_capability_dto_for_model(&config, model);
+            assert_eq!(
+                capability.effort,
+                ReasoningCapabilityAxis::Supported,
+                "{model}"
+            );
+            assert_eq!(
+                capability.accepted_effort_labels,
+                vec!["low", "high", "max"],
+                "{model}"
+            );
+            assert_eq!(
+                capability.disable,
+                ReasoningCapabilityAxis::Supported,
+                "{model}"
+            );
+            assert_eq!(
+                capability.budget,
+                ReasoningCapabilityAxis::Unknown,
+                "{model}"
+            );
+        }
     }
 
     #[test]

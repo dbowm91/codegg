@@ -88,8 +88,8 @@ pub use provider_core::{
     register_builtin_with_config_for_turn, ChatEvent, ChatRequest, ContentPart, EventStream,
     ImageUrl, Message, ModelInfo, ModelVariant, Provider, ProviderCapabilities,
     ProviderCredentialCapability, ProviderRegistry, ProviderRequestContext, ProviderWirePolicy,
-    ReasoningVisibility, ResponseFormat, TokenUsage, ToolCall, ToolDefinition, TurnCredentialError,
-    TurnCredentialLocator, MAX_BUFFER_SIZE, MAX_REASONING_BYTES,
+    ReasoningVisibility, ResponseFormat, TokenUsage, ToolCall, ToolDefinition, TurnConnectionRoute,
+    TurnCredentialError, TurnCredentialLocator, MAX_BUFFER_SIZE, MAX_REASONING_BYTES,
 };
 pub use provider_profile::{
     adapted_provider_ids, is_wire_resolved, resolve_route, shared_base_url, shared_provider_id,

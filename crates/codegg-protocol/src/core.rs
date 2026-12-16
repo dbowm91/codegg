@@ -6358,6 +6358,7 @@ mod tests {
                 description: "OpenAI API".to_string(),
                 connectable: true,
                 credential_kinds: vec!["api_key".to_string()],
+                auth_flow: "credential".to_string(),
                 endpoint_policy: "optional_override".to_string(),
                 default_endpoint: Some("https://api.openai.com/v1".to_string()),
                 requires_endpoint: false,
