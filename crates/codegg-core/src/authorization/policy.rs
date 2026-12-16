@@ -500,6 +500,11 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::ViaSession,
             Some(Capability::AgentInvoke),
         ),
+        R::SessionRetry { .. } => OperationDescriptor::new(
+            "session_retry",
+            ScopeKind::ViaSession,
+            Some(Capability::AgentInvoke),
+        ),
         // The ask, as one request. It
         // stages the evidence and admits the turn, so it takes the same
         // authority as the prompt submit it replaces. The operation is
@@ -1930,6 +1935,10 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             text: String::new(),
             plan_mode: false,
             human_shell_promotion_ids: Vec::new(),
+        },
+        R::SessionRetry {
+            session_id: String::new(),
+            expected_turn_id: None,
         },
         R::HumanShellPromotionStage {
             session_id: String::new(),

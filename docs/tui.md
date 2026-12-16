@@ -67,6 +67,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/connect`, `/connections` | Configure or select a provider connection |
 | `/approval`, `/sandbox` | Select policy settings |
 | `/queue` | View prompts waiting for a later turn |
+| `/retry` | Retry the last failed turn; unavailable while a turn is running |
 | `/files` | Browse workspace files |
 | `/terminal` | Open an interactive terminal |
 | `/theme` | Select a theme |
@@ -74,6 +75,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/toast` | Show this session's notifications without the daemon log tail |
 | `/logs` | Show the daemon log tail followed by the notifications |
 | `/snippet` | List, add, edit, delete, import and export daemon-owned snippets; `/snippet <title>` inserts the stored body into the composer at the caret, verbatim |
+
+`/retry` retries the last failed turn instead of re-sending a prompt from the transcript. It refuses while a turn is running, starts a new turn from the daemon's recorded prompt using the session's current model selection (or the model the failed turn recorded when the session has no durable selection), and clears the stopped/failed badge when the retry is admitted. It does not restart subagents: failed child notices are delivered on the next turn boundary, including a retry or follow-up.
 
 Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
 
@@ -388,6 +391,8 @@ write reports the path it refused.
 Press `Ctrl+T` to see todos, active subagents, and live jobs. Center tabs use `Shift+N` and `Shift+P` to move between them and `Shift+X` to close the active one. Opening a subagent from the sessions panel or the task overlay selects its center tab. `Esc` in a subagent tab returns to the main buffer without closing the tab or stopping its run; the tab remains open until `Shift+X` closes it. The strip above the transcript carries the main conversation, every open subagent run and every open file, so a reader can move between a run and the file it is changing without leaving the center. A subagent view longer than its viewport shows a scrollbar in a one-column gutter and scrolls with the viewport keys and `PageUp`/`PageDown`; content that fits uses the full width and shows no scrollbar. Use the tab or task view to inspect work without treating its display name as a durable identifier.
 
 Use `/subagent-send` to address a running subagent through the current turn. The message is sent to the agent running that turn, which decides whether to relay it; it is not delivered directly to the child.
+
+A failed subagent is reported as a durable notice on the next turn boundary, including after `/retry` or a follow-up turn. `/retry` never restarts a child; continuing a failed child requires an explicit task action from its parent.
 
 ## Approval and sandbox
 
@@ -1263,6 +1268,8 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 - [Daemon](daemon.md)
 
 ## Source verification
+
+Checked 2026-12-16 for `/retry`, stopped/failed turn state, and failed-subagent notices against `crates/codegg-tui/src/commands/turn_control.rs`, `crates/codegg-tui/src/app/mod.rs::llm_buffer_key_hints`, `crates/codegg-protocol/src/core.rs::CoreRequest::SessionRetry`, `src/core/daemon_turns.rs::resolve_prompt_submit_composition_with_fallback`, `src/core/daemon_commands.rs` (the `retry` command form), and `src/agent/job_notification_recovery.rs`.
 
 Checked 2026-12-10 the startup guarantees stated above against
 `crates/codegg-tui/src/commands/session_seam.rs` and

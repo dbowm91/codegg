@@ -5391,6 +5391,51 @@ rule = "The visible working state already shows the agent is idle; remove this d
 messages = ["\"Nothing to stop - the agent is not working\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/turn_control.rs"
+symbol = "apply_retry_result"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "An unexpected retry failure leaves the failed turn in place; the error remains in retained toast history."
+messages = ["&format!(\"Could not retry: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/turn_control.rs"
+symbol = "apply_retry_result"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "The retry request found no failed turn; this missable outcome remains in retained toast history."
+messages = ["\"No failed turn to retry.\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/turn_control.rs"
+symbol = "apply_retry_result"
+constructor = "warning"
+count = 3
+disposition = "alert"
+rule = "A retry refused because a turn is active, the failure changed, or no prompt was recorded leaves the failed turn in place; the reason remains in retained toast history."
+messages = ["\"A turn is already running; retry is unavailable until it finishes.\"", "\"The failed turn changed; run /retry again to retry the latest failure.\"", "\"This failed turn was recorded without a retryable prompt.\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/turn_control.rs"
+symbol = "retry"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A retry without its daemon core cannot start; the reason remains in retained toast history."
+messages = ["\"Cannot retry: the codegg core is unavailable.\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/turn_control.rs"
+symbol = "retry"
+constructor = "warning"
+count = 2
+disposition = "alert"
+rule = "A retry the UI cannot start leaves the current turn state unchanged; the reason remains in retained toast history."
+messages = ["\"A turn is already running; retry is unavailable until it finishes.\"", "\"Cannot retry: there is no failed turn.\""]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "apply_lane_reordered"
 constructor = "info"

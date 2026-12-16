@@ -911,6 +911,11 @@ pub enum TuiCommand {
         session_id: String,
         error: Option<String>,
     },
+    TurnRetryRequested {
+        session_id: String,
+        turn_id: Option<String>,
+        error: Option<String>,
+    },
     ShellExpand {
         id: u64,
         stream: String,

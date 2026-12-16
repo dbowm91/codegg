@@ -1446,9 +1446,7 @@ impl TaskTool {
             workspace_id: None,
             orchestration_owner: None,
             max_depth: 3,
-            max_wall_clock_secs: Some(
-                crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS,
-            ),
+            max_wall_clock_secs: None,
             convergence_store: None,
             orchestration_config: Default::default(),
             writer_fence: None,
@@ -1486,9 +1484,7 @@ impl TaskTool {
             workspace_id: None,
             orchestration_owner: None,
             max_depth: 3,
-            max_wall_clock_secs: Some(
-                crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS,
-            ),
+            max_wall_clock_secs: None,
             convergence_store: None,
             orchestration_config: Default::default(),
             writer_fence: None,
@@ -1592,11 +1588,7 @@ impl TaskTool {
     }
 
     pub fn with_max_wall_clock_secs(mut self, max_wall_clock_secs: u64) -> Self {
-        self.max_wall_clock_secs = Some(if max_wall_clock_secs > 0 {
-            max_wall_clock_secs
-        } else {
-            crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
-        });
+        self.max_wall_clock_secs = Some(max_wall_clock_secs);
         self
     }
 
@@ -2211,10 +2203,11 @@ impl Tool for TaskTool {
             "Never batch a wait with other work: a mixed batch rejects it, so it must be re-issued on its own. A solo wait holds no batch execution slot but is bounded by timeout_ms (clamped to 30s). ",
             "Workstream claims are the delegated assignment surface: claim defaults to a one-hour lease (maximum 24 hours), supports bounded prerequisites, a 512-character note and an opaque instruction reference, and complete_claim/block_claim/unblock_claim require the current version and lease generation. The note is a short status, never instruction text. For action=board, mine_only:true returns the calling actor's claims and may omit group_id; otherwise board requires group_id. ",
             "For background shell jobs use job. Spawn a subagent to handle a task independently. Use spawn_many for a bounded group of independent children, then wait_group/status_group/cancel_group. ",
-            "For nonterminal runs, prefer wait or push notifications over polling status/get. A terminal run will not advance under more status/wait calls: retrieve its result once with get. Terminal status/wait/get results repeat this next-step guidance; if a terminal durable child failed with a recognized transient class and the work is still wanted, use the single permitted action=continue. ",
+            "For nonterminal runs, prefer wait or push notifications over polling status/get. A terminal run will not advance under more status/wait calls: retrieve its result once with get. Terminal status/wait/get results repeat this next-step guidance; if a terminal durable child failed with a recognized continuable class and the work is still wanted, use the single permitted action=continue. ",
             "Spawn returns both Task and Run ids (durable path: `Task: <task_id> Run: <run_id>`); status/wait use run_id and get uses task_id, with aliases accepted on the durable path. Example: spawn -> `Task: agt-abc Run: agr-def` -> wait {\"run_id\": \"agr-def\"} -> get {\"task_id\": \"agt-abc\"} returns recorded_result (bounded to 4096 bytes, see recorded_result_* fields) plus a transcript tail of the last 20 lines / 2000 chars. ",
-            "On the durable delegated path (a daemon-scheduled subagent), completion is pushed as a durable terminal notice at the next turn boundary; the legacy in-process path has no such push. Mutating durable runs receive a managed isolated worktree before model execution; read-only runs inherit the parent workspace. Child completion never merges automatically: inspect the structured result and request explicit typed integration. ",
-            "Continue only a failed durable child with a recognized transient class (provider rate limit or transient upstream error, deadline or budget exhaustion, or tool permission refusal). It starts one new attempt of the same run, seeded with the recorded transcript, under the same tools, paths, sandbox, worktree and model. Only the spawning parent may continue it, at most once per terminal failure, and continuation cannot widen authority. Authentication failure, cancellation, and unclassified failure cannot be continued."
+            "On both the daemon-scheduled and legacy in-process paths, completion is persisted as a durable terminal notice and pushed at the next turn boundary; a parent failure, /retry, or follow-up does not lose it. Mutating durable runs receive a managed isolated worktree before model execution; read-only runs inherit the parent workspace. Child completion never merges automatically: inspect the structured result and request explicit typed integration. ",
+            "Children run without a wall-clock timeout by default. Set wall_clock_timeout_secs only for an explicit per-spawn deadline (minimum 1200 seconds); omitting it never inherits a short parent default or run budget. ",
+            "Continue/restart only a failed durable child with a recognized continuable class (provider timeout/deadline, rate limit or transient upstream error, budget exhaustion, or tool permission refusal). It starts one new attempt of the same run, seeded with the recorded transcript, under the same tools, paths, sandbox, worktree and model. Only the spawning parent may continue it, at most once per terminal failure, and continuation cannot widen authority. Authentication failure, cancellation, and unclassified failure cannot be continued. /retry never restarts a child; only the parent's explicit action=continue does."
         )
     }
 
@@ -2291,6 +2284,11 @@ impl Tool for TaskTool {
                     "type": "array",
                     "items": { "type": "string" },
                     "description": "List of directories the subagent is allowed to access (action=spawn). Mutating durable runs are narrowed to their managed worktree."
+                },
+                "wall_clock_timeout_secs": {
+                    "type": "integer",
+                    "minimum": 1200,
+                    "description": "Opt-in wall-clock timeout for this child attempt in seconds (minimum 1200). Omit for no timeout; an explicit value is never clamped to the parent budget."
                 },
                 "task_id": {
                     "anyOf": [
@@ -3450,6 +3448,22 @@ impl TaskTool {
                 .as_str()
                 .map(ToOwned::to_owned)
                 .or_else(|| self.parent_model.clone());
+            let spawn_wall_clock_secs = match input.get("wall_clock_timeout_secs") {
+                None | Some(serde_json::Value::Null) => self.max_wall_clock_secs,
+                Some(value) => Some(value.as_u64().ok_or_else(|| {
+                    ToolError::Execution(
+                        "'wall_clock_timeout_secs' must be a positive integer".to_string(),
+                    )
+                })?),
+            };
+            if let Some(seconds) = spawn_wall_clock_secs {
+                let floor = crate::config::schema::MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS;
+                if seconds < floor {
+                    return Err(ToolError::Execution(format!(
+                        "subagent wall-clock timeout must be at least {floor} seconds (or omit it for no timeout)"
+                    )));
+                }
+            }
 
             // The placement decides how this child is
             // bound to a checkout.
@@ -3584,7 +3598,7 @@ impl TaskTool {
                                 authority_digest,
                                 budget: AgentRunBudget {
                                     max_depth: Some(self.max_depth),
-                                    max_wall_clock_secs: self.max_wall_clock_secs,
+                                    max_wall_clock_secs: spawn_wall_clock_secs,
                                     ..Default::default()
                                 },
                                 shared_scratch: shared_scratch.clone(),
@@ -3870,7 +3884,7 @@ impl TaskTool {
                     allowed_paths,
                     depth: self.depth + 1,
                     max_tool_calls: None,
-                    max_wall_clock_secs: self.max_wall_clock_secs,
+                    max_wall_clock_secs: spawn_wall_clock_secs,
                     parent_model: child_model,
                     workspace_root: self.workspace_root.clone(),
                     default_working_directory: self
@@ -3907,9 +3921,49 @@ impl TaskTool {
                     // of its own to resolve an actor from.
                     execution_audit: ctx.and_then(|c| c.execution_audit().cloned()),
                 };
-                spawner.send_async(req).await.map_err(|e| {
-                    ToolError::Execution(format!("failed to queue subagent: {}", e))
-                })?;
+                if let (Some(notifications), Some(parent_session)) = (
+                    self.job_notifications.clone(),
+                    self.parent_session_id.clone(),
+                ) {
+                    let notice_job_id = codegg_core::jobs::JobId::new_unchecked(format!(
+                        "legacy-subagent-{}",
+                        uuid::Uuid::new_v4()
+                    ));
+                    let turn_id = self
+                        .parent_turn_id
+                        .as_deref()
+                        .filter(|turn_id| !turn_id.is_empty());
+                    notifications
+                        .subscribe(
+                            &notice_job_id,
+                            crate::scheduler::job_notifications::DELEGATED_JOB_KIND,
+                            &parent_session,
+                            turn_id,
+                            &format!("legacy-subagent:invoke:{}", notice_job_id.as_str()),
+                        )
+                        .await
+                        .map_err(|e| {
+                            ToolError::Execution(format!(
+                                "failed to subscribe legacy subagent notice: {e}"
+                            ))
+                        })?;
+                    spawner
+                        .send_async_with_notice(
+                            req,
+                            notifications,
+                            notice_job_id,
+                            parent_session,
+                            self.parent_turn_id.clone(),
+                        )
+                        .await
+                        .map_err(|e| {
+                            ToolError::Execution(format!("failed to queue subagent: {}", e))
+                        })?;
+                } else {
+                    spawner.send_async(req).await.map_err(|e| {
+                        ToolError::Execution(format!("failed to queue subagent: {}", e))
+                    })?;
+                }
 
                 self.store
                     .lock()
@@ -4742,6 +4796,14 @@ mod tests {
             serde_json::json!(["claim", "run"])
         );
         assert!(parameters["properties"]["mine_only"].is_object());
+        assert_eq!(
+            parameters["properties"]["wall_clock_timeout_secs"]["minimum"],
+            1200
+        );
+        assert_eq!(
+            parameters["properties"]["wall_clock_timeout_secs"]["type"],
+            "integer"
+        );
     }
 
     #[test]
@@ -5208,6 +5270,8 @@ mod tests {
         assert!(
             description.contains("A terminal run will not advance under more status/wait calls")
         );
+        assert!(description.contains("run without a wall-clock timeout by default"));
+        assert!(description.contains("/retry never restarts a child"));
     }
 
     #[test]

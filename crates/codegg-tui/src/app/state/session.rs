@@ -143,6 +143,7 @@ pub struct SessionState {
     /// survives a frontend reconnect that joins a turn already running in the
     /// daemon. Cleared by every terminal turn event.
     pub active_turn_id: Option<String>,
+    pub failed_turn_id: Option<String>,
     /// Start and last-completion facts used when the projection has not caught up.
     pub turn_vitals_start: Option<TurnVitalsStart>,
     pub completed_turn_vitals: Option<CompletedTurnVitals>,

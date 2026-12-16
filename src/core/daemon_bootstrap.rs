@@ -1229,6 +1229,7 @@ mod tests {
                 "project-recovery",
                 "workspace-recovery",
                 &[],
+                None,
                 now,
             )
             .await

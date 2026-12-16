@@ -442,6 +442,7 @@ pub struct Config {
     /// Optional bounded second-model consultation. It grants no tool authority.
     pub advisor: Option<AdvisorConfig>,
     pub compaction: Option<CompactionConfig>,
+    pub execution: Option<ExecutionConfig>,
     pub subagent: Option<SubagentConfig>,
     pub skills: Option<SkillsConfig>,
     pub commands: Option<HashMap<String, CommandConfig>>,
@@ -2516,15 +2517,57 @@ pub struct SubagentConfig {
     pub wall_clock_timeout_secs: Option<u64>,
 }
 
-/// Default ceiling for one delegated child attempt when the operator does not
-/// configure a different subagent timeout.
-pub const DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS: u64 = 600;
+/// Minimum explicit subagent wall-clock timeout. A shorter explicit value is
+/// refused rather than treated as a default.
+pub const MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS: u64 = 1200;
 
 impl SubagentConfig {
-    pub fn effective_wall_clock_timeout_secs(&self) -> u64 {
-        self.wall_clock_timeout_secs
-            .filter(|seconds| *seconds > 0)
-            .unwrap_or(DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS)
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if let Some(seconds) = self.wall_clock_timeout_secs {
+            if seconds < MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS {
+                errors.push(format!(
+                    "subagent.wall_clock_timeout_secs must be at least {MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS} (or omit it for no timeout)"
+                ));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct ExecutionConfig {
+    pub max_turns: Option<usize>,
+    pub max_tool_calls: Option<usize>,
+    pub max_tokens: Option<usize>,
+    pub wall_clock_timeout_secs: Option<u64>,
+}
+
+impl ExecutionConfig {
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if self.max_turns == Some(0) {
+            errors.push("execution.max_turns must be greater than 0".to_string());
+        }
+        if self.max_tool_calls == Some(0) {
+            errors.push("execution.max_tool_calls must be greater than 0".to_string());
+        }
+        if self.max_tokens == Some(0) {
+            errors.push("execution.max_tokens must be greater than 0".to_string());
+        }
+        if self.wall_clock_timeout_secs == Some(0) {
+            errors.push("execution.wall_clock_timeout_secs must be greater than 0".to_string());
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 }
 
@@ -4095,6 +4138,18 @@ impl Config {
             }
         }
 
+        if let Some(ref execution) = self.execution {
+            if let Err(execution_errors) = execution.validate() {
+                errors.extend(execution_errors);
+            }
+        }
+
+        if let Some(ref subagent) = self.subagent {
+            if let Err(subagent_errors) = subagent.validate() {
+                errors.extend(subagent_errors);
+            }
+        }
+
         if let Some(ref hs) = self.human_shell {
             if let Err(hs_errors) = hs.validate() {
                 errors.extend(hs_errors);
@@ -5412,7 +5467,7 @@ mod tests {
                     "max_direct_children": 4,
                     "max_active_descendants": 5,
                     "max_total_child_tool_calls": 40,
-                    "wall_clock_timeout_secs": 90
+                    "wall_clock_timeout_secs": 1200
                 }
             }"#,
         )
@@ -5423,12 +5478,36 @@ mod tests {
         assert_eq!(subagent.max_direct_children, Some(4));
         assert_eq!(subagent.max_active_descendants, Some(5));
         assert_eq!(subagent.max_total_child_tool_calls, Some(40));
-        assert_eq!(subagent.wall_clock_timeout_secs, Some(90));
-        assert_eq!(subagent.effective_wall_clock_timeout_secs(), 90);
-        assert_eq!(
-            SubagentConfig::default().effective_wall_clock_timeout_secs(),
-            DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
-        );
+        assert_eq!(subagent.wall_clock_timeout_secs, Some(1200));
+        assert!(subagent.validate().is_ok());
+        let omitted: SubagentConfig = serde_json::from_str("{}").expect("omitted config");
+        assert_eq!(omitted.wall_clock_timeout_secs, None);
+        assert!(omitted.validate().is_ok());
+    }
+
+    #[test]
+    fn subagent_wall_clock_floor_and_execution_caps_are_opt_in() {
+        let short: SubagentConfig =
+            serde_json::from_str(r#"{"wall_clock_timeout_secs": 600}"#).unwrap();
+        assert!(short
+            .validate()
+            .expect_err("a short wall clock is refused")
+            .iter()
+            .any(|error| error.contains("at least 1200")));
+
+        let config: Config = serde_json::from_str(
+            r#"{"execution":{"max_turns":3,"max_tool_calls":8,"max_tokens":99,"wall_clock_timeout_secs":1200}}"#,
+        )
+        .unwrap();
+        let execution = config.execution.expect("execution config");
+        assert_eq!(execution.max_turns, Some(3));
+        assert_eq!(execution.max_tool_calls, Some(8));
+        assert_eq!(execution.max_tokens, Some(99));
+        assert_eq!(execution.wall_clock_timeout_secs, Some(1200));
+        assert!(execution.validate().is_ok());
+
+        let unbounded: Config = serde_json::from_str("{}").unwrap();
+        assert!(unbounded.execution.is_none());
     }
 
     #[test]

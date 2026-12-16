@@ -173,6 +173,7 @@ pub struct TurnAdmissionReceipt {
     pub status: String,
     pub accepted_at_ms: i64,
     pub updated_at_ms: i64,
+    pub retry_payload_json: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -587,6 +588,7 @@ impl SessionControllerStore {
         project_id: &str,
         workspace_id: &str,
         promotion_ids: &[String],
+        retry_payload_json: Option<&str>,
         now_ms: i64,
     ) -> Result<TurnAdmissionOutcome, SessionTurnAdmissionError> {
         validate_session_id(session_id)?;
@@ -613,7 +615,7 @@ impl SessionControllerStore {
         .await?;
         let existing: Option<TurnAdmissionReceipt> = sqlx::query_as(
             "SELECT submission_id, session_id, principal_id, turn_id, request_sha256, \
-             status, accepted_at_ms, updated_at_ms FROM turn_admission_receipt \
+             status, accepted_at_ms, updated_at_ms, retry_payload_json FROM turn_admission_receipt \
              WHERE submission_id = ?",
         )
         .bind(submission_id)
@@ -696,7 +698,8 @@ impl SessionControllerStore {
         sqlx::query(
             "INSERT INTO turn_admission_receipt \
              (submission_id, session_id, principal_id, turn_id, request_sha256, status, \
-              accepted_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?)",
+              accepted_at_ms, updated_at_ms, retry_payload_json) \
+             VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?, ?)",
         )
         .bind(submission_id)
         .bind(session_id)
@@ -705,6 +708,7 @@ impl SessionControllerStore {
         .bind(request_sha256)
         .bind(now_ms)
         .bind(now_ms)
+        .bind(retry_payload_json)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -718,6 +722,7 @@ impl SessionControllerStore {
                 status: "accepted".to_owned(),
                 accepted_at_ms: now_ms,
                 updated_at_ms: now_ms,
+                retry_payload_json: retry_payload_json.map(str::to_owned),
             },
             controller: Box::new(record),
             promotions,
@@ -764,10 +769,27 @@ impl SessionControllerStore {
         validate_turn_id(submission_id)?;
         Ok(sqlx::query_as(
             "SELECT submission_id, session_id, principal_id, turn_id, request_sha256, \
-             status, accepted_at_ms, updated_at_ms FROM turn_admission_receipt \
-             WHERE submission_id = ?",
+             status, accepted_at_ms, updated_at_ms, retry_payload_json \
+             FROM turn_admission_receipt WHERE submission_id = ?",
         )
         .bind(submission_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    pub async fn latest_failed_turn_receipt(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<TurnAdmissionReceipt>, SessionControlError> {
+        validate_session_id(session_id)?;
+        Ok(sqlx::query_as(
+            "SELECT submission_id, session_id, principal_id, turn_id, request_sha256, \
+             status, accepted_at_ms, updated_at_ms, retry_payload_json \
+             FROM turn_admission_receipt \
+             WHERE session_id = ? AND status IN ('failed', 'interrupted') \
+             ORDER BY updated_at_ms DESC, accepted_at_ms DESC LIMIT 1",
+        )
+        .bind(session_id)
         .fetch_optional(&self.pool)
         .await?)
     }

@@ -811,6 +811,29 @@ guidance.
 `max_wall_clock_ms` to at most 24 hours. Explicit convergence calls remain
 available when automatic guidance is disabled.
 
+### Delegation and execution caps (`execution`, `subagent`)
+
+Both sections are whole-value in the generated merge catalog: a later layer
+that supplies either section replaces it entirely. Every field is optional, so
+omitting a field leaves that axis unbounded.
+
+`execution` carries optional run-level caps: `max_turns`, `max_tool_calls`,
+`max_tokens`, and `wall_clock_timeout_secs`. There are no default turn,
+tool-call, token, or wall-clock limits. A configured value is enforced by
+`check_limits` and retained as the turn's published stop reason; the logical
+run keeps those counters and configured caps across compaction and
+continuation. When no cap is configured, typed progress recovery remains the
+termination authority for a stuck loop. `execution.wall_clock_timeout_secs` is
+checked at provider-iteration boundaries and never wraps an in-flight tool
+batch.
+
+`subagent.wall_clock_timeout_secs` is optional and `None` by default. When
+present it must be at least 1,200 seconds. A per-spawn
+`task.wall_clock_timeout_secs` has the same 1,200-second floor and is never
+clamped to the parent's configured or durable run budget. An omitted per-spawn
+value falls back to `subagent.wall_clock_timeout_secs`; when both are omitted
+the child has no wall-clock timeout.
+
 ## Validation
 
 Validation produces **warnings**, not errors — the app starts with a
@@ -833,6 +856,9 @@ Validated fields:
   the linked in-process runtime is authoritative and reports accepted names
   for invalid values
 - `preflight.mode`: `off`, `observe`, `warn`, `block_on_definite`
+- `execution.max_turns`, `max_tool_calls`, `max_tokens`, and
+  `wall_clock_timeout_secs`: greater than 0 when set
+- `subagent.wall_clock_timeout_secs`: at least 1200 when set
 
 ## Invariants & Gotchas
 
@@ -879,6 +905,13 @@ cargo test -p codegg-config -- validation   # validation tests
 - `docs/browser.md` — browser review settings and the review loop
 
 ## Source verification
+
+Verified 2026-12-16 for opt-in `execution` and `subagent` caps against
+`ExecutionConfig` and `SubagentConfig::validate` in
+`crates/codegg-config/src/schema.rs`, `MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS`,
+`ExecutionLimits` and `AgentLoop::new` in `src/agent/loop.rs`, `check_limits`
+in `src/agent/turn_completion.rs`, and
+`resolve_subagent_wall_clock_timeout_secs` in `src/agent/worker.rs`.
 
 Verified 2026-12-16 for `ProviderTimeout`, `ProviderTimeoutPhases`,
 `ResolvedProviderTimeout`, the configurable inference defaults and

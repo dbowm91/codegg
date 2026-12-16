@@ -1143,6 +1143,7 @@ impl App {
                 working_since: None,
                 running_tool: None,
                 active_turn_id: None,
+                failed_turn_id: None,
                 turn_vitals_start: None,
                 completed_turn_vitals: None,
                 stopped_turn: false,
@@ -1758,6 +1759,7 @@ impl App {
                 working_since: None,
                 running_tool: None,
                 active_turn_id: None,
+                failed_turn_id: None,
                 turn_vitals_start: None,
                 completed_turn_vitals: None,
                 stopped_turn: false,
@@ -2426,6 +2428,7 @@ impl App {
                 // just announced. It was discarded here, which is why nothing
                 // in the TUI could interrupt a running agent.
                 self.session_state.active_turn_id = Some(turn_id.clone());
+                self.session_state.failed_turn_id = None;
                 // A subagent addressee belongs to the turn it was armed
                 // under. A subagent dispatched by the *previous* turn is not
                 // one this turn's agent is running, so keeping the address
@@ -2555,6 +2558,12 @@ impl App {
                 } else {
                     SessionStatus::Idle
                 };
+                if stop_reason == "error" {
+                    self.session_state.failed_turn_id = Some(turn_id.clone());
+                    self.session_state.stopped_turn = true;
+                } else {
+                    self.session_state.failed_turn_id = None;
+                }
                 self.status_bar.set_thinking(false, None);
                 if self
                     .session_state
@@ -2637,12 +2646,16 @@ impl App {
                 }
                 true
             }
-            E::TurnFailed { message, .. } => {
+            E::TurnFailed {
+                turn_id, message, ..
+            } => {
                 // The single most important arm: without it a failed turn
                 // left the status pinned on "working" with no explanation.
                 self.messages_state.messages.finalize_streaming();
                 self.messages_state.messages.end_activity();
                 self.session_state.active_turn_id = None;
+                self.session_state.failed_turn_id = turn_id;
+                self.session_state.stopped_turn = true;
                 self.session_state.session_status = SessionStatus::Error;
                 self.status_bar.set_thinking(false, None);
                 self.report_turn_error(&message);
@@ -5602,6 +5615,7 @@ impl App {
             B::Sessions => sessions::dispatch_sessions(self),
             B::Stop => turn_control::stop(self),
             B::StartTurn => turn_control::start(self),
+            B::Retry => turn_control::retry(self),
             B::Share => sessions::dispatch_share(self),
             B::Unshare => sessions::dispatch_unshare(self),
             B::Rename => sessions::dispatch_rename(self),
@@ -7694,6 +7708,8 @@ impl App {
         self.change_review_state.reject();
         self.session_state.session = None;
         self.session_state.session_status = SessionStatus::Idle;
+        self.session_state.failed_turn_id = None;
+        self.session_state.stopped_turn = false;
         self.session_state.last_error = None;
         self.messages_state.messages.clear();
         self.session_state.token_in = 0;
@@ -9684,8 +9700,13 @@ impl App {
             self.invalidate_pending_session_submit(false);
         }
         let sess_id = sess.id.clone();
-        if self.active_session_id() != Some(sess_id.as_str()) {
+        let session_changed = self.active_session_id() != Some(sess_id.as_str());
+        if session_changed {
             self.change_review_state.reject();
+            self.session_state.active_turn_id = None;
+            self.session_state.failed_turn_id = None;
+            self.session_state.stopped_turn = false;
+            self.session_state.last_error = None;
         }
         let session_directory = sess.directory.clone();
         let project_id = if sess.project_id.is_empty() {
@@ -10493,6 +10514,9 @@ impl App {
     fn llm_buffer_key_hints(&self) -> Option<String> {
         let key = crate::commands::turn_control::STOP_KEY_LABEL;
         if self.session_state.stopped_turn {
+            if self.session_state.failed_turn_id.is_some() {
+                return Some(format!("{key} start agent · /retry · /start · i type"));
+            }
             return Some(format!("{key} start agent · /start · i type"));
         }
         if matches!(self.session_state.session_status, SessionStatus::Working) {

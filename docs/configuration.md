@@ -291,6 +291,7 @@ This page provides the narrative guide. The main groups are:
 | Language servers | `lsp`, `experimental.lsp_tool` | `docs/LSP.md` |
 | Permissions | `permission`, `approval_reviewer` | `docs/tui.md`, `architecture/permission.md` |
 | Compaction | `compaction` | `architecture/compaction.md` |
+| Delegation and execution | `subagent`, `execution` | `architecture/config.md` |
 | Skills | `skills` | `docs/agents-skills.md` |
 | Custom commands | `commands` | `docs/agents-skills.md` |
 | Tools | `tools`, `formatter` | `docs/tools.md` |
@@ -303,11 +304,24 @@ The `skills.paths` entries are used as skills directories directly, without
 appending a vendor subdirectory. Set `skills.enabled` to `false` to disable
 skill discovery. See `docs/agents-skills.md` and `architecture/skills.md`.
 
+`subagent` and `execution` are optional. `execution` caps an orchestrator run
+only when set (`max_turns`, `max_tool_calls`, `max_tokens`,
+`wall_clock_timeout_secs`); omitting any field leaves that axis unbounded.
+`subagent.wall_clock_timeout_secs` opts a child into a wall-clock timeout and
+must be at least 1,200 seconds; a per-spawn timeout has the same floor and is
+never clamped to a shorter parent budget. See `architecture/config.md` for the
+fields and validation.
+
 Remote execution settings are under `eggwork`. For node targeting, isolation,
 network policy, and resource limits, see `architecture/jobs.md` and
 `architecture/config.md`.
 
 ## Source verification
+
+Verified 2026-12-16 for the optional `execution` and `subagent` sections against
+`ExecutionConfig`, `SubagentConfig`, and their validation in
+`crates/codegg-config/src/schema.rs`, plus `AgentLoop::new` and `check_limits`
+in `src/agent/loop.rs` and `src/agent/turn_completion.rs`.
 
 Verified 2026-12-09 against `ConnectionDeclaration::resolve`, `Config::validate`, and `is_grammar_safe_name` in `crates/codegg-config/src/schema.rs`; `ConfigLayerKind` in `crates/codegg-config/src/paths.rs`; `qualified_model::is_grammar_safe_name` and `model_address` in `crates/codegg-core/src/session/qualified_model.rs`; and the file-declared connection example above.
 

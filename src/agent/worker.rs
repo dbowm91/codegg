@@ -172,18 +172,23 @@ pub struct SubAgentRequest {
 }
 
 fn resolve_subagent_wall_clock_timeout_secs(
-    run_budget_secs: Option<u64>,
-    configured_ceiling_secs: u64,
-) -> u64 {
-    let configured = if configured_ceiling_secs == 0 {
-        crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
-    } else {
-        configured_ceiling_secs
-    };
-    run_budget_secs
-        .filter(|seconds| *seconds > 0)
-        .map(|seconds| seconds.min(configured))
-        .unwrap_or(configured)
+    requested_secs: Option<u64>,
+    configured_secs: Option<u64>,
+) -> Result<Option<u64>, String> {
+    let floor = crate::config::schema::MIN_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS;
+    for (label, value) in [
+        ("per-spawn", requested_secs),
+        ("configured", configured_secs),
+    ] {
+        if let Some(seconds) = value {
+            if seconds < floor {
+                return Err(format!(
+                    "subagent {label} wall-clock timeout must be at least {floor} seconds"
+                ));
+            }
+        }
+    }
+    Ok(requested_secs.or(configured_secs))
 }
 
 const SUBAGENT_TIMEOUT_CANCELLATION_GRACE: tokio::time::Duration =
@@ -221,20 +226,23 @@ mod subagent_wall_clock_tests {
     use super::*;
 
     #[test]
-    fn durable_budget_is_clamped_to_configured_ceiling() {
+    fn explicit_timeout_is_optional_and_never_clamped_to_parent_budget() {
         assert_eq!(
-            resolve_subagent_wall_clock_timeout_secs(Some(900), 600),
-            600
+            resolve_subagent_wall_clock_timeout_secs(None, None),
+            Ok(None)
         );
         assert_eq!(
-            resolve_subagent_wall_clock_timeout_secs(Some(300), 600),
-            300
+            resolve_subagent_wall_clock_timeout_secs(Some(1800), Some(3600)),
+            Ok(Some(1800))
         );
-        assert_eq!(resolve_subagent_wall_clock_timeout_secs(Some(0), 600), 600);
         assert_eq!(
-            resolve_subagent_wall_clock_timeout_secs(None, 0),
-            crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS
+            resolve_subagent_wall_clock_timeout_secs(None, Some(3600)),
+            Ok(Some(3600))
         );
+        assert!(resolve_subagent_wall_clock_timeout_secs(Some(600), None)
+            .expect_err("a short explicit timeout is refused")
+            .contains("at least 1200"));
+        assert!(resolve_subagent_wall_clock_timeout_secs(Some(0), None).is_err());
     }
 
     #[tokio::test]
@@ -1129,6 +1137,10 @@ impl SubAgentSpawner {
             return Err(format!("subagent target '{}' is denied", request.agent));
         }
 
+        request.max_wall_clock_secs = resolve_subagent_wall_clock_timeout_secs(
+            request.max_wall_clock_secs,
+            cfg.and_then(|settings| settings.wall_clock_timeout_secs),
+        )?;
         let reserved_tool_calls = cfg
             .and_then(|settings| settings.max_total_child_tool_calls)
             .map(|budget| request.max_tool_calls.unwrap_or(budget))
@@ -1177,6 +1189,68 @@ impl SubAgentSpawner {
 
     pub async fn send_async(&self, request: SubAgentRequest) -> Result<(), String> {
         self.send(request).await
+    }
+
+    pub async fn send_async_with_notice(
+        &self,
+        request: SubAgentRequest,
+        notifications: Arc<crate::scheduler::job_notifications::JobNotificationService>,
+        notice_job_id: codegg_core::jobs::JobId,
+        session_id: String,
+        turn_id: Option<String>,
+    ) -> Result<(), String> {
+        let task_id = request.task_id;
+        let response_rx = self.enqueue_request(request).await?;
+        let task_store = Arc::clone(&self.pool.task_store);
+
+        tokio::spawn(async move {
+            let response = response_rx.await;
+            let (status, summary) = match &response {
+                Ok(result) if result.success => {
+                    let summary = if let Some(ref report) = result.report {
+                        report.to_compact_text()
+                    } else {
+                        result.result.clone()
+                    };
+                    ("completed", summary)
+                }
+                Ok(result)
+                    if result.result == "Task cancelled"
+                        || result.result == "pool shutting down" =>
+                {
+                    ("cancelled", result.result.clone())
+                }
+                Ok(result) => {
+                    let timed_out = result.failure_class.as_deref() == Some("deadline_exceeded")
+                        || result.result.contains("wall-clock timeout");
+                    (
+                        if timed_out { "timed_out" } else { "failed" },
+                        result.result.clone(),
+                    )
+                }
+                Err(error) => (
+                    "cancelled",
+                    format!("Task cancelled (worker interrupted: {error})"),
+                ),
+            };
+            Self::handle_response(task_id, response, task_store).await;
+            if let Err(error) = notifications
+                .record_terminal_for_watch(
+                    notice_job_id.as_str(),
+                    crate::scheduler::job_notifications::DELEGATED_JOB_KIND,
+                    &session_id,
+                    turn_id.as_deref(),
+                    status,
+                    &summary,
+                    None,
+                )
+                .await
+            {
+                tracing::warn!(task_id, %error, "legacy subagent terminal notice was not recorded");
+            }
+        });
+
+        Ok(())
     }
 
     /// Enqueue a request and wait for the worker result. Scheduler-owned
@@ -1611,21 +1685,17 @@ async fn run_subagent_task_with_cancel(
                 scheduled,
                 specialized_cancellation.clone(),
             ));
-            let configured_timeout = config
-                .subagent
-                .as_ref()
-                .map(crate::config::schema::SubagentConfig::effective_wall_clock_timeout_secs)
-                .unwrap_or(crate::config::schema::DEFAULT_SUBAGENT_WALL_CLOCK_TIMEOUT_SECS);
-            let timeout_secs = resolve_subagent_wall_clock_timeout_secs(
-                request.max_wall_clock_secs,
-                configured_timeout,
-            );
-            run_with_subagent_wall_clock_timeout(
-                tokio::time::Duration::from_secs(timeout_secs),
-                &child_cancel_tx,
-                execution,
-            )
-            .await
+            match request.max_wall_clock_secs {
+                Some(timeout_secs) => {
+                    run_with_subagent_wall_clock_timeout(
+                        tokio::time::Duration::from_secs(timeout_secs),
+                        &child_cancel_tx,
+                        execution,
+                    )
+                    .await
+                }
+                None => execution.await,
+            }
         } => {
             match result {
                 Ok((output, report, validation, artifacts, peer_fenced_response_aborted)) => {
@@ -2423,12 +2493,13 @@ async fn execute_agent_task(
         .subagent
         .as_ref()
         .and_then(|settings| settings.max_total_child_tool_calls);
-    agent_loop.set_max_tool_calls(match (request.max_tool_calls, configured_tool_limit) {
+    let child_tool_limit = match (request.max_tool_calls, configured_tool_limit) {
         (Some(requested), Some(configured)) => Some(requested.min(configured)),
         (Some(requested), None) => Some(requested),
         (None, Some(configured)) => Some(configured),
         (None, None) => None,
-    });
+    };
+    agent_loop.tighten_max_tool_calls(child_tool_limit);
 
     // Defense in depth: even if a todo/goal tool somehow gets registered,
     // the task state policy rejects writes. Subagents do not manage

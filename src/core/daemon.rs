@@ -4127,6 +4127,7 @@ impl CoreDaemon {
             | CoreRequest::SessionExport { session_id }
             | CoreRequest::TurnSubmit { session_id, .. }
             | CoreRequest::SessionPromptSubmit { session_id, .. }
+            | CoreRequest::SessionRetry { session_id, .. }
             | CoreRequest::HumanShellPromotionStage { session_id, .. }
             | CoreRequest::HumanShellPromotionsGet { session_id }
             | CoreRequest::UserPromptQueueList { session_id }
@@ -8105,6 +8106,7 @@ mod tests {
     struct FakeTurnRuntime {
         calls: std::sync::atomic::AtomicUsize,
         captured_messages: std::sync::Mutex<Option<Vec<crate::protocol::dto::ProviderMessage>>>,
+        captured_model: std::sync::Mutex<Option<String>>,
     }
 
     impl FakeTurnRuntime {
@@ -8112,6 +8114,7 @@ mod tests {
             Self {
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 captured_messages: std::sync::Mutex::new(None),
+                captured_model: std::sync::Mutex::new(None),
             }
         }
     }
@@ -8123,6 +8126,7 @@ mod tests {
             input: crate::agent::turn_runtime::TurnRunInput,
         ) -> Result<crate::agent::turn_runtime::TurnRunOutput, crate::error::AppError> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.captured_model.lock().expect("model capture lock") = Some(input.model.clone());
             *self.captured_messages.lock().expect("capture lock") = Some(input.messages_dto);
             let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
             let (steer_tx, _steer_rx) = tokio::sync::mpsc::channel(32);
@@ -8228,6 +8232,536 @@ mod tests {
         let captured = serde_json::to_string(&captured).expect("serialize captured context");
         assert_eq!(captured.matches("accepted-shell-marker").count(), 1);
         assert_eq!(captured.matches("[REDACTED:bearer-token]").count(), 1);
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    async fn retry_test_daemon_without_selection(
+    ) -> (CoreDaemon, Arc<FakeTurnRuntime>, tempfile::TempDir, String) {
+        let fake = Arc::new(FakeTurnRuntime::new());
+        let pool = in_memory_pool().await;
+        let deps = CoreRuntimeDeps::new(Some(pool), None, None)
+            .with_turn_runtime(Arc::clone(&fake) as Arc<dyn TurnRuntime>);
+        let daemon = CoreDaemon::with_deps(deps);
+        daemon
+            .hydrate_workspace_registry()
+            .await
+            .expect("hydrate workspaces");
+        let (dir, session_id) = prompt_submit_session(&daemon).await;
+        let runtime = daemon
+            .bind_runtime_for_session(&session_id)
+            .await
+            .expect("bind runtime for trust");
+        codegg_core::ProjectAgentTrustStore::new(daemon.pool.clone().expect("test pool"))
+            .record(
+                &runtime.workspace_root.to_string_lossy(),
+                None,
+                codegg_core::AgentTrustState::Allowed,
+            )
+            .await
+            .expect("allow the test directory");
+        (daemon, fake, dir, session_id)
+    }
+
+    async fn retry_test_daemon() -> (CoreDaemon, Arc<FakeTurnRuntime>, tempfile::TempDir, String) {
+        let (daemon, fake, dir, session_id) = retry_test_daemon_without_selection().await;
+        seed_prompt_submit_selection(&daemon, &session_id).await;
+        (daemon, fake, dir, session_id)
+    }
+
+    async fn seed_failed_turn(
+        daemon: &CoreDaemon,
+        session_id: &str,
+        submission_id: &str,
+        turn_id: &str,
+        payload: Option<&str>,
+    ) {
+        let store = daemon.controller_store().expect("controller store");
+        let runtime = daemon
+            .bind_runtime_for_session(session_id)
+            .await
+            .expect("bind runtime for failed turn");
+        let authority = daemon.request_authority_for_client("local-daemon");
+        let now = chrono::Utc::now().timestamp_millis();
+        let digest = "a".repeat(64);
+        store
+            .admit_with_promotions(
+                session_id,
+                submission_id,
+                &digest,
+                turn_id,
+                authority.principal_id(),
+                None,
+                &runtime.project_id,
+                runtime.workspace_id.as_str(),
+                &[],
+                payload,
+                now,
+            )
+            .await
+            .expect("admit failed turn receipt");
+        store
+            .finish_turn_receipt(turn_id, "failed", now + 1)
+            .await
+            .expect("mark receipt failed");
+        store
+            .release(session_id, turn_id)
+            .await
+            .expect("release the failed turn controller");
+    }
+
+    fn session_retry_request(
+        request_id: &str,
+        session_id: &str,
+        expected_turn_id: Option<&str>,
+    ) -> RequestEnvelope<CoreRequest> {
+        crate::core::new_request(
+            request_id.to_string(),
+            CoreRequest::SessionRetry {
+                session_id: session_id.to_string(),
+                expected_turn_id: expected_turn_id.map(ToOwned::to_owned),
+            },
+        )
+    }
+
+    #[tokio::test]
+    async fn session_retry_refuses_when_no_failed_turn_exists() {
+        let daemon = test_daemon().await;
+        let (_dir, session_id) = prompt_submit_session(&daemon).await;
+        let response = daemon
+            .handle_request(session_retry_request("req-retry-none", &session_id, None))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&response, CoreResponse::Error { code, .. } if code == "no_failed_turn"),
+            "a healthy session must answer no_failed_turn, got {response:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_retry_refuses_a_changed_or_active_failed_turn() {
+        let daemon = test_daemon().await;
+        let (_dir, session_id) = prompt_submit_session(&daemon).await;
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-1",
+            "turn-failed-1",
+            Some(r#"{"text":"retry this","plan_mode":false}"#),
+        )
+        .await;
+
+        let changed = daemon
+            .handle_request(session_retry_request(
+                "req-retry-stale",
+                &session_id,
+                Some("turn-other"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&changed, CoreResponse::Error { code, .. } if code == "retry_turn_changed"),
+            "a stale expected turn must be refused, got {changed:?}"
+        );
+
+        let runtime = daemon
+            .bind_runtime_for_session(&session_id)
+            .await
+            .expect("bind runtime for active turn");
+        let (_cancel_tx, _cancel_rx, _steer_rx) = install_active_turn(&runtime, "turn-live").await;
+        let active = daemon
+            .handle_request(session_retry_request(
+                "req-retry-active",
+                &session_id,
+                Some("turn-failed-1"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&active, CoreResponse::Error { code, .. } if code == "turn_already_active"),
+            "an active turn must refuse retry, got {active:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn session_retry_requires_a_captured_prompt_payload() {
+        let daemon = test_daemon().await;
+        let (_dir, session_id) = prompt_submit_session(&daemon).await;
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-legacy",
+            "turn-failed-legacy",
+            None,
+        )
+        .await;
+
+        let response = daemon
+            .handle_request(session_retry_request(
+                "req-retry-legacy",
+                &session_id,
+                Some("turn-failed-legacy"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&response, CoreResponse::Error { code, .. } if code == "retry_payload_unavailable"),
+            "a legacy failed receipt cannot invent a prompt, got {response:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn session_retry_recomposes_the_failed_turn_once() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, fake, _dir, session_id) = retry_test_daemon().await;
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-2",
+            "turn-failed-2",
+            Some(r#"{"text":"retry this exact prompt","plan_mode":false}"#),
+        )
+        .await;
+
+        let response = daemon
+            .handle_request(session_retry_request(
+                "req-retry-2",
+                &session_id,
+                Some("turn-failed-2"),
+            ))
+            .await
+            .unwrap();
+        let receipt = match response {
+            CoreResponse::TurnAdmissionReceipt { receipt } => receipt,
+            other => panic!("expected a retry admission receipt, got {other:?}"),
+        };
+        assert_eq!(receipt.submission_id, "req-retry-2");
+        assert_eq!(receipt.session_id, session_id);
+        assert_eq!(receipt.status, "accepted");
+        assert_ne!(
+            receipt.turn_id, "turn-failed-2",
+            "a retry is a fresh admission, not the failed turn id"
+        );
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the failed turn must reach the runtime exactly once"
+        );
+        let captured = fake
+            .captured_messages
+            .lock()
+            .expect("capture lock")
+            .clone()
+            .expect("runtime captured provider messages");
+        let captured = serde_json::to_string(&captured).expect("serialize captured context");
+        assert!(
+            captured.contains("retry this exact prompt"),
+            "the retried turn must carry the failed prompt, got {captured}"
+        );
+
+        let replay = daemon
+            .handle_request(session_retry_request(
+                "req-retry-2",
+                &session_id,
+                Some("turn-failed-2"),
+            ))
+            .await
+            .unwrap();
+        let replay_receipt = match replay {
+            CoreResponse::TurnAdmissionReceipt { receipt } => receipt,
+            other => panic!("expected the original receipt on replay, got {other:?}"),
+        };
+        assert_eq!(replay_receipt, receipt);
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "replaying the same retry request must not start another turn"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn session_retry_uses_the_recorded_model_without_a_selection() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, fake, _dir, session_id) = retry_test_daemon_without_selection().await;
+        let selection = daemon
+            .selection_service
+            .as_ref()
+            .expect("selection service")
+            .get(&session_id)
+            .await
+            .expect("read selection");
+        assert_eq!(
+            selection,
+            crate::protocol::provider::SessionSelectionDto::Unselected {},
+            "the fixture must start without a durable selection"
+        );
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-model",
+            "turn-failed-model",
+            Some(
+                r#"{"text":"retry with the recorded model","plan_mode":false,"model":"openai/gpt-4o"}"#,
+            ),
+        )
+        .await;
+
+        let response = daemon
+            .handle_request(session_retry_request(
+                "req-retry-model",
+                &session_id,
+                Some("turn-failed-model"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, CoreResponse::TurnAdmissionReceipt { .. }),
+            "a failed turn with a recorded model must retry without a selection, got {response:?}"
+        );
+        assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            fake.captured_model
+                .lock()
+                .expect("model capture lock")
+                .as_deref(),
+            Some("openai/gpt-4o"),
+            "the retried turn must run on the model the failed turn recorded"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn the_retry_command_admits_the_failed_turn() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, fake, _dir, session_id) = retry_test_daemon_without_selection().await;
+        daemon.clients.register_with_principal(
+            "local-client".to_owned(),
+            "local".to_owned(),
+            None,
+            codegg_core::transport_auth::AuthenticatedPrincipal::local_owner("local-client"),
+        );
+        seed_failed_turn(
+            &daemon,
+            &session_id,
+            "sub-failed-command",
+            "turn-failed-command",
+            Some(
+                r#"{"text":"retry through the command","plan_mode":false,"model":"openai/gpt-4o"}"#,
+            ),
+        )
+        .await;
+        let pool = daemon.pool.clone().expect("test daemon pool");
+        let session = codegg_core::session::SessionStore::new(pool)
+            .get(&session_id)
+            .await
+            .expect("read the session")
+            .expect("the session exists");
+
+        let response = Box::pin(daemon.handle_request_for_client(
+            crate::core::new_request(
+                "req-retry-command".into(),
+                CoreRequest::CommandExecute {
+                    request: crate::protocol::core::CommandExecuteRequestDto {
+                        scope: crate::protocol::core::CommandCatalogScopeDto {
+                            project_id: session.project_id.clone(),
+                            workspace_id: session.workspace_id.clone().unwrap_or_default(),
+                            session_id: Some(session_id.clone()),
+                        },
+                        command_id: "retry".to_string(),
+                        form: String::new(),
+                        argument: "turn-failed-command".to_string(),
+                        catalog_version: codegg_core::command_catalog::catalog_version(),
+                    },
+                },
+            ),
+            "local-client",
+        ))
+        .await
+        .expect("the daemon must answer");
+        let result = match response {
+            CoreResponse::CommandExecute { result } => result,
+            other => panic!("expected a command execution result, got {other:?}"),
+        };
+        let inner = result
+            .response
+            .clone()
+            .expect("the command's inner response");
+        let inner: CoreResponse =
+            serde_json::from_value(inner).expect("decode the command's inner response");
+        assert!(
+            matches!(inner, CoreResponse::TurnAdmissionReceipt { .. }),
+            "the retry command must admit the failed turn, got {inner:?}"
+        );
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the command path must reach the runtime exactly once"
+        );
+        assert_eq!(
+            fake.captured_model
+                .lock()
+                .expect("model capture lock")
+                .as_deref(),
+            Some("openai/gpt-4o"),
+            "the retried turn must run on the model the failed turn recorded"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn turn_submit_records_the_named_model_for_retry() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let (daemon, _fake, _dir, session_id) = retry_test_daemon_without_selection().await;
+        let agent = crate::agent::Agent {
+            git_read_only: false,
+            name: "test".into(),
+            description: "test agent".into(),
+            ..Default::default()
+        };
+        let req = crate::core::new_request(
+            "req-record-model".into(),
+            CoreRequest::TurnSubmit {
+                session_id: session_id.clone(),
+                text: "record my model".into(),
+                plan_mode: false,
+                model: "openai/gpt-4o".into(),
+                agents: vec![crate::protocol_conversions::agent_to_dto(agent).unwrap()],
+                current_agent_idx: 0,
+                messages: vec![],
+                reasoning: None,
+                human_shell_promotion_ids: vec![],
+            },
+        );
+        let receipt = match daemon.handle_request(req).await.unwrap() {
+            CoreResponse::TurnAdmissionReceipt { receipt } => receipt,
+            other => panic!("expected an admission receipt, got {other:?}"),
+        };
+        let payload = daemon
+            .controller_store()
+            .expect("controller store")
+            .get_turn_receipt(&receipt.submission_id)
+            .await
+            .expect("read the admission receipt")
+            .expect("the admission receipt exists")
+            .retry_payload_json
+            .expect("the receipt carries a retry payload");
+        let payload: serde_json::Value = serde_json::from_str(&payload).expect("payload JSON");
+        assert_eq!(
+            payload.get("model").and_then(serde_json::Value::as_str),
+            Some("openai/gpt-4o"),
+            "TurnSubmit must record the named model for /retry, got {payload}"
+        );
+        if let Some(value) = previous_openai_key {
+            std::env::set_var("OPENAI_API_KEY", value);
+        } else {
+            std::env::remove_var("OPENAI_API_KEY");
+        }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn session_retry_finds_the_failed_turn_after_a_restart() {
+        let _env_guard = crate::auth::test_support::lock_env();
+        let _credential_home = PromptSubmitCredentialHome::new();
+        _credential_home.seed_openai_credential();
+        let previous_openai_key = std::env::var("OPENAI_API_KEY").ok();
+        std::env::set_var("OPENAI_API_KEY", "test-key-not-used");
+        let fake_before = Arc::new(FakeTurnRuntime::new());
+        let pool = in_memory_pool().await;
+        let daemon_before = CoreDaemon::with_deps(
+            CoreRuntimeDeps::new(Some(pool.clone()), None, None)
+                .with_turn_runtime(Arc::clone(&fake_before) as Arc<dyn TurnRuntime>),
+        );
+        daemon_before
+            .hydrate_workspace_registry()
+            .await
+            .expect("hydrate workspaces before restart");
+        let (_dir, session_id) = prompt_submit_session(&daemon_before).await;
+        let runtime = daemon_before
+            .bind_runtime_for_session(&session_id)
+            .await
+            .expect("bind runtime for trust");
+        codegg_core::ProjectAgentTrustStore::new(pool.clone())
+            .record(
+                &runtime.workspace_root.to_string_lossy(),
+                None,
+                codegg_core::AgentTrustState::Allowed,
+            )
+            .await
+            .expect("allow the test directory");
+        seed_prompt_submit_selection(&daemon_before, &session_id).await;
+        seed_failed_turn(
+            &daemon_before,
+            &session_id,
+            "sub-failed-restart",
+            "turn-failed-restart",
+            Some(r#"{"text":"survive the restart","plan_mode":false}"#),
+        )
+        .await;
+        drop(daemon_before);
+
+        let fake_after = Arc::new(FakeTurnRuntime::new());
+        let daemon_after = CoreDaemon::with_deps(
+            CoreRuntimeDeps::new(Some(pool), None, None)
+                .with_turn_runtime(Arc::clone(&fake_after) as Arc<dyn TurnRuntime>),
+        );
+        daemon_after
+            .hydrate_workspace_registry()
+            .await
+            .expect("hydrate workspaces after restart");
+        let response = daemon_after
+            .handle_request(session_retry_request(
+                "req-retry-restart",
+                &session_id,
+                Some("turn-failed-restart"),
+            ))
+            .await
+            .unwrap();
+        assert!(
+            matches!(response, CoreResponse::TurnAdmissionReceipt { .. }),
+            "retry after restart must find the durable failed turn, got {response:?}"
+        );
+        assert_eq!(
+            fake_after.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the restarted daemon must run the retried turn once"
+        );
         if let Some(value) = previous_openai_key {
             std::env::set_var("OPENAI_API_KEY", value);
         } else {

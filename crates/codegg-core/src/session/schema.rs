@@ -335,6 +335,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 103 {
         migrate_and_record(pool, 103).await?;
     }
+    if current_version < 104 {
+        migrate_and_record(pool, 104).await?;
+    }
 
     Ok(())
 }
@@ -453,6 +456,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             101 => migrate_v101(&mut tx).await?,
             102 => migrate_v102(&mut tx).await?,
             103 => migrate_v103(&mut tx).await?,
+            104 => migrate_v104(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -776,6 +780,14 @@ async fn migrate_v103(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
     add_column_ignore_duplicate(
         tx,
         "ALTER TABLE session ADD COLUMN origin TEXT NOT NULL DEFAULT 'explicit'".to_string(),
+    )
+    .await
+}
+
+async fn migrate_v104(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    add_column_ignore_duplicate(
+        tx,
+        "ALTER TABLE turn_admission_receipt ADD COLUMN retry_payload_json TEXT".to_string(),
     )
     .await
 }

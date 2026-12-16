@@ -212,6 +212,7 @@ impl DaemonRequestFamily {
             CoreRequest::TurnSteer { .. } => Self::Turns,
             CoreRequest::TurnSubmit { .. } => Self::Turns,
             CoreRequest::SessionPromptSubmit { .. } => Self::Turns,
+            CoreRequest::SessionRetry { .. } => Self::Turns,
             // The ask is one request, so
             // it belongs to the same family as the prompt submit it
             // replaces.

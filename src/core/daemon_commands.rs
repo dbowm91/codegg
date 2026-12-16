@@ -637,6 +637,20 @@ pub fn build_inner_request(
             }
             return Some(CommandEffect::StartTurn);
         }
+        ("retry", "") => {
+            let Some(session_id) = session else {
+                return Some(CommandEffect::NeedsSession);
+            };
+            json!({
+                "type": "session_retry",
+                "session_id": session_id,
+                "expected_turn_id": if first.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    json!(first)
+                },
+            })
+        }
         // The turn the user wants stopped. The session travels in the scope
         // and the turn id travels as the argument: the daemon refuses a
         // turn that does not belong to the session.

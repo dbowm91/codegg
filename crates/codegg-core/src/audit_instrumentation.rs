@@ -662,6 +662,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     // instrumented rather than hidden in the uninstrumented list.
     ("session_launch", "session_create"),
     ("turn_submit", "prompt_submit"),
+    ("session_retry", "prompt_submit"),
     ("session_prompt_submit", "prompt_submit"),
     // The ask is one request. It stages the
     // evidence and admits the turn together, so it is the same

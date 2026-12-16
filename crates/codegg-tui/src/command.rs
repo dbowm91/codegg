@@ -128,6 +128,7 @@ pub enum BuiltinSlashAction {
     /// one silently shadow the other, so the newer command takes the
     /// unambiguous spelling and pairs with `/stop`.
     StartTurn,
+    Retry,
     New,
     Compact,
     Connect,
@@ -543,6 +544,8 @@ impl CommandRegistry {
                 .with_description("Stop the agent's running turn (/stop)"),
             Command::new("/start", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::StartTurn))
                 .with_description("Carry on after a stopped turn (/start)"),
+            Command::new("/retry", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Retry))
+                .with_description("Retry the last failed turn (/retry)"),
             Command::new("/share", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Share))
                 .with_description("Share session"),
             Command::new("/unshare", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Unshare))
@@ -1027,8 +1030,8 @@ mod tests {
         // (`/thinking`, `/agent`, `/task`, `/task-del`, `/tests`, `/edit-undo`,
         // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
         // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
-        // 89 - 10 + 2 = 81. `/statusline` adds one more: 81 + 1 = 82, and `/snippet` 83.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 83);
+        // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 84);
     }
 
     /// `/Statusline` is the footer's element picker, and the two halves of
@@ -1304,6 +1307,7 @@ mod tests {
             B::Agents,
             B::Stop,
             B::StartTurn,
+            B::Retry,
             B::New,
             B::Compact,
             B::Connect,

@@ -1066,6 +1066,78 @@ async fn a_continuable_failure_is_continued_under_the_parent_ceiling() {
     );
 }
 
+#[tokio::test]
+async fn a_deadline_exceeded_child_is_continued_with_its_recorded_authority() {
+    let fixture = Fixture::new().await;
+    let (run_id, _) = fixture
+        .failed_run(
+            SESSION,
+            Some(failure_class_name(DelegatedFailureClass::DeadlineExceeded)),
+            None,
+        )
+        .await;
+    fixture
+        .record_transcript(&run_id, "the timed-out child's recorded turn")
+        .await;
+    let submission = fixture.submission().await;
+
+    let answer = fixture
+        .tool_with_submission(SESSION, Some(submission))
+        .execute(serde_json::json!({
+            "action": "continue",
+            "run_id": run_id.as_str(),
+        }))
+        .await
+        .expect("the deadline-exceeded continuation is dispatched");
+
+    assert!(
+        answer.contains("Continuation accepted") && answer.contains("Attempt: 2"),
+        "a deadline-exceeded child starts a new attempt: {answer}"
+    );
+
+    let run = fixture
+        .runs
+        .get_run(&run_id)
+        .await
+        .expect("read the run")
+        .expect("the run exists");
+    let dispatched = fixture
+        .jobs
+        .get_job(&run.job_id.expect("the continuation attached its job"))
+        .await
+        .expect("read the job")
+        .expect("the continuation's job");
+    let JobPayload::SubagentRun {
+        denied_tools,
+        allowed_paths,
+        model,
+        run_id: payload_run,
+        ..
+    } = &dispatched.payload
+    else {
+        panic!("the continuation dispatches a delegated run's payload");
+    };
+    assert_eq!(
+        payload_run, &run_id,
+        "the continuation is a new attempt of the same run"
+    );
+    assert_eq!(
+        denied_tools,
+        &vec!["shell".to_string()],
+        "the recorded denied tools are carried through unchanged"
+    );
+    assert_eq!(
+        allowed_paths,
+        &vec!["/tmp/c004-root".to_string()],
+        "the recorded paths are carried through unchanged"
+    );
+    assert_eq!(
+        model,
+        &Some("test/model".to_string()),
+        "the recorded model is carried through unchanged"
+    );
+}
+
 /// Two concurrent continuation requests for the same run: exactly one wins.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_concurrent_continuations_leave_exactly_one_winner() {

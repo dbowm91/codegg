@@ -8761,7 +8761,7 @@ tells the user to go choose an existing one.
   until its response, and a failed panel read sets `Failed`.
 
 
-### Stopping a turn and carrying on (`/stop`, `/start`, `x`)
+### Stopping, retrying, and carrying on (`/stop`, `/retry`, `/start`, `x`)
 
 `CoreRequest::TurnCancel` is addressed by `(session_id, turn_id)` and the
 daemon **rejects** a mismatch (`turn_id_mismatch`) rather than ignoring it, so
@@ -8793,6 +8793,38 @@ silently run something the user did not ask for.
 The spelling is `/start`, not `/resume`, because `/sessions` has owned the
 `resume` alias for switching sessions all along and the registry rejects a
 name/alias collision rather than letting one silently shadow the other.
+
+`/retry` is a daemon-effect command (catalog version 25) addressed by the
+failed turn's durable id. `CoreRequest::SessionRetry { session_id, expected_turn_id }` is admitted
+through ordinary turn admission and its
+request id is the idempotency key. The daemon reads the latest failed
+`turn_admission_receipt`, recomposes the prompt from `retry_payload_json`,
+and admits one new turn. The model comes from the session's current durable
+selection; when the session has never recorded a durable selection, the
+failed turn's recorded `model` is the fallback (`TurnSubmit` stores the model
+the frontend named on the admission receipt). A durable selection — including
+`LegacyUnresolved`, which refuses `model_unresolved` — is never bypassed by
+the fallback. A stale expected turn id (`retry_turn_changed`), an active turn
+(`turn_already_active`), no failed turn (`no_failed_turn`), a receipt
+without a retry payload (`retry_payload_unavailable`), or a session with
+neither durable selection nor recorded model (`model_unselected`) is a typed
+refusal, not a second turn. A repeated request id for the same retry converges
+on the admitted receipt rather than creating another turn.
+
+`TurnFailed` and an error `TurnCompleted` latch `SessionState::stopped_turn`
+and `SessionState::failed_turn_id`; `TurnStarted`, a successful completion, a
+draft session start, and a session switch clear them. The TUI refuses `/retry`
+locally while the session is `Working` and sends `expected_turn_id` only from
+`failed_turn_id`; a successful result adopts the active turn and clears the
+failed/stopped state, while a refusal preserves the failed turn and reports
+why. The composer hint advertises `/retry` only while a failed turn id is
+present.
+
+`/retry` never restarts subagents. Every terminal child outcome is persisted as
+a durable notice and injected at the next turn boundary, including after a
+parent provider failure, `/retry`, or a follow-up turn; the retried turn sees
+the failed-child notice and must call the task tool explicitly to continue a
+child.
 
 `x` (`InputAction::ToggleAgentRun`) covers both directions in one key because
 the state already says which applies. Stopping is the destructive direction, so
@@ -10292,3 +10324,14 @@ Checked 2026-12-15 for S006: `commands/agents.rs::refresh_assets_for_session`,
 `commands/goals.rs::{start_goal_show, apply_goal_operation_finished}`,
 `components/dialogs/test_run_history.rs`, `scripts/check_no_session_named_refusals.py`, and
 `docs/refusal-disposition.toml`.
+
+Verified 2026-12-16 for `/retry`, stopped/failed turn state, and failed-child
+notices against `crates/codegg-core/src/command_catalog.rs`,
+`crates/codegg-protocol/src/core.rs::CoreRequest::SessionRetry`,
+`src/core/daemon_turns.rs` (the retry admission, recorded-model fallback, and
+refusal codes), `src/core/daemon_commands.rs` (the `retry` command form),
+`crates/codegg-core/src/session_control.rs` (`latest_failed_turn_receipt`),
+`crates/codegg-tui/src/commands/turn_control.rs` (`retry`,
+`apply_retry_result`, and `retry_tests`),
+`crates/codegg-tui/src/app/mod.rs::llm_buffer_key_hints`, and
+`src/agent/job_notification_recovery.rs`.

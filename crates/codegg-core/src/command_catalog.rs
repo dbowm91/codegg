@@ -302,8 +302,8 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Version 22 adds `/snippet` and its `SnippetTitles` argument source;
-    // version 23 adds `/snippet import` and `/snippet export`; v24 `/test history`.
-    version: 24,
+    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`.
+    version: 25,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -717,6 +717,25 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             name: "/start",
             aliases: &[],
             description: "Carry on after a stopped turn (/start)",
+            category: CommandCategory::Session,
+            domain: CommandDomain::Session,
+            kind: CommandKind::DaemonEffect,
+            capability: Some(CommandCapability::CommandExecute),
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::DaemonEffect,
+                    argument_hint: "",
+                    argument_required: false,
+                    ..CommandForm::DEFAULT
+                },
+            ],
+        },
+        CommandDescriptor {
+            command_id: "retry",
+            name: "/retry",
+            aliases: &[],
+            description: "Retry the last failed turn (/retry)",
             category: CommandCategory::Session,
             domain: CommandDomain::Session,
             kind: CommandKind::DaemonEffect,
@@ -3128,8 +3147,8 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_version_includes_test_history() {
-        assert_eq!(catalog_version(), 24);
+    fn the_catalog_version_includes_retry() {
+        assert_eq!(catalog_version(), 25);
     }
 
     #[test]

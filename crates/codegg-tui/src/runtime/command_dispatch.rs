@@ -2691,6 +2691,13 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::TurnStartRequested { session_id, error } => {
             crate::commands::turn_control::apply_start_result(app, &session_id, error);
         }
+        TuiCommand::TurnRetryRequested {
+            session_id,
+            turn_id,
+            error,
+        } => {
+            crate::commands::turn_control::apply_retry_result(app, &session_id, turn_id, error);
+        }
         TuiCommand::ShellExpand { id, stream, range } => {
             handle_shell_expand(app, id, stream, range);
         }

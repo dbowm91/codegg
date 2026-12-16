@@ -3342,6 +3342,11 @@ pub enum CoreRequest {
         #[serde(default)]
         human_shell_promotion_ids: Vec<String>,
     },
+    SessionRetry {
+        session_id: String,
+        #[serde(default)]
+        expected_turn_id: Option<String>,
+    },
     HumanShellPromotionStage {
         session_id: String,
         promotion_id: String,

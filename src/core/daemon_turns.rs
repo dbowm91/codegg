@@ -37,6 +37,14 @@ fn turn_registry_locators(
     locators
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct TurnRetryPayload {
+    text: String,
+    plan_mode: bool,
+    #[serde(default)]
+    model: Option<String>,
+}
+
 fn turn_admission_receipt_response(
     receipt: codegg_core::session_control::TurnAdmissionReceipt,
 ) -> CoreResponse {
@@ -323,9 +331,118 @@ impl CoreDaemon {
             }
             _ => {}
         }
+        let request = match request {
+            CoreRequest::SessionRetry {
+                session_id,
+                expected_turn_id,
+            } => {
+                let Some(store) = self.controller_store() else {
+                    return Ok(CoreResponse::Error {
+                        code: "turn_retry_storage_unavailable".to_string(),
+                        message: "durable session storage is required to retry a failed turn"
+                            .to_string(),
+                    });
+                };
+                match store.get_turn_receipt(request_id).await {
+                    Ok(Some(receipt)) => {
+                        if receipt.session_id != session_id
+                            || receipt.principal_id != authority.principal_id().as_str()
+                            || receipt.request_sha256 != submission_digest
+                        {
+                            return Ok(CoreResponse::Error {
+                                code: "turn_submission_identity_conflict".to_owned(),
+                                message: "turn submission identity was reused with different content or authority".to_owned(),
+                            });
+                        }
+                        return Ok(turn_admission_receipt_response(receipt));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                        });
+                    }
+                }
+                if self.active_turn_id_for_session(&session_id).await.is_some() {
+                    return Ok(CoreResponse::Error {
+                        code: "turn_already_active".to_string(),
+                        message: "A turn is already active for this session".to_string(),
+                    });
+                }
+                let failed = match store.latest_failed_turn_receipt(&session_id).await {
+                    Ok(Some(receipt)) => receipt,
+                    Ok(None) => {
+                        return Ok(CoreResponse::Error {
+                            code: "no_failed_turn".to_string(),
+                            message: "This session has no failed turn to retry".to_string(),
+                        });
+                    }
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: error.code().to_owned(),
+                            message: error.to_string(),
+                        });
+                    }
+                };
+                if let Some(expected) = expected_turn_id.as_deref() {
+                    if expected != failed.turn_id {
+                        return Ok(CoreResponse::Error {
+                            code: "retry_turn_changed".to_string(),
+                            message: "the failed turn changed before the retry was submitted"
+                                .to_string(),
+                        });
+                    }
+                }
+                let Some(payload) = failed.retry_payload_json.as_deref() else {
+                    return Ok(CoreResponse::Error {
+                        code: "retry_payload_unavailable".to_string(),
+                        message:
+                            "the failed turn was recorded before retryable prompts were captured"
+                                .to_string(),
+                    });
+                };
+                let payload: TurnRetryPayload = match serde_json::from_str(payload) {
+                    Ok(payload) => payload,
+                    Err(error) => {
+                        return Ok(CoreResponse::Error {
+                            code: "retry_payload_unavailable".to_string(),
+                            message: format!("the failed turn's prompt could not be read: {error}"),
+                        });
+                    }
+                };
+                let (model, agents, messages) = match self
+                    .resolve_prompt_submit_composition_with_fallback(
+                        &session_id,
+                        &payload.text,
+                        payload.model.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(composed) => composed,
+                    Err(error) => return Ok(error.into_core_response()),
+                };
+                let reasoning = self
+                    .resolve_reasoning_selection(&session_id, None, &authority)
+                    .await;
+                CoreRequest::TurnSubmit {
+                    session_id,
+                    text: payload.text,
+                    plan_mode: payload.plan_mode,
+                    model,
+                    agents,
+                    current_agent_idx: 0,
+                    messages,
+                    reasoning,
+                    human_shell_promotion_ids: Vec::new(),
+                }
+            }
+            other => other,
+        };
         match request {
             CoreRequest::TurnSubmit {
                 session_id,
+                text,
                 model,
                 agents,
                 current_agent_idx,
@@ -335,6 +452,12 @@ impl CoreDaemon {
                 reasoning,
                 ..
             } => {
+                let retry_payload_json = serde_json::to_string(&TurnRetryPayload {
+                    text: text.clone(),
+                    plan_mode,
+                    model: (!model.trim().is_empty()).then(|| model.clone()),
+                })
+                .ok();
                 // Agent trust is the first admission decision: a blocked
                 // directory must not reach any later precondition at all.
                 let runtime = match self.bind_runtime_for_session(&session_id).await {
@@ -918,6 +1041,7 @@ impl CoreDaemon {
                             project_id: &runtime.project_id,
                             workspace_id: runtime.workspace_id.as_str(),
                             promotion_ids: &human_shell_promotion_ids,
+                            retry_payload_json: retry_payload_json.as_deref(),
                             now_ms,
                         },
                     )
@@ -3316,6 +3440,23 @@ impl CoreDaemon {
         ),
         PromptCompositionError,
     > {
+        self.resolve_prompt_submit_composition_with_fallback(session_id, text, None)
+            .await
+    }
+
+    async fn resolve_prompt_submit_composition_with_fallback(
+        &self,
+        session_id: &str,
+        text: &str,
+        retry_model: Option<&str>,
+    ) -> Result<
+        (
+            String,
+            Vec<crate::protocol::dto::Agent>,
+            Vec<crate::protocol::dto::ProviderMessage>,
+        ),
+        PromptCompositionError,
+    > {
         if text.trim().is_empty() {
             return Err(PromptCompositionError::new(
                 "prompt_text_empty",
@@ -3331,38 +3472,35 @@ impl CoreDaemon {
                 ),
             ));
         }
-        let selection_service = self.selection_service.as_ref().ok_or_else(|| {
-            PromptCompositionError::new(
-                "model_unselected",
-                format!(
-                "No model selected for session {session_id}; choose one via SessionSelectionUpdate"
-                ),
-            )
-        })?;
-        let selection = selection_service.get(session_id).await.map_err(|error| {
-            PromptCompositionError::new(
-                "selection_lookup_failed",
-                format!("Session selection lookup failed: {error}"),
-            )
-        })?;
-        let model = match crate::core::session_selection::durable_selected_runtime_model(&selection)
-        {
-            Some(model) => Some(model),
-            None => match &selection {
-                crate::protocol::provider::SessionSelectionDto::LegacyUnresolved {
-                    reason, ..
-                } => {
-                    return Err(PromptCompositionError::new(
-                        "model_unresolved",
-                        format!(
-                            "Session {session_id} carries a legacy model reference that cannot be resolved: {reason}"
-                        ),
-                    ));
+        let selected_model = match self.selection_service.as_ref() {
+            Some(selection_service) => {
+                let selection = selection_service.get(session_id).await.map_err(|error| {
+                    PromptCompositionError::new(
+                        "selection_lookup_failed",
+                        format!("Session selection lookup failed: {error}"),
+                    )
+                })?;
+                match crate::core::session_selection::durable_selected_runtime_model(&selection) {
+                    Some(model) => Some(model),
+                    None => match &selection {
+                        crate::protocol::provider::SessionSelectionDto::LegacyUnresolved {
+                            reason,
+                            ..
+                        } => {
+                            return Err(PromptCompositionError::new(
+                                "model_unresolved",
+                                format!(
+                                    "Session {session_id} carries a legacy model reference that cannot be resolved: {reason}"
+                                ),
+                            ));
+                        }
+                        _ => None,
+                    },
                 }
-                _ => None,
-            },
+            }
+            None => None,
         };
-        let Some(model) = model else {
+        let Some(model) = selected_model.or_else(|| retry_model.map(str::to_owned)) else {
             return Err(PromptCompositionError::new(
                 "model_unselected",
                 format!(

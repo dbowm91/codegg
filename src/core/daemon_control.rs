@@ -69,6 +69,7 @@ pub(crate) struct TurnControllerAdmission<'a> {
     pub(super) promotion_ids: &'a [String],
     pub(super) submission_id: &'a str,
     pub(super) request_sha256: &'a str,
+    pub(super) retry_payload_json: Option<&'a str>,
     pub(super) now_ms: i64,
 }
 
@@ -521,6 +522,7 @@ impl CoreDaemon {
             promotion_ids,
             submission_id,
             request_sha256,
+            retry_payload_json,
             now_ms,
         } = admission;
         let principal = authority.principal_id().clone();
@@ -536,6 +538,7 @@ impl CoreDaemon {
                     project_id,
                     workspace_id,
                     promotion_ids,
+                    retry_payload_json,
                     now_ms,
                 )
                 .await?;

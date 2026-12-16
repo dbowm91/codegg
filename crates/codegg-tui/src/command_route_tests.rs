@@ -288,6 +288,17 @@ fn command_execute_response(command_id: &str) -> CoreResponse {
                 "updated_at_ms": 0,
             },
         }),
+        "retry" => serde_json::json!({
+            "type": "turn_admission_receipt",
+            "receipt": {
+                "submission_id": "submission-retry",
+                "session_id": "session-1",
+                "turn_id": "turn-retried",
+                "status": "accepted",
+                "accepted_at_ms": 0,
+                "updated_at_ms": 0,
+            },
+        }),
         "approval" => serde_json::json!({
             "type": "approval_preference",
             "preference": {
@@ -621,6 +632,34 @@ async fn the_start_command_carries_the_draft_as_its_argument() {
     assert!(
         app.prompt_state.prompt.get_text().is_empty(),
         "the composer is consumed by the command that carries the draft"
+    );
+}
+
+#[tokio::test]
+async fn the_retry_command_carries_the_failed_turn_id() {
+    let recorder = Arc::new(RecordingClient::default());
+    let mut app = app_with_recorder(recorder.clone());
+
+    let session = codegg::session::Session {
+        id: "session-1".to_string(),
+        project_id: "project-1".to_string(),
+        ..Default::default()
+    };
+    app.session_state.session = Some(session);
+    app.session_state.failed_turn_id = Some("turn-failed-1".to_string());
+    app.session_state.stopped_turn = true;
+    app.session_state.session_status = crate::app::SessionStatus::Error;
+
+    crate::commands::turn_control::retry(&mut app);
+    wait_for_command(&recorder, "retry").await;
+    assert_eq!(
+        recorded_for(&recorder, "retry"),
+        Some((
+            "retry".to_string(),
+            String::new(),
+            "turn-failed-1".to_string()
+        )),
+        "the retry command must carry the displayed failed turn id"
     );
 }
 

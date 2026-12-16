@@ -51,6 +51,7 @@ pub(crate) fn sentinel_config() -> Config {
         approval_reviewer: Some(ApprovalReviewerConfig::default()),
         advisor: Some(AdvisorConfig::default()),
         compaction: Some(CompactionConfig::default()),
+        execution: Some(ExecutionConfig::default()),
         subagent: Some(SubagentConfig::default()),
         skills: Some(SkillsConfig::default()),
         commands: Some(HashMap::new()),

@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19442
+ceiling = 19461
 banked_on = "2026-12-16"
-banked_at = "a9818a64d385663bc4d4fd4f5c981ad71c87d164"
-reason = "plan 010 durable provider registration, OpenScale reasoning wire, and capability regression tests"
+banked_at = "83a3877ff1576f2c17b07b77edc6522fd4c07b22"
+reason = "Milestone 006 adds execution-autonomy, subagent notification, compaction continuity, and /retry behavior tests."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

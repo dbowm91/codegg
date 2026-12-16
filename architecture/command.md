@@ -29,10 +29,10 @@ definitions and is not a second catalog. An intermediate node with children but 
 declared form is a navigation group, not a form and not an executable command.
 
 At level zero, `top_level()` has exactly one candidate per catalog command: a bare
-`/` lists the **83 command names**, alphabetically, never a form or an intermediate
+`/` lists the **84 command names**, alphabetically, never a form or an intermediate
 group. A trailing space after a parent resolves to that parent's first form level.
-Measured with `top_level().len()` (83), cross-checked against the 83 names in
-`the_catalog().commands` and `catalog_ids: 83` from
+Measured with `top_level().len()` (84), cross-checked against the 84 names in
+`the_catalog().commands` and `catalog_ids: 84` from
 `scripts/command_surface_census.py --json`. The semantic hierarchy is command → form;
 a form path may have multiple segments, and navigation groups are prefixes within
 that path rather than additional command identities.
@@ -105,7 +105,7 @@ each entry.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 83 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 84 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -113,7 +113,7 @@ each entry.
 
 ### Command Loading (priority order)
 
-1. **Built-in commands**: 83 rows cached from the daemon's catalog (highest
+1. **Built-in commands**: 84 rows cached from the daemon's catalog (highest
    priority)
 2. **Config commands**: From the `commands` section of the config file
    (`codegg.jsonc` / `codegg.json` / `config.json`)3. **Project commands**: From `command/` or `commands/` directories under the
@@ -302,7 +302,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (78 variants, `crates/codegg-tui/src/command.rs:112`).
+built-in executable operation (79 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -391,12 +391,12 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (83 total)
+### Built-in Commands (84 total)
 
-The **83** is the length of the TUI's cached built-in rows, one row per
-catalog identity. The daemon's catalog is the definition and carries **83**
-command identities over **158** argument forms — **88** daemon-effect forms
-and **70** frontend-effect forms — served by **78** `BuiltinSlashAction`
+The **84** is the length of the TUI's cached built-in rows, one row per
+catalog identity. The daemon's catalog is the definition and carries **84**
+command identities over **159** argument forms — **89** daemon-effect forms
+and **70** frontend-effect forms — served by **79** `BuiltinSlashAction`
 variants. The census guards the catalog, composer rows and effect routes.
 It was **90** until M002 of `command-surface-projects-and-worktree-corrective`
 folded `/models-refresh` into `/models refresh` — a fold removes an identity
@@ -405,7 +405,8 @@ without removing a behaviour. M003 of
 spellings and added the two parents `/edit` and `/tool`, taking it to **81**,
 and M007 of the same line added `/statusline`, taking it to **82** at catalog
 version **20**. The snippet line then added `/snippet`, taking it to **83** at
-catalog version **23**.
+catalog version **23**. The retry line then added `/retry`, taking it to **84**
+at catalog version **24**.
 The two rows the reconciliation restores are `/advisor`, a daemon effect on
 the shared advisor resolver, and `/toast`, a frontend effect that reads the
 retained notification history.
@@ -606,7 +607,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   handler that action dispatches** — a declared action nothing dispatches is
   the same defect wearing the other hat, which is why a reclassified form is
   wired to its handler rather than merely declared.
-- **Built-in count is 83**: Guarded by
+- **Built-in count is 84**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
@@ -640,7 +641,7 @@ cargo test -p codegg -- every_builtin_entry_has_coherent_action
 ```
 
 The `built_in_command_count_matches_release_docs` test ensures the
-83 count stays in sync with this documentation. The two
+84 count stays in sync with this documentation. The two
 `command_docs_*` tests parse **this file** and fail on drift, so a count
 bump means updating this document and the registry pin together. The
 `command_docs_*` pair also guards the `BuiltinSlashAction` variant count

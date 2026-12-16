@@ -86,6 +86,31 @@
     }
   },
 
+  // Optional run-level caps for one orchestrator run. Every field defaults to
+  // unset, so omitting it places no cap on that axis; there are no default
+  // turn, tool-call, token, or wall-clock limits.
+  "execution": {
+    "max_turns": 100,
+    "max_tool_calls": 400,
+    "max_tokens": 1000000,
+    "wall_clock_timeout_secs": 7200
+  },
+
+  // Optional subagent bounds. wall_clock_timeout_secs is opt-in and, when set,
+  // must be at least 1200 seconds. Omitting it leaves children with no
+  // wall-clock timeout; a per-spawn value is never clamped to the parent.
+  "subagent": {
+    "enabled": true,
+    "max_concurrent": 4,
+    "max_depth": 3,
+    "allowed_agents": ["general", "explore"],
+    "denied_agents": ["build"],
+    "max_direct_children": 4,
+    "max_active_descendants": 8,
+    "max_total_child_tool_calls": 200,
+    "wall_clock_timeout_secs": 3600
+  },
+
   "model_profile": {
     "openai/gpt-5": {
       "task_state_policy": {

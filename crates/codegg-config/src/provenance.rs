@@ -170,6 +170,7 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     scalar("enabled_providers"),
     scalar("permission"),
     scalar("compaction"),
+    scalar("execution"),
     scalar("subagent"),
     scalar("skills"),
     scalar("templates"),

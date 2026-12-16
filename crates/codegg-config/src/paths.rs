@@ -382,6 +382,7 @@ pub fn merge_configs(configs: &[Config]) -> Config {
             enabled_providers,
             permission,
             compaction,
+            execution,
             subagent,
             skills,
             templates,
@@ -1277,6 +1278,11 @@ connections:
         let c1 = Config {
             medium_model: Some("provider/medium".to_string()),
             auto_route_models: Some(true),
+            execution: Some(crate::schema::ExecutionConfig {
+                max_turns: Some(5),
+                max_tokens: Some(200_000),
+                ..Default::default()
+            }),
             subagent: Some(crate::schema::SubagentConfig {
                 max_concurrent: Some(7),
                 max_depth: Some(3),
@@ -1314,6 +1320,11 @@ connections:
         let merged = merge_configs(&[c1]);
         assert_eq!(merged.medium_model, Some("provider/medium".to_string()));
         assert_eq!(merged.auto_route_models, Some(true));
+        assert_eq!(merged.execution.as_ref().and_then(|e| e.max_turns), Some(5));
+        assert_eq!(
+            merged.execution.as_ref().and_then(|e| e.max_tokens),
+            Some(200_000)
+        );
         assert_eq!(
             merged.subagent.as_ref().and_then(|s| s.max_concurrent),
             Some(7)

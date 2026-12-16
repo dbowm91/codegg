@@ -216,6 +216,101 @@ pub(crate) fn start(app: &mut App) {
     );
 }
 
+pub(crate) fn retry(app: &mut App) {
+    let Some(session_id) = app.session_state.session.as_ref().map(|s| s.id.clone()) else {
+        app.messages_state
+            .toasts
+            .warning("Cannot retry: there is no failed turn.");
+        return;
+    };
+    if matches!(app.session_state.session_status, SessionStatus::Working) {
+        app.messages_state
+            .toasts
+            .warning("A turn is already running; retry is unavailable until it finishes.");
+        return;
+    }
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state
+            .toasts
+            .error("Cannot retry: the codegg core is unavailable.");
+        return;
+    };
+    let expected_turn_id = app.session_state.failed_turn_id.clone().unwrap_or_default();
+    let scope = crate::command_route::scope_for(app);
+
+    spawn_registered_tui_task(
+        app.tui_cmd_tx.clone(),
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "turn_retry",
+        async move {
+            let response = crate::command_route::send_command(
+                &core_client,
+                scope,
+                "retry",
+                "",
+                &expected_turn_id,
+            )
+            .await;
+            let (turn_id, error) = match response {
+                Ok(CoreResponse::TurnAdmissionReceipt { receipt }) => (Some(receipt.turn_id), None),
+                Ok(CoreResponse::Error { code, message }) => {
+                    (None, Some(format!("{code}: {message}")))
+                }
+                Ok(CoreResponse::CommandExecute { result }) => (None, Some(result.summary)),
+                Ok(other) => (None, Some(format!("unexpected core response: {other:?}"))),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            Some(TuiCommand::TurnRetryRequested {
+                session_id,
+                turn_id,
+                error,
+            })
+        },
+    );
+}
+
+pub(crate) fn apply_retry_result(
+    app: &mut App,
+    session_id: &str,
+    turn_id: Option<String>,
+    error: Option<String>,
+) {
+    if app.session_state.session.as_ref().map(|s| s.id.as_str()) != Some(session_id) {
+        return;
+    }
+    if let (Some(turn_id), None) = (turn_id, error.as_deref()) {
+        app.session_state.active_turn_id = Some(turn_id);
+        app.session_state.failed_turn_id = None;
+        app.session_state.stopped_turn = false;
+        app.session_state.last_error = None;
+        app.set_session_status(SessionStatus::Working);
+        return;
+    }
+    let Some(error) = error else {
+        return;
+    };
+    if error.starts_with("no_failed_turn") {
+        app.messages_state.toasts.info("No failed turn to retry.");
+    } else if error.starts_with("turn_already_active") {
+        app.messages_state
+            .toasts
+            .warning("A turn is already running; retry is unavailable until it finishes.");
+    } else if error.starts_with("retry_turn_changed") {
+        app.messages_state
+            .toasts
+            .warning("The failed turn changed; run /retry again to retry the latest failure.");
+    } else if error.starts_with("retry_payload_unavailable") {
+        app.messages_state
+            .toasts
+            .warning("This failed turn was recorded without a retryable prompt.");
+    } else {
+        app.messages_state
+            .toasts
+            .error(&format!("Could not retry: {error}"));
+    }
+}
+
 /// Apply a `TurnStartRequested` completion: the daemon admitted the turn or refused it.
 pub(crate) fn apply_start_result(app: &mut App, session_id: &str, error: Option<String>) {
     if app.session_state.session.as_ref().map(|s| s.id.as_str()) != Some(session_id) {
@@ -280,6 +375,134 @@ pub(crate) fn expire_pending_stop_armed(app: &mut App) {
         .is_some_and(|armed| armed.elapsed() >= STOP_ARM_WINDOW)
     {
         app.prompt_state.stop_armed_at = None;
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    fn app_with_failed_turn() -> App {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-retry".to_string(),
+            ..Default::default()
+        });
+        app.session_state.failed_turn_id = Some("turn-failed-1".to_string());
+        app.session_state.stopped_turn = true;
+        app.session_state.last_error = Some("provider timeout".to_string());
+        app.session_state.session_status = SessionStatus::Error;
+        app
+    }
+
+    #[test]
+    fn retry_result_admits_a_new_turn_and_clears_the_stopped_state() {
+        let mut app = app_with_failed_turn();
+        apply_retry_result(
+            &mut app,
+            "session-retry",
+            Some("turn-retried".to_string()),
+            None,
+        );
+        assert_eq!(
+            app.session_state.active_turn_id.as_deref(),
+            Some("turn-retried")
+        );
+        assert!(app.session_state.failed_turn_id.is_none());
+        assert!(!app.session_state.stopped_turn);
+        assert!(app.session_state.last_error.is_none());
+        assert_eq!(app.session_state.session_status, SessionStatus::Working);
+    }
+
+    #[test]
+    fn retry_result_from_another_session_is_ignored() {
+        let mut app = app_with_failed_turn();
+        apply_retry_result(
+            &mut app,
+            "other-session",
+            Some("turn-retried".to_string()),
+            None,
+        );
+        assert!(app.session_state.active_turn_id.is_none());
+        assert_eq!(
+            app.session_state.failed_turn_id.as_deref(),
+            Some("turn-failed-1")
+        );
+        assert!(app.session_state.stopped_turn);
+        assert_eq!(app.session_state.session_status, SessionStatus::Error);
+    }
+
+    #[test]
+    fn retry_refusals_keep_the_failed_turn_and_say_why() {
+        for (error, expected) in [
+            ("no_failed_turn: nothing failed", "No failed turn to retry."),
+            (
+                "turn_already_active: busy",
+                "A turn is already running; retry is unavailable until it finishes.",
+            ),
+            (
+                "retry_turn_changed: newer failure",
+                "The failed turn changed; run /retry again to retry the latest failure.",
+            ),
+            (
+                "retry_payload_unavailable: old receipt",
+                "This failed turn was recorded without a retryable prompt.",
+            ),
+        ] {
+            let mut app = app_with_failed_turn();
+            apply_retry_result(&mut app, "session-retry", None, Some(error.to_string()));
+            assert_eq!(
+                app.session_state.failed_turn_id.as_deref(),
+                Some("turn-failed-1"),
+                "a refused retry must keep the failed turn selectable"
+            );
+            assert!(app.session_state.stopped_turn);
+            assert_eq!(app.session_state.session_status, SessionStatus::Error);
+            let toast = app
+                .messages_state
+                .toasts
+                .iter()
+                .last()
+                .expect("a refusal must be reported");
+            assert!(
+                toast.message.contains(expected),
+                "expected {expected:?}, got {:?}",
+                toast.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_turn_advertises_retry_in_the_key_hint() {
+        let mut app = app_with_failed_turn();
+        let hint = app.composer_hint_text_bounded(240).expect("a key hint");
+        assert!(hint.contains("/retry"), "missing retry hint: {hint}");
+        assert!(hint.contains("/start"), "missing start hint: {hint}");
+
+        app.session_state.failed_turn_id = None;
+        let hint = app.composer_hint_text_bounded(240).expect("a key hint");
+        assert!(
+            !hint.contains("/retry"),
+            "only a failed turn can be retried: {hint}"
+        );
+    }
+
+    #[test]
+    fn a_working_turn_refuses_retry_without_sending() {
+        let mut app = app_with_failed_turn();
+        app.session_state.session_status = SessionStatus::Working;
+        retry(&mut app);
+        let toast = app
+            .messages_state
+            .toasts
+            .iter()
+            .last()
+            .expect("the refusal must be reported");
+        assert!(
+            toast.message.contains("already running"),
+            "{}",
+            toast.message
+        );
     }
 }
 

@@ -206,10 +206,11 @@ pub struct AgentLoopState {
     pub executed_tool_outcomes: ExecutedToolOutcomes,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExecutionLimits {
-    pub max_turns: usize,
-    pub max_tokens: usize,
-    pub timeout: Duration,
+    pub max_turns: Option<usize>,
+    pub max_tokens: Option<usize>,
+    pub timeout: Option<Duration>,
 }
 
 /// Provider usage accumulated over every provider response in one run.
@@ -228,16 +229,6 @@ pub struct RunUsageSnapshot {
     /// `None` when no response in the run reported reasoning tokens.
     pub reasoning_tokens: Option<usize>,
     pub provider_allowance_micros: Option<u64>,
-}
-
-impl Default for ExecutionLimits {
-    fn default() -> Self {
-        Self {
-            max_turns: 100,
-            max_tokens: 1_000_000,
-            timeout: Duration::from_secs(600),
-        }
-    }
 }
 
 pub struct AgentLoop {
@@ -527,6 +518,19 @@ impl AgentLoop {
             Some(workspace_root.to_string_lossy().into_owned()).filter(|path| !path.is_empty()),
             std::env::var("HOME").ok().filter(|path| !path.is_empty()),
         );
+        let execution_limits = config
+            .execution
+            .as_ref()
+            .map(|execution| ExecutionLimits {
+                max_turns: execution.max_turns,
+                max_tokens: execution.max_tokens,
+                timeout: execution.wall_clock_timeout_secs.map(Duration::from_secs),
+            })
+            .unwrap_or_default();
+        let configured_max_tool_calls = config
+            .execution
+            .as_ref()
+            .and_then(|execution| execution.max_tool_calls);
 
         // Build the canonical tool broker from the configured registry.
         // The broker does not own the registry; it holds a pre-built catalog.
@@ -643,7 +647,7 @@ impl AgentLoop {
                 peer_fenced_response_aborted: false,
                 executed_tool_outcomes: ExecutedToolOutcomes::default(),
             },
-            limits: ExecutionLimits::default(),
+            limits: execution_limits,
             media_budget: crate::agent::media::MediaBudget::default(),
             retained_stop_reason: None,
             steering: Arc::new(AtomicBool::new(false)),
@@ -673,7 +677,7 @@ impl AgentLoop {
             submission: None,
             working_directory: workspace_root.clone(),
             workspace_root,
-            max_tool_calls: None,
+            max_tool_calls: configured_max_tool_calls,
             checkpoint_batch_seq: 0,
             reviewer_denial_counts: HashMap::new(),
             advisor_turn_state: Arc::new(std::sync::Mutex::new(
@@ -928,7 +932,7 @@ impl AgentLoop {
     }
 
     pub fn set_max_turns(&mut self, turns: usize) {
-        self.limits.max_turns = turns;
+        self.limits.max_turns = Some(turns);
     }
 
     pub(super) fn tool_timeout(&self) -> u64 {
@@ -1291,6 +1295,12 @@ impl AgentLoop {
 
     pub fn set_max_tool_calls(&mut self, max: Option<usize>) {
         self.max_tool_calls = max;
+    }
+
+    pub fn tighten_max_tool_calls(&mut self, max: Option<usize>) {
+        if let Some(max) = max {
+            self.max_tool_calls = Some(self.max_tool_calls.map_or(max, |current| current.min(max)));
+        }
     }
 
     pub fn set_cancel_receiver(&mut self, rx: tokio::sync::watch::Receiver<bool>) {

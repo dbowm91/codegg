@@ -676,8 +676,10 @@ impl AgentLoop {
             }
         }
 
-        if self.state.turn_count >= self.limits.max_turns {
-            return Some(format!("max turns ({}) reached", self.limits.max_turns));
+        if let Some(max_turns) = self.limits.max_turns {
+            if self.state.turn_count >= max_turns {
+                return Some(format!("max turns ({max_turns}) reached"));
+            }
         }
 
         if let Some(max) = self.max_tool_calls {
@@ -686,12 +688,16 @@ impl AgentLoop {
             }
         }
 
-        if self.state.total_tokens >= self.limits.max_tokens {
-            return Some(format!("max tokens ({}) reached", self.limits.max_tokens));
+        if let Some(max_tokens) = self.limits.max_tokens {
+            if self.state.total_tokens >= max_tokens {
+                return Some(format!("max tokens ({max_tokens}) reached"));
+            }
         }
 
-        if self.state.start_time.elapsed() >= self.limits.timeout {
-            return Some(format!("timeout ({:?}) reached", self.limits.timeout));
+        if let Some(timeout) = self.limits.timeout {
+            if self.state.start_time.elapsed() >= timeout {
+                return Some(format!("timeout ({timeout:?}) reached"));
+            }
         }
 
         if self.steering.load(Ordering::SeqCst) {
@@ -808,7 +814,7 @@ impl AgentLoop {
 mod tests {
     use super::*;
     use crate::agent::processor::EventProcessor;
-    use crate::agent::r#loop::{AgentLoop, AgentLoopState};
+    use crate::agent::r#loop::{AgentLoop, AgentLoopState, ExecutionLimits};
     use crate::bus::events::AppEvent;
     use crate::provider::{ChatEvent, ChatRequest, ContentPart, Message, Provider, ProviderError};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -980,6 +986,120 @@ mod tests {
         state.unaccounted_output_tokens = 0;
         assert_eq!(state.tool_call_count, 5);
         assert_eq!(state.unaccounted_tool_calls, 0);
+    }
+
+    #[test]
+    fn execution_limits_enforce_only_configured_caps() {
+        let (provider, _, _) = recording_provider(Vec::new());
+        let (mut agent_loop, _workspace) = test_loop(Box::new(provider));
+        agent_loop.state.turn_count = 100;
+        agent_loop.state.tool_call_count = 1_000;
+        agent_loop.state.total_tokens = 1_000_000;
+        agent_loop.state.start_time = Instant::now() - Duration::from_secs(600);
+        assert_eq!(
+            agent_loop.check_limits(),
+            None,
+            "unconfigured execution caps must not stop the run"
+        );
+
+        agent_loop.set_limits(ExecutionLimits {
+            max_turns: Some(100),
+            max_tokens: Some(1_000_000),
+            timeout: Some(Duration::from_secs(600)),
+        });
+        agent_loop.set_max_tool_calls(Some(1_000));
+        assert_eq!(
+            agent_loop.check_limits().as_deref(),
+            Some("max turns (100) reached")
+        );
+        agent_loop.state.turn_count = 0;
+        assert_eq!(
+            agent_loop.check_limits().as_deref(),
+            Some("max tool calls (1000) reached")
+        );
+        agent_loop.state.tool_call_count = 0;
+        assert_eq!(
+            agent_loop.check_limits().as_deref(),
+            Some("max tokens (1000000) reached")
+        );
+        agent_loop.state.total_tokens = 0;
+        assert_eq!(
+            agent_loop.check_limits().as_deref(),
+            Some("timeout (600s) reached")
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_execution_caps_survive_compaction() {
+        let (provider, _, _) = recording_provider(Vec::new());
+        let (mut agent_loop, _workspace) = test_loop(Box::new(provider));
+        agent_loop.services.config.compaction = Some(crate::config::schema::CompactionConfig {
+            auto: Some(true),
+            mode: Some(crate::config::schema::CompactionModeConfig::Programmatic),
+            prune: Some(false),
+            ..Default::default()
+        });
+        let config = agent_loop.services.config.clone();
+        let mut request = test_request(None);
+        request.messages = (0..10)
+            .map(|index| {
+                if index % 2 == 0 {
+                    Message::User {
+                        content: vec![ContentPart::Text {
+                            text: format!("message {index}").into(),
+                        }],
+                    }
+                } else {
+                    Message::Assistant {
+                        content: vec![ContentPart::Text {
+                            text: format!("reply {index}").into(),
+                        }],
+                        tool_calls: Vec::new(),
+                    }
+                }
+            })
+            .collect();
+        let profile = crate::model_profile::ModelProfileResolver::new(&config)
+            .resolve_for_provider(Some(agent_loop.services.provider.id()), &request.model);
+        let mut policy = crate::agent::policy::ExecutionPolicy::from_profile(&profile, &config);
+        policy.context_window = 64;
+        policy.reserved_output_tokens = 0;
+        policy.compaction_threshold = 0.1;
+        agent_loop.set_execution_policy(policy);
+        let requested = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        agent_loop.set_compaction_requested(Some(requested.clone()));
+        agent_loop.set_limits(ExecutionLimits {
+            max_tokens: Some(200),
+            ..Default::default()
+        });
+        agent_loop.state.total_tokens = 200;
+
+        let before = request.messages.len();
+        agent_loop.compact_if_needed(&mut request, &profile).await;
+
+        assert!(
+            !requested.load(Ordering::SeqCst),
+            "the compaction opportunity consumes the pending request"
+        );
+        assert!(
+            request.messages.len() < before,
+            "the test must observe an actual compacted history"
+        );
+        assert_eq!(
+            agent_loop.state.total_tokens, 200,
+            "compaction does not reset the logical run's token counter"
+        );
+        assert_eq!(
+            agent_loop.check_limits().as_deref(),
+            Some("max tokens (200) reached"),
+            "an opt-in token cap still stops the run after compaction"
+        );
+        agent_loop.set_limits(ExecutionLimits::default());
+        assert_eq!(
+            agent_loop.check_limits(),
+            None,
+            "no default cap appears after compaction"
+        );
     }
 
     #[test]

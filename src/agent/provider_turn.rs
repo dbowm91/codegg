@@ -1358,6 +1358,15 @@ mod tests {
         let (mut agent_loop, _workspace) = loop_with_provider(Box::new(provider));
         agent_loop.state.total_tokens = 1_000_000;
         assert_eq!(
+            agent_loop.check_limits(),
+            None,
+            "omitted execution caps leave the run unbounded"
+        );
+        agent_loop.set_limits(crate::agent::r#loop::ExecutionLimits {
+            max_tokens: Some(1_000_000),
+            ..Default::default()
+        });
+        assert_eq!(
             agent_loop.check_limits().as_deref(),
             Some("max tokens (1000000) reached")
         );

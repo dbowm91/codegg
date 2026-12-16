@@ -690,8 +690,8 @@ is legitimately slow, or diagnose the cause if it should have been fast. This
 follows OpenCode's model-visible per-call timeout; like OpenCode and Codex,
 CodeGG has no total turn deadline (see below).
 
-Note there is still no *total turn deadline*: `ExecutionLimits.timeout`
-(default 600s) is checked at the **provider-iteration boundary** — never around
+Note there is still no *default total turn deadline*: `ExecutionLimits.timeout`
+(off by default; opt-in through `execution.wall_clock_timeout_secs`) is checked at the **provider-iteration boundary** — never around
 an in-flight tool batch — and the batch itself is awaited without an outer
 wrapper. A check that fires retains its reason and publishes it as the turn's
 `stop_reason`, after at most one tool-stripped summary call, so a turn that ran
@@ -857,25 +857,28 @@ pub struct AgentLoopState {
 }
 ```
 
-### ExecutionLimits (`src/agent/loop.rs:74`)
+### ExecutionLimits (`src/agent/loop.rs`)
 
 ```rust
 pub struct ExecutionLimits {
-    pub max_turns: usize,      // Default: 100
-    pub max_tokens: usize,     // Default: 1,000,000
-    pub timeout: Duration,     // Default: 600 seconds
+    pub max_turns: Option<usize>,   // Default: None (no cap)
+    pub max_tokens: Option<usize>,  // Default: None (no cap)
+    pub timeout: Option<Duration>,  // Default: None (no timeout)
 }
 ```
 
-`check_limits` retains the reason it returns. That reason is published on
-`CoreEvent::TurnCompleted.stop_reason` and `AppEvent::AgentFinished.stop_reason`
-instead of the previous provider finish (an interrupt or cancel still wins and
-publishes `interrupted`). The token cap reads `AgentLoopState::total_tokens`,
-which mirrors the run's provider-reported usage as each `Finish` arrives; a run
-that reports no usage never trips it. The capability bound is `max_turns`: each
-provider iteration consumes one turn, so a trajectory that needs hundreds of
-provider rounds still stops at 100 — visibly, and with a reason the next turn can
-read.
+Every cap is opt-in through `execution.max_turns`, `execution.max_tokens` and
+`execution.wall_clock_timeout_secs`; an omitted key leaves that axis unbounded.
+`check_limits` retains the reason it returns and only enforces a configured cap.
+That reason is published on `CoreEvent::TurnCompleted.stop_reason` and
+`AppEvent::AgentFinished.stop_reason` instead of the previous provider finish
+(an interrupt or cancel still wins and publishes `interrupted`). The token cap
+reads `AgentLoopState::total_tokens`, which mirrors the run's provider-reported
+usage as each `Finish` arrives; a run that reports no usage never trips it. The
+configured `max_tool_calls` cap is tracked separately on the loop and preserves a
+tighter value. Configured counters carry across compaction and continuation for
+one logical run. When no cap is configured, typed progress-recovery termination
+and cancellation remain the stop paths.
 
 Three tool-result classifications are part of the same contract:
 
@@ -932,12 +935,14 @@ live `CancellationToken`.
 
 Each delegated attempt carries `AgentRunBudget.max_wall_clock_secs` through
 the scheduler into its worker. The worker applies the smaller of that budget
-and `subagent.wall_clock_timeout_secs`; an unset or zero config value uses the
-600-second default. When the deadline expires, the worker signals the child's
-existing cancellation channel, allows up to five seconds for tool and process
-cleanup, then records a typed timeout as `deadline_exceeded`. This bound is
-per delegated attempt; it does not impose a total deadline on a foreground
-agent turn.
+and `subagent.wall_clock_timeout_secs`. Both are optional per attempt: an
+omitted value means no wall-clock timeout, and an explicit per-spawn value is
+never clamped to the parent or durable run budget. An explicit value below the
+1,200-second floor is refused. When a timeout is in force and expires, the
+worker signals the child's existing cancellation channel, allows up to five
+seconds for tool and process cleanup, then records a typed timeout as
+`deadline_exceeded`. This bound is per delegated attempt; it does not impose a
+total deadline on a foreground agent turn.
 
 Mutation-capable durable children are automatically allocated a
 `WorktreeLease` during `Preparing`, before the child loop is built. The
@@ -1373,9 +1378,9 @@ rows stay notify-only (see `architecture/jobs.md` and
 tool observation into an `IncidentKind` and provides bounded guidance
 (`Nudge` → `Correct` → `RestoreBasePalette` → `Replan`). Repetition alone does
 not terminate a turn: observations without a correlated state revision and
-complete-work signal are `Unknown`, not confirmed stagnation. The existing
-`ExecutionLimits::max_turns`, goal limits, cancellation and policy outcomes
-remain terminal authorities. No production observation path currently emits
+complete-work signal are `Unknown`, not confirmed stagnation. Configured
+`ExecutionLimits` caps, goal limits, typed progress-recovery termination,
+cancellation and policy outcomes remain terminal authorities. No production observation path currently emits
 affirmative `ConfirmedStagnation`; adding one requires trustworthy state and
 completeness evidence.
 
@@ -1420,8 +1425,9 @@ registry has no entry for that tool name — *unknown*, never read-only, matchin
 `ToolEffectClass`'s own conservative default. A `ProgressSignal` variant with
 no producer is not a hook for a future signal; `ChildAdvanced` sat permanently
 `false` at the only construction site and was removed rather than left to read
-as supported. The outer bound on a run is `ExecutionLimits::max_turns` (default
-100), not this ladder.
+as supported. A configured `ExecutionLimits::max_turns` remains an opt-in outer
+cap, not this ladder; with none configured, only typed stop signals,
+cancellation and policy outcomes terminate the run.
 
 ### Session transcript persistence
 
@@ -1661,6 +1667,13 @@ verification remains authoritative.
 - [scheduler.md](scheduler.md) — global admission scheduler
 
 ## Source Verification
+
+Verified 2026-12-16 for plan 006 execution autonomy against
+`SubagentConfig` and `ExecutionConfig` in `crates/codegg-config/src/schema.rs`,
+`ExecutionLimits` and `AgentLoop::new` in `src/agent/loop.rs`, `check_limits`
+in `src/agent/turn_completion.rs`, `resolve_subagent_wall_clock_timeout_secs`
+and `run_with_subagent_wall_clock_timeout` in `src/agent/worker.rs`, and the
+legacy notification wiring in `src/tool/task.rs`.
 
 Verified 2026-12-16 for provider-turn timeout and retry policy against
 `ProviderTimeout`, `ProviderTimeoutPhases` and `ResolvedProviderTimeout` in
