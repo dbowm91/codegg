@@ -291,7 +291,7 @@ honestly rather than claimed.
 | 001 | closed | `plans/implementation/harness-usability-and-provider-resilience/001-session-panel-sections.md` | `plans/closure/harness-usability-and-provider-resilience/001-status.md` | — |
 | 002 | closed | `plans/implementation/harness-usability-and-provider-resilience/002-display-polish-and-subagent-tab.md` | `plans/closure/harness-usability-and-provider-resilience/002-status.md` | — |
 | 003 | closed | `plans/implementation/harness-usability-and-provider-resilience/003-provider-catalog-and-local-connections.md` | `plans/closure/harness-usability-and-provider-resilience/003-status.md` | — |
-| 004 | ready | `plans/implementation/harness-usability-and-provider-resilience/004-eggpass-oauth-providers.md` | — | — |
+| 004 | closed | `plans/implementation/harness-usability-and-provider-resilience/004-eggpass-oauth-providers.md` | `plans/closure/harness-usability-and-provider-resilience/004-status.md` | — |
 | 005 | ready | `plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md` | — | ADR-0095 |
 | 006 | ready | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | — | ADR-0096, ADR-0098 |
 | 007 | ready | `plans/implementation/harness-usability-and-provider-resilience/007-approval-policy-and-live-mode.md` | — | ADR-0097 |
