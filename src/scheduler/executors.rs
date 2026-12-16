@@ -1049,6 +1049,7 @@ impl JobExecutor for SubagentJobExecutor {
             base_commit,
             placement,
             default_working_directory,
+            parent_approval_mode,
         ) = match &ctx.job.payload {
             JobPayload::Subagent {
                 prompt,
@@ -1058,6 +1059,7 @@ impl JobExecutor for SubagentJobExecutor {
                 denied_tools,
                 allowed_paths,
                 max_tool_calls,
+                parent_approval_mode,
             } => (
                 prompt.clone(),
                 agent.clone(),
@@ -1070,6 +1072,7 @@ impl JobExecutor for SubagentJobExecutor {
                 None,
                 codegg_core::run_placement::RunPlacement::Auto,
                 None,
+                *parent_approval_mode,
             ),
             JobPayload::SubagentRun {
                 prompt,
@@ -1083,6 +1086,7 @@ impl JobExecutor for SubagentJobExecutor {
                 base_commit,
                 placement,
                 default_working_directory,
+                parent_approval_mode,
                 ..
             } => (
                 prompt.clone(),
@@ -1098,6 +1102,7 @@ impl JobExecutor for SubagentJobExecutor {
                 default_working_directory
                     .clone()
                     .map(std::path::PathBuf::from),
+                *parent_approval_mode,
             ),
             _ => {
                 return failure_completion(
@@ -2223,6 +2228,7 @@ impl JobExecutor for SubagentJobExecutor {
             // isolated worktree roots become their writable sandbox roots
             // via the registry wiring in the worker.
             parent_sandbox_profile: None,
+            parent_approval_mode,
             sandbox_profile: None,
             // The child inherits the process admission
             // policy, so a child on a shared checkout refuses every

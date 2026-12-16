@@ -3873,6 +3873,7 @@ impl CoreDaemon {
                 denied_tools: Vec::new(),
                 allowed_paths: Vec::new(),
                 max_tool_calls: None,
+                parent_approval_mode: None,
             },
             resource_request: codegg_core::jobs::ResourceRequest::for_kind(
                 codegg_core::jobs::JobKind::Subagent,
@@ -3982,6 +3983,7 @@ impl CoreDaemon {
                 denied_tools: Vec::new(),
                 allowed_paths: Vec::new(),
                 max_tool_calls: None,
+                parent_approval_mode: None,
             },
             resource_request: codegg_core::jobs::ResourceRequest::for_kind(
                 codegg_core::jobs::JobKind::Subagent,

@@ -72,6 +72,14 @@ layers still apply on top and can only narrow further.
   process runs under. Never derive one from the other.
 - **Ceilings still apply in `Yolo`.** `yolo` auto-allows escalations *within
   the authority ceiling*; an explicit deterministic `Deny` still denies.
+- **Delegated children inherit parent mode, never broader, and fail closed
+  without a human channel.** `SubAgentRequest.parent_approval_mode` and durable
+  `JobPayload::{Subagent,SubagentRun}.parent_approval_mode` carry the parent
+  mode; `resolve_child_approval_mode` clamps via `child_mode_allowed` and
+  legacy payloads default to `Interactive`. Child loops call
+  `set_human_approval_channel(false)`: any human wait returns a typed denial,
+  never an unanswerable `PermissionPending`; `resolve_child_sandbox` still
+  narrows.
 - **Native file mutations use authenticated roots.** `write`, `edit`,
   `apply_patch`, and `replace` may write inside the resolved workspace or the
   session's private/shared scratch grants without the general permission
@@ -121,33 +129,23 @@ layers still apply on top and can only narrow further.
 
 ## The Automatic Reviewer
 
-`ApprovalMode::Automatic` routes through
-`resolve_automatic_escalation` (`src/permission/reviewer.rs`). It has
-**two** entry paths, both handled by the same helper:
+`ApprovalMode::Automatic` routes through `resolve_automatic_escalation`
+(`src/permission/reviewer.rs`) from two entry paths: the `Automatic` arm of the
+mode match, and `resolve_general_ask_via_human`'s `Automatic` arm
+(`src/agent/tool_batch.rs`). It accepts only an escalation — never an
+`Allow`/`Deny` input — and returns its own bounded allow/deny or falls back to
+the human.
 
-1. the `Escalate` verdict path directly, from the `Automatic` arm of the
-   mode match (`src/agent/tool_batch.rs`), and
-2. the general policy `Ask` path via `resolve_general_ask_via_human` (`src/agent/tool_batch.rs`), whose own `Automatic` arm calls the same
-   helper at .
-
-The helper never accepts `Allow`/`Deny` as an input
-(`src/permission/reviewer.rs`) — it either returns a bounded
-allow/deny decision of its own or falls back to the human.
-
-Its bounds are all explicit builder methods on `ReviewerConfig` (`src/permission/reviewer.rs`): `with_model`,
-`with_max_investigation_calls`, `with_deadline_ms`, `with_max_output_chars`,
-`with_headless_deny`, `with_max_equivalent_denials`. Each clamps rather than
-trusting the caller — e.g. `with_deadline_ms` clamps to
-1_000–120_000 ms, `with_max_output_chars` to 512–16_384, and
-`with_max_equivalent_denials` to 1–10. A blank/over-long/NUL-bearing
-`with_model` input silently disables `preferred_model` rather than erroring.
-The reviewer runs in isolation: it never re-decides a deterministic hard
-`Deny`, and `is_reviewer_tool_allowed` restricts it to
-`REVIEWER_ALLOWED_TOOLS`.
+`ReviewerConfig` (`src/permission/reviewer.rs`) bounds clamp rather than trust
+the caller: `with_model`, `with_max_investigation_calls`, `with_deadline_ms`
+(1_000–120_000 ms), `with_max_output_chars` (512–16_384), `with_headless_deny`,
+and `with_max_equivalent_denials` (1–10). A blank/over-long/NUL-bearing
+`with_model` disables `preferred_model`. The reviewer never re-decides a hard
+`Deny`, and `is_reviewer_tool_allowed` restricts it to `REVIEWER_ALLOWED_TOOLS`.
 
 ## Guards
 
-Run these after touching approval, reviewer, or sandbox behavior:
+Run after touching approval, reviewer, or sandbox behavior:
 
 ```bash
 python3 scripts/check_approval_reviewer.py
@@ -156,9 +154,8 @@ python3 scripts/check_sandbox_contract.py
 python3 scripts/check_sandbox_policy_wiring.py
 ```
 
-Only `check_sandbox_contract.py` is wired into `scripts/verify.sh quick` and
-CI today; the other three are manual, so run them by hand or a drifted
-reviewer/router boundary will pass CI unnoticed.
+Only `check_sandbox_contract.py` runs in `scripts/verify.sh quick` and CI; run
+the other three by hand.
 
 ## Testing
 
@@ -170,14 +167,10 @@ cargo test --test security_permission -- sandbox_policy_wiring
 cargo test -p codegg-core approval
 ```
 
-The root package's integration tests are **families** — one cargo executable
-per subject area, under `tests/<family>/`. `cargo test --test <member>` names
-no target, selects zero tests, and still exits 0. The three sandbox/reviewer
-members live in the `security_permission` family, so the correct form is
-`cargo test --test security_permission -- <member>`.
-
-New `#[tokio::test]`s default to `current_thread`; use
-`flavor = "multi_thread", worker_threads = 2` only for real concurrency.
+Integration tests are **families** under `tests/<family>/`: `cargo test --test
+<member>` selects zero tests and exits 0. Use `cargo test --test
+security_permission -- <member>`. New `#[tokio::test]`s default to
+`current_thread`; use `worker_threads = 2` only for real concurrency.
 
 ## See Also
 
@@ -190,4 +183,4 @@ New `#[tokio::test]`s default to `current_thread`; use
 
 ## Source verification
 
-2026-12-06: `App::mount_permission_dialog` in `crates/codegg-tui/src/app/mod.rs`
+2026-12-16: M012 verified `src/agent/worker.rs::resolve_child_approval_mode`, `src/agent/tool_batch.rs::deny_without_human_approval_channel`, `crates/codegg-core/src/approval.rs::child_mode_allowed`, `crates/codegg-core/src/jobs/mod.rs::JobPayload`, `src/tool/task.rs::parent_approval_mode_from_context`.

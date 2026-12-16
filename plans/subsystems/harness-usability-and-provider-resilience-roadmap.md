@@ -296,9 +296,10 @@ honestly rather than claimed.
 | 006 | closed | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | `plans/closure/harness-usability-and-provider-resilience/006-status.md` | — |
 | 007 | closed | `plans/implementation/harness-usability-and-provider-resilience/007-approval-policy-and-live-mode.md` | `plans/closure/harness-usability-and-provider-resilience/007-status.md` | — |
 | 008 | closed | `plans/implementation/harness-usability-and-provider-resilience/008-model-display-and-picker.md` | `plans/closure/harness-usability-and-provider-resilience/008-status.md` | — |
-| 009 | active | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | WP A and WP D passed (WP D clean receipt at `149615625`); WP B and WP C pending |
+| 009 | active | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | WP A and WP D passed (WP D clean receipt at `149615625`); WP B attempt 2 failed on a delegated-child approval wait corrected by active M012; WP B rerun and WP C pending |
 | 010 | closed | `plans/implementation/harness-usability-and-provider-resilience/010-durable-provider-registration-and-openscale-reasoning-wire.md` | `plans/closure/harness-usability-and-provider-resilience/010-status.md` | — |
 | 011 | closed | `plans/implementation/harness-usability-and-provider-resilience/011-shared-runtime-preference-revision.md` | `plans/closure/harness-usability-and-provider-resilience/011-status.md` | — |
+| 012 | active | `plans/implementation/harness-usability-and-provider-resilience/012-delegated-child-approval-inheritance-and-human-channel.md` | — | Corrective for WP B attempt 2 delegated-child approval wait |
 
 ## Source verification
 
@@ -317,3 +318,5 @@ legacy-safe `Ctrl+p` chord correction) and the clean receipt under
 Status row 011 verified closed 2026-12-16 against `149615625` and the clean WP D attempt 4 receipt
 under `/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-d-live-approval/`;
 row 009 updated active with WP A and WP D passed.
+Row 012 registered active 2026-12-16 against repository baseline `592a86081` and the preserved WP B
+attempt 2 receipt; row 009 updated to record the WP B delegated-child approval failure pending M012.

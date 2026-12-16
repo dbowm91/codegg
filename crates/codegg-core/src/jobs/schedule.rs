@@ -463,6 +463,7 @@ impl JobTemplate {
                 denied_tools: Vec::new(),
                 allowed_paths: Vec::new(),
                 max_tool_calls: None,
+                parent_approval_mode: None,
             },
             resource_request: ResourceRequest::for_kind(kind),
             retry_policy: RetryPolicy::no_retry(),

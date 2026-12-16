@@ -43,6 +43,7 @@ fn delegated_job_record(job_id: &str, run_id: &str, session: &str) -> JobRecord 
             base_commit: None,
             placement: Default::default(),
             default_working_directory: None,
+            parent_approval_mode: None,
         },
         resource_request: codegg_core::jobs::ResourceRequest::for_kind(JobKind::Subagent),
         state: JobState::Completed,

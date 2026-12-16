@@ -196,6 +196,7 @@ fn subagent_job_without_allowed_paths() -> JobRecord {
             denied_tools: Vec::new(),
             allowed_paths: Vec::new(),
             max_tool_calls: None,
+            parent_approval_mode: None,
         },
         resource_request: ResourceRequest::default(),
         timeout: None,
@@ -416,6 +417,7 @@ async fn explicit_read_only_isolated_new_fails_closed_without_contained_creator(
         base_commit: None,
         placement: codegg_core::run_placement::RunPlacement::IsolatedNew,
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let context = JobExecutionContext {
         job,
@@ -525,6 +527,7 @@ async fn explicit_read_only_isolated_new_refuses_a_repositoryless_workspace() {
         base_commit: None,
         placement: codegg_core::run_placement::RunPlacement::IsolatedNew,
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let context = JobExecutionContext {
         job,
@@ -702,6 +705,7 @@ async fn explicit_read_only_isolated_new_uses_two_distinct_contained_checkouts()
             base_commit: None,
             placement: codegg_core::run_placement::RunPlacement::IsolatedNew,
             default_working_directory: None,
+            parent_approval_mode: None,
         };
         let job_store = Arc::new(InMemoryJobStore::new());
         let generation = DaemonGeneration::new_unchecked(format!("a001-contained-{ordinal}"));
@@ -897,6 +901,7 @@ async fn submit_existing_managed_read_only_case(
             worktree_id,
         },
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let submitted = submission
         .submit(
@@ -1184,6 +1189,7 @@ async fn existing_managed_read_only_runs_through_the_production_scheduler() {
             worktree_id: created.worktree_id.clone(),
         },
         default_working_directory: None,
+        parent_approval_mode: None,
     };
     let job_store = Arc::new(InMemoryJobStore::new());
     let generation = DaemonGeneration::new_unchecked("a002-existing-read-only");

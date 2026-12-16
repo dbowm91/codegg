@@ -1189,6 +1189,8 @@ pub enum JobPayload {
         denied_tools: Vec<String>,
         allowed_paths: Vec<String>,
         max_tool_calls: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_approval_mode: Option<crate::approval::ApprovalMode>,
     },
     /// Scheduler payload carrying canonical durable agent ownership. The
     /// legacy `Subagent` variant remains readable for standalone callers and
@@ -1220,6 +1222,8 @@ pub enum JobPayload {
         /// turn; a child applies it beneath its own authorized workspace.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default_working_directory: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_approval_mode: Option<crate::approval::ApprovalMode>,
     },
     Test {
         command: String,
@@ -2171,6 +2175,86 @@ fn _ensure_pathbuf_used(_p: PathBuf) {}
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn subagent_payloads_carry_parent_approval_mode_without_breaking_legacy_json() {
+        use crate::approval::ApprovalMode;
+        let run = JobPayload::SubagentRun {
+            prompt: "p".into(),
+            agent: "worker".into(),
+            model: None,
+            parent_id: None,
+            denied_tools: vec![],
+            allowed_paths: vec![],
+            max_tool_calls: None,
+            task_id: crate::identity::AgentTaskId::new(),
+            run_id: crate::identity::AgentRunId::new(),
+            delegation_key: "dk".into(),
+            base_commit: None,
+            placement: Default::default(),
+            default_working_directory: None,
+            parent_approval_mode: Some(ApprovalMode::Yolo),
+        };
+        let run_json = serde_json::to_value(&run).expect("serialize delegated run");
+        assert_eq!(run_json["parent_approval_mode"], serde_json::json!("yolo"));
+        assert_eq!(
+            serde_json::from_value::<JobPayload>(run_json.clone()).expect("round trip run"),
+            run
+        );
+        let mut legacy_run = run_json;
+        legacy_run
+            .as_object_mut()
+            .expect("payload object")
+            .remove("parent_approval_mode");
+        let decoded: JobPayload =
+            serde_json::from_value(legacy_run).expect("legacy delegated run decodes");
+        assert!(
+            matches!(
+                decoded,
+                JobPayload::SubagentRun {
+                    parent_approval_mode: None,
+                    ..
+                }
+            ),
+            "legacy delegated runs default to no captured parent mode"
+        );
+
+        let legacy = JobPayload::Subagent {
+            prompt: "p".into(),
+            agent: "a".into(),
+            model: None,
+            parent_id: None,
+            denied_tools: vec![],
+            allowed_paths: vec![],
+            max_tool_calls: None,
+            parent_approval_mode: None,
+        };
+        let legacy_json = serde_json::to_value(&legacy).expect("serialize legacy subagent");
+        assert!(
+            legacy_json.get("parent_approval_mode").is_none(),
+            "None omits the additive field"
+        );
+        assert_eq!(
+            serde_json::from_value::<JobPayload>(legacy_json).expect("round trip legacy subagent"),
+            legacy
+        );
+        let yolo = JobPayload::Subagent {
+            prompt: "p".into(),
+            agent: "a".into(),
+            model: None,
+            parent_id: None,
+            denied_tools: vec![],
+            allowed_paths: vec![],
+            max_tool_calls: None,
+            parent_approval_mode: Some(ApprovalMode::Yolo),
+        };
+        let yolo_json = serde_json::to_value(&yolo).expect("serialize yolo subagent");
+        assert_eq!(yolo_json["parent_approval_mode"], serde_json::json!("yolo"));
+        assert_eq!(
+            serde_json::from_value::<JobPayload>(yolo_json).expect("round trip yolo subagent"),
+            yolo
+        );
+    }
 
     #[test]
     fn terminal_state_sets_agree_with_is_terminal_for_every_variant() {

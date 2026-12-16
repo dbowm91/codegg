@@ -281,6 +281,7 @@ fn request(run_id: AgentRunId, prompt: &str) -> SubAgentRequest {
         process_admission: None,
         writer_fence: None,
         execution_audit: None,
+        parent_approval_mode: None,
     }
 }
 

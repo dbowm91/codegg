@@ -2716,6 +2716,13 @@ fn delegation_key_of(payload: &codegg_core::jobs::JobPayload) -> Result<String, 
     }
 }
 
+fn parent_approval_mode_from_context(
+    ctx: Option<&ToolExecutionContext>,
+) -> Option<codegg_core::approval::ApprovalMode> {
+    ctx.and_then(|context| context.execution_authorization.as_ref())
+        .map(|authorization| authorization.snapshot.approval_mode())
+}
+
 /// The payload a continuation runs under: the attempt's own payload, with
 /// only the delegation key changed.
 fn continuation_payload(
@@ -2733,10 +2740,11 @@ fn continuation_payload(
             max_tool_calls,
             task_id,
             run_id,
+            delegation_key: _,
             base_commit,
             placement,
             default_working_directory,
-            ..
+            parent_approval_mode,
         } => Some(codegg_core::jobs::JobPayload::SubagentRun {
             prompt,
             agent,
@@ -2751,6 +2759,7 @@ fn continuation_payload(
             base_commit,
             placement,
             default_working_directory,
+            parent_approval_mode,
         }),
         _ => None,
     }
@@ -3516,6 +3525,7 @@ impl TaskTool {
                     "shared scratch grants require durable AgentRun ownership".into(),
                 ));
             }
+            let parent_approval_mode = parent_approval_mode_from_context(ctx);
 
             if let (Some(submission), Some(workspace_root)) =
                 (self.submission.clone(), self.workspace_root.clone())
@@ -3716,6 +3726,7 @@ impl TaskTool {
                                         })
                                         .filter(|path| !path.as_os_str().is_empty())
                                         .map(|path| path.to_string_lossy().into_owned()),
+                                    parent_approval_mode,
                                 }
                             } else {
                                 codegg_core::jobs::JobPayload::Subagent {
@@ -3730,6 +3741,7 @@ impl TaskTool {
                                         allowed_paths.clone()
                                     },
                                     max_tool_calls: None,
+                                    parent_approval_mode,
                                 }
                             },
                             resource_request: codegg_core::jobs::ResourceRequest::for_kind(
@@ -3900,6 +3912,7 @@ impl TaskTool {
                     workspace_id: self.workspace_id.clone(),
                     workspace_locks: self.workspace_locks.clone(),
                     parent_sandbox_profile: Some(parent_sandbox),
+                    parent_approval_mode,
                     // Inherit parent by default; worker narrows for
                     // read-only/shared paths and enforces the ceiling.
                     sandbox_profile: None,
@@ -4499,6 +4512,68 @@ mod tests {
         let first = resolve_call_identity(&without_explicit, None);
         let second = resolve_call_identity(&without_explicit, None);
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn continuation_payload_preserves_parent_approval_mode() {
+        use codegg_core::approval::ApprovalMode;
+        let payload = codegg_core::jobs::JobPayload::SubagentRun {
+            prompt: "p".into(),
+            agent: "worker".into(),
+            model: None,
+            parent_id: None,
+            denied_tools: vec![],
+            allowed_paths: vec![],
+            max_tool_calls: None,
+            task_id: codegg_core::identity::AgentTaskId::new(),
+            run_id: codegg_core::identity::AgentRunId::new(),
+            delegation_key: "original".into(),
+            base_commit: None,
+            placement: Default::default(),
+            default_working_directory: None,
+            parent_approval_mode: Some(ApprovalMode::Yolo),
+        };
+        let continued = continuation_payload(payload, "continued".into())
+            .expect("a delegated run payload is continuable");
+        match continued {
+            codegg_core::jobs::JobPayload::SubagentRun {
+                delegation_key,
+                parent_approval_mode,
+                ..
+            } => {
+                assert_eq!(delegation_key, "continued");
+                assert_eq!(parent_approval_mode, Some(ApprovalMode::Yolo));
+            }
+            _ => panic!("continuation must preserve the SubagentRun variant"),
+        }
+    }
+
+    #[test]
+    fn parent_approval_mode_comes_only_from_accepted_authorization() {
+        use codegg_core::approval::{ApprovalMode, ExecutionPolicySnapshot, SandboxProfile};
+        let mut context =
+            crate::tool::ToolExecutionContext::with_backend(crate::tool::ToolBackendKind::Native);
+        assert_eq!(parent_approval_mode_from_context(None), None);
+        assert_eq!(parent_approval_mode_from_context(Some(&context)), None);
+        context.execution_authorization =
+            Some(crate::tool::authorization::ExecutionAuthorizationContext {
+                snapshot: ExecutionPolicySnapshot::capture(
+                    ApprovalMode::Yolo,
+                    SandboxProfile::WorkspaceWrite,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+                receipt: crate::permission::PermissionDecisionReceipt::allowed("test", None),
+                command_preflight: None,
+                scratch_scope: None,
+            });
+        assert_eq!(
+            parent_approval_mode_from_context(Some(&context)),
+            Some(ApprovalMode::Yolo)
+        );
     }
 
     #[test]

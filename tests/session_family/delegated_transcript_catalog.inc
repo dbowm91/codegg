@@ -291,6 +291,7 @@ async fn a_delegated_run_appears_in_no_session_enumeration_and_leaves_the_catalo
         process_admission: None,
         writer_fence: None,
         execution_audit: None,
+        parent_approval_mode: None,
     };
     let task_store = subagent_pool.task_store();
     let spawner = subagent_pool.spawner();

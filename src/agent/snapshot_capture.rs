@@ -103,6 +103,7 @@ impl AgentLoop {
             .and_then(|a| a.model.clone());
         if let Some(submission) = self.submission.clone() {
             let workspace_root = self.workspace_root.clone();
+            let parent_approval_mode = self.approval_mode();
             // scheduler-owned: daemon-mode security-review path
             // dispatches through JobSubmissionService.
             tokio::spawn(async move {
@@ -128,6 +129,7 @@ impl AgentLoop {
                         denied_tools: Vec::new(),
                         allowed_paths: vec![workspace_root.to_string_lossy().into_owned()],
                         max_tool_calls: None,
+                        parent_approval_mode: Some(parent_approval_mode),
                     },
                     resource_request: codegg_core::jobs::ResourceRequest::for_kind(
                         codegg_core::jobs::JobKind::Subagent,
@@ -182,6 +184,7 @@ impl AgentLoop {
             // Security-review fallback inherits the parent ceiling;
             // the worker narrows to the child profile.
             parent_sandbox_profile: None,
+            parent_approval_mode: Some(self.approval_mode()),
             sandbox_profile: None,
             process_admission: None,
             writer_fence: None,

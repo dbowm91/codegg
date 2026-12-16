@@ -143,6 +143,8 @@ pub struct SubAgentRequest {
     /// Explicitly requested child profile (`None` = inherit parent).
     /// A request for `FullHost` under a constrained parent fails closed.
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
+    /// Dispatching turn's approval mode; `None` preserves the Interactive default.
+    pub parent_approval_mode: Option<codegg_core::approval::ApprovalMode>,
     /// The parent's process admission policy.
     ///
     /// A nested subagent **inherits the narrow profile**: it can never be
@@ -169,6 +171,18 @@ pub struct SubAgentRequest {
     /// daemon — and the child's write then stays unattributed, which the
     /// shared-checkout fence refuses on a daemon with a team policy.
     pub execution_audit: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
+}
+
+fn resolve_child_approval_mode(
+    parent: codegg_core::approval::ApprovalMode,
+    requested: Option<codegg_core::approval::ApprovalMode>,
+) -> codegg_core::approval::ApprovalMode {
+    let effective = requested.unwrap_or(parent);
+    if codegg_core::approval::child_mode_allowed(parent, effective) {
+        effective
+    } else {
+        parent
+    }
 }
 
 fn resolve_subagent_wall_clock_timeout_secs(
@@ -305,6 +319,40 @@ mod subagent_wall_clock_tests {
         assert_eq!(
             classify_delegated_failure(error.as_ref()),
             Some("deadline_exceeded")
+        );
+    }
+}
+
+#[cfg(test)]
+mod child_approval_mode_tests {
+    use super::resolve_child_approval_mode;
+    use codegg_core::approval::ApprovalMode;
+
+    #[test]
+    fn child_inherits_parent_mode_and_never_broadens() {
+        assert_eq!(
+            resolve_child_approval_mode(ApprovalMode::Yolo, None),
+            ApprovalMode::Yolo,
+            "a delegated child of a YOLO parent inherits YOLO within its narrowed sandbox"
+        );
+        assert_eq!(
+            resolve_child_approval_mode(ApprovalMode::Interactive, None),
+            ApprovalMode::Interactive,
+            "a legacy request with no captured parent mode stays Interactive"
+        );
+        assert_eq!(
+            resolve_child_approval_mode(ApprovalMode::Automatic, None),
+            ApprovalMode::Automatic
+        );
+        assert_eq!(
+            resolve_child_approval_mode(ApprovalMode::Interactive, Some(ApprovalMode::Yolo)),
+            ApprovalMode::Interactive,
+            "a requested child mode broader than the parent is refused to the parent mode"
+        );
+        assert_eq!(
+            resolve_child_approval_mode(ApprovalMode::Yolo, Some(ApprovalMode::Interactive)),
+            ApprovalMode::Interactive,
+            "a narrower requested child mode is allowed"
         );
     }
 }
@@ -1978,6 +2026,8 @@ async fn execute_agent_task(
     // root is its own workspace_root: for isolated worktree children that
     // is the leased worktree, for shared read-only children it is the
     // inherited parent root.
+    let effective_child_approval_mode =
+        resolve_child_approval_mode(request.parent_approval_mode.unwrap_or_default(), None);
     let parent_profile = request
         .parent_sandbox_profile
         .unwrap_or(codegg_core::approval::SandboxProfile::WorkspaceWrite);
@@ -2275,11 +2325,7 @@ async fn execute_agent_task(
         .collect();
     available_tools.sort();
 
-    // Subagents receive an ephemeral (non-durable) decision store.
-    // They must not get an independent global store; the parent ceiling
-    // remains authoritative and subagent `Always` choices stay in-memory.
-    // Subagent loops also default to `Interactive` so they never exceed a
-    // parent Yolo/Automatic ceiling without explicit narrowing.
+    // Subagents get an ephemeral decision store; parent ceiling and mode remain authoritative.
     let permission_checker = PermissionChecker::new(Some(&config), None)
         .with_agent_authority(agent_authority)
         .with_child_git_read_preapproval();
@@ -2447,9 +2493,9 @@ async fn execute_agent_task(
     agent_loop.set_workspace_path_policy(
         codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root.clone()),
     );
-    // Child loop carries the narrowed sandbox ceiling; approval
-    // stays Interactive (never broader than the parent without explicit
-    // narrowing through the snapshot ceiling).
+    // Narrowed sandbox ceiling; inherited approval mode (never broader) and no human approval channel.
+    agent_loop.set_approval_mode(effective_child_approval_mode);
+    agent_loop.set_human_approval_channel(false);
     agent_loop.set_sandbox_profile(effective_child);
     agent_loop.set_subagent_pool(Arc::clone(&subagent_pool));
 
@@ -2963,6 +3009,7 @@ mod admission_tests {
             workspace_id: None,
             workspace_locks: None,
             parent_sandbox_profile: None,
+            parent_approval_mode: None,
             sandbox_profile: None,
             process_admission: None,
             writer_fence: None,
@@ -3400,6 +3447,7 @@ mod writer_fence_tests {
             workspace_id: None,
             workspace_locks: None,
             parent_sandbox_profile: None,
+            parent_approval_mode: None,
             sandbox_profile: None,
             process_admission: None,
             writer_fence: None,

@@ -966,6 +966,7 @@ async fn late_socket_tui_attaches_to_held_real_scheduled_subagent() {
                     denied_tools: Vec::new(),
                     allowed_paths: vec![root.path().to_string_lossy().into_owned()],
                     max_tool_calls: Some(4),
+                    parent_approval_mode: None,
                 },
                 resource_request: ResourceRequest::default(),
                 timeout: None,

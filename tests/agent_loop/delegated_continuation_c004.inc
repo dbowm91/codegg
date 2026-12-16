@@ -186,6 +186,7 @@ impl Fixture {
             base_commit: None,
             placement: Default::default(),
             default_working_directory: None,
+            parent_approval_mode: None,
         };
         self.attempts
             .append_attempt(NewAgentRunAttempt {
@@ -730,6 +731,7 @@ async fn the_delegated_job_is_still_no_retry_and_non_idempotent() {
             base_commit: None,
             placement: Default::default(),
             default_working_directory: None,
+            parent_approval_mode: None,
         },
         resource_request: codegg_core::jobs::ResourceRequest::for_kind(
             codegg_core::jobs::JobKind::Subagent,
@@ -893,6 +895,7 @@ async fn the_continuation_does_not_touch_the_delegated_jobs_retry_policy() {
                 base_commit: None,
                 placement: Default::default(),
                 default_working_directory: None,
+                parent_approval_mode: None,
             },
             resource_request: codegg_core::jobs::ResourceRequest::for_kind(
                 codegg_core::jobs::JobKind::Subagent,

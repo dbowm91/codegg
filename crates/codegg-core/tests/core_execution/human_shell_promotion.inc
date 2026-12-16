@@ -331,6 +331,7 @@ async fn durable_submission_identity_returns_receipt_and_restart_marks_it_interr
             "project-1",
             "workspace-1",
             &["promotion-receipt".to_owned()],
+            None,
             now,
         )
         .await
@@ -358,6 +359,7 @@ async fn durable_submission_identity_returns_receipt_and_restart_marks_it_interr
             "project-1",
             "workspace-1",
             &["promotion-receipt".to_owned()],
+            None,
             now + 1,
         )
         .await
@@ -390,6 +392,7 @@ async fn durable_submission_identity_returns_receipt_and_restart_marks_it_interr
             "project-1",
             "workspace-1",
             &[],
+            None,
             now + 3,
         )
         .await;
@@ -417,6 +420,7 @@ async fn durable_submission_identity_returns_receipt_and_restart_marks_it_interr
             "project-1",
             "workspace-1",
             &[],
+            None,
             now + codegg_core::session_control::TURN_ADMISSION_RECEIPT_IDEMPOTENCY_TTL_MS + 10,
         )
         .await

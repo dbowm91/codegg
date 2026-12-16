@@ -155,6 +155,7 @@ fn subagent_payload() -> JobPayload {
         base_commit: None,
         placement: codegg_core::run_placement::RunPlacement::Auto,
         default_working_directory: None,
+        parent_approval_mode: None,
     }
 }
 

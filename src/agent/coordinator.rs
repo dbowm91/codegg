@@ -147,6 +147,7 @@ pub(super) struct AgentLoopServices {
     pub(super) live_policy: Option<Arc<codegg_core::approval::LivePolicyRegistry>>,
     /// Principal key for [`Self::live_policy`]. Required with the registry.
     pub(super) policy_principal_id: Option<String>,
+    pub(super) human_approval_channel: bool,
 }
 
 /// Explicit lifecycle states used by the coordinator.

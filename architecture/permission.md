@@ -900,9 +900,20 @@ also names `diff`, `security`, `tool_search`, `context_read`,
    attaches the principal-scoped `LivePolicyRegistry`, a live policy update
    applies to the active turn at the next permission decision and
    re-evaluates pending waits, while completed calls keep their captured
-   snapshot (see "Live policy changes and pending approvals"). Child loops narrow
-   via `narrow_for_child()` and can never broaden the parent. Approval
-   mode and sandbox profile are separate fields. Production `Always`
+   snapshot (see "Live policy changes and pending approvals"). Delegated
+   child loops inherit the dispatching turn's accepted approval mode via
+   `SubAgentRequest.parent_approval_mode` / durable
+   `JobPayload::{Subagent,SubagentRun}.parent_approval_mode`, clamped by
+   `codegg_core::approval::child_mode_allowed` so a child never broadens the
+   parent; legacy payloads without the field default to `Interactive`.
+   Child sandbox profiles narrow via `resolve_child_sandbox()`. A delegated
+   child has no interactive human approval channel
+   (`AgentLoop::set_human_approval_channel(false)`): any escalation that
+   would wait for a human (`resolve_escalation_via_human`, interactive
+   general `Ask`, interactive live reroute, Automatic human fallback) fails
+   closed with a typed denial and publishes no unanswerable
+   `PermissionPending`. Approval mode and sandbox profile are separate
+   fields. Production `Always`
    decisions use `canonical_permission_store_path()` (env
    `CODEGG_PERMISSIONS_PATH` override or `~/.config/codegg/permissions.json`);
    subagents use an ephemeral store. Write failure applies in-memory but
@@ -1147,3 +1158,4 @@ left it.
 Verified 2026-12-06 against `ToolBatch::check_tool_permission`, `App::mount_permission_dialog`, `MessagesWidget::unique_unresolved_tool_arguments`, `PermissionDialog::render`, and `App::on_key`.
 
 Re-verified 2026-12-16 for M007 against `PermissionChecker::check_with_category`, `check_sandbox_scoped`, `check_sandbox_scoped_mutation`, `declared_tool_categories_match_the_permission_name_map`, `declared_permission_free_tools_do_not_prompt`, `stored_deny_beats_declared_permission_free_allow`, `sandbox_scoped_reads_allow_inside_and_ask_outside_roots`, `stored_deny_beats_sandbox_scoped_allow`, `workspace_write_requires_a_profile_that_permits_writes`, `PreflightDecision::escalation_finding`, `CommandPreflightResult`, `preflight_requires_escalation`, `LivePolicyRegistry::publish_parts`, `ApprovalRouter::request_human_approval`, `PendingPermissionGuard`, `AgentLoop::capture_execution_snapshot`, `AgentLoop::new_approval_router`, `ToolBatch::reroute_after_live_policy_change`, `ToolBatch::resolve_automatic_escalation`, `CoreDaemon::seed_live_policy_for_principal`, `App::dismiss_pending_permissions_for_live_policy`, and `commands::policy::apply_policy_updated`.
+Re-verified 2026-12-16 for M012 against `src/agent/worker.rs::resolve_child_approval_mode`, `src/agent/tool_batch.rs::deny_without_human_approval_channel`, `src/agent/loop.rs::set_human_approval_channel`, `crates/codegg-core/src/approval.rs::{child_mode_allowed,resolve_child_sandbox}`, `crates/codegg-core/src/jobs/mod.rs::JobPayload`, and `src/tool/task.rs::parent_approval_mode_from_context`.

@@ -372,6 +372,7 @@ async fn run_research_child(
         // ceiling by default; read-only evidence work narrows further
         // in the worker.
         parent_sandbox_profile: None,
+        parent_approval_mode: None,
         sandbox_profile: None,
         process_admission: None,
         writer_fence: None,

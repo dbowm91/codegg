@@ -626,6 +626,7 @@ impl AgentLoop {
                 network_intent: codegg_core::approval::NetworkIntent::LegacyUnrestricted,
                 live_policy: None,
                 policy_principal_id: None,
+                human_approval_channel: true,
             },
             lifecycle: TurnLifecycle::new(),
             state: AgentLoopState {
@@ -1259,6 +1260,10 @@ impl AgentLoop {
 
     pub fn approval_mode(&self) -> codegg_core::approval::ApprovalMode {
         self.services.approval_mode
+    }
+
+    pub fn set_human_approval_channel(&mut self, available: bool) {
+        self.services.human_approval_channel = available;
     }
 
     /// Explicit sandbox profile preference. Separate from approval

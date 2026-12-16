@@ -1447,6 +1447,7 @@ fn host_boundary_and_executor_share_one_remote_policy() {
         denied_tools: Vec::new(),
         allowed_paths: Vec::new(),
         max_tool_calls: None,
+        parent_approval_mode: None,
     };
     assert!(validate_remote_job(subagent.kind, &subagent.payload).is_err());
     assert!(exec.validate(&subagent).is_err());

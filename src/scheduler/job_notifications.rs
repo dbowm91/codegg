@@ -2199,6 +2199,7 @@ mod tests {
             base_commit: None,
             placement: Default::default(),
             default_working_directory: None,
+            parent_approval_mode: None,
         };
         job
     }

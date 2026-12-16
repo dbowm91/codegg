@@ -1628,6 +1628,7 @@ mod tests {
             denied_tools: Vec::new(),
             allowed_paths: Vec::new(),
             max_tool_calls: None,
+            parent_approval_mode: None,
         };
         assert!(verification_digest_for_job(&legacy).is_err());
         // Research payloads prove no execution semantics.
@@ -1655,6 +1656,7 @@ mod tests {
             base_commit: None,
             placement: codegg_core::run_placement::RunPlacement::Auto,
             default_working_directory: None,
+            parent_approval_mode: None,
         };
         let mut first = test_job_record();
         first.payload = payload(
