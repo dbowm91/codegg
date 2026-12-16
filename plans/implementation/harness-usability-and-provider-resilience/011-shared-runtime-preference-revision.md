@@ -1,6 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 011 — Shared runtime-preference revision adoption
 
-Status: active
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/011-status.md`
 
 Repository baseline: `work/workorder2-20261215` at `03a3dbb24`
 
@@ -189,7 +191,7 @@ daemon responses without a new field are unaffected.
 cargo fmt --all -- --check
 cargo test -p codegg-tui --lib --locked -- revision --test-threads=1
 cargo test -p codegg-tui --lib --locked -- commands::reasoning::tests
-cargo test -p codegg-tui --lib --locked -- task_model_pref
+cargo test -p codegg-tui --lib --locked -- task_model --test-threads=1
 cargo build --bin codegg --locked
 scripts/verify.sh quick
 ```
