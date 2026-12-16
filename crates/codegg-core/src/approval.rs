@@ -1742,6 +1742,190 @@ fn encode_reasoning_selection(
     Ok(Some(encoded))
 }
 
+/// The most favorites one principal may persist.
+pub const MAX_MODEL_FAVORITES: usize = 64;
+
+/// Upper bound on the encoded favorites payload written to one row.
+pub const MAX_MODEL_FAVORITES_JSON_BYTES: usize = 65_536;
+
+/// One global favorite model choice, keyed by connection, catalog model id
+/// and reasoning selection. Secret-free.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelFavorite {
+    #[serde(default)]
+    pub connection_id: Option<String>,
+    pub model_id: String,
+    #[serde(default)]
+    pub reasoning: Option<ReasoningOverride>,
+}
+
+/// The favorites row for one principal and its compare-and-set revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFavoriteState {
+    pub favorites: Vec<ModelFavorite>,
+    pub revision: u64,
+}
+
+/// Daemon-owned principal-scoped model favorites, backed by
+/// `model_favorites` (migration v105).
+#[derive(Clone)]
+pub struct ModelFavoriteStore {
+    pool: SqlitePool,
+}
+
+impl ModelFavoriteStore {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn get(&self, principal_id: &str) -> Result<ModelFavoriteState, PreferenceError> {
+        validate_principal_id(principal_id)?;
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT favorites_json, revision FROM model_favorites WHERE principal_id = ?1",
+        )
+        .bind(principal_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| PreferenceError::Storage(e.to_string()))?;
+        let Some((raw, revision)) = row else {
+            return Ok(ModelFavoriteState {
+                favorites: Vec::new(),
+                revision: 0,
+            });
+        };
+        Ok(ModelFavoriteState {
+            favorites: decode_model_favorites(&raw),
+            revision: revision.max(0) as u64,
+        })
+    }
+
+    /// Persist the principal's complete favorites list with optimistic
+    /// concurrency. A stale `expected_revision` returns a conflict and writes
+    /// nothing.
+    pub async fn set(
+        &self,
+        principal_id: &str,
+        favorites: &[ModelFavorite],
+        expected_revision: Option<u64>,
+    ) -> Result<ModelFavoriteState, PreferenceError> {
+        validate_principal_id(principal_id)?;
+        validate_model_favorites(favorites)?;
+        let encoded = serde_json::to_string(favorites).map_err(|e| {
+            PreferenceError::Validation(format!("favorites are not encodable: {e}"))
+        })?;
+        if encoded.len() > MAX_MODEL_FAVORITES_JSON_BYTES {
+            return Err(PreferenceError::Validation(format!(
+                "favorites payload must be at most {MAX_MODEL_FAVORITES_JSON_BYTES} bytes"
+            )));
+        }
+        let mut tx = crate::storage::begin_immediate(&self.pool)
+            .await
+            .map_err(|e| PreferenceError::Storage(e.to_string()))?;
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM model_favorites WHERE principal_id = ?1")
+                .bind(principal_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|e| PreferenceError::Storage(e.to_string()))?;
+        let current_revision = current.unwrap_or(0).max(0) as u64;
+        if let Some(expected) = expected_revision {
+            if expected != current_revision {
+                return Err(PreferenceError::Conflict {
+                    expected,
+                    current: current_revision,
+                });
+            }
+        }
+        let next_revision = current_revision.saturating_add(1).max(1);
+        let now = now_millis();
+        sqlx::query(
+            r#"
+            INSERT INTO model_favorites (principal_id, favorites_json, revision, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(principal_id) DO UPDATE SET
+                favorites_json = excluded.favorites_json,
+                revision = excluded.revision,
+                updated_at = excluded.updated_at
+            "#,
+        )
+        .bind(principal_id)
+        .bind(&encoded)
+        .bind(next_revision as i64)
+        .bind(now)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| PreferenceError::Storage(e.to_string()))?;
+        tx.commit()
+            .await
+            .map_err(|e| PreferenceError::Storage(e.to_string()))?;
+        Ok(ModelFavoriteState {
+            favorites: favorites.to_vec(),
+            revision: next_revision,
+        })
+    }
+}
+
+fn decode_model_favorites(raw: &str) -> Vec<ModelFavorite> {
+    let Ok(parsed) = serde_json::from_str::<Vec<ModelFavorite>>(raw) else {
+        return Vec::new();
+    };
+    if validate_model_favorites(&parsed).is_err() {
+        return Vec::new();
+    }
+    parsed
+}
+
+fn validate_model_favorites(favorites: &[ModelFavorite]) -> Result<(), PreferenceError> {
+    if favorites.len() > MAX_MODEL_FAVORITES {
+        return Err(PreferenceError::Validation(format!(
+            "at most {MAX_MODEL_FAVORITES} favorites may be stored"
+        )));
+    }
+    let mut seen: Vec<(&Option<String>, &str, Option<&ReasoningOverride>)> =
+        Vec::with_capacity(favorites.len());
+    for favorite in favorites {
+        if let Some(connection_id) = favorite.connection_id.as_deref() {
+            validate_identity_field("connection_id", connection_id)?;
+            if connection_id.chars().any(|c| c.is_control()) {
+                return Err(PreferenceError::Validation(
+                    "connection_id must not contain control characters".into(),
+                ));
+            }
+        }
+        validate_identity_field("model_id", &favorite.model_id)?;
+        if favorite.model_id.chars().any(|c| c.is_control()) {
+            return Err(PreferenceError::Validation(
+                "model_id must not contain control characters".into(),
+            ));
+        }
+        if let Some(reasoning) = favorite.reasoning.as_ref() {
+            validate_reasoning_selection(reasoning)?;
+        }
+        let key = (
+            &favorite.connection_id,
+            favorite.model_id.as_str(),
+            favorite.reasoning.as_ref(),
+        );
+        if seen.contains(&key) {
+            return Err(PreferenceError::Validation(
+                "duplicate model favorite".into(),
+            ));
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
+/// Additive schema for principal-scoped model favorites (v105).
+pub const MODEL_FAVORITE_SCHEMA_STATEMENTS: &[&str] = &[r#"
+    CREATE TABLE IF NOT EXISTS model_favorites (
+        principal_id TEXT PRIMARY KEY,
+        favorites_json TEXT NOT NULL CHECK (length(favorites_json) <= 65536),
+        revision INTEGER NOT NULL CHECK (revision >= 0),
+        updated_at INTEGER NOT NULL
+    )
+    "#];
+
 /// Validate the shape of a reasoning selection at the store boundary.
 ///
 /// The label is **open**: it is not matched against a closed set, and it
@@ -3016,5 +3200,249 @@ mod tests {
         assert_eq!(live.network_intent, NetworkIntent::LegacyUnrestricted);
         assert_eq!(live.revision, loaded.revision);
         assert_eq!(live.policy_revision(), "runtime:1");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_round_trip_with_compare_and_set() {
+        let store = ModelFavoriteStore::new(temp_pool().await);
+        let initial = store.get("local-owner").await.unwrap();
+        assert!(initial.favorites.is_empty());
+        assert_eq!(initial.revision, 0);
+
+        let first = ModelFavorite {
+            connection_id: Some("conn-1".into()),
+            model_id: "deepseek/deepseek-v4.1-flash".into(),
+            reasoning: Some(ReasoningOverride::Effort {
+                level: "max".into(),
+            }),
+        };
+        let second = ModelFavorite {
+            connection_id: None,
+            model_id: "openai/gpt-4.1".into(),
+            reasoning: None,
+        };
+        let saved = store
+            .set("local-owner", std::slice::from_ref(&first), Some(0))
+            .await
+            .unwrap();
+        assert_eq!(saved.revision, 1);
+        assert_eq!(saved.favorites, vec![first.clone()]);
+
+        let saved = store
+            .set("local-owner", &[first.clone(), second.clone()], Some(1))
+            .await
+            .unwrap();
+        assert_eq!(saved.revision, 2);
+        let loaded = store.get("local-owner").await.unwrap();
+        assert_eq!(loaded.revision, 2);
+        assert_eq!(loaded.favorites, vec![first, second]);
+
+        let conflict = store.set("local-owner", &[], Some(1)).await.unwrap_err();
+        assert_eq!(
+            conflict,
+            PreferenceError::Conflict {
+                expected: 1,
+                current: 2,
+            },
+            "a stale revision must be refused without overwriting"
+        );
+        assert_eq!(store.get("local-owner").await.unwrap().favorites.len(), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_are_principal_scoped() {
+        let store = ModelFavoriteStore::new(temp_pool().await);
+        let favorite = ModelFavorite {
+            connection_id: Some("conn-a".into()),
+            model_id: "provider/model-a".into(),
+            reasoning: None,
+        };
+        store
+            .set("alice", std::slice::from_ref(&favorite), None)
+            .await
+            .unwrap();
+        let bob = store.get("bob").await.unwrap();
+        assert!(bob.favorites.is_empty());
+        assert_eq!(bob.revision, 0);
+        assert_eq!(store.get("alice").await.unwrap().favorites, vec![favorite]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_refuse_invalid_and_duplicate_keys() {
+        let store = ModelFavoriteStore::new(temp_pool().await);
+        let duplicate = vec![
+            ModelFavorite {
+                connection_id: Some("c".into()),
+                model_id: "provider/model".into(),
+                reasoning: None,
+            },
+            ModelFavorite {
+                connection_id: Some("c".into()),
+                model_id: "provider/model".into(),
+                reasoning: None,
+            },
+        ];
+        assert!(matches!(
+            store.set("owner", &duplicate, None).await.unwrap_err(),
+            PreferenceError::Validation(_)
+        ));
+        let blank = [ModelFavorite {
+            connection_id: None,
+            model_id: "  ".into(),
+            reasoning: None,
+        }];
+        assert!(matches!(
+            store.set("owner", &blank, None).await.unwrap_err(),
+            PreferenceError::Validation(_)
+        ));
+        let long = [ModelFavorite {
+            connection_id: None,
+            model_id: "m".repeat(513),
+            reasoning: None,
+        }];
+        assert!(matches!(
+            store.set("owner", &long, None).await.unwrap_err(),
+            PreferenceError::Validation(_)
+        ));
+        let bad_reasoning = [ModelFavorite {
+            connection_id: None,
+            model_id: "provider/model".into(),
+            reasoning: Some(ReasoningOverride::Effort {
+                level: "bad\nlevel".into(),
+            }),
+        }];
+        assert!(matches!(
+            store.set("owner", &bad_reasoning, None).await.unwrap_err(),
+            PreferenceError::Validation(_)
+        ));
+        let mut too_many = Vec::new();
+        for index in 0..=MAX_MODEL_FAVORITES {
+            too_many.push(ModelFavorite {
+                connection_id: None,
+                model_id: format!("provider/model-{index}"),
+                reasoning: None,
+            });
+        }
+        assert!(matches!(
+            store.set("owner", &too_many, None).await.unwrap_err(),
+            PreferenceError::Validation(_)
+        ));
+        assert_eq!(store.get("owner").await.unwrap().revision, 0);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_survive_restart_and_corrupt_rows_degrade_to_empty() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("model_favorites.sqlite");
+        let url = format!("sqlite://{}", path.display());
+        let options = || {
+            SqliteConnectOptions::from_str(&url)
+                .expect("sqlite options")
+                .create_if_missing(true)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_secs(5))
+        };
+        let favorite = ModelFavorite {
+            connection_id: Some("conn-1".into()),
+            model_id: "provider/model".into(),
+            reasoning: Some(ReasoningOverride::Off),
+        };
+        {
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(Duration::from_secs(5))
+                .connect_with(options())
+                .await
+                .expect("connect file-backed db");
+            crate::session::schema::migrate(&pool)
+                .await
+                .expect("migrate");
+            let store = ModelFavoriteStore::new(pool.clone());
+            let written = store
+                .set("local-owner", std::slice::from_ref(&favorite), None)
+                .await
+                .unwrap();
+            assert_eq!(written.revision, 1);
+            pool.close().await;
+        }
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(options())
+            .await
+            .expect("reconnect file-backed db");
+        crate::session::schema::migrate(&pool)
+            .await
+            .expect("migrate");
+        let store = ModelFavoriteStore::new(pool.clone());
+        let read = store.get("local-owner").await.unwrap();
+        assert_eq!(read.favorites, vec![favorite]);
+        assert_eq!(read.revision, 1);
+
+        sqlx::query("UPDATE model_favorites SET favorites_json = '{not json' WHERE principal_id = 'local-owner'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let degraded = store.get("local-owner").await.unwrap();
+        assert!(
+            degraded.favorites.is_empty(),
+            "corrupt favorites are not authority"
+        );
+        assert_eq!(degraded.revision, 1);
+        sqlx::query("UPDATE model_favorites SET favorites_json = '[{\"model_id\":\"\"}]' WHERE principal_id = 'local-owner'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(store.get("local-owner").await.unwrap().favorites.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_model_favorite_writes_produce_one_winner_and_one_conflict() {
+        let pool = shared_pool().await;
+        let store = ModelFavoriteStore::new(pool.clone());
+        store
+            .set(
+                "local-owner",
+                &[ModelFavorite {
+                    connection_id: None,
+                    model_id: "provider/initial".into(),
+                    reasoning: None,
+                }],
+                None,
+            )
+            .await
+            .unwrap();
+        for round in 0..4 {
+            let before = store.get("local-owner").await.unwrap();
+            let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+            let mut handles = Vec::new();
+            for label in ["a", "b"] {
+                let store = ModelFavoriteStore::new(pool.clone());
+                let barrier = barrier.clone();
+                let expected = before.revision;
+                handles.push(tokio::spawn(async move {
+                    barrier.wait().await;
+                    let favorite = ModelFavorite {
+                        connection_id: None,
+                        model_id: format!("provider/{label}-{round}"),
+                        reasoning: None,
+                    };
+                    store.set("local-owner", &[favorite], Some(expected)).await
+                }));
+            }
+            let mut winners = 0;
+            let mut conflicts = 0;
+            for handle in handles {
+                match handle.await.expect("writer task") {
+                    Ok(_) => winners += 1,
+                    Err(PreferenceError::Conflict { .. }) => conflicts += 1,
+                    Err(other) => panic!("unexpected write error: {other:?}"),
+                }
+            }
+            assert_eq!(winners, 1, "exactly one writer may win the round");
+            assert_eq!(conflicts, 1, "the other writer must see a typed conflict");
+            let after = store.get("local-owner").await.unwrap();
+            assert_eq!(after.revision, before.revision + 1);
+        }
     }
 }

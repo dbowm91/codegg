@@ -455,12 +455,23 @@ name. That name is the connection's identity within the provider:
 - one name never points at two endpoints. That is refused rather than silently
   re-pointed.
 - `/models` groups by provider and shows the connection name beside it, so two
-  connections of one provider are told apart.
+  connections of one provider are told apart. `Enter` on a provider header
+  collapses or expands its group; `f` favorites the highlighted
+  model/reasoning combo, which then appears in the pinned favorites block at
+  the top with its provider name. `Ctrl+f` cycles favorites, `Ctrl+r` cycles
+  the highlighted model's reasoning, and `Ctrl+m` cycles all filtered models.
 - a string addresses one connection: `provider:name/model`. `provider/model`
   still works while exactly one connection of that provider is active.
 
 Names may contain letters, digits, `.`, `_` and `-`, so they can always be
 written in a model string.
+
+Favorites are global daemon-owned preferences persisted by the daemon across
+sessions, projects and restarts. They record `(connection, model, reasoning)`
+and are confirmed by the daemon before the picker shows them; a concurrent
+change reloads the daemon's list and reports the conflict in the picker. A
+favorite whose model or connection is no longer in the catalog is shown as
+`(unavailable)` and is never substituted with another model.
 Semantic routing is opt-in and separate. It activates only through an exact
 `virtual:<name>` alias you configure under `model_routers`; concrete model ids
 bypass it entirely.
@@ -608,3 +619,11 @@ Verified 2026-12-16 for the slow-provider timeout and retry guidance against
 visible-output gate in `src/agent/provider_turn.rs`;
 `MAX_RETRY_AFTER_HINT` in `crates/codegg-providers/src/error.rs`; and
 `codegg.example.jsonc`.
+
+Verified 2026-12-16 for `/models` favorites, provider grouping and cycling
+against `crates/codegg-tui/src/components/dialogs/model.rs` (`handle_key`,
+`favorite_section`, `toggle_header_collapse`, `cycle_favorite`,
+`cycle_reasoning_shortcut`, `cycle_all_models`),
+`crates/codegg-tui/src/app/mod.rs` (`toggle_model_favorite`,
+`apply_model_favorites_loaded`, `apply_model_favorites_set_finished`), and
+`crates/codegg-core/src/approval.rs::ModelFavoriteStore`.

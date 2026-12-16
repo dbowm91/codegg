@@ -1288,6 +1288,60 @@ mod async_cmd_tests {
         App::new_for_testing("/tmp".into())
     }
 
+    fn connection_summary(
+        id: &str,
+        provider_kind: &str,
+        display_name: &str,
+    ) -> codegg_protocol::provider::ProviderConnectionSummaryDto {
+        codegg_protocol::provider::ProviderConnectionSummaryDto {
+            id: id.to_string(),
+            provider_kind: provider_kind.to_string(),
+            display_name: display_name.to_string(),
+            endpoint: "https://provider.test".to_string(),
+            tls_policy: "required".to_string(),
+            scope: "account".to_string(),
+            state: "active".to_string(),
+            revision: 1,
+            model_count: 1,
+            catalog_revision: Some("catalog-1".to_string()),
+            health: None,
+            credential_hint: None,
+        }
+    }
+
+    fn selected_model_summary(
+        connection_id: &str,
+        model_id: &str,
+    ) -> codegg_protocol::provider::SelectedModelDto {
+        codegg_protocol::provider::SelectedModelDto {
+            connection_id: connection_id.to_string(),
+            model_id: model_id.to_string(),
+            model_name: model_id
+                .split('/')
+                .next_back()
+                .unwrap_or(model_id)
+                .to_string(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            supports_tools: true,
+            supports_vision: false,
+            catalog_revision: "catalog-1".to_string(),
+            reasoning_capability: None,
+        }
+    }
+
+    fn selected_dto(
+        connection: &codegg_protocol::provider::ProviderConnectionSummaryDto,
+        model: &codegg_protocol::provider::SelectedModelDto,
+    ) -> codegg_protocol::provider::SessionSelectionDto {
+        codegg_protocol::provider::SessionSelectionDto::Selected {
+            connection: Box::new(connection.clone()),
+            model: Box::new(model.clone()),
+            connection_revision: connection.revision,
+            catalog_revision: model.catalog_revision.clone(),
+        }
+    }
+
     fn test_session() -> codegg::session::Session {
         codegg::session::Session {
             id: "test-session-1".into(),
@@ -2970,7 +3024,7 @@ mod async_cmd_tests {
     }
 
     #[test]
-    fn a_durable_selection_absent_from_the_catalog_leaves_the_display_alone() {
+    fn a_durable_selection_absent_from_the_catalog_displays_its_runtime_identity() {
         let mut app = make_test_app();
         app.set_models(vec!["opencode_go/mimo-v2.6-flash".to_string()]);
         app.agent_state.current_model = "opencode_go/mimo-v2.6-flash".to_string();
@@ -2979,10 +3033,166 @@ mod async_cmd_tests {
             app.reconcile_durable_selection_model("other:opencode_go/model-not-in-catalog");
 
         assert!(
-            !applied,
-            "an uncatalogued durable selection cannot be applied"
+            applied,
+            "a durable selection is always applied, even when the catalog lacks it"
         );
-        assert_eq!(app.agent_state.current_model, "opencode_go/mimo-v2.6-flash");
+        assert_eq!(
+            app.agent_state.current_model, "opencode_go/model-not-in-catalog",
+            "the display must name the model the daemon runs instead of keeping a stale one"
+        );
+        assert_eq!(app.agent_state.model_idx, 0);
+        assert!(
+            !app.agent_state.current_model.contains("mimo-v2.6-flash"),
+            "no stale catalog entry may survive"
+        );
+    }
+
+    #[test]
+    fn durable_selection_resolves_the_bound_connection_not_a_same_kind_sibling() {
+        let alpha = connection_summary("conn-alpha", "opencode_go", "alpha");
+        let beta = connection_summary("conn-beta", "opencode_go", "beta");
+        let beta_model = selected_model_summary("conn-beta", "model");
+        let selection = selected_dto(&beta, &beta_model);
+        let mut app = make_test_app();
+        app.set_models(vec!["opencode_go/model".to_string()]);
+        app.dialog_state.model_dialog.set_connection_context(
+            &[alpha, beta],
+            Some(&selection),
+            std::slice::from_ref(&beta_model),
+            None,
+        );
+        let durable =
+            crate::app::state::DurableModelSelection::from_dto(Some("s-beta"), &selection)
+                .expect("a selected DTO carries a durable identity");
+
+        assert!(app.reconcile_durable_selection(&durable));
+        assert_eq!(
+            app.agent_state.current_model, "opencode_go:beta/model",
+            "the bound connection must win over the sibling that sorts first"
+        );
+        assert_eq!(app.active_model(), "opencode_go:beta/model");
+    }
+
+    #[test]
+    fn an_unknown_selection_with_same_kind_connections_names_its_connection() {
+        let alpha = connection_summary("conn-alpha", "opencode_go", "alpha");
+        let beta = connection_summary("conn-beta", "opencode_go", "beta");
+        let mut app = make_test_app();
+        app.set_models(vec!["opencode_go/known-model".to_string()]);
+        app.agent_state.current_model = "opencode_go/known-model".to_string();
+        app.dialog_state
+            .model_dialog
+            .set_connection_context(&[alpha, beta], None, &[], None);
+        let durable = crate::app::state::DurableModelSelection {
+            session_id: Some("s-beta".into()),
+            connection_id: Some("conn-beta".into()),
+            connection_display_name: Some("beta".into()),
+            provider_kind: "opencode_go".into(),
+            model_id: "missing-model".into(),
+        };
+
+        assert!(app.reconcile_durable_selection(&durable));
+        assert_eq!(
+            app.agent_state.current_model, "opencode_go:beta/missing-model",
+            "an uncatalogued selection must still name the connection it runs on"
+        );
+    }
+
+    #[test]
+    fn turn_start_reconverges_a_diverging_display_from_the_stored_selection() {
+        let mut app = make_test_app();
+        app.set_session(codegg::session::Session {
+            id: "sess-turn".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_models(vec![
+            "zhipu/glm-5.3".to_string(),
+            "deepseek/deepseek-v4.1-flash".to_string(),
+        ]);
+        app.agent_state.current_model = "zhipu/glm-5.3".to_string();
+        app.agent_state.durable_selection = Some(crate::app::state::DurableModelSelection {
+            session_id: Some("sess-turn".into()),
+            connection_id: None,
+            connection_display_name: None,
+            provider_kind: "deepseek".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+        });
+
+        app.apply_core_event(CoreEvent::TurnStarted {
+            session_id: "sess-turn".into(),
+            turn_id: "turn-1".into(),
+        });
+
+        assert_eq!(
+            app.agent_state.current_model, "deepseek/deepseek-v4.1-flash",
+            "a turn must not start while the display names a different model"
+        );
+        assert_eq!(app.agent_state.model_idx, 1);
+        assert_eq!(app.active_model(), "deepseek/deepseek-v4.1-flash");
+    }
+
+    #[test]
+    fn switching_sessions_drops_the_previous_sessions_durable_selection() {
+        let mut app = make_test_app();
+        app.set_session(codegg::session::Session {
+            id: "sess-one".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_models(vec!["deepseek/deepseek-v4.1-flash".to_string()]);
+        let durable = crate::app::state::DurableModelSelection {
+            session_id: Some("sess-one".into()),
+            connection_id: None,
+            connection_display_name: None,
+            provider_kind: "deepseek".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+        };
+        assert!(app.reconcile_durable_selection(&durable));
+        assert!(app.agent_state.durable_selection.is_some());
+
+        app.set_session(codegg::session::Session {
+            id: "sess-two".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+
+        assert!(
+            app.agent_state.durable_selection.is_none(),
+            "a selection bound to the previous session must not carry over"
+        );
+    }
+
+    #[test]
+    fn a_stored_selection_for_another_session_is_not_reapplied() {
+        let mut app = make_test_app();
+        app.set_session(codegg::session::Session {
+            id: "sess-current".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_models(vec![
+            "zhipu/glm-5.3".to_string(),
+            "deepseek/deepseek-v4.1-flash".to_string(),
+        ]);
+        app.agent_state.current_model = "zhipu/glm-5.3".to_string();
+        app.agent_state.durable_selection = Some(crate::app::state::DurableModelSelection {
+            session_id: Some("sess-other".into()),
+            connection_id: None,
+            connection_display_name: None,
+            provider_kind: "deepseek".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+        });
+
+        assert!(
+            !app.reconcile_stored_durable_selection(),
+            "a selection reported for another session must not overwrite this one"
+        );
+        assert_eq!(app.agent_state.current_model, "zhipu/glm-5.3");
     }
 
     #[test]

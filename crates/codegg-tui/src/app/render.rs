@@ -5510,6 +5510,51 @@ mod session_panel_vitals_tests {
     }
 
     #[test]
+    fn session_vitals_follow_the_reconciled_runtime_model() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.session_state.session = Some(codegg::session::Session {
+            id: "session-model".to_string(),
+            ..Default::default()
+        });
+        app.set_models(vec![
+            "zhipu/glm-5.3".to_string(),
+            "openscale/deepseek/deepseek-v4.1-flash".to_string(),
+        ]);
+        app.agent_state.current_model = "zhipu/glm-5.3".to_string();
+        let durable = crate::app::state::DurableModelSelection {
+            session_id: None,
+            connection_id: None,
+            connection_display_name: None,
+            provider_kind: "openscale".into(),
+            model_id: "deepseek/deepseek-v4.1-flash".into(),
+        };
+        assert!(app.reconcile_durable_selection(&durable));
+
+        let vitals = app.build_session_vitals();
+        assert_eq!(
+            vitals.provider.as_deref(),
+            Some("openscale"),
+            "the panel must name the running provider"
+        );
+        assert_eq!(
+            vitals.model.as_deref(),
+            Some("deepseek/deepseek-v4.1-flash"),
+            "the panel must name the running model, not the stale glm entry"
+        );
+        let summary = app.build_status_summary();
+        assert_eq!(
+            summary.model.as_deref(),
+            Some("deepseek-v4.1-flash"),
+            "the status line must name the model the turn runs"
+        );
+
+        app.agent_state.current_model = "opencode_go:beta/missing-model".to_string();
+        let vitals = app.build_session_vitals();
+        assert_eq!(vitals.provider.as_deref(), Some("opencode_go:beta"));
+        assert_eq!(vitals.model.as_deref(), Some("missing-model"));
+    }
+
+    #[test]
     fn core_completion_invalidates_cached_vitals_without_projection_advance() {
         use codegg::protocol::core::CoreEvent;
 

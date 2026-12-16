@@ -501,6 +501,26 @@ judged by byte identity.
 file that is not valid TOML, with exit 0 and no output. This reader refuses both with a sentence.
 `output` is preserved as data and is never interpreted as `snp run`'s stdout destination.
 
+**Model favorites (v105):**
+`model_favorites` stores one principal-scoped row (`principal_id` primary
+key, `favorites_json` bounded at 65536 bytes, `revision` non-negative,
+`updated_at`). `ModelFavoriteStore` in
+`crates/codegg-core/src/approval.rs` owns the row: `get` returns an empty list
+at revision 0 when no row exists, and a corrupt, oversized or invalid row
+decodes to an empty list rather than failing the read; `set` validates at most
+`MAX_MODEL_FAVORITES` entries, rejects duplicate
+`(connection_id, model_id, reasoning)` keys or control characters in identity
+fields, opens `crate::storage::begin_immediate`, compares `expected_revision`
+(if any) against the current revision inside that transaction, returns
+`PreferenceError::Conflict` on a stale revision without writing, otherwise
+writes the full list with `revision + 1`. The schema statements live in
+`MODEL_FAVORITE_SCHEMA_STATEMENTS` and are applied by `migrate_v105` in
+`crates/codegg-core/src/session/schema.rs`; `STORAGE_LAYOUT_VERSION` carries
+that migration's version. Favorites are global user preferences, not keyed by
+session, project or checkout, and the stored payload carries no provider
+credentials or display names. See
+[storage-catalog.md](storage-catalog.md) for the generated schema.
+
 ### Column additions to session table
 
 The `session` table gains columns across multiple migrations:
@@ -1114,3 +1134,11 @@ Verified 2026-12-04 for the snippet library bounds and the strict reader against
 `validate_input`, `MAX_SNIPPETS`, `MAX_TOTAL_COMMAND_BYTES`,
 `MAX_DESCRIPTION_BYTES`). The two TOML versions were read from the root `Cargo.toml`
 and from the pinned snip-it checkout's manifest.
+
+Verified 2026-12-16 for the v105 model-favorites migration against
+`crates/codegg-core/src/session/schema.rs::migrate_v105` and the `migrate`
+version gate, `crates/codegg-core/src/approval.rs::{MODEL_FAVORITE_SCHEMA_STATEMENTS,
+ModelFavoriteStore,decode_model_favorites,validate_model_favorites}`,
+`crates/codegg-core/src/storage/mod.rs::STORAGE_LAYOUT_VERSION`,
+`docs/storage-table-owners.toml`, and the generated
+`architecture/storage-catalog.md`.

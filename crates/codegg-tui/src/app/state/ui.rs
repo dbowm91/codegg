@@ -91,6 +91,13 @@ pub struct UiState {
     /// The daemon's preference revision, used as the compare-and-set
     /// revision for a reasoning write.
     pub reasoning_preference_revision: Option<u64>,
+    /// Daemon-confirmed global `/models` favorites. The dialog mirrors this;
+    /// it never edits a local guess.
+    pub model_favorites: Vec<codegg::protocol::core::ModelFavoriteDto>,
+    /// Whether the favorites list has been read from the daemon.
+    pub model_favorites_loaded: bool,
+    /// The daemon's favorites revision for compare-and-set writes.
+    pub model_favorites_revision: Option<u64>,
     /// Request generation for the reasoning read/write path. A stale
     /// completion is dropped rather than applied.
     pub reasoning_request: crate::app::state::AsyncUiRequestState,

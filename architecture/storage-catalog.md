@@ -13,9 +13,9 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **104**
-- Migrations: **104**
-- Tables: **126**
+- Layout version: **105**
+- Migrations: **105**
+- Tables: **127**
 - Indexes: **227**
 
 ## Migrations
@@ -126,6 +126,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v102 | 1 table, 1 index |
 | v103 | none |
 | v104 | none |
+| v105 | 1 table |
 
 ## Tables
 
@@ -1563,6 +1564,21 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- | --- | --- | --- |
 | `id` | INTEGER | NULL | 1 | - |
 | `version` | INTEGER | NOT NULL | 0 | - |
+
+- Indexes: none
+
+### `model_favorites`
+
+- Owner: `crates/codegg-core/src/approval.rs`
+- Introduced: v105
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `favorites_json` | TEXT | NOT NULL | 0 | - |
+| `principal_id` | TEXT | NULL | 1 | - |
+| `revision` | INTEGER | NOT NULL | 0 | - |
+| `updated_at` | INTEGER | NOT NULL | 0 | - |
 
 - Indexes: none
 

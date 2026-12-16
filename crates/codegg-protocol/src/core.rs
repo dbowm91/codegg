@@ -1052,6 +1052,17 @@ pub struct RuntimePreferenceDto {
     pub reasoning_selection: Option<ReasoningOverride>,
 }
 
+/// One global favorite model choice, keyed by connection, catalog model id
+/// and reasoning selection. Secret-free: identity and option only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelFavoriteDto {
+    #[serde(default)]
+    pub connection_id: Option<String>,
+    pub model_id: String,
+    #[serde(default)]
+    pub reasoning: Option<ReasoningOverride>,
+}
+
 /// Capability negotiation for the provider-reasoning control surface.
 ///
 /// A client consults this before sending a **non-enumerated** reasoning
@@ -2554,6 +2565,11 @@ pub enum CoreResponse {
     /// advertisement.
     ReasoningCapabilities {
         capabilities: ReasoningCapabilitiesDto,
+    },
+    /// The caller's global favorite models and their compare-and-set revision.
+    ModelFavorites {
+        favorites: Vec<ModelFavoriteDto>,
+        revision: u64,
     },
     /// Effective execution-policy snapshot for the caller's session
     /// context. Immutable once captured for a turn; mode changes apply
@@ -4591,6 +4607,16 @@ pub enum CoreRequest {
     /// daemon that has not advertised the open vocabulary refuses such a
     /// label with a typed error.
     ReasoningCapabilities,
+    /// Read the caller's global favorite models. The principal is derived
+    /// from transport authority, never from the request body.
+    ModelFavoritesGet,
+    /// Replace the caller's global favorite models. CAS via
+    /// `expected_revision`: stale writes fail with `preference_conflict`.
+    ModelFavoritesSet {
+        favorites: Vec<ModelFavoriteDto>,
+        #[serde(default)]
+        expected_revision: Option<u64>,
+    },
     /// Read the effective execution-policy snapshot (persisted preference
     /// resolved against built-in defaults). Immutable once captured for a
     /// turn; concurrent mode changes apply on the next boundary.
@@ -7449,6 +7475,151 @@ mod tests {
                 "{response:?} must not carry lsp_sync: it would claim a \
                  publication deadline this response still awaits"
             );
+        }
+    }
+
+    #[test]
+    fn model_favorites_requests_round_trip_and_tolerate_an_older_payload() {
+        let favorites = vec![
+            ModelFavoriteDto {
+                connection_id: Some("conn-opencode".to_owned()),
+                model_id: "opencode_go/muse-spark".to_owned(),
+                reasoning: Some(ReasoningOverride::Effort {
+                    level: "high".to_owned(),
+                }),
+            },
+            ModelFavoriteDto {
+                connection_id: None,
+                model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                reasoning: None,
+            },
+        ];
+        let set = CoreRequest::ModelFavoritesSet {
+            favorites: favorites.clone(),
+            expected_revision: Some(4),
+        };
+        let encoded = serde_json::to_value(&set).expect("the favorites write encodes");
+        assert_eq!(encoded["type"], "model_favorites_set");
+        assert_eq!(encoded["expected_revision"], 4);
+        let decoded: CoreRequest =
+            serde_json::from_value(encoded).expect("the favorites write decodes");
+        match decoded {
+            CoreRequest::ModelFavoritesSet {
+                favorites: decoded_favorites,
+                expected_revision,
+            } => {
+                assert_eq!(decoded_favorites, favorites);
+                assert_eq!(expected_revision, Some(4));
+            }
+            other => panic!("expected ModelFavoritesSet, got {other:?}"),
+        }
+
+        let get = CoreRequest::ModelFavoritesGet;
+        let encoded_get = serde_json::to_value(&get).expect("the favorites read encodes");
+        assert_eq!(encoded_get["type"], "model_favorites_get");
+        let decoded_get: CoreRequest =
+            serde_json::from_value(encoded_get).expect("the favorites read decodes");
+        assert!(
+            matches!(decoded_get, CoreRequest::ModelFavoritesGet),
+            "expected ModelFavoritesGet, got {decoded_get:?}"
+        );
+
+        let legacy: CoreRequest = serde_json::from_value(serde_json::json!({
+            "type": "model_favorites_set",
+            "favorites": [{ "model_id": "deepseek/deepseek-v4.1-flash" }],
+        }))
+        .expect("a payload predating optional fields still decodes");
+        match legacy {
+            CoreRequest::ModelFavoritesSet {
+                favorites: decoded_favorites,
+                expected_revision,
+            } => {
+                assert_eq!(
+                    decoded_favorites,
+                    vec![ModelFavoriteDto {
+                        connection_id: None,
+                        model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                        reasoning: None,
+                    }]
+                );
+                assert_eq!(expected_revision, None);
+            }
+            other => panic!("expected ModelFavoritesSet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn model_favorites_responses_round_trip_with_an_identity_only_field_set() {
+        let response = CoreResponse::ModelFavorites {
+            favorites: vec![ModelFavoriteDto {
+                connection_id: Some("conn-opencode".to_owned()),
+                model_id: "opencode_go/muse-spark".to_owned(),
+                reasoning: Some(ReasoningOverride::Budget { tokens: 4096 }),
+            }],
+            revision: 9,
+        };
+        let encoded = serde_json::to_value(&response).expect("the favorites response encodes");
+        assert_eq!(encoded["type"], "model_favorites");
+        assert_eq!(encoded["revision"], 9);
+        let top_level: std::collections::BTreeSet<&str> = encoded
+            .as_object()
+            .expect("the response is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            top_level,
+            ["type", "favorites", "revision"].into_iter().collect()
+        );
+        let favorite = &encoded["favorites"][0];
+        let favorite_keys: std::collections::BTreeSet<&str> = favorite
+            .as_object()
+            .expect("each favorite is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            favorite_keys,
+            ["connection_id", "model_id", "reasoning"]
+                .into_iter()
+                .collect()
+        );
+        let reasoning_keys: std::collections::BTreeSet<&str> = favorite["reasoning"]
+            .as_object()
+            .expect("the reasoning option is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            reasoning_keys,
+            ["mode", "tokens"].into_iter().collect(),
+            "the reasoning option carries only its mode and value, never credential fields"
+        );
+        let serialized = encoded.to_string().to_ascii_lowercase();
+        for forbidden in ["secret", "api_key", "apikey", "bearer", "password"] {
+            assert!(
+                !serialized.contains(forbidden),
+                "the favorites payload must stay secret-free; found {forbidden}"
+            );
+        }
+        let decoded: CoreResponse =
+            serde_json::from_value(encoded).expect("the favorites response decodes");
+        match decoded {
+            CoreResponse::ModelFavorites {
+                favorites: decoded_favorites,
+                revision,
+            } => {
+                assert_eq!(
+                    decoded_favorites,
+                    vec![ModelFavoriteDto {
+                        connection_id: Some("conn-opencode".to_owned()),
+                        model_id: "opencode_go/muse-spark".to_owned(),
+                        reasoning: Some(ReasoningOverride::Budget { tokens: 4096 }),
+                    }]
+                );
+                assert_eq!(revision, 9);
+            }
+            other => panic!("expected ModelFavorites, got {other:?}"),
         }
     }
 }

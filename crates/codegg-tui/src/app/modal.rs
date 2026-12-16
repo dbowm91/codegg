@@ -443,6 +443,10 @@ impl App {
                 self.dialog_state
                     .model_dialog
                     .set_current_level(self.ui_state.reasoning_mode.clone());
+                self.dialog_state.model_dialog.set_favorites(
+                    self.ui_state.model_favorites.clone(),
+                    self.ui_state.model_favorites_loaded,
+                );
                 self.dialog_state.model_dialog.initialize_selection();
                 // The caller's target travels on the clone; the seed resets to the
                 // session default so a later `/models` cannot open in advisor mode.
@@ -451,6 +455,7 @@ impl App {
                     .model_dialog
                     .set_target(crate::components::dialogs::model::ModelTarget::Session);
                 self.focus_manager.push(Box::new(dialog));
+                self.enqueue_tui_command(crate::app::TuiCommand::ModelFavoritesLoad);
             }
             Dialog::Help(route) => {
                 // Always recreate to reflect current input mode

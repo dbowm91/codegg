@@ -65,6 +65,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/agents` | Manage agents and subagents: edit, add, scope, disable, restore, delete |
 | `/advisor` | Pick the advisor's model for this checkout; `/advisor on`, `/advisor off`, `/advisor model <provider/model>`, `/advisor status` |
 | `/connect`, `/connections` | Configure or select a provider connection |
+| `/models` | Choose the session or advisor model; manage favorites, filter and collapse provider groups |
 | `/approval`, `/sandbox` | Select policy settings |
 | `/queue` | View prompts waiting for a later turn |
 | `/retry` | Retry the last failed turn; unavailable while a turn is running |
@@ -100,6 +101,25 @@ Use the live help for the full keymap. Two-modifier shortcuts use `Ctrl+Alt`.
 Inside the searchable help box, `PageUp`/`PageDown` and `Ctrl+U`/`Ctrl+D` each page by the same ten-row step, including while filtering. The control chords do not add `u` or `d` to the query.
 
 Boxes and filters. In a box, Esc closes from Normal mode in one press, discarding its active filter. If the box is in Insert mode, the first Esc returns to Normal and keeps the filter; a later Esc closes the box. Press i to enter a filter where the box has one. A visible NOR/INS badge reflects that box's actual input mode. q may be an additional close alias, but is never required to close a box and remains ordinary text in text-entry states. Permission and question boxes use Esc for their explicit deny/decline outcomes rather than silent dismissal.
+
+### Model picker
+
+`/models` opens the model picker in Normal mode. Rows are grouped under their provider and connection; the pinned `★ Favorites (N)` block at the top lists global favorite model/reasoning combos with their provider and marks any combo absent from the current catalog as `(unavailable)`.
+
+| Key | Action |
+|---|---|
+| `↑`/`↓`, `j`/`k` | Move across model rows and provider headers |
+| `h`/`l`, `←`/`→` | Change the thinking level for the highlighted model |
+| `Ctrl+↑`/`Ctrl+↓`, `PageUp`/`PageDown` | Page |
+| `f` | Add or remove the highlighted model/reasoning combo as a favorite |
+| `Enter` | Select the highlighted model, or collapse/expand a highlighted provider header |
+| `Ctrl+f` | Cycle favorite combos (wrapping; an unavailable favorite reports why without selecting another model) |
+| `Ctrl+r` | Cycle the highlighted model's reasoning level |
+| `Ctrl+m` | Cycle all filtered models |
+| `i` or `a` | Enter the filter in Insert mode; `Esc` returns to Normal keeping the filter |
+| `Esc` (Normal) | Clear a live filter, or close the picker when there is none |
+
+Favorites are global daemon-owned user preferences and persist across sessions, projects and restarts. The picker does not update favorites optimistically: each toggle sends the last confirmed revision to the daemon, and a concurrent change (`preference_conflict`) shows a notice and reloads the daemon's current list. Provider collapse is local to the open dialog and never removes favorites. In Insert mode, `f`, `r` and `m` type into the filter; the `Ctrl+f`/`Ctrl+r`/`Ctrl+m` chords still cycle. The session panel and status line show the model the daemon actually has selected, including a runtime model the catalog does not list.
 
 ## Composer
 
@@ -1404,3 +1424,12 @@ Checked 2026-12-15 for plan 002 display polish against
 `CenterTabRef::Main`), `crates/codegg-tui/src/app/render.rs`
 (`render_subagent_view`, `render_vertical_scrollbar`), and
 `crates/codegg-tui/src/app/state/center_tabs.rs` (`subagent_scrollbar_geometry`).
+
+Checked 2026-12-16 for the `/models` command row and model picker keys/favorites against
+`crates/codegg-tui/src/components/dialogs/model.rs` (`handle_key`, `favorite_section`,
+`toggle_selected_favorite`, `toggle_header_collapse`, `cycle_favorite`,
+`cycle_reasoning_shortcut`, `cycle_all_models`), `crates/codegg-tui/src/app/mod.rs`
+(`reconcile_durable_selection`, `toggle_model_favorite`,
+`apply_model_favorites_loaded`, `apply_model_favorites_set_finished`), and
+`crates/codegg-tui/src/runtime/command_dispatch.rs` (`SessionSelectionLoaded`,
+`ModelFavoritesLoad`/`Loaded`/`Set`).

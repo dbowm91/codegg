@@ -943,6 +943,74 @@ impl CoreDaemon {
                     }),
                 }
             }
+            CoreRequest::ModelFavoritesGet => {
+                let principal_id = authority.principal_id().as_str().to_owned();
+                match self.pool.clone() {
+                    None => Ok(CoreResponse::ModelFavorites {
+                        favorites: Vec::new(),
+                        revision: 0,
+                    }),
+                    Some(pool) => {
+                        let store = codegg_core::approval::ModelFavoriteStore::new(pool);
+                        match store.get(&principal_id).await {
+                            Ok(state) => Ok(CoreResponse::ModelFavorites {
+                                favorites: state
+                                    .favorites
+                                    .iter()
+                                    .map(model_favorite_to_dto)
+                                    .collect(),
+                                revision: state.revision,
+                            }),
+                            Err(error) => Ok(CoreResponse::Error {
+                                code: "preference_read_failed".to_string(),
+                                message: error.to_string(),
+                            }),
+                        }
+                    }
+                }
+            }
+            CoreRequest::ModelFavoritesSet {
+                favorites,
+                expected_revision,
+            } => {
+                let Some(pool) = self.pool.clone() else {
+                    return Ok(CoreResponse::Error {
+                        code: "preference_unavailable".to_string(),
+                        message: "model favorites require a daemon SQLite catalog".to_string(),
+                    });
+                };
+                let principal_id = authority.principal_id().as_str().to_owned();
+                let store = codegg_core::approval::ModelFavoriteStore::new(pool);
+                let favorites: Vec<codegg_core::approval::ModelFavorite> =
+                    favorites.into_iter().map(model_favorite_from_dto).collect();
+                match store
+                    .set(&principal_id, &favorites, expected_revision)
+                    .await
+                {
+                    Ok(state) => Ok(CoreResponse::ModelFavorites {
+                        favorites: state.favorites.iter().map(model_favorite_to_dto).collect(),
+                        revision: state.revision,
+                    }),
+                    Err(codegg_core::approval::PreferenceError::Conflict { expected, current }) => {
+                        Ok(CoreResponse::Error {
+                            code: "preference_conflict".to_string(),
+                            message: format!(
+                                "stale preference revision: expected {expected}, current {current}"
+                            ),
+                        })
+                    }
+                    Err(codegg_core::approval::PreferenceError::Validation(message)) => {
+                        Ok(CoreResponse::Error {
+                            code: "invalid_model_favorites".to_string(),
+                            message,
+                        })
+                    }
+                    Err(error) => Ok(CoreResponse::Error {
+                        code: "preference_write_failed".to_string(),
+                        message: error.to_string(),
+                    }),
+                }
+            }
             CoreRequest::ExecutionPolicyGet { session_id } => {
                 let principal_id = authority.principal_id().as_str().to_owned();
                 let (mode, profile, network_intent, revision) = match self.pool.clone() {
@@ -1181,6 +1249,26 @@ fn default_preference_dto(principal_id: String) -> crate::protocol::core::Runtim
         last_task_provider_connection_id: None,
         last_task_model_id: None,
         reasoning_selection: None,
+    }
+}
+
+fn model_favorite_to_dto(
+    favorite: &codegg_core::approval::ModelFavorite,
+) -> crate::protocol::core::ModelFavoriteDto {
+    crate::protocol::core::ModelFavoriteDto {
+        connection_id: favorite.connection_id.clone(),
+        model_id: favorite.model_id.clone(),
+        reasoning: favorite.reasoning.clone(),
+    }
+}
+
+fn model_favorite_from_dto(
+    favorite: crate::protocol::core::ModelFavoriteDto,
+) -> codegg_core::approval::ModelFavorite {
+    codegg_core::approval::ModelFavorite {
+        connection_id: favorite.connection_id,
+        model_id: favorite.model_id,
+        reasoning: favorite.reasoning,
     }
 }
 

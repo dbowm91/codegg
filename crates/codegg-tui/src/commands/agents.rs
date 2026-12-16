@@ -1016,6 +1016,7 @@ default = false
             current_model: String::new(),
             models: Vec::new(),
             model_idx: 0,
+            durable_selection: None,
             plan_mode: false,
             plan_topic: None,
         };
@@ -1064,6 +1065,7 @@ default = false
             current_model: String::new(),
             models: Vec::new(),
             model_idx: 0,
+            durable_selection: None,
             plan_mode: false,
             plan_topic: None,
         };
@@ -1103,6 +1105,7 @@ default = false
             current_model: String::new(),
             models: Vec::new(),
             model_idx: 0,
+            durable_selection: None,
             plan_mode: false,
             plan_topic: None,
         };

@@ -35,7 +35,7 @@ pub mod workspace_dashboard;
 pub mod workspace_view;
 pub mod worktree_picker;
 
-pub use agent::AgentState;
+pub use agent::{AgentState, DurableModelSelection};
 pub use async_request::AsyncUiRequestState;
 pub use center_tabs::{
     bar_width, fit_bar_tabs, plan_strip, CenterBarTab, CenterTabRef, FileTab, FileTabId, FileTabs,

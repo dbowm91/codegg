@@ -6530,9 +6530,31 @@ through `TuiCommand::ModelSelectPersisted`, which re-synchronizes the
 display with the authoritative durable value instead of leaving a model
 on screen that will not run.
 
-`App::adopt_persisted_tab_model` and
-`App::reconcile_durable_selection_model` remain the inbound direction:
-the daemon's durable selection converging on the display.
+`App::adopt_persisted_tab_model` still restores the launch manifest's
+last-used model before a session exists; once the daemon answers,
+`App::reconcile_durable_selection` is the inbound direction: the daemon's
+durable selection converging on the display. It records a
+`DurableModelSelection { session_id, connection_id, connection_display_name,
+provider_kind, model_id }` (`app/state/agent.rs`) and resolves the catalog
+entry through `ModelDialog::resolve_durable_catalog_entry`, which matches the
+bound connection id first and otherwise a compatible provider kind plus model
+id while excluding a sibling connection. There is no cross-provider or
+suffix-only fallback: when the catalog cannot answer,
+`App::reconcile_durable_selection` paints
+`ModelDialog::runtime_identity_label` — the normalized provider, qualified as
+`provider:connection` only when several active connections share the kind,
+plus the model id — rather than leaving a stale previous model on screen. The
+label and selection are written to `agent_state.current_model`, the active
+tab and both `ModelDialog` copies; the session panel, status bar and sidebar
+read `agent_state.current_model`, so they cannot drift apart.
+
+Convergence runs at every point the daemon's answer can change: a
+`SessionSelectionLoaded` reply for the active session (another session's
+reply can clear only a stored selection matching that session and never
+overwrites the active display), a catalog refresh through `App::set_models`,
+`TurnStarted` for the active session (which also refreshes the authoritative
+selection), and `App::set_session`, which drops the previous session's stored
+selection on a session change so it cannot leak into the next session.
 
 Pinned by `scripts/check_model_select_convergence.py` and
 `crates/codegg-tui/tests/tui_render/tui_model_selection_persist.inc`.
@@ -6545,8 +6567,8 @@ what a key means:
 
 | Mode | Keys |
 |---|---|
-| Normal (the box opens here) | `i`/`a` enter the filter, `↑/↓`/`j`/`k` navigate, `h`/`l` and `←/→` move the thinking level, `Ctrl+↑/↓` and `PgUp/PgDn` page, `Enter` selects, `Esc` clears a live filter and closes when there is none |
-| Insert | printable characters type into the filter, `Backspace` edits it, `↑/↓` navigate, `←/→` move the thinking level, `Esc` returns to Normal **with the filter intact** |
+| Normal (the box opens here) | `i`/`a` enter the filter, `↑/↓`/`j`/`k` move across model rows and provider headers, `h`/`l` and `←/→` move the thinking level, `Ctrl+↑/↓` and `PgUp/PgDn` page, `f` toggles the selected model/reasoning combo as a favorite, `Ctrl+f` cycles favorite combos, `Ctrl+r` cycles the highlighted model's reasoning, `Ctrl+m` cycles all filtered models, `Enter` selects a model or collapses/expands the highlighted provider header, `Esc` clears a live filter and closes when there is none |
+| Insert | printable characters type into the filter (including `f`), `Backspace` edits it, `↑/↓` navigate, `←/→` move the thinking level, `Ctrl+f`/`Ctrl+r`/`Ctrl+m` still cycle and never type their letter, `Esc` returns to Normal **with the filter intact** |
 
 Three decisions are load-bearing, and each one is a rule about the
 operator's hands rather than about the code:
@@ -6568,6 +6590,50 @@ operator's hands rather than about the code:
   while the highlighted model has levels to move through. A footer that
   named a key the box ignores is the I4 invariant's finding, not a
   convenience.
+
+**Favorites are global, daemon-owned preferences (M008).** `/models` opens
+with `TuiCommand::ModelFavoritesLoad`; `CoreRequest::ModelFavoritesGet` and
+`ModelFavoritesSet { favorites, expected_revision }` read and replace the
+principal-scoped list from `ModelFavoriteStore` (migration v105
+`model_favorites`, see `architecture/session.md`). A favorite key is
+`(connection_id, model_id, reasoning)` — the same model id on another
+connection or with another reasoning level is a different favorite. The
+dialog never invents a favorite locally: `f` on a model row emits
+`TuiMsg::ToggleModelFavorite`, the app sends `TuiCommand::ModelFavoritesSet`
+with the last confirmed revision, and only the daemon's
+`CoreResponse::ModelFavorites { favorites, revision }` updates
+`ui_state.model_favorites`, its revision and both dialog copies. A stale
+revision returns `preference_conflict`; the dialog reports
+`Favorites not saved: …` in its notice line and enqueues a fresh
+`ModelFavoritesLoad`, adopting the daemon's list instead of the guessed one.
+A load failure preserves the previous list and reports
+`Favorites unavailable: …`. Toggling while the list is still loading queues
+a reload and tells the operator to try again; favorites use the dialog
+notice rather than a toast site. Favorites paint in a pinned
+`★ Favorites (N)` block above the models, each row naming the provider (and
+connection display name when distinct) resolved from the connection
+projection plus the model and reasoning, marking a combo absent from the
+catalog as `(unavailable)` and summarizing overflow rows. Favorites are
+independent of collapse state, and collapse never deletes a favorite.
+
+**Provider grouping collapses without deleting state.** Every provider header
+is a row in the display model: `↑/↓`/`j`/`k` can land on a header
+(`ModelDialog::header_cursor`), and `Enter` there toggles the group's entry in
+the session-local collapsed set instead of selecting a model. A collapsed
+group paints `▸ {label} (collapsed)` and hides its models; `f` and `Ctrl+r`
+on a header explain that a model must be selected, and filtering re-parks the
+cursor on a collapsed matching header. Collapse state is per dialog session
+and is never persisted or sent to the daemon.
+
+**Cycling chords own their letters in both modes.** `Ctrl+f` walks the
+favorite combos in order with wrap, expands a collapsed group to reveal the
+target, and reports `No favorites yet — press f on a model to add one` or
+`Favorite unavailable: …` without selecting another model; `Ctrl+r` cycles
+the highlighted model's reasoning level through the same `cycle_level` path
+as `h`/`l`/`←/→`, and `Ctrl+m` cycles all filtered models with wrap. These
+chords are handled before the mode match, so Insert keeps typing literal
+`f`/`r`/`m` while the chords still cycle and never enter the filter (or the
+Configure tab's add-model fields).
 
 The levels themselves are the **model's own**: the daemon publishes each
 model's capability with the catalog, and the box shows exactly that ladder
@@ -10335,3 +10401,22 @@ refusal codes), `src/core/daemon_commands.rs` (the `retry` command form),
 `apply_retry_result`, and `retry_tests`),
 `crates/codegg-tui/src/app/mod.rs::llm_buffer_key_hints`, and
 `src/agent/job_notification_recovery.rs`.
+
+Verified 2026-12-16 for truthful model display and `/models` favorites
+against `crates/codegg-tui/src/app/state/agent.rs::DurableModelSelection`,
+`crates/codegg-tui/src/app/mod.rs` (`reconcile_durable_selection`,
+`reconcile_stored_durable_selection`, `clear_durable_selection_for_session`,
+`set_models`, `set_session_with_workspace_root`, `toggle_model_favorite`,
+`apply_model_favorites_loaded`, `apply_model_favorites_set_finished`),
+`crates/codegg-tui/src/runtime/command_dispatch.rs`
+(`SessionSelectionLoaded`, `ModelFavoritesLoad`/`Loaded`/`Set`),
+`crates/codegg-tui/src/components/dialogs/model.rs`
+(`resolve_durable_catalog_entry`, `runtime_identity_label`, `favorite_section`,
+`select_model_extras`, `handle_key`, `toggle_selected_favorite`,
+`toggle_header_collapse`, `cycle_favorite`, `cycle_reasoning_shortcut`,
+`cycle_all_models`), `crates/codegg-core/src/approval.rs::ModelFavoriteStore`,
+`crates/codegg-protocol/src/core.rs::{ModelFavoriteDto,
+CoreResponse::ModelFavorites, CoreRequest::ModelFavoritesGet,
+CoreRequest::ModelFavoritesSet}`, `src/core/daemon_ops.rs`,
+`scripts/check_model_select_convergence.py`, and
+`crates/codegg-tui/tests/tui_render/tui_model_selection_persist.inc`.

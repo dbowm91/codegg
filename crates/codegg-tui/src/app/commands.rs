@@ -576,6 +576,28 @@ pub enum TuiCommand {
         connections: Vec<codegg::protocol::provider::ProviderConnectionSummaryDto>,
         error: Option<String>,
     },
+    /// Load the daemon-owned global model favorites.
+    ModelFavoritesLoad,
+    /// Completion for ModelFavoritesLoad.
+    ModelFavoritesLoaded {
+        favorites: Vec<codegg::protocol::core::ModelFavoriteDto>,
+        revision: Option<u64>,
+        error: Option<String>,
+    },
+    /// Replace the daemon-owned global model favorites under the revision
+    /// this frontend last saw.
+    ModelFavoritesSet {
+        favorites: Vec<codegg::protocol::core::ModelFavoriteDto>,
+        expected_revision: Option<u64>,
+    },
+    /// Completion for ModelFavoritesSet. `conflict` marks a stale revision so
+    /// the app reloads the authoritative list.
+    ModelFavoritesSetFinished {
+        favorites: Vec<codegg::protocol::core::ModelFavoriteDto>,
+        revision: Option<u64>,
+        error: Option<String>,
+        conflict: bool,
+    },
     ConnectionLifecycle {
         action: ConnectionLifecycleAction,
         connection_id: String,

@@ -1086,6 +1086,10 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "reasoning_preference_get",
     "reasoning_preference_set",
     "reasoning_capabilities",
+    // Global model favorites are caller-scoped principal preferences with
+    // the same class: own-row read and write, no project-keyed data.
+    "model_favorites_get",
+    "model_favorites_set",
     // Provider setup catalog: secret-free daemon-owned projection for
     // selection surfaces (no secrets, no authorization grant), like
     // `provider_connection_list`.

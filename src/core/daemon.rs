@@ -9029,4 +9029,247 @@ mod tests {
         assert_eq!(live.revision, 0);
         assert_eq!(live.policy_revision(), "runtime:0");
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_round_trip_conflicts_and_survive_daemon_restart() {
+        use codegg_protocol::core::{ModelFavoriteDto, ReasoningOverride};
+
+        fn favorites_payload(
+            response: CoreResponse,
+        ) -> (Vec<codegg_protocol::core::ModelFavoriteDto>, u64) {
+            match response {
+                CoreResponse::ModelFavorites {
+                    favorites,
+                    revision,
+                } => (favorites, revision),
+                other => panic!("expected model favorites, got {other:?}"),
+            }
+        }
+
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
+        let initial = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-get-initial".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read initial favorites");
+        let (initial_favorites, initial_revision) = favorites_payload(initial);
+        assert!(initial_favorites.is_empty());
+        assert_eq!(initial_revision, 0);
+
+        let favorites = vec![
+            ModelFavoriteDto {
+                connection_id: Some("conn-opencode".to_owned()),
+                model_id: "opencode_go/muse-spark".to_owned(),
+                reasoning: Some(ReasoningOverride::Effort {
+                    level: "high".to_owned(),
+                }),
+            },
+            ModelFavoriteDto {
+                connection_id: None,
+                model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                reasoning: None,
+            },
+        ];
+        let saved = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-set".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: favorites.clone(),
+                    expected_revision: Some(0),
+                },
+            ))
+            .await
+            .expect("write favorites");
+        let (saved_favorites, saved_revision) = favorites_payload(saved);
+        assert_eq!(saved_favorites, favorites);
+        assert_eq!(saved_revision, 1);
+
+        let stale = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-stale".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: Vec::new(),
+                    expected_revision: Some(0),
+                },
+            ))
+            .await
+            .expect("stale write answers");
+        match stale {
+            CoreResponse::Error { code, message } => {
+                assert_eq!(code, "preference_conflict");
+                assert!(
+                    message.contains("expected 0") && message.contains("current 1"),
+                    "the conflict must name both revisions, got {message}"
+                );
+            }
+            other => panic!("expected a stale revision conflict, got {other:?}"),
+        }
+
+        let invalid = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-invalid".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: vec![ModelFavoriteDto {
+                        connection_id: Some("conn-opencode".to_owned()),
+                        model_id: String::new(),
+                        reasoning: None,
+                    }],
+                    expected_revision: Some(1),
+                },
+            ))
+            .await
+            .expect("invalid write answers");
+        match invalid {
+            CoreResponse::Error { code, .. } => assert_eq!(code, "invalid_model_favorites"),
+            other => panic!("expected invalid model favorites refusal, got {other:?}"),
+        }
+
+        let unchanged = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-get-after-rejections".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read after rejected writes");
+        let (unchanged_favorites, unchanged_revision) = favorites_payload(unchanged);
+        assert_eq!(
+            unchanged_favorites, favorites,
+            "rejected writes must not disturb the persisted favorites"
+        );
+        assert_eq!(unchanged_revision, 1);
+
+        drop(daemon);
+        let restarted = CoreDaemon::new(Some(pool), None, None);
+        let reloaded = restarted
+            .handle_request(crate::core::new_request(
+                "req-favorites-get-restarted".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read after restart");
+        let (reloaded_favorites, reloaded_revision) = favorites_payload(reloaded);
+        assert_eq!(reloaded_favorites, favorites);
+        assert_eq!(reloaded_revision, 1);
+
+        let removed = restarted
+            .handle_request(crate::core::new_request(
+                "req-favorites-remove".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: Vec::new(),
+                    expected_revision: Some(1),
+                },
+            ))
+            .await
+            .expect("remove favorites");
+        let (removed_favorites, removed_revision) = favorites_payload(removed);
+        assert!(removed_favorites.is_empty());
+        assert_eq!(removed_revision, 2);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_favorites_refuse_poolless_writes_and_unregistered_remote_principals() {
+        use codegg_core::identity::PrincipalId;
+        use codegg_core::team::PrincipalKind;
+        use codegg_core::transport_auth::{AuthMethod, AuthenticatedPrincipal, TransportClass};
+        use codegg_protocol::core::{ModelFavoriteDto, ReasoningOverride};
+
+        let poolless = CoreDaemon::new(None, None, None);
+        let read = poolless
+            .handle_request(crate::core::new_request(
+                "req-favorites-poolless-get".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("poolless read answers");
+        match read {
+            CoreResponse::ModelFavorites {
+                favorites,
+                revision,
+            } => {
+                assert!(favorites.is_empty());
+                assert_eq!(revision, 0);
+            }
+            other => panic!("expected poolless read to be empty, got {other:?}"),
+        }
+        let write = poolless
+            .handle_request(crate::core::new_request(
+                "req-favorites-poolless-set".into(),
+                CoreRequest::ModelFavoritesSet {
+                    favorites: vec![ModelFavoriteDto {
+                        connection_id: None,
+                        model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                        reasoning: Some(ReasoningOverride::Off),
+                    }],
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("poolless write answers");
+        match write {
+            CoreResponse::Error { code, .. } => assert_eq!(code, "preference_unavailable"),
+            other => panic!("expected poolless refusal, got {other:?}"),
+        }
+
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+        let principal = PrincipalId::parse("unregistered-remote").expect("valid principal id");
+        daemon.clients.register_with_principal(
+            "remote-client".to_owned(),
+            principal.as_str().to_owned(),
+            None,
+            AuthenticatedPrincipal::reconstructed(
+                principal,
+                PrincipalKind::Human,
+                AuthMethod::PersonalToken,
+                TransportClass::AuthenticatedRemote,
+                "remote-client",
+            ),
+        );
+        let denied = daemon
+            .handle_request_for_client(
+                crate::core::new_request(
+                    "req-favorites-remote-set".into(),
+                    CoreRequest::ModelFavoritesSet {
+                        favorites: vec![ModelFavoriteDto {
+                            connection_id: None,
+                            model_id: "deepseek/deepseek-v4.1-flash".to_owned(),
+                            reasoning: None,
+                        }],
+                        expected_revision: None,
+                    },
+                ),
+                "remote-client",
+            )
+            .await
+            .expect("denied remote write answers");
+        match denied {
+            CoreResponse::Error { code, .. } => {
+                assert_eq!(code, "authorization_principal_inactive")
+            }
+            other => panic!("expected principal authorization refusal, got {other:?}"),
+        }
+        let persisted = daemon
+            .handle_request(crate::core::new_request(
+                "req-favorites-after-denial".into(),
+                CoreRequest::ModelFavoritesGet,
+            ))
+            .await
+            .expect("read after denial");
+        match persisted {
+            CoreResponse::ModelFavorites {
+                favorites,
+                revision,
+            } => {
+                assert!(
+                    favorites.is_empty(),
+                    "a denied remote mutation must leave favorites untouched"
+                );
+                assert_eq!(revision, 0);
+            }
+            other => panic!("expected empty favorites after denial, got {other:?}"),
+        }
+    }
 }

@@ -172,7 +172,11 @@ ViaSession+AgentInvoke, resolves durable model/agents/messages
 daemon-side then delegates to the identical `TurnSubmit` body, so the
 desktop never composes turns itself)
 
-**Model (1)**: `ModelsRefresh`
+**Model**: `ModelsRefresh`, `ModelFavoritesGet`, `ModelFavoritesSet
+{ favorites, expected_revision }` — M008 global model favorites, principal-scoped
+and revision compare-and-set; a stale expected revision returns
+`preference_conflict`, validation failures return `invalid_model_favorites`,
+and a daemon without a SQLite catalog returns `preference_unavailable`.
 
 **Permission/Question (2)**: `PermissionRespond`, `QuestionRespond`
 (M004 gates both on the owning session/turn controller lease in
@@ -345,7 +349,12 @@ interruption, and never treats raw compatibility events as projection state.
 
 **Reasoning Responses**: `ReasoningPreference` carries the caller's
 principal-scoped extended-thinking selection (M002); `ReasoningCapabilities`
-carries the daemon's open-vocabulary capability advertisement (M002).
+carries the daemon's open-vocabulary capability advertisement (M002);
+`ModelFavorites { favorites, revision }` returns the principal's confirmed
+global model favorites and compare-and-set revision (M008). `ModelFavoriteDto
+{ connection_id, model_id, reasoning }` is secret-free and carries no display
+name — the frontend resolves the provider/connection label from the
+connection projection.
 
 ### CoreEvent (`core.rs:4162`)
 
@@ -665,6 +674,17 @@ resolve through deterministic lookup of an existing unique locator.
   ignore. Adding the channel means adding a `TuiMessage` variant that carries
   a core request — a protocol change that is deliberately not smuggled into
   the frontend milestone.
+- **Model favorites are principal-scoped global preferences (M008).**
+  `ModelFavoriteDto { connection_id: Option<String>, model_id: String,
+  reasoning: Option<ReasoningOverride> }` identifies one favorite combo; the
+  principal comes from transport authority, never the request body, and the
+  stored payload never carries credentials or a display name. The frontend
+  resolves the provider/connection label from the connection projection and
+  marks a favorite absent from the catalog as unavailable instead of
+  substituting another model. `ModelFavoritesSet` replaces the complete list
+  with `expected_revision`; the `ModelFavorites { favorites, revision }`
+  response confirms the new revision, and a concurrent or stale write returns
+  `preference_conflict` without writing.
 
 ## Invariants & Gotchas
 
@@ -843,3 +863,14 @@ Re-verified 2026-10-25 against `crates/codegg-protocol/src/core.rs`
 (`DaemonRequestFamily::Commands` `:71`, its handler mapping `:402`) and
 `src/core/daemon_commands.rs` (the bounds check `:706`): the command family
 adds exactly **two** `CoreRequest` variants and changes no existing one.
+
+Verified 2026-12-16 for M008 model favorites against
+`crates/codegg-protocol/src/core.rs` (`ModelFavoriteDto`,
+`CoreResponse::ModelFavorites`, `CoreRequest::ModelFavoritesGet`,
+`CoreRequest::ModelFavoritesSet`, and the round-trip tests
+`model_favorites_requests_round_trip_and_tolerate_an_older_payload` and
+`model_favorites_responses_round_trip_with_an_identity_only_field_set`),
+`crates/codegg-core/src/authorization/policy.rs` (`model_favorites_get` and
+`model_favorites_set` Global descriptors), and `src/core/daemon_ops.rs`
+(principal-scoped store read/write and typed `preference_conflict`,
+`invalid_model_favorites` and `preference_unavailable` responses).

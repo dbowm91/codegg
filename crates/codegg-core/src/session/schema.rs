@@ -338,6 +338,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 104 {
         migrate_and_record(pool, 104).await?;
     }
+    if current_version < 105 {
+        migrate_and_record(pool, 105).await?;
+    }
 
     Ok(())
 }
@@ -457,6 +460,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             102 => migrate_v102(&mut tx).await?,
             103 => migrate_v103(&mut tx).await?,
             104 => migrate_v104(&mut tx).await?,
+            105 => migrate_v105(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -790,6 +794,16 @@ async fn migrate_v104(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
         "ALTER TABLE turn_admission_receipt ADD COLUMN retry_payload_json TEXT".to_string(),
     )
     .await
+}
+
+async fn migrate_v105(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    for statement in crate::approval::MODEL_FAVORITE_SCHEMA_STATEMENTS {
+        sqlx::query(statement)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| StorageError::Migration(error.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Remote workspace targets are text-only; the local uniqueness constraint is

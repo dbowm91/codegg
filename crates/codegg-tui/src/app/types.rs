@@ -216,6 +216,12 @@ pub enum TuiMsg {
         /// The session's own model (`/models`) or the advisor's model for this checkout (`/advisor`).
         target: ModelTarget,
     },
+    /// The `/models` dialog asked to add or remove one favorite
+    /// model/reasoning combo. The app sends the write; the UI updates from
+    /// the daemon's response.
+    ToggleModelFavorite {
+        favorite: codegg_protocol::core::ModelFavoriteDto,
+    },
     SelectSession(Box<Session>),
     SubmitConnect,
     /// Cancel the active daemon-owned OAuth sign-in flow from `/connect`.

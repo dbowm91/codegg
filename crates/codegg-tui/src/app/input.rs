@@ -153,6 +153,9 @@ impl App {
                 self.persist_durable_model_selection_with(model.clone(), reasoning_override);
                 self.close_dialog();
             }
+            TuiMsg::ToggleModelFavorite { favorite } => {
+                self.toggle_model_favorite(favorite);
+            }
             TuiMsg::SelectSession(session) => {
                 // Cancel research and memory tasks from the previous session.
                 use crate::task_lifecycle::TuiTaskKind;

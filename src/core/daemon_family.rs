@@ -353,6 +353,8 @@ impl DaemonRequestFamily {
             CoreRequest::ReasoningPreferenceGet => Self::Ops,
             CoreRequest::ReasoningPreferenceSet { .. } => Self::Ops,
             CoreRequest::ReasoningCapabilities => Self::Ops,
+            CoreRequest::ModelFavoritesGet => Self::Ops,
+            CoreRequest::ModelFavoritesSet { .. } => Self::Ops,
             CoreRequest::ExecutionPolicyGet { .. } => Self::Ops,
             CoreRequest::MemoryForget { .. } => Self::Ops,
             CoreRequest::MemoryList { .. } => Self::Ops,

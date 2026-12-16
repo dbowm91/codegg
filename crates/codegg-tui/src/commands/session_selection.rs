@@ -8,7 +8,9 @@
 
 use std::sync::Arc;
 
-use codegg_protocol::core::{CoreRequest, CoreResponse, RequestEnvelope, PROTOCOL_VERSION};
+use codegg_protocol::core::{
+    CoreRequest, CoreResponse, ModelFavoriteDto, RequestEnvelope, PROTOCOL_VERSION,
+};
 use codegg_protocol::provider::{SelectedModelDto, UpdateSessionSelectionRequest};
 
 use crate::app::App;
@@ -517,6 +519,115 @@ pub(crate) fn start_model_dialog_connections(app: &mut App) {
     );
 }
 
+/// Read the daemon-owned global favorites. The completion lands as
+/// `TuiCommand::ModelFavoritesLoaded`.
+pub(crate) fn start_model_favorites_load(app: &mut App) {
+    let core_client = app.core_client.clone();
+    let tx = app.tui_cmd_tx.clone();
+    let Some(core_client) = core_client else {
+        app.set_model_dialog_notice(Some(
+            "Favorites unavailable: no daemon connection".to_string(),
+        ));
+        return;
+    };
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "model_favorites_load",
+        async move {
+            let (favorites, revision, error) = match core_client
+                .request(envelope(CoreRequest::ModelFavoritesGet))
+                .await
+            {
+                Ok(CoreResponse::ModelFavorites {
+                    favorites,
+                    revision,
+                }) => (favorites, Some(revision), None),
+                Ok(CoreResponse::Error { code, message }) => (
+                    Vec::new(),
+                    None,
+                    Some(format!("Favorites load failed ({code}): {message}")),
+                ),
+                Ok(other) => (
+                    Vec::new(),
+                    None,
+                    Some(format!("unexpected response: {other:?}")),
+                ),
+                Err(e) => (
+                    Vec::new(),
+                    None,
+                    Some(format!("Favorites load failed: {e}")),
+                ),
+            };
+            Some(TuiCommand::ModelFavoritesLoaded {
+                favorites,
+                revision,
+                error,
+            })
+        },
+    );
+}
+
+/// Replace the daemon-owned global favorites under the revision last seen.
+/// The completion lands as `TuiCommand::ModelFavoritesSetFinished`.
+pub(crate) fn start_model_favorites_set(
+    app: &mut App,
+    favorites: Vec<ModelFavoriteDto>,
+    expected_revision: Option<u64>,
+) {
+    let core_client = app.core_client.clone();
+    let tx = app.tui_cmd_tx.clone();
+    let Some(core_client) = core_client else {
+        app.set_model_dialog_notice(Some(
+            "Favorites unavailable: no daemon connection".to_string(),
+        ));
+        return;
+    };
+    spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "model_favorites_set",
+        async move {
+            let (favorites, revision, error, conflict) = match core_client
+                .request(envelope(CoreRequest::ModelFavoritesSet {
+                    favorites,
+                    expected_revision,
+                }))
+                .await
+            {
+                Ok(CoreResponse::ModelFavorites {
+                    favorites,
+                    revision,
+                }) => (favorites, Some(revision), None, false),
+                Ok(CoreResponse::Error { code, message }) => {
+                    let conflict = code == "preference_conflict";
+                    (Vec::new(), None, Some(message), conflict)
+                }
+                Ok(other) => (
+                    Vec::new(),
+                    None,
+                    Some(format!("unexpected response: {other:?}")),
+                    false,
+                ),
+                Err(e) => (
+                    Vec::new(),
+                    None,
+                    Some(format!("Favorites could not be saved: {e}")),
+                    false,
+                ),
+            };
+            Some(TuiCommand::ModelFavoritesSetFinished {
+                favorites,
+                revision,
+                error,
+                conflict,
+            })
+        },
+    );
+}
+
 pub(crate) fn dispatch_models_refresh(app: &mut App) {
     app.refresh_models();
 }
@@ -763,6 +874,234 @@ mod tests {
                 "provider/model-a".into(),
                 default.reasoning,
             ))
+        );
+    }
+
+    /// Serves the frozen favorites list and records each compare-and-set write.
+    #[derive(Clone, Copy)]
+    enum FavoritesReply {
+        Store,
+        Conflict,
+        Rejected,
+    }
+
+    struct FavoritesDaemon {
+        stored: std::sync::Mutex<Vec<ModelFavoriteDto>>,
+        revision: u64,
+        reply: FavoritesReply,
+        writes: std::sync::Mutex<Vec<(Vec<ModelFavoriteDto>, Option<u64>)>>,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FavoritesDaemon {
+        fn new(stored: Vec<ModelFavoriteDto>, revision: u64, reply: FavoritesReply) -> Self {
+            Self {
+                stored: std::sync::Mutex::new(stored),
+                revision,
+                reply,
+                writes: std::sync::Mutex::new(Vec::new()),
+                reads: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CoreClient for FavoritesDaemon {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, AppError> {
+            match request.payload {
+                CoreRequest::ModelFavoritesGet => {
+                    self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(CoreResponse::ModelFavorites {
+                        favorites: self.stored.lock().expect("favorites lock").clone(),
+                        revision: self.revision,
+                    })
+                }
+                CoreRequest::ModelFavoritesSet {
+                    favorites,
+                    expected_revision,
+                } => {
+                    self.writes
+                        .lock()
+                        .expect("favorites write log")
+                        .push((favorites.clone(), expected_revision));
+                    match self.reply {
+                        FavoritesReply::Store => Ok(CoreResponse::ModelFavorites {
+                            favorites: favorites.clone(),
+                            revision: self.revision + 1,
+                        }),
+                        FavoritesReply::Conflict => Ok(CoreResponse::Error {
+                            code: "preference_conflict".to_string(),
+                            message: "expected 2, current 3".to_string(),
+                        }),
+                        FavoritesReply::Rejected => Ok(CoreResponse::Error {
+                            code: "invalid_model_favorites".to_string(),
+                            message: "favorites list is full".to_string(),
+                        }),
+                    }
+                }
+                other => panic!("unexpected favorites request: {other:?}"),
+            }
+        }
+
+        fn subscribe(&self) -> tokio::sync::mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    fn favorite(connection_id: Option<&str>, model_id: &str) -> ModelFavoriteDto {
+        ModelFavoriteDto {
+            connection_id: connection_id.map(str::to_owned),
+            model_id: model_id.to_string(),
+            reasoning: None,
+        }
+    }
+
+    fn favorites_app(
+        daemon: Arc<FavoritesDaemon>,
+    ) -> (App, tokio::sync::mpsc::Receiver<TuiCommand>) {
+        let mut app = App::new_for_testing("/tmp/favorites-command".to_string());
+        app.set_core_client(daemon);
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        app.tui_cmd_tx = Some(tx);
+        (app, rx)
+    }
+
+    async fn next_command(rx: &mut tokio::sync::mpsc::Receiver<TuiCommand>) -> TuiCommand {
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("favorites task must complete")
+            .expect("the completion is a command")
+    }
+
+    #[tokio::test]
+    async fn favorites_load_returns_the_daemons_list_and_revision() {
+        let daemon = Arc::new(FavoritesDaemon::new(
+            vec![favorite(Some("conn-1"), "opencode/mimo")],
+            7,
+            FavoritesReply::Store,
+        ));
+        let (mut app, mut rx) = favorites_app(daemon.clone());
+
+        start_model_favorites_load(&mut app);
+
+        match next_command(&mut rx).await {
+            TuiCommand::ModelFavoritesLoaded {
+                favorites,
+                revision,
+                error,
+            } => {
+                assert_eq!(favorites, vec![favorite(Some("conn-1"), "opencode/mimo")]);
+                assert_eq!(revision, Some(7));
+                assert_eq!(error, None);
+            }
+            other => panic!("expected ModelFavoritesLoaded, got {other:?}"),
+        }
+        assert_eq!(
+            daemon.reads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the load issues exactly one daemon read"
+        );
+    }
+
+    #[tokio::test]
+    async fn favorites_set_forwards_the_expected_revision_and_confirms_the_write() {
+        let daemon = Arc::new(FavoritesDaemon::new(Vec::new(), 4, FavoritesReply::Store));
+        let (mut app, mut rx) = favorites_app(daemon.clone());
+        let favorites = vec![
+            favorite(Some("conn-1"), "opencode/mimo"),
+            favorite(None, "deepseek/deepseek-v4.1-flash"),
+        ];
+
+        start_model_favorites_set(&mut app, favorites.clone(), Some(4));
+
+        match next_command(&mut rx).await {
+            TuiCommand::ModelFavoritesSetFinished {
+                favorites: confirmed,
+                revision,
+                error,
+                conflict,
+            } => {
+                assert_eq!(confirmed, favorites, "the daemon confirms the stored list");
+                assert_eq!(revision, Some(5), "the write advances the CAS revision");
+                assert_eq!(error, None);
+                assert!(!conflict);
+            }
+            other => panic!("expected ModelFavoritesSetFinished, got {other:?}"),
+        }
+        let writes = daemon.writes.lock().expect("favorites write log").clone();
+        assert_eq!(writes, vec![(favorites, Some(4))]);
+    }
+
+    #[tokio::test]
+    async fn favorites_set_distinguishes_a_revision_conflict_from_other_refusals() {
+        let conflict = Arc::new(FavoritesDaemon::new(
+            Vec::new(),
+            3,
+            FavoritesReply::Conflict,
+        ));
+        let (mut app, mut rx) = favorites_app(conflict);
+        start_model_favorites_set(&mut app, vec![favorite(None, "openai/gpt-x")], Some(2));
+        match next_command(&mut rx).await {
+            TuiCommand::ModelFavoritesSetFinished {
+                error,
+                conflict,
+                revision,
+                ..
+            } => {
+                assert!(conflict, "preference_conflict must request a reload");
+                assert_eq!(error.as_deref(), Some("expected 2, current 3"));
+                assert_eq!(revision, None, "no revision is adopted from a refusal");
+            }
+            other => panic!("expected ModelFavoritesSetFinished, got {other:?}"),
+        }
+
+        let rejected = Arc::new(FavoritesDaemon::new(
+            Vec::new(),
+            1,
+            FavoritesReply::Rejected,
+        ));
+        let (mut app, mut rx) = favorites_app(rejected);
+        start_model_favorites_set(&mut app, vec![favorite(None, "openai/gpt-x")], Some(1));
+        match next_command(&mut rx).await {
+            TuiCommand::ModelFavoritesSetFinished {
+                error, conflict, ..
+            } => {
+                assert!(!conflict, "a non-revision refusal is not a conflict reload");
+                assert_eq!(error.as_deref(), Some("favorites list is full"));
+            }
+            other => panic!("expected ModelFavoritesSetFinished, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn favorites_without_a_daemon_connection_report_the_notice_inside_the_dialog() {
+        let mut app = App::new_for_testing("/tmp/favorites-no-core".to_string());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        app.tui_cmd_tx = Some(tx);
+
+        start_model_favorites_load(&mut app);
+        assert!(
+            app.dialog_state
+                .model_dialog
+                .notice()
+                .is_some_and(|notice| notice.contains("no daemon connection")),
+            "a missing connection must be explained inside the dialog"
+        );
+        start_model_favorites_set(&mut app, vec![favorite(None, "openai/gpt-x")], None);
+        assert!(
+            app.dialog_state
+                .model_dialog
+                .notice()
+                .is_some_and(|notice| notice.contains("no daemon connection")),
+            "a sessionless write must not claim the favorite was saved"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "no completion may be fabricated without a daemon"
         );
     }
 }

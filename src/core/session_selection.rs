@@ -45,7 +45,7 @@ use codegg_protocol::provider::{
 
 use crate::core::eggpool::EggpoolProvisioner;
 
-const CONFIG_BACKED_SELECTION_REASON: &str =
+pub const CONFIG_BACKED_SELECTION_REASON: &str =
     "Selected config-backed provider without a stored connection.";
 
 /// Outcome of a session selection update.

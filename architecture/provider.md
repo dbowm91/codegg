@@ -1800,6 +1800,21 @@ Effort and budget are mutually exclusive — the encoder selects the mode from
 whichever is present, so leaving both set would silently prefer budget over the
 user's choice. `apply_reasoning_choice` clears the other field.
 
+### Model favorites
+
+Model favorites are a separate principal-scoped global preference stored in
+`model_favorites` (migration `v105`) by `ModelFavoriteStore` in
+`crates/codegg-core/src/approval.rs`. Each entry keys `(connection_id,
+model_id, reasoning)` and carries no credential or display name; the
+connection display name is resolved from the connection projection when the
+picker renders it, and an entry whose model or connection is absent from the
+catalog is reported as unavailable rather than substituted. Reads and writes
+use `CoreRequest::ModelFavoritesGet` and `ModelFavoritesSet { favorites,
+expected_revision }`; a stale revision returns `preference_conflict` and the
+picker reloads the daemon's list instead of keeping a guessed one. This is
+the same revisioned preference discipline as the extended-thinking selection
+above, in its own table rather than `runtime_preferences`.
+
 ### Reasoning capability negotiation
 
 Changing the protocol's effort representation is a breaking change, so the
@@ -2954,3 +2969,10 @@ reasoning passthrough, and capability truth against `TurnConnectionRoute`,
 `OPENAI_COMPATIBLE_STRIPPING_PROVIDERS` and `ProviderCapabilities::for_provider`
 in `provider_core.rs`; and the provider registration tests in
 `provider_core.rs` plus the capability tests in `wire.rs`.
+
+Verified 2026-12-16 for model favorites against
+`crates/codegg-core/src/approval.rs::ModelFavoriteStore`,
+`crates/codegg-core/src/session/schema.rs::migrate_v105`,
+`crates/codegg-protocol/src/core.rs::{ModelFavoriteDto,
+CoreRequest::ModelFavoritesGet, CoreRequest::ModelFavoritesSet,
+CoreResponse::ModelFavorites}`, and `src/core/daemon_ops.rs`.

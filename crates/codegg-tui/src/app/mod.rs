@@ -1120,6 +1120,9 @@ impl App {
                 reasoning_capabilities: std::collections::HashMap::new(),
                 capability_requested_for: None,
                 reasoning_preference_revision: None,
+                model_favorites: Vec::new(),
+                model_favorites_loaded: false,
+                model_favorites_revision: None,
                 reasoning_request: crate::app::state::AsyncUiRequestState::default(),
                 show_timestamps: false,
                 timeline_visible: false,
@@ -1311,6 +1314,7 @@ impl App {
                 current_model,
                 models,
                 model_idx: 0,
+                durable_selection: None,
                 plan_mode: false,
                 plan_topic: None,
             },
@@ -1736,6 +1740,9 @@ impl App {
                 reasoning_capabilities: std::collections::HashMap::new(),
                 capability_requested_for: None,
                 reasoning_preference_revision: None,
+                model_favorites: Vec::new(),
+                model_favorites_loaded: false,
+                model_favorites_revision: None,
                 reasoning_request: crate::app::state::AsyncUiRequestState::default(),
                 show_timestamps: false,
                 timeline_visible: false,
@@ -1927,6 +1934,7 @@ impl App {
                 current_model,
                 models,
                 model_idx: 0,
+                durable_selection: None,
                 plan_mode: false,
                 plan_topic: None,
             },
@@ -2451,6 +2459,23 @@ impl App {
                     .messages
                     .begin_activity(crate::components::messages::ActivityPhase::Queued);
                 self.messages_state.messages.begin_reasoning();
+                // The daemon resolves a turn's model from the durable
+                // selection, so turn start is a convergence point: re-apply
+                // what we know and refresh the authoritative selection so
+                // the display cannot drift from what is running.
+                if self
+                    .active_session_id()
+                    .is_some_and(|active| active == session_id.as_str())
+                {
+                    self.reconcile_stored_durable_selection();
+                    if self.core_client.is_some() && self.tui_cmd_tx.is_some() {
+                        crate::commands::session_selection::start_selection_refresh(
+                            self,
+                            session_id.clone(),
+                            None,
+                        );
+                    }
+                }
                 true
             }
             E::TurnTextDelta { delta, .. } => {
@@ -9703,6 +9728,9 @@ impl App {
         let session_changed = self.active_session_id() != Some(sess_id.as_str());
         if session_changed {
             self.change_review_state.reject();
+            // A durable selection belongs to the session that reported it;
+            // switching sessions must not let it overwrite the next session.
+            self.agent_state.durable_selection = None;
             self.session_state.active_turn_id = None;
             self.session_state.failed_turn_id = None;
             self.session_state.stopped_turn = false;
@@ -10653,6 +10681,99 @@ impl App {
         {
             dialog.set_connection_context(&connections, None, &[], None);
         }
+    }
+
+    /// Show or clear a one-line notice inside the `/models` dialog.
+    pub fn set_model_dialog_notice(&mut self, notice: Option<String>) {
+        self.dialog_state.model_dialog.set_notice(notice.clone());
+        self.focus_manager
+            .with_dialog_mut::<crate::components::dialogs::model::ModelDialog, _>(
+                crate::components::component::DialogType::Model,
+                |dialog| dialog.set_notice(notice),
+            );
+    }
+
+    fn sync_model_favorites_to_dialogs(&mut self) {
+        let favorites = self.ui_state.model_favorites.clone();
+        let loaded = self.ui_state.model_favorites_loaded;
+        self.dialog_state
+            .model_dialog
+            .set_favorites(favorites.clone(), loaded);
+        self.focus_manager
+            .with_dialog_mut::<crate::components::dialogs::model::ModelDialog, _>(
+                crate::components::component::DialogType::Model,
+                |dialog| dialog.set_favorites(favorites, loaded),
+            );
+    }
+
+    /// Apply the daemon's authoritative global favorites read.
+    pub fn apply_model_favorites_loaded(
+        &mut self,
+        favorites: Vec<codegg_protocol::core::ModelFavoriteDto>,
+        revision: Option<u64>,
+        error: Option<String>,
+    ) {
+        if let Some(error) = error {
+            self.set_model_dialog_notice(Some(format!("Favorites unavailable: {error}")));
+            return;
+        }
+        self.ui_state.model_favorites = favorites;
+        self.ui_state.model_favorites_revision = revision;
+        self.ui_state.model_favorites_loaded = true;
+        self.sync_model_favorites_to_dialogs();
+        self.set_model_dialog_notice(None);
+    }
+
+    /// Apply the daemon's response to a favorites write. A stale revision
+    /// reports the refusal and re-reads the authoritative list instead of
+    /// keeping the guessed one.
+    pub fn apply_model_favorites_set_finished(
+        &mut self,
+        favorites: Vec<codegg_protocol::core::ModelFavoriteDto>,
+        revision: Option<u64>,
+        error: Option<String>,
+        conflict: bool,
+    ) {
+        if let Some(error) = error {
+            self.set_model_dialog_notice(Some(format!("Favorites not saved: {error}")));
+            if conflict {
+                self.enqueue_tui_command(TuiCommand::ModelFavoritesLoad);
+            }
+            return;
+        }
+        self.ui_state.model_favorites = favorites;
+        self.ui_state.model_favorites_revision = revision;
+        self.ui_state.model_favorites_loaded = true;
+        self.sync_model_favorites_to_dialogs();
+        self.set_model_dialog_notice(None);
+    }
+
+    /// Toggle one model/reasoning combo in the daemon-owned global favorites.
+    pub fn toggle_model_favorite(&mut self, favorite: codegg_protocol::core::ModelFavoriteDto) {
+        if !self.ui_state.model_favorites_loaded {
+            self.set_model_dialog_notice(Some(
+                "Favorites are still loading — try again".to_string(),
+            ));
+            self.enqueue_tui_command(TuiCommand::ModelFavoritesLoad);
+            return;
+        }
+        let mut favorites = self.ui_state.model_favorites.clone();
+        let matches = |entry: &codegg_protocol::core::ModelFavoriteDto| {
+            entry.connection_id == favorite.connection_id
+                && entry.model_id == favorite.model_id
+                && entry.reasoning == favorite.reasoning
+        };
+        if let Some(position) = favorites.iter().position(|entry| matches(entry)) {
+            favorites.remove(position);
+        } else {
+            favorites.push(favorite);
+        }
+        let expected_revision = self.ui_state.model_favorites_revision;
+        crate::commands::session_selection::start_model_favorites_set(
+            self,
+            favorites,
+            expected_revision,
+        );
     }
 
     /// Completion for [`Self::persist_model_selection`].
@@ -11679,6 +11800,13 @@ impl App {
         self.dialog_state
             .model_dialog
             .set_models(self.agent_state.models.clone());
+        // A durable selection is the daemon's answer for what the session
+        // runs: re-resolve it against the refreshed catalog instead of
+        // leaving the previous display frozen on a possibly-removed entry.
+        if self.agent_state.durable_selection.is_some() && self.reconcile_stored_durable_selection()
+        {
+            return;
+        }
         if let Some(idx) = self
             .agent_state
             .models
@@ -11739,54 +11867,103 @@ impl App {
     /// session selection.
     ///
     /// The daemon resolves the model for a turn from the durable
-    /// `SessionSelection`, so that is what actually runs. The TUI used
-    /// to display a *different* model sourced from the tab manifest:
-    /// `SessionSelectionLoaded` returned early whenever the connection
-    /// dialog was not open, so the authoritative selection was fetched
-    /// and then discarded. The two then diverged silently — the status
-    /// line showed one model while the provider received another, and
-    /// the only evidence was an upstream error naming a model the
-    /// operator never selected.
-    ///
-    /// Returns `true` when the durable selection was applied.
-    pub fn reconcile_durable_selection_model(&mut self, runtime_model: &str) -> bool {
-        // `runtime_model` is `<provider_kind>/<model_id>`, where
-        // provider_kind is connection-scoped (e.g. `other:opencode_go`).
-        // Catalog entries are `<provider>/<model_id>`, so match on the
-        // model segment rather than a whole-string compare.
-        let Some((_kind, model_id)) = runtime_model.split_once('/') else {
-            return false;
-        };
-        let Some(idx) = self.agent_state.models.iter().position(|entry| {
-            entry
-                .split_once('/')
-                .map(|(_, id)| id == model_id)
-                .unwrap_or(entry.as_str() == model_id)
-        }) else {
-            tracing::debug!(
-                target: "codegg::tui::app",
-                %runtime_model,
-                "durable selection is not in the current catalog; leaving the displayed model alone"
+    /// `SessionSelection`, so that is what actually runs. The selection is
+    /// matched by connection identity and model id through the picker's
+    /// connection context rather than by suffix. When the catalog cannot
+    /// answer (the model is gone, or its connection is), the runtime identity
+    /// is displayed truthfully instead of leaving a stale previous model on
+    /// screen. Returns `true` when the selection was applied.
+    pub fn reconcile_durable_selection(&mut self, selection: &DurableModelSelection) -> bool {
+        self.agent_state.durable_selection = Some(selection.clone());
+        let resolved = self
+            .dialog_state
+            .model_dialog
+            .resolve_durable_catalog_entry(
+                selection.connection_id.as_deref(),
+                &selection.provider_kind,
+                &selection.model_id,
             );
-            return false;
+        let (shown, catalog_idx, from_catalog) = match resolved {
+            Some(entry) => {
+                let idx = self
+                    .agent_state
+                    .models
+                    .iter()
+                    .position(|model| model == &entry);
+                (entry, idx, true)
+            }
+            None => {
+                let label = self.dialog_state.model_dialog.runtime_identity_label(
+                    selection.connection_id.as_deref(),
+                    &selection.provider_kind,
+                    selection.connection_display_name.as_deref(),
+                    &selection.model_id,
+                );
+                (label, None, false)
+            }
         };
-        let resolved = self.agent_state.models[idx].clone();
-        if self.agent_state.current_model != resolved {
-            tracing::debug!(
-                target: "codegg::tui::app",
-                previous = %self.agent_state.current_model,
-                %resolved,
-                "adopted durable session selection as the displayed model"
-            );
-            self.agent_state.current_model = resolved.clone();
+        if self.agent_state.current_model != shown {
+            if from_catalog {
+                tracing::debug!(
+                    target: "codegg::tui::app",
+                    previous = %self.agent_state.current_model,
+                    model = %shown,
+                    "adopted durable session selection as the displayed model"
+                );
+            } else {
+                tracing::debug!(
+                    target: "codegg::tui::app",
+                    previous = %self.agent_state.current_model,
+                    model = %shown,
+                    "durable selection is absent from the catalog; displaying its runtime identity"
+                );
+            }
+            self.agent_state.current_model = shown.clone();
             if let Some(tab) = self.active_tab_mut() {
-                tab.model = resolved.clone();
+                tab.model = shown.clone();
             }
         }
-        self.agent_state.model_idx = idx;
-        self.dialog_state.model_dialog.set_current(&resolved);
+        self.agent_state.model_idx = catalog_idx.unwrap_or(0);
+        self.dialog_state.model_dialog.set_current(&shown);
+        self.focus_manager
+            .with_dialog_mut::<crate::components::dialogs::model::ModelDialog, _>(
+                crate::components::component::DialogType::Model,
+                |dialog| dialog.set_current(&shown),
+            );
         self.ensure_current_model_capability();
         true
+    }
+
+    /// Reconcile from the canonical runtime `<provider>/<model>` string.
+    pub fn reconcile_durable_selection_model(&mut self, runtime_model: &str) -> bool {
+        let selection = DurableModelSelection::from_runtime_model(runtime_model);
+        self.reconcile_durable_selection(&selection)
+    }
+
+    /// Re-apply the stored durable selection after a catalog change or turn
+    /// start. Returns `false` when no selection applies to the active session.
+    pub fn reconcile_stored_durable_selection(&mut self) -> bool {
+        let Some(selection) = self.agent_state.durable_selection.clone() else {
+            return false;
+        };
+        if let Some(active) = self.active_session_id() {
+            if !selection.matches_session(active) {
+                return false;
+            }
+        }
+        self.reconcile_durable_selection(&selection)
+    }
+
+    /// Drop a stored selection that no longer applies to one session.
+    pub fn clear_durable_selection_for_session(&mut self, session_id: &str) {
+        if self
+            .agent_state
+            .durable_selection
+            .as_ref()
+            .is_some_and(|selection| selection.matches_session(session_id))
+        {
+            self.agent_state.durable_selection = None;
+        }
     }
 
     pub fn refresh_models(&mut self) {

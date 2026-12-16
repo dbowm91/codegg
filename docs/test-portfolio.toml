@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19493
+ceiling = 19537
 banked_on = "2026-12-16"
-banked_at = "692bfb920651af9c28eeafdcc8662c7ff62add23"
-reason = "M007 approval policy: live policy, sandbox-scoped auto-allow, preflight escalation, category consistency, and TUI pending-dialog tests"
+banked_at = "56c6a39c23035842eb497c7a2d2124604ec54fcf"
+reason = "Milestone 008 model display reconciliation and /models favorites tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -1532,6 +1532,12 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::ReasoningCapabilities => {
             OperationDescriptor::new("reasoning_capabilities", ScopeKind::Global, None)
         }
+        R::ModelFavoritesGet => {
+            OperationDescriptor::new("model_favorites_get", ScopeKind::Global, None)
+        }
+        R::ModelFavoritesSet { .. } => {
+            OperationDescriptor::new("model_favorites_set", ScopeKind::Global, None)
+        }
         R::ExecutionPolicyGet { .. } => {
             OperationDescriptor::new("execution_policy_get", ScopeKind::Global, None)
         }
@@ -2772,6 +2778,11 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             expected_revision: None,
         },
         R::ReasoningCapabilities,
+        R::ModelFavoritesGet,
+        R::ModelFavoritesSet {
+            favorites: Vec::new(),
+            expected_revision: None,
+        },
         R::ExecutionPolicyGet { session_id: None },
         R::WorkOrderCapabilities,
         R::WorkOrderCreate {

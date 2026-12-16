@@ -17,8 +17,10 @@ use super::super::section::Section;
 use crate::app::TuiMsg;
 use crate::components::hint_line::HintLine;
 use crate::input::InputMode;
-use codegg_core::session::qualified_model::{is_grammar_safe_name, model_address};
-use codegg_protocol::core::ReasoningMode;
+use codegg_core::session::qualified_model::{
+    is_grammar_safe_name, kind_of_segment, model_address, provider_segment, qualify,
+};
+use codegg_protocol::core::{ModelFavoriteDto, ReasoningMode};
 use codegg_protocol::provider::{
     reasoning_options, ProviderConnectionSummaryDto, ReasoningCapabilityDto, ReasoningOptionSet,
     SelectedModelDto, SessionSelectionDto,
@@ -72,6 +74,78 @@ struct ModelRow {
     connection_id: Option<String>,
 }
 
+/// Identity of one provider group header: provider kind plus the connection
+/// it names, when the catalog pairs models to connections.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct GroupKey {
+    provider: String,
+    connection_id: Option<String>,
+}
+
+impl GroupKey {
+    fn from_row(row: &ModelRow) -> Self {
+        Self {
+            provider: row.provider.clone(),
+            connection_id: row.connection_id.clone(),
+        }
+    }
+}
+
+/// One row of the model list as painted (a header or a model).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModelDisplayLine {
+    Header {
+        key: GroupKey,
+        label: String,
+        collapsed: bool,
+        first_model: usize,
+    },
+    Model(usize),
+}
+
+/// Find the catalog row a favorite names. A favorite that names a connection
+/// only matches that connection; one without a connection matches the model
+/// id regardless of connection pairing.
+fn match_favorite_row(favorite: &ModelFavoriteDto, rows: &[ModelRow]) -> Option<usize> {
+    rows.iter().position(|row| {
+        row.id == favorite.model_id
+            && match favorite.connection_id.as_deref() {
+                Some(connection_id) => row.connection_id.as_deref() == Some(connection_id),
+                None => true,
+            }
+    })
+}
+
+/// One rendered favorite row: its label (provider/connection, model and
+/// reasoning) and whether the current catalog still offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FavoriteRowDisplay {
+    text: String,
+    available: bool,
+}
+
+/// The pinned favorites block: a header, the rows that fit, and an overflow
+/// line when the stored list is longer than the remaining room.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct FavoriteSection {
+    header: String,
+    rows: Vec<FavoriteRowDisplay>,
+    overflow: Option<String>,
+    total_lines: usize,
+}
+
+/// One row of the grouped model list as it will be painted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModelDisplayItem {
+    Header {
+        key: GroupKey,
+        label: String,
+        collapsed: bool,
+        first_model: usize,
+    },
+    Model(usize),
+}
+
 pub struct ModelDialog {
     pub theme: Arc<Theme>,
     pub models: Vec<String>,
@@ -105,6 +179,12 @@ pub struct ModelDialog {
     pub target: ModelTarget,
     #[allow(clippy::type_complexity)]
     flat_cache: RefCell<Option<(String, Vec<ModelRow>)>>,
+    favorites: Vec<ModelFavoriteDto>,
+    favorites_loaded: bool,
+    favorite_cursor: Option<usize>,
+    collapsed_groups: HashSet<GroupKey>,
+    header_cursor: Option<GroupKey>,
+    notice: Option<String>,
 }
 
 impl Clone for ModelDialog {
@@ -139,6 +219,12 @@ impl Clone for ModelDialog {
             pending_levels: self.pending_levels.clone(),
             target: self.target,
             flat_cache: RefCell::new(self.flat_cache.borrow().clone()),
+            favorites: self.favorites.clone(),
+            favorites_loaded: self.favorites_loaded,
+            favorite_cursor: self.favorite_cursor,
+            collapsed_groups: self.collapsed_groups.clone(),
+            header_cursor: self.header_cursor.clone(),
+            notice: self.notice.clone(),
         }
     }
 }
@@ -184,6 +270,12 @@ impl ModelDialog {
             pending_levels: HashMap::new(),
             target: ModelTarget::Session,
             flat_cache: RefCell::new(None),
+            favorites: Vec::new(),
+            favorites_loaded: false,
+            favorite_cursor: None,
+            collapsed_groups: HashSet::new(),
+            header_cursor: None,
+            notice: None,
         }
     }
 
@@ -195,6 +287,7 @@ impl ModelDialog {
         if self.models != models {
             self.models = models;
             self.flat_cache.borrow_mut().take();
+            self.ensure_cursor_valid();
         }
     }
 
@@ -234,6 +327,7 @@ impl ModelDialog {
         }
         self.focused_connection_id = focused_connection_id.map(str::to_owned);
         self.flat_cache.borrow_mut().take();
+        self.ensure_cursor_valid();
     }
 
     pub fn set_visible_height(&mut self, height: usize) {
@@ -258,6 +352,484 @@ impl ModelDialog {
         // Filter line + spacer after it
         budget = budget.saturating_sub(2);
         budget
+    }
+
+    /// Apply the daemon-confirmed global favorites. The dialog never invents
+    /// a favorite; it mirrors what the daemon returned.
+    pub fn set_favorites(&mut self, favorites: Vec<ModelFavoriteDto>, loaded: bool) {
+        self.favorites = favorites;
+        self.favorites_loaded = loaded;
+        if self
+            .favorite_cursor
+            .is_some_and(|cursor| cursor >= self.favorites.len())
+        {
+            self.favorite_cursor = None;
+        }
+    }
+
+    pub fn favorites(&self) -> &[ModelFavoriteDto] {
+        &self.favorites
+    }
+
+    pub fn favorites_loaded(&self) -> bool {
+        self.favorites_loaded
+    }
+
+    /// A one-line in-dialog notice (favorites feedback, unavailable favorite).
+    /// It lives in the dialog body rather than the toast surface.
+    pub fn set_notice(&mut self, notice: Option<String>) {
+        self.notice = notice;
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    fn notify(&mut self, message: impl Into<String>) {
+        self.notice = Some(message.into());
+    }
+
+    /// Lines the pinned favorites block would spend in `budget` rows,
+    /// reserving one model line whenever there is room for both.
+    fn favorite_section(&self, budget: usize) -> FavoriteSection {
+        if self.favorites.is_empty() || budget == 0 {
+            return FavoriteSection::default();
+        }
+        let max_section = if budget >= 2 { budget - 1 } else { budget };
+        let rows = self.build_model_rows();
+        let header = format!("★ Favorites ({})", self.favorites.len());
+        let max_rows = max_section.saturating_sub(1);
+        let (shown, overflow) = if self.favorites.len() <= max_rows {
+            (self.favorites.len(), None)
+        } else if max_rows == 0 {
+            (0, None)
+        } else {
+            // Keep one line for the overflow marker so the operator sees
+            // there are more favorites than fit.
+            let fit = max_rows.saturating_sub(1);
+            (
+                fit,
+                Some(format!(
+                    "  … +{} more favorites",
+                    self.favorites.len().saturating_sub(fit)
+                )),
+            )
+        };
+        let rows = self
+            .favorites
+            .iter()
+            .take(shown)
+            .map(|favorite| {
+                let (text, available) = self.favorite_row_display(favorite, &rows);
+                FavoriteRowDisplay { text, available }
+            })
+            .collect::<Vec<_>>();
+        let total_lines = 1 + rows.len() + usize::from(overflow.is_some());
+        FavoriteSection {
+            header,
+            rows,
+            overflow,
+            total_lines,
+        }
+    }
+
+    /// The notice and favorites block as they are painted above the models.
+    fn select_model_extras(&self) -> (Option<&str>, FavoriteSection) {
+        let budget = self.model_row_budget();
+        match self.notice.as_deref() {
+            Some(notice) if budget > 0 => (Some(notice), self.favorite_section(budget - 1)),
+            Some(notice) => (Some(notice), FavoriteSection::default()),
+            None => (None, self.favorite_section(budget)),
+        }
+    }
+
+    /// Budget left for provider headers and model rows after the notice and
+    /// pinned favorites block.
+    fn model_list_budget(&self) -> usize {
+        let budget = self.model_row_budget();
+        let (notice, section) = self.select_model_extras();
+        let notice_lines = usize::from(notice.is_some() && budget > 0);
+        budget.saturating_sub(notice_lines + section.total_lines)
+    }
+
+    /// Rows painted for the model list in order, honoring scroll and collapse.
+    fn display_rows(&self, start: usize, budget: usize) -> Vec<ModelDisplayLine> {
+        let flat_len = self.filtered_rows().len();
+        let items = self.model_display_items();
+        let mut lines = Vec::new();
+        let mut used = 0usize;
+        let mut i = 0usize;
+        while i < items.len() {
+            let ModelDisplayItem::Header {
+                key,
+                label,
+                collapsed,
+                first_model,
+            } = &items[i]
+            else {
+                i += 1;
+                continue;
+            };
+            let group_start = *first_model;
+            let mut j = i + 1;
+            let group_end = loop {
+                match items.get(j) {
+                    Some(ModelDisplayItem::Model(_)) => j += 1,
+                    Some(ModelDisplayItem::Header { first_model, .. }) => break *first_model,
+                    None => break flat_len,
+                }
+            };
+            if *collapsed {
+                if group_end > start {
+                    if used + 1 <= budget {
+                        lines.push(ModelDisplayLine::Header {
+                            key: key.clone(),
+                            label: label.clone(),
+                            collapsed: true,
+                            first_model: group_start,
+                        });
+                        used += 1;
+                    } else {
+                        break;
+                    }
+                }
+                i = j;
+                continue;
+            }
+            let group_models: Vec<usize> = items[i + 1..j]
+                .iter()
+                .filter_map(|item| match item {
+                    ModelDisplayItem::Model(idx) => Some(*idx),
+                    ModelDisplayItem::Header { .. } => None,
+                })
+                .filter(|idx| *idx >= start)
+                .collect();
+            if group_models.is_empty() {
+                i = j;
+                continue;
+            }
+            let show_header = start <= group_start;
+            if show_header {
+                if used + 2 <= budget {
+                    lines.push(ModelDisplayLine::Header {
+                        key: key.clone(),
+                        label: label.clone(),
+                        collapsed: false,
+                        first_model: group_start,
+                    });
+                    used += 1;
+                } else if !(used + 1 <= budget && group_models[0] == self.selected) {
+                    break;
+                }
+            }
+            for idx in group_models {
+                if used + 1 > budget {
+                    break;
+                }
+                lines.push(ModelDisplayLine::Model(idx));
+                used += 1;
+            }
+            if used >= budget {
+                break;
+            }
+            i = j;
+        }
+        lines
+    }
+
+    fn model_display_items(&self) -> Vec<ModelDisplayItem> {
+        let flat = self.filtered_rows();
+        let mut items = Vec::new();
+        let mut i = 0usize;
+        while i < flat.len() {
+            let key = GroupKey::from_row(&flat[i]);
+            let label = self.model_header(&flat[i]);
+            let first_model = i;
+            let mut j = i + 1;
+            while j < flat.len() && GroupKey::from_row(&flat[j]) == key {
+                j += 1;
+            }
+            let collapsed = self.collapsed_groups.contains(&key);
+            items.push(ModelDisplayItem::Header {
+                key,
+                label,
+                collapsed,
+                first_model,
+            });
+            if !collapsed {
+                for idx in i..j {
+                    items.push(ModelDisplayItem::Model(idx));
+                }
+            }
+            i = j;
+        }
+        items
+    }
+
+    fn visible_model_indices(&self) -> Vec<usize> {
+        self.model_display_items()
+            .into_iter()
+            .filter_map(|item| match item {
+                ModelDisplayItem::Model(idx) => Some(idx),
+                ModelDisplayItem::Header { .. } => None,
+            })
+            .collect()
+    }
+
+    fn cursor_position(&self, items: &[ModelDisplayItem]) -> Option<usize> {
+        if let Some(key) = self.header_cursor.as_ref() {
+            return items.iter().position(|item| {
+                matches!(item, ModelDisplayItem::Header { key: header, .. } if header == key)
+            });
+        }
+        items
+            .iter()
+            .position(|item| matches!(item, ModelDisplayItem::Model(idx) if *idx == self.selected))
+    }
+
+    fn move_cursor_to(&mut self, item: &ModelDisplayItem) {
+        match item {
+            ModelDisplayItem::Header {
+                key, first_model, ..
+            } => {
+                self.header_cursor = Some(key.clone());
+                self.selected = *first_model;
+            }
+            ModelDisplayItem::Model(idx) => {
+                self.header_cursor = None;
+                self.selected = *idx;
+            }
+        }
+    }
+
+    /// Keep the cursor on a real row after filtering, catalog refresh, or a
+    /// collapse: a collapsed group parks the cursor on its header so Enter
+    /// expands instead of committing an invisible model.
+    fn ensure_cursor_valid(&mut self) {
+        let flat = self.filtered_rows();
+        if flat.is_empty() {
+            self.header_cursor = None;
+            self.selected = 0;
+            return;
+        }
+        if let Some(key) = self.header_cursor.clone() {
+            if flat.iter().any(|row| GroupKey::from_row(row) == key) {
+                return;
+            }
+            self.header_cursor = None;
+        }
+        if self.selected >= flat.len() {
+            self.selected = flat.len() - 1;
+        }
+        if let Some(row) = flat.get(self.selected) {
+            let key = GroupKey::from_row(row);
+            if self.collapsed_groups.contains(&key) {
+                self.header_cursor = Some(key);
+            }
+        }
+    }
+
+    fn follow_selection(&mut self) {
+        let flat = self.filtered_rows();
+        if flat.is_empty() {
+            self.scroll.reset();
+            return;
+        }
+        let scroll = self.scroll.get();
+        let visible = self.count_visible_models(scroll);
+        if visible == 0 || self.selected < scroll || self.selected >= scroll + visible {
+            self.scroll.clamp(self.selected, flat.len(), visible.max(1));
+        }
+    }
+
+    fn toggle_selected_favorite(&mut self) -> Option<TuiMsg> {
+        if self.header_cursor.is_some() {
+            self.notify("Select a model to favorite");
+            return None;
+        }
+        let rows = self.filtered_rows();
+        let Some(row) = rows.get(self.selected) else {
+            self.notify("No model selected");
+            return None;
+        };
+        let mode = self.level_for(&row.id).unwrap_or(ReasoningMode::Inherit);
+        let reasoning = crate::commands::reasoning::override_for(&mode);
+        Some(TuiMsg::ToggleModelFavorite {
+            favorite: ModelFavoriteDto {
+                connection_id: row.connection_id.clone(),
+                model_id: row.id.clone(),
+                reasoning,
+            },
+        })
+    }
+
+    fn toggle_header_collapse(&mut self, key: &GroupKey) {
+        if self.collapsed_groups.contains(key) {
+            self.collapsed_groups.remove(key);
+        } else {
+            self.collapsed_groups.insert(key.clone());
+        }
+        self.header_cursor = Some(key.clone());
+    }
+
+    fn cycle_favorite(&mut self) {
+        if self.favorites.is_empty() {
+            let message = if self.favorites_loaded {
+                "No favorites yet — press f on a model to add one"
+            } else {
+                "Favorites are still loading"
+            };
+            self.notify(message);
+            return;
+        }
+        let next = match self.favorite_cursor {
+            Some(cursor) => (cursor + 1) % self.favorites.len(),
+            None => 0,
+        };
+        self.favorite_cursor = Some(next);
+        let favorite = self.favorites[next].clone();
+        let full = self.build_model_rows();
+        if match_favorite_row(&favorite, &full).is_none() {
+            let display = self.favorite_display_label(&favorite, &full);
+            self.notify(format!("Favorite unavailable: {display}"));
+            return;
+        }
+        let Some(index) = self.locate_favorite(&favorite) else {
+            let display = self.favorite_display_label(&favorite, &full);
+            self.notify(format!("Favorite unavailable: {display}"));
+            return;
+        };
+        let rows = self.filtered_rows();
+        let Some(row) = rows.get(index) else {
+            self.notify("Favorite unavailable");
+            return;
+        };
+        let key = GroupKey::from_row(row);
+        self.collapsed_groups.remove(&key);
+        let bare = bare_model_id(&row.id).to_string();
+        let mode = ReasoningMode::from(favorite.reasoning.clone());
+        self.pending_levels.insert(bare, mode);
+        self.header_cursor = None;
+        self.selected = index;
+        self.scroll.reset();
+        self.follow_selection();
+        self.notice = None;
+    }
+
+    fn locate_favorite(&mut self, favorite: &ModelFavoriteDto) -> Option<usize> {
+        let full = self.build_model_rows();
+        let full_index = match_favorite_row(favorite, &full)?;
+        if self.filter.is_empty() {
+            return Some(full_index);
+        }
+        let filtered = self.filtered_rows();
+        if let Some(index) = match_favorite_row(favorite, &filtered) {
+            return Some(index);
+        }
+        // The model is in the catalog but the query hides it: clearing the
+        // query reveals the favorite instead of reporting it unavailable.
+        self.filter.clear();
+        self.scroll.reset();
+        self.update_cache();
+        Some(full_index)
+    }
+
+    fn cycle_reasoning_shortcut(&mut self) {
+        if self.header_cursor.is_some() {
+            self.notify("Select a model to change reasoning");
+            return;
+        }
+        let Some(model) = self.selected() else {
+            self.notify("No model selected");
+            return;
+        };
+        if self.cycle_level(1).is_none() {
+            self.notify(format!(
+                "No reasoning options published for {}",
+                bare_model_id(&model)
+            ));
+            return;
+        }
+        self.notice = None;
+    }
+
+    fn cycle_all_models(&mut self) {
+        let flat = self.filtered_rows();
+        if flat.is_empty() {
+            self.notify("No models available");
+            return;
+        }
+        let next = if self.header_cursor.is_some() {
+            0
+        } else {
+            (self.selected + 1) % flat.len()
+        };
+        let key = GroupKey::from_row(&flat[next]);
+        self.collapsed_groups.remove(&key);
+        self.header_cursor = None;
+        self.selected = next;
+        self.follow_selection();
+        self.notice = None;
+    }
+
+    fn favorite_provider_label(&self, favorite: &ModelFavoriteDto) -> String {
+        let provider_from_model = favorite
+            .model_id
+            .split_once('/')
+            .map(|(provider, _)| provider)
+            .filter(|provider| !provider.is_empty());
+        match favorite.connection_id.as_deref() {
+            Some(connection_id) => match self
+                .provider_connections
+                .iter()
+                .find(|connection| connection.id == connection_id)
+            {
+                Some(connection) => {
+                    let kind = provider_segment(&connection.provider_kind).to_string();
+                    let kind = if kind.is_empty() {
+                        provider_from_model.unwrap_or("unknown").to_string()
+                    } else {
+                        kind
+                    };
+                    if connection.display_name.is_empty()
+                        || connection.display_name == kind
+                        || connection.display_name == connection.provider_kind
+                    {
+                        kind
+                    } else {
+                        format!("{kind} · {}", connection.display_name)
+                    }
+                }
+                None => match provider_from_model {
+                    Some(provider) => format!("{provider} · {connection_id}"),
+                    None => connection_id.to_string(),
+                },
+            },
+            None => provider_from_model.unwrap_or("unknown").to_string(),
+        }
+    }
+
+    fn favorite_display_label(&self, favorite: &ModelFavoriteDto, _rows: &[ModelRow]) -> String {
+        let provider_label = self.favorite_provider_label(favorite);
+        let model_part = favorite
+            .model_id
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or(favorite.model_id.as_str());
+        let reasoning = ReasoningMode::from(favorite.reasoning.clone()).detail();
+        format!("{provider_label}/{model_part} · {reasoning}")
+    }
+
+    fn favorite_row_display(
+        &self,
+        favorite: &ModelFavoriteDto,
+        rows: &[ModelRow],
+    ) -> (String, bool) {
+        let label = self.favorite_display_label(favorite, rows);
+        let available = match_favorite_row(favorite, rows).is_some();
+        let suffix = if available { "" } else { " (unavailable)" };
+        (format!("★ {label}{suffix}"), available)
     }
 
     pub fn set_current(&mut self, current: &str) {
@@ -490,8 +1062,12 @@ impl ModelDialog {
                 if self.has_effort_choice() {
                     hint.push("h/l", "level");
                 }
-                hint.push("Ctrl+↑/↓", "page")
-                    .push("Enter", "select")
+                hint.push("f", "fav")
+                    .push("Ctrl+f", "fav")
+                    .push("Ctrl+r", "lvl")
+                    .push("Ctrl+m", "model")
+                    .push("Enter", "select/collapse")
+                    .push("Ctrl+↑/↓", "page")
                     .push("Tab", "configure");
             }
             InputMode::Insert => {
@@ -541,20 +1117,31 @@ impl ModelDialog {
     }
 
     fn page(&mut self, direction: isize) {
-        let flat = self.flat_filtered();
+        let flat = self.filtered_rows();
         if flat.is_empty() {
             return;
         }
+        self.header_cursor = None;
+        let visible_indices = self.visible_model_indices();
+        if visible_indices.is_empty() {
+            self.selected = flat.len().saturating_sub(1);
+            return;
+        }
         let window = self.count_visible_models(self.scroll.get()).max(1) as isize;
-        let last = flat.len() as isize - 1;
-        let next = (self.selected as isize + direction * window).clamp(0, last);
-        self.selected = next as usize;
-        let visible = self.count_visible_models(self.scroll.get());
-        self.scroll.clamp(self.selected, flat.len(), visible);
+        let position = visible_indices
+            .iter()
+            .position(|index| *index == self.selected)
+            .unwrap_or(0) as isize;
+        let last = visible_indices.len() as isize - 1;
+        let next_position = (position + direction * window).clamp(0, last) as usize;
+        self.selected = visible_indices[next_position];
+        self.follow_selection();
     }
 
     pub fn initialize_selection(&mut self) {
         self.mode = InputMode::Normal;
+        self.header_cursor = None;
+        self.notice = None;
         let flat = self.filtered_rows();
         if !flat.is_empty() {
             if !self.current.is_empty() {
@@ -593,6 +1180,7 @@ impl ModelDialog {
         } else {
             self.selected = 0;
         }
+        self.ensure_cursor_valid();
     }
 
     /// The model the operator is selecting, as the string this row commits.
@@ -602,6 +1190,9 @@ impl ModelDialog {
     /// same-kind connections apart by the bare id, so a row painting
     /// `openai · alpha` that committed `openai/gpt-4o-mini` would name neither.
     pub fn selected(&self) -> Option<String> {
+        if self.header_cursor.is_some() {
+            return None;
+        }
         self.filtered_rows()
             .get(self.selected)
             .map(|row| self.selection_value(row))
@@ -686,6 +1277,97 @@ impl ModelDialog {
             .count()
     }
 
+    /// Resolve a durable selection identity to the catalog entry (or
+    /// connection address) this picker would commit for it.
+    ///
+    /// The connection id is authoritative when the catalog carries connection
+    /// pairing: a model served by two connections must resolve to the selected
+    /// one, never to whichever row sorts first. Plain suffix matching across
+    /// providers is deliberately absent — when no row matches the identity
+    /// this returns None so callers display the runtime identity truthfully.
+    pub(crate) fn resolve_durable_catalog_entry(
+        &self,
+        connection_id: Option<&str>,
+        provider_kind: &str,
+        model_id: &str,
+    ) -> Option<String> {
+        let rows = self.build_model_rows();
+        let matches_model = |row: &ModelRow| {
+            row.id == model_id
+                || row
+                    .id
+                    .split_once('/')
+                    .map(|(_, rest)| rest == model_id)
+                    .unwrap_or(false)
+        };
+        if let Some(connection_id) = connection_id {
+            if let Some(row) = rows.iter().find(|row| {
+                row.connection_id.as_deref() == Some(connection_id) && matches_model(row)
+            }) {
+                return Some(self.selection_value(row));
+            }
+        }
+        let provider = provider_segment(provider_kind);
+        let base_kind = kind_of_segment(provider);
+        let row_kind_matches = |row: &ModelRow| {
+            let row_provider = provider_segment(&row.provider);
+            row_provider == provider || kind_of_segment(row_provider) == base_kind
+        };
+        let names_another_connection = |row: &ModelRow| {
+            matches!(
+                (connection_id, row.connection_id.as_deref()),
+                (Some(selected), Some(bound)) if selected != bound
+            )
+        };
+        let candidates: Vec<&ModelRow> = rows
+            .iter()
+            .filter(|row| {
+                matches_model(row) && row_kind_matches(row) && !names_another_connection(row)
+            })
+            .collect();
+        let row = candidates
+            .iter()
+            .find(|row| provider_segment(&row.provider) == provider)
+            .or_else(|| candidates.first())?;
+        Some(self.selection_value(*row))
+    }
+
+    /// The truthful display label for a selection the catalog cannot answer:
+    /// its normalized provider (qualified by connection name when the kind has
+    /// several) plus the model id.
+    pub(crate) fn runtime_identity_label(
+        &self,
+        connection_id: Option<&str>,
+        provider_kind: &str,
+        display_name: Option<&str>,
+        model_id: &str,
+    ) -> String {
+        let (kind, name) = match connection_id.and_then(|id| {
+            self.provider_connections
+                .iter()
+                .find(|connection| connection.id == id)
+        }) {
+            Some(connection) => (
+                provider_segment(&connection.provider_kind).to_string(),
+                Some(connection.display_name.as_str()),
+            ),
+            None => (provider_segment(provider_kind).to_string(), display_name),
+        };
+        let provider_label = if self.active_connection_count(&kind) > 1 {
+            match name.filter(|name| !name.is_empty() && is_grammar_safe_name(name)) {
+                Some(name) => qualify(&kind, name),
+                None => kind,
+            }
+        } else {
+            kind
+        };
+        if provider_label.is_empty() {
+            model_id.to_string()
+        } else {
+            format!("{provider_label}/{model_id}")
+        }
+    }
+
     /// Map a rendered row (relative to dialog area, EXCLUDING borders) to a model index in flat_filtered().
     /// Returns None if the row doesn't correspond to a selectable model.
     ///
@@ -724,126 +1406,66 @@ impl ModelDialog {
         }
         row -= 1;
 
-        // Now row is the rendered item index in the model area.
-        let flat = self.filtered_rows();
-        let scroll = self.scroll.get();
-
-        // Build list of rendered items: (flat_idx, is_header)
-        let mut rendered_items: Vec<(usize, bool)> = Vec::new();
-        let mut last_group: Option<(&str, Option<&str>)> = None;
-
-        // Seed the group from the last skipped model so a scrolled list does
-        // not repeat its header unless the connection identity changed.
-        if scroll > 0 {
-            for (i, model) in flat.iter().enumerate() {
-                if i >= scroll {
-                    break;
-                }
-                last_group = Some((model.provider.as_str(), model.connection_id.as_deref()));
-            }
+        // The notice and pinned favorites block sit above the model list.
+        let (notice, section) = self.select_model_extras();
+        let extra = usize::from(notice.is_some()) + section.total_lines;
+        if row < extra {
+            return None;
         }
+        row -= extra;
 
-        for (flat_idx, model) in flat.iter().enumerate() {
-            if flat_idx < scroll {
-                continue;
-            }
-
-            let group = (model.provider.as_str(), model.connection_id.as_deref());
-            if last_group != Some(group) {
-                rendered_items.push((flat_idx, true)); // header
-                last_group = Some(group);
-            }
-            rendered_items.push((flat_idx, false)); // model entry
+        // Hit testing ignores the viewport height: the click row already tells
+        // which painted row was reached, and the dialog clips the rest.
+        let lines = self.display_rows(self.scroll.get(), usize::MAX);
+        match lines.get(row) {
+            Some(ModelDisplayLine::Model(flat_idx)) => Some(*flat_idx),
+            _ => None,
         }
-
-        // Now find the item at index `row`
-        if row < rendered_items.len() {
-            let (flat_idx, is_header) = rendered_items[row];
-            if is_header {
-                return None; // Clicked on provider header
-            }
-            return Some(flat_idx);
-        }
-
-        None
     }
 
     pub fn count_visible_models(&self, start_idx: usize) -> usize {
-        let budget = self.model_row_budget();
-        let mut lines_used = 0;
-        let mut models_shown = 0;
-        let flat = self.filtered_rows();
-        let scroll = self.scroll.get();
-        let mut last_group: Option<(&str, Option<&str>)> = None;
+        let effective_start = start_idx.max(self.scroll.get());
+        let budget = self.model_list_budget();
+        self.display_rows(effective_start, budget)
+            .into_iter()
+            .filter(|line| matches!(line, ModelDisplayLine::Model(_)))
+            .count()
+    }
 
-        for (flat_idx, model) in flat.iter().enumerate().skip(start_idx) {
-            if flat_idx < scroll {
-                last_group = Some((model.provider.as_str(), model.connection_id.as_deref()));
-                continue;
-            }
-
-            let group = (model.provider.as_str(), model.connection_id.as_deref());
-            let is_new_group = last_group != Some(group);
-
-            // Calculate lines for this entry
-            let mut entry_lines = 1; // model line
-            if is_new_group {
-                entry_lines += 1; // provider/connection header
-            }
-
-            // Check if we can fit this entry (with header if any)
-            if lines_used + entry_lines > budget {
-                // Can't fit with header. If this is the selected model, try without header
-                if flat_idx == self.selected && is_new_group {
-                    // Try just the model without header
-                    if lines_used < budget {
-                        // Show model without header
-                        lines_used += 1;
-                        models_shown += 1;
-                        last_group = Some(group);
-                        continue;
-                    }
-                }
-                break;
-            }
-
-            lines_used += entry_lines;
-            models_shown += 1;
-            last_group = Some(group);
+    fn step_cursor(&mut self, delta: isize) {
+        self.ensure_cursor_valid();
+        let items = self.model_display_items();
+        if items.is_empty() {
+            return;
         }
-
-        models_shown
+        let next = match self.cursor_position(&items) {
+            Some(current) => (current as isize + delta).clamp(0, items.len() as isize - 1) as usize,
+            None => {
+                if delta > 0 {
+                    0
+                } else {
+                    items.len() - 1
+                }
+            }
+        };
+        let item = items[next].clone();
+        self.move_cursor_to(&item);
+        self.follow_selection();
     }
 
     pub fn select_up(&mut self) {
-        let flat = self.flat_filtered();
-        if !flat.is_empty() && self.selected > 0 {
-            self.selected -= 1;
-        }
-        let scroll = self.scroll.get();
-        let visible_models = self.count_visible_models(scroll);
-        if self.selected < scroll || self.selected >= scroll + visible_models {
-            self.scroll.clamp(self.selected, flat.len(), visible_models);
-        }
+        self.step_cursor(-1);
     }
 
     pub fn select_down(&mut self) {
-        let flat = self.flat_filtered();
-        let max = flat.len().saturating_sub(1);
-        if !flat.is_empty() && self.selected < max {
-            self.selected += 1;
-        }
-        let scroll = self.scroll.get();
-        let visible_models = self.count_visible_models(scroll);
-        if self.selected < scroll || self.selected >= scroll + visible_models {
-            self.scroll.clamp(self.selected, flat.len(), visible_models);
-        }
+        self.step_cursor(1);
     }
 
     pub fn set_filter(&mut self, c: char) {
         if self.tab == ModelDialogTab::SelectModel {
             self.filter.push(c);
             self.selected = 0;
+            self.header_cursor = None;
             self.scroll.reset();
             self.update_cache();
             self.clamp_selection();
@@ -854,6 +1476,7 @@ impl ModelDialog {
         if self.tab == ModelDialogTab::SelectModel {
             self.filter.pop();
             self.selected = 0;
+            self.header_cursor = None;
             self.scroll.reset();
             self.update_cache();
             self.clamp_selection();
@@ -865,6 +1488,7 @@ impl ModelDialog {
         if self.tab == ModelDialogTab::SelectModel {
             self.filter.clear();
             self.selected = 0;
+            self.header_cursor = None;
             self.scroll.reset();
             self.update_cache();
             self.clamp_selection();
@@ -880,11 +1504,11 @@ impl ModelDialog {
     }
 
     fn clamp_selection(&mut self) {
-        let flat = self.flat_filtered();
-        let len = flat.len();
+        let len = self.filtered_rows().len();
         if len > 0 && self.selected >= len {
             self.selected = len - 1;
         }
+        self.ensure_cursor_valid();
     }
 
     pub fn next_tab(&mut self) {
@@ -893,6 +1517,7 @@ impl ModelDialog {
             ModelDialogTab::Configure => ModelDialogTab::SelectModel,
         };
         self.selected = 0;
+        self.header_cursor = None;
         self.scroll.reset();
     }
 
@@ -1701,6 +2326,28 @@ impl Component for ModelDialog {
                 return Some(TuiMsg::MoveDirection(dir));
             }
         }
+        let control = key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL);
+        // Cycling chords own their keys in both Normal and Insert: they never
+        // type into the filter, and Insert's literal text stays literal.
+        if control && self.tab == ModelDialogTab::SelectModel && !self.adding_model {
+            match key.code {
+                crossterm::event::KeyCode::Char('f') => {
+                    self.cycle_favorite();
+                    return None;
+                }
+                crossterm::event::KeyCode::Char('r') => {
+                    self.cycle_reasoning_shortcut();
+                    return None;
+                }
+                crossterm::event::KeyCode::Char('m') => {
+                    self.cycle_all_models();
+                    return None;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             crossterm::event::KeyCode::Tab => {
                 if self.adding_model {
@@ -1749,41 +2396,51 @@ impl Component for ModelDialog {
             }
             // Normal mode owns the list.
             crossterm::event::KeyCode::Char('k')
-                if self.mode == InputMode::Normal && !self.adding_model =>
+                if !control && self.mode == InputMode::Normal && !self.adding_model =>
             {
                 self.select_up();
             }
             crossterm::event::KeyCode::Char('j')
-                if self.mode == InputMode::Normal && !self.adding_model =>
+                if !control && self.mode == InputMode::Normal && !self.adding_model =>
             {
                 self.select_down();
             }
             crossterm::event::KeyCode::Char('h')
-                if self.mode == InputMode::Normal && !self.adding_model =>
+                if !control && self.mode == InputMode::Normal && !self.adding_model =>
             {
                 self.cycle_level(-1);
             }
             crossterm::event::KeyCode::Char('l')
-                if self.mode == InputMode::Normal && !self.adding_model =>
+                if !control && self.mode == InputMode::Normal && !self.adding_model =>
             {
                 self.cycle_level(1);
             }
+            crossterm::event::KeyCode::Char('f')
+                if !control
+                    && self.mode == InputMode::Normal
+                    && !self.adding_model
+                    && self.tab == ModelDialogTab::SelectModel =>
+            {
+                return self.toggle_selected_favorite();
+            }
             // `i` (and `a`) enters the filter, on the Select Model tab.
             crossterm::event::KeyCode::Char('i')
-                if self.mode == InputMode::Normal
+                if !control
+                    && self.mode == InputMode::Normal
                     && !self.adding_model
                     && self.tab == ModelDialogTab::SelectModel =>
             {
                 self.mode = InputMode::Insert;
             }
             crossterm::event::KeyCode::Char('a')
-                if self.mode == InputMode::Normal
+                if !control
+                    && self.mode == InputMode::Normal
                     && !self.adding_model
                     && self.tab == ModelDialogTab::SelectModel =>
             {
                 self.mode = InputMode::Insert;
             }
-            crossterm::event::KeyCode::Char(c) => {
+            crossterm::event::KeyCode::Char(c) if !control => {
                 if self.tab == ModelDialogTab::SelectModel {
                     if self.mode == InputMode::Insert {
                         self.set_filter(c);
@@ -1815,6 +2472,12 @@ impl Component for ModelDialog {
             }
             crossterm::event::KeyCode::Enter => {
                 if self.tab == ModelDialogTab::SelectModel {
+                    self.ensure_cursor_valid();
+                    if let Some(key) = self.header_cursor.clone() {
+                        self.toggle_header_collapse(&key);
+                        self.follow_selection();
+                        return None;
+                    }
                     if let Some(model) = self.selected() {
                         return Some(TuiMsg::SelectModel {
                             model,
@@ -1860,11 +2523,10 @@ impl Component for ModelDialog {
             ModelDialogTab::SelectModel => {
                 self.filter.push_str(&text);
                 self.selected = 0;
+                self.header_cursor = None;
                 self.scroll.reset();
                 self.update_cache();
-                let flat = self.flat_filtered();
-                self.scroll
-                    .clamp(self.selected, flat.len(), self.visible_height);
+                self.clamp_selection();
             }
             ModelDialogTab::Configure => {
                 if self.adding_model {
@@ -1932,67 +2594,96 @@ impl Component for ModelDialog {
                 lines.push(self.filter_line(theme, inner.width));
                 lines.push(Line::from(""));
 
+                let (notice, section) = self.select_model_extras();
+                if let Some(notice) = notice {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {notice}"),
+                        Style::default().fg(theme.warning),
+                    )));
+                }
+                if section.total_lines > 0 {
+                    lines.push(Line::from(Span::styled(
+                        section.header.clone(),
+                        Style::default()
+                            .fg(theme.primary)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                    for row in &section.rows {
+                        let style = if row.available {
+                            Style::default().fg(theme.foreground)
+                        } else {
+                            Style::default().fg(theme.muted)
+                        };
+                        lines.push(Line::from(Span::styled(format!("  {}", row.text), style)));
+                    }
+                    if let Some(overflow) = section.overflow {
+                        lines.push(Line::from(Span::styled(
+                            overflow,
+                            Style::default().fg(theme.muted),
+                        )));
+                    }
+                }
+
                 let flat = self.filtered_rows();
                 let is_empty = flat.is_empty();
                 let scroll = self.scroll.get();
-                let budget = self.model_row_budget();
-                let visible_models = self.count_visible_models(scroll);
-                let mut last_group: Option<(&str, Option<&str>)> = None;
-                let mut lines_rendered = 0;
-                let mut models_rendered = 0;
+                let budget = self.model_list_budget();
+                let display_lines = self.display_rows(scroll, budget);
 
-                for (flat_idx, model) in flat.iter().enumerate() {
-                    if flat_idx < scroll {
-                        continue;
-                    }
-                    if models_rendered >= visible_models {
-                        break;
-                    }
-
-                    let group = (model.provider.as_str(), model.connection_id.as_deref());
-                    if last_group != Some(group) {
-                        // Keep a header only when a model row can follow it.
-                        if lines_rendered + 1 < budget {
-                            lines.push(Line::from(vec![Span::styled(
-                                self.model_header(model),
+                for display_line in display_lines {
+                    match display_line {
+                        ModelDisplayLine::Header {
+                            key,
+                            label,
+                            collapsed,
+                            ..
+                        } => {
+                            let is_header_selected = self.header_cursor.as_ref() == Some(&key);
+                            let display = if collapsed {
+                                format!("▸ {label} (collapsed)")
+                            } else {
+                                label
+                            };
+                            let style = if is_header_selected {
                                 Style::default()
                                     .fg(theme.primary)
-                                    .add_modifier(Modifier::BOLD),
-                            )]));
-                            last_group = Some(group);
-                            lines_rendered += 1;
-                            if lines_rendered >= budget {
-                                break;
-                            }
-                        } else {
-                            // Skip the header but avoid retrying it for the same group.
-                            last_group = Some(group);
+                                    .bg(theme.selection)
+                                    .add_modifier(Modifier::BOLD)
+                            } else {
+                                Style::default()
+                                    .fg(theme.primary)
+                                    .add_modifier(Modifier::BOLD)
+                            };
+                            lines.push(Line::from(Span::styled(display, style)));
+                        }
+                        ModelDisplayLine::Model(flat_idx) => {
+                            let Some(model) = flat.get(flat_idx) else {
+                                continue;
+                            };
+                            let is_selected =
+                                self.header_cursor.is_none() && flat_idx == self.selected;
+                            let full_model = model.id.clone();
+                            let display_name = model.name.clone();
+                            let is_current = self.row_is_current(model);
+                            let style = if is_selected {
+                                Style::default()
+                                    .fg(theme.primary)
+                                    .bg(theme.selection)
+                                    .add_modifier(Modifier::BOLD)
+                            } else if is_current {
+                                Style::default().fg(theme.success)
+                            } else {
+                                Style::default().fg(theme.foreground)
+                            };
+                            let marker = if is_current { "✓ " } else { "  " };
+                            let mut row = vec![
+                                Span::styled(marker.to_string(), Style::default().fg(theme.muted)),
+                                Span::styled(display_name, style),
+                            ];
+                            row.extend(self.ladder_spans(&full_model, theme, is_selected));
+                            lines.push(Line::from(row));
                         }
                     }
-
-                    let is_selected = flat_idx == self.selected;
-                    let full_model = model.id.clone();
-                    let display_name = model.name.clone();
-                    let is_current = self.row_is_current(model);
-                    let style = if is_selected {
-                        Style::default()
-                            .fg(theme.primary)
-                            .bg(theme.selection)
-                            .add_modifier(Modifier::BOLD)
-                    } else if is_current {
-                        Style::default().fg(theme.success)
-                    } else {
-                        Style::default().fg(theme.foreground)
-                    };
-                    let marker = if is_current { "✓ " } else { "  " };
-                    let mut row = vec![
-                        Span::styled(marker.to_string(), Style::default().fg(theme.muted)),
-                        Span::styled(display_name, style),
-                    ];
-                    row.extend(self.ladder_spans(&full_model, theme, is_selected));
-                    lines.push(Line::from(row));
-                    lines_rendered += 1;
-                    models_rendered += 1;
                 }
 
                 if is_empty {
@@ -2150,6 +2841,7 @@ impl Component for ModelDialog {
 
     fn set_selected(&mut self, idx: usize) {
         self.selected = idx;
+        self.header_cursor = None;
     }
 }
 
@@ -2410,6 +3102,22 @@ mod mode_and_level_tests {
 
     fn typed(c: char) -> KeyEvent {
         key(KeyCode::Char(c))
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn fav(
+        connection_id: Option<&str>,
+        model_id: &str,
+        reasoning: Option<codegg_protocol::core::ReasoningOverride>,
+    ) -> ModelFavoriteDto {
+        ModelFavoriteDto {
+            connection_id: connection_id.map(str::to_owned),
+            model_id: model_id.to_owned(),
+            reasoning,
+        }
     }
 
     /// A capability carrying a published effort ladder and nothing else.
@@ -3306,5 +4014,464 @@ mod mode_and_level_tests {
             labeled.contains("opencode_go · alpha"),
             "single named connection:\n{labeled}"
         );
+    }
+
+    #[test]
+    fn f_in_normal_emits_the_selected_model_and_reasoning_combo() {
+        let mut dialog = dialog();
+        dialog.set_capabilities(HashMap::from([(
+            "claude".to_string(),
+            capability(&["low", "high"]),
+        )]));
+        dialog.handle_key(typed('l'));
+        let msg = dialog.handle_key(typed('f'));
+        match msg {
+            Some(TuiMsg::ToggleModelFavorite { favorite }) => {
+                assert_eq!(favorite.connection_id, None);
+                assert_eq!(favorite.model_id, "anthropic/claude");
+                assert_eq!(
+                    favorite.reasoning,
+                    Some(codegg_protocol::core::ReasoningOverride::Effort {
+                        level: "low".to_string()
+                    }),
+                    "the favorite captures the reasoning combo shown for the row"
+                );
+            }
+            other => panic!("expected a favorite toggle, got {other:?}"),
+        }
+        assert!(
+            dialog.favorites().is_empty(),
+            "the dialog never edits the daemon-confirmed favorite list itself"
+        );
+    }
+
+    #[test]
+    fn f_in_insert_types_the_filter_and_never_toggles() {
+        let mut dialog = dialog();
+        dialog.handle_key(typed('i'));
+        let msg = dialog.handle_key(typed('f'));
+        assert!(msg.is_none());
+        assert_eq!(dialog.filter, "f");
+        assert_eq!(dialog.input_mode(), InputMode::Insert);
+    }
+
+    #[test]
+    fn f_on_a_provider_header_explains_that_a_model_must_be_selected() {
+        let mut dialog = dialog();
+        dialog.handle_key(key(KeyCode::Up));
+        assert_eq!(dialog.selected(), None, "the cursor is on the header");
+        assert_eq!(dialog.handle_key(typed('f')), None);
+        assert!(
+            dialog
+                .notice()
+                .is_some_and(|notice| notice.contains("Select a model")),
+            "the header cannot be favorited: {:?}",
+            dialog.notice()
+        );
+    }
+
+    #[test]
+    fn favorites_render_at_the_top_with_provider_identity_and_unavailable_marks() {
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        let connections = vec![provider_connection("conn-openai", "openai", "work")];
+        let models = vec![connection_model("conn-openai", "openai/gpt-4.1")];
+        dialog.set_models(vec![
+            "openai/gpt-4.1".to_string(),
+            "anthropic/claude".to_string(),
+        ]);
+        dialog.set_connection_context(&connections, None, &models, None);
+        dialog.set_favorites(
+            vec![
+                fav(
+                    Some("conn-openai"),
+                    "openai/gpt-4.1",
+                    Some(codegg_protocol::core::ReasoningOverride::Effort {
+                        level: "high".to_string(),
+                    }),
+                ),
+                fav(None, "anthropic/claude", None),
+                fav(
+                    None,
+                    "google/gemini",
+                    Some(codegg_protocol::core::ReasoningOverride::Off),
+                ),
+            ],
+            true,
+        );
+        let text = render_to_text(&mut dialog, 110, 24);
+        let favorite_lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("★ Favorites"))
+            .collect();
+        assert_eq!(favorite_lines.len(), 1, "one favorites header:\n{text}");
+        let favorite_pos = text.find("★ Favorites").expect("favorites header");
+        let header_pos = text.find("anthropic").expect("provider header paints");
+        assert!(
+            favorite_pos < header_pos,
+            "the favorites section is at the top:\n{text}"
+        );
+        assert!(
+            text.contains("openai · work/gpt-4.1 · high"),
+            "provider identity and reasoning detail render:\n{text}"
+        );
+        assert!(
+            text.contains("anthropic/claude · default"),
+            "a default combo renders explicitly:\n{text}"
+        );
+        assert!(
+            text.contains("google/gemini · off (unavailable)"),
+            "a favorite absent from the catalog is marked unavailable:\n{text}"
+        );
+    }
+
+    #[test]
+    fn enter_on_a_provider_header_collapses_and_expands_its_models() {
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec![
+            "anthropic/claude-x".to_string(),
+            "openai/gpt-x".to_string(),
+        ]);
+        dialog.set_favorites(vec![fav(None, "openai/gpt-x", None)], true);
+        dialog.initialize_selection();
+        assert_eq!(dialog.selected().as_deref(), Some("anthropic/claude-x"));
+        dialog.handle_key(key(KeyCode::Up));
+        assert_eq!(
+            dialog.selected(),
+            None,
+            "Up from the first model reaches its header"
+        );
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        let collapsed = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            collapsed.contains("▸ anthropic (collapsed)"),
+            "collapsed header marker:\n{collapsed}"
+        );
+        assert!(
+            !collapsed.contains("claude-x"),
+            "collapsed group hides its models:\n{collapsed}"
+        );
+        assert!(
+            collapsed.contains("★ Favorites"),
+            "collapse is session-local and does not delete favorites:\n{collapsed}"
+        );
+        assert_eq!(dialog.favorites().len(), 1);
+
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        let expanded = render_to_text(&mut dialog, 100, 20);
+        assert!(
+            expanded.contains("claude-x") && !expanded.contains("(collapsed)"),
+            "second Enter expands:\n{expanded}"
+        );
+        assert_eq!(
+            dialog.selected(),
+            None,
+            "expanding keeps the cursor on the header until navigation moves it"
+        );
+        dialog.handle_key(key(KeyCode::Down));
+        assert_eq!(dialog.selected().as_deref(), Some("anthropic/claude-x"));
+    }
+
+    #[test]
+    fn ctrl_f_cycles_favorites_with_wrap_and_reports_empty_and_unavailable() {
+        let mut dialog = dialog();
+        dialog.set_capabilities(HashMap::from([(
+            "claude".to_string(),
+            capability(&["low", "high"]),
+        )]));
+        dialog.set_favorites(vec![], true);
+        assert_eq!(dialog.handle_key(ctrl('f')), None);
+        assert!(
+            dialog
+                .notice()
+                .is_some_and(|notice| notice.contains("No favorites yet")),
+            "empty favorites is a no-op with feedback: {:?}",
+            dialog.notice()
+        );
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("anthropic/claude"),
+            "empty cycling leaves the cursor untouched"
+        );
+
+        dialog.set_favorites(
+            vec![
+                fav(
+                    None,
+                    "anthropic/claude",
+                    Some(codegg_protocol::core::ReasoningOverride::Effort {
+                        level: "high".to_string(),
+                    }),
+                ),
+                fav(
+                    None,
+                    "google/missing",
+                    Some(codegg_protocol::core::ReasoningOverride::Off),
+                ),
+                fav(
+                    None,
+                    "openai/gpt-4",
+                    Some(codegg_protocol::core::ReasoningOverride::Effort {
+                        level: "low".to_string(),
+                    }),
+                ),
+            ],
+            true,
+        );
+        dialog.handle_key(ctrl('f'));
+        assert_eq!(dialog.selected().as_deref(), Some("anthropic/claude"));
+        assert_eq!(
+            dialog.pending_level(),
+            Some(ReasoningMode::Effort("high".to_string())),
+            "the favorite's reasoning combo is applied to the model"
+        );
+        assert_eq!(dialog.notice(), None);
+
+        dialog.handle_key(ctrl('f'));
+        assert!(
+            dialog
+                .notice()
+                .is_some_and(|notice| notice.contains("Favorite unavailable")
+                    && notice.contains("google/missing")),
+            "an absent favorite reports unavailability: {:?}",
+            dialog.notice()
+        );
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("anthropic/claude"),
+            "an unavailable favorite never substitutes another model"
+        );
+
+        dialog.handle_key(ctrl('f'));
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("openai/gpt-4"),
+            "the next press moves to the next favorite"
+        );
+        assert_eq!(
+            dialog.pending_level(),
+            Some(ReasoningMode::Effort("low".to_string()))
+        );
+
+        dialog.handle_key(ctrl('f'));
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("anthropic/claude"),
+            "cycling wraps back to the first favorite"
+        );
+        assert_eq!(
+            dialog.pending_level(),
+            Some(ReasoningMode::Effort("high".to_string()))
+        );
+    }
+
+    #[test]
+    fn ctrl_f_in_insert_cycles_instead_of_typing_f() {
+        let mut dialog = dialog();
+        dialog.set_favorites(vec![fav(None, "openai/gpt-5", None)], true);
+        dialog.handle_key(typed('i'));
+        assert_eq!(dialog.handle_key(ctrl('f')), None);
+        assert_eq!(dialog.filter, "", "Ctrl+f is a chord, not filter text");
+        assert_eq!(dialog.selected().as_deref(), Some("openai/gpt-5"));
+    }
+
+    #[test]
+    fn ctrl_f_expands_a_collapsed_group_of_the_selected_favorite() {
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec!["openai/gpt-x".to_string()]);
+        dialog.set_favorites(vec![fav(None, "openai/gpt-x", None)], true);
+        dialog.initialize_selection();
+        dialog.handle_key(key(KeyCode::Up));
+        dialog.handle_key(key(KeyCode::Enter));
+        assert!(render_to_text(&mut dialog, 100, 20).contains("(collapsed)"));
+        dialog.handle_key(ctrl('f'));
+        assert_eq!(dialog.selected().as_deref(), Some("openai/gpt-x"));
+        assert!(
+            !render_to_text(&mut dialog, 100, 20).contains("(collapsed)"),
+            "selecting a favorite expands the group hiding it"
+        );
+    }
+
+    #[test]
+    fn ctrl_r_cycles_the_reasoning_of_the_highlighted_model() {
+        let mut first = dialog();
+        first.set_capabilities(HashMap::from([(
+            "claude".to_string(),
+            capability(&["low", "high"]),
+        )]));
+        first.handle_key(ctrl('r'));
+        assert_eq!(
+            first.pending_level(),
+            Some(ReasoningMode::Effort("low".to_string()))
+        );
+        first.handle_key(ctrl('r'));
+        assert_eq!(
+            first.pending_level(),
+            Some(ReasoningMode::Effort("high".to_string()))
+        );
+        first.handle_key(ctrl('r'));
+        assert_eq!(
+            first.pending_level(),
+            Some(ReasoningMode::Off),
+            "the next step leaves the effort ladder"
+        );
+        first.handle_key(ctrl('r'));
+        assert_eq!(
+            first.pending_level(),
+            Some(ReasoningMode::Inherit),
+            "Ctrl+r wraps deterministically back to the start"
+        );
+
+        first.handle_key(key(KeyCode::Up));
+        first.handle_key(ctrl('r'));
+        assert!(
+            first
+                .notice()
+                .is_some_and(|notice| notice.contains("Select a model")),
+            "Ctrl+r on a header explains the selection: {:?}",
+            first.notice()
+        );
+
+        let mut uncapable = dialog();
+        uncapable.handle_key(ctrl('r'));
+        assert!(
+            uncapable
+                .notice()
+                .is_some_and(|notice| notice.contains("No reasoning options")),
+            "a model with no published ladder reports instead of inventing one: {:?}",
+            uncapable.notice()
+        );
+    }
+
+    #[test]
+    fn ctrl_m_cycles_all_filtered_models_and_wraps() {
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec![
+            "openai/model-a".to_string(),
+            "openai/model-b".to_string(),
+            "anthropic/model-c".to_string(),
+        ]);
+        dialog.initialize_selection();
+        assert_eq!(dialog.selected().as_deref(), Some("anthropic/model-c"));
+        dialog.handle_key(ctrl('m'));
+        assert_eq!(dialog.selected().as_deref(), Some("openai/model-a"));
+        dialog.handle_key(ctrl('m'));
+        assert_eq!(dialog.selected().as_deref(), Some("openai/model-b"));
+        dialog.handle_key(ctrl('m'));
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("anthropic/model-c"),
+            "Ctrl+m wraps back to the first model"
+        );
+
+        dialog.clear_filter();
+        for c in "openai/".chars() {
+            dialog.set_filter(c);
+        }
+        // "openai/" narrows to the two openai models.
+        let filtered = dialog.filtered_rows();
+        assert_eq!(filtered.len(), 2);
+        dialog.handle_key(key(KeyCode::Up));
+        assert_eq!(dialog.selected(), None, "the cursor is on the header");
+        dialog.handle_key(ctrl('m'));
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("openai/model-a"),
+            "from a header Ctrl+m selects the first filtered model"
+        );
+
+        dialog.clear_filter();
+        dialog.set_models(vec!["openai/model-a".to_string()]);
+        dialog.set_filter('a');
+        dialog.initialize_selection();
+        // Collapse the openai group, then cycle into it: the target expands.
+        dialog.handle_key(key(KeyCode::Up));
+        dialog.handle_key(key(KeyCode::Enter));
+        dialog.handle_key(ctrl('m'));
+        assert_eq!(dialog.selected().as_deref(), Some("openai/model-a"));
+        assert!(
+            !render_to_text(&mut dialog, 100, 20).contains("(collapsed)"),
+            "cycling to a model in a collapsed group expands that group"
+        );
+    }
+
+    #[test]
+    fn filtering_keeps_the_cursor_valid_when_the_matching_group_is_collapsed() {
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.set_models(vec![
+            "anthropic/claude-x".to_string(),
+            "openai/gpt-x".to_string(),
+        ]);
+        dialog.initialize_selection();
+        dialog.handle_key(key(KeyCode::Up));
+        dialog.handle_key(key(KeyCode::Enter));
+        assert!(render_to_text(&mut dialog, 100, 20).contains("(collapsed)"));
+
+        dialog.handle_key(typed('i'));
+        for c in "openai".chars() {
+            dialog.handle_key(typed(c));
+        }
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("openai/gpt-x"),
+            "filtering to another group selects its first model"
+        );
+
+        dialog.clear_filter();
+        dialog.set_filter('a');
+        dialog.set_filter('n');
+        // 'an' matches anthropic only, whose group is collapsed.
+        assert_eq!(
+            dialog.selected(),
+            None,
+            "the cursor parks on the collapsed header"
+        );
+        assert_eq!(dialog.handle_key(key(KeyCode::Enter)), None);
+        assert_eq!(
+            dialog.selected(),
+            None,
+            "Enter expands and keeps the header cursor"
+        );
+        dialog.handle_key(key(KeyCode::Down));
+        assert_eq!(
+            dialog.selected().as_deref(),
+            Some("anthropic/claude-x"),
+            "Down then selects the revealed filtered row"
+        );
+    }
+
+    #[test]
+    fn hints_advertise_the_favorites_and_cycling_keys() {
+        let mut dialog = dialog();
+        dialog.set_capabilities(HashMap::from([(
+            "claude".to_string(),
+            capability(&["low", "high"]),
+        )]));
+        let hint = dialog.frame_hint(400);
+        for expected in [
+            "f fav",
+            "Ctrl+f fav",
+            "Ctrl+r lvl",
+            "Ctrl+m model",
+            "Enter select/collapse",
+            "h/l level",
+        ] {
+            assert!(
+                hint.contains(expected),
+                "hint misses {expected:?}: {hint:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn control_chords_do_not_enter_text_into_the_add_model_form() {
+        let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
+        dialog.tab = ModelDialogTab::Configure;
+        dialog.start_adding_model();
+        dialog.handle_key(ctrl('f'));
+        dialog.handle_key(ctrl('r'));
+        dialog.handle_key(ctrl('m'));
+        assert_eq!(dialog.new_model_name, "");
+        dialog.handle_key(typed('f'));
+        assert_eq!(dialog.new_model_name, "f");
     }
 }

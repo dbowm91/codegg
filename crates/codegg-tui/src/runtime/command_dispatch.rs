@@ -8,6 +8,7 @@
 //! guards.
 
 use super::super::app::state::session::GitSidebarInfo;
+use super::super::app::state::DurableModelSelection;
 use super::super::app::{send_tui, App, TuiCommand};
 use crate::components::hint_line::HintLine;
 
@@ -1631,6 +1632,34 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ModelDialogConnectionsLoaded { connections, error } => {
             app.apply_model_dialog_connections(connections, error);
         }
+        TuiCommand::ModelFavoritesLoad => {
+            crate::commands::session_selection::start_model_favorites_load(app);
+        }
+        TuiCommand::ModelFavoritesLoaded {
+            favorites,
+            revision,
+            error,
+        } => {
+            app.apply_model_favorites_loaded(favorites, revision, error);
+        }
+        TuiCommand::ModelFavoritesSet {
+            favorites,
+            expected_revision,
+        } => {
+            crate::commands::session_selection::start_model_favorites_set(
+                app,
+                favorites,
+                expected_revision,
+            );
+        }
+        TuiCommand::ModelFavoritesSetFinished {
+            favorites,
+            revision,
+            error,
+            conflict,
+        } => {
+            app.apply_model_favorites_set_finished(favorites, revision, error, conflict);
+        }
         TuiCommand::ModelSelectPersisted {
             model,
             preference,
@@ -1670,11 +1699,6 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                             model.model_id.as_str(),
                             model.reasoning_capability.clone(),
                         );
-                    }
-                    if let Some(runtime_model) =
-                        codegg::core::session_selection::durable_selected_runtime_model(selection)
-                    {
-                        app.reconcile_durable_selection_model(&runtime_model);
                     }
                 }
                 for model in &models {
@@ -1727,6 +1751,26 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                             );
                         },
                     );
+                // The durable selection is authoritative for what the daemon
+                // will actually run, so reflect it after the connection
+                // context is in place — identity resolution needs the
+                // connection pairing. A response for a session that is no
+                // longer active must not overwrite the live display.
+                let active_matches = app
+                    .active_session_id()
+                    .map_or(true, |active| active == session_id.as_str());
+                if active_matches {
+                    let durable = selection.as_ref().and_then(|selection| {
+                        DurableModelSelection::from_dto(Some(&session_id), selection)
+                    });
+                    if let Some(durable) = durable {
+                        app.reconcile_durable_selection(&durable);
+                    } else {
+                        app.clear_durable_selection_for_session(&session_id);
+                    }
+                } else {
+                    app.clear_durable_selection_for_session(&session_id);
+                }
             }
 
             let Some(dialog) = app.dialog_state.connection_selection_dialog.as_mut() else {
@@ -3680,6 +3724,60 @@ mod stale_completion_tests {
         RunPolicyView, RunStatus,
     };
 
+    fn connection_summary(
+        id: &str,
+        provider_kind: &str,
+        display_name: &str,
+    ) -> codegg_protocol::provider::ProviderConnectionSummaryDto {
+        codegg_protocol::provider::ProviderConnectionSummaryDto {
+            id: id.to_string(),
+            provider_kind: provider_kind.to_string(),
+            display_name: display_name.to_string(),
+            endpoint: "https://provider.test".to_string(),
+            tls_policy: "required".to_string(),
+            scope: "account".to_string(),
+            state: "active".to_string(),
+            revision: 1,
+            model_count: 1,
+            catalog_revision: Some("catalog-1".to_string()),
+            health: None,
+            credential_hint: None,
+        }
+    }
+
+    fn selected_model(
+        connection_id: &str,
+        model_id: &str,
+    ) -> codegg_protocol::provider::SelectedModelDto {
+        codegg_protocol::provider::SelectedModelDto {
+            connection_id: connection_id.to_string(),
+            model_id: model_id.to_string(),
+            model_name: model_id
+                .split('/')
+                .next_back()
+                .unwrap_or(model_id)
+                .to_string(),
+            context_window: 128_000,
+            max_output_tokens: None,
+            supports_tools: true,
+            supports_vision: false,
+            catalog_revision: "catalog-1".to_string(),
+            reasoning_capability: None,
+        }
+    }
+
+    fn selected_selection(
+        connection: &codegg_protocol::provider::ProviderConnectionSummaryDto,
+        model: &codegg_protocol::provider::SelectedModelDto,
+    ) -> codegg_protocol::provider::SessionSelectionDto {
+        codegg_protocol::provider::SessionSelectionDto::Selected {
+            connection: Box::new(connection.clone()),
+            model: Box::new(model.clone()),
+            connection_revision: connection.revision,
+            catalog_revision: model.catalog_revision.clone(),
+        }
+    }
+
     fn run_detail_dialog() -> RunDetailDialog {
         RunDetailDialog::new(RunDetailView {
             cell: RunCellView {
@@ -3977,6 +4075,442 @@ mod stale_completion_tests {
                 .iter()
                 .any(|toast| toast.message.contains("wizard name")),
             "the request's earlier name is not authoritative"
+        );
+    }
+
+    #[tokio::test]
+    async fn selected_deepseek_flash_replaces_a_stale_glm_display_after_connection_context() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.set_session(codegg::session::Session {
+            id: "sess-flash".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_models(vec![
+            "zhipu/glm-5.3".to_string(),
+            "deepseek/deepseek-v4.1-flash".to_string(),
+        ]);
+        app.agent_state.current_model = "zhipu/glm-5.3".to_string();
+
+        let connection = connection_summary("conn-deepseek", "deepseek", "DeepSeek");
+        let model = selected_model("conn-deepseek", "deepseek-v4.1-flash");
+        let selection = selected_selection(&connection, &model);
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::SessionSelectionLoaded {
+                session_id: "sess-flash".into(),
+                selection: Some(selection),
+                connections: vec![connection],
+                models: vec![model],
+                focused_connection_id: Some("conn-deepseek".into()),
+                error: None,
+            },
+        )
+        .await;
+
+        assert_eq!(
+            app.agent_state.current_model, "deepseek/deepseek-v4.1-flash",
+            "the selected model must replace the stale catalog display"
+        );
+        assert_eq!(app.active_model(), "deepseek/deepseek-v4.1-flash");
+        assert_eq!(app.agent_state.model_idx, 1);
+        assert_eq!(
+            app.dialog_state.model_dialog.current,
+            "deepseek/deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            app.agent_state
+                .durable_selection
+                .as_ref()
+                .and_then(|selection| selection.connection_id.as_deref()),
+            Some("conn-deepseek")
+        );
+    }
+
+    #[tokio::test]
+    async fn selection_loaded_resolves_the_bound_same_kind_connection() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.set_session(codegg::session::Session {
+            id: "sess-beta".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_models(vec!["opencode_go/model".to_string()]);
+        app.agent_state.current_model = "opencode_go/model".to_string();
+
+        let alpha = connection_summary("conn-alpha", "opencode_go", "alpha");
+        let beta = connection_summary("conn-beta", "opencode_go", "beta");
+        let model = selected_model("conn-beta", "model");
+        let selection = selected_selection(&beta, &model);
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::SessionSelectionLoaded {
+                session_id: "sess-beta".into(),
+                selection: Some(selection),
+                connections: vec![alpha, beta],
+                models: vec![model],
+                focused_connection_id: Some("conn-beta".into()),
+                error: None,
+            },
+        )
+        .await;
+
+        assert_eq!(
+            app.agent_state.current_model, "opencode_go:beta/model",
+            "the display must name the bound connection, not the first sibling"
+        );
+        assert_eq!(app.active_model(), "opencode_go:beta/model");
+    }
+
+    #[tokio::test]
+    async fn a_stale_session_selection_completion_leaves_the_active_display_alone() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.set_session(codegg::session::Session {
+            id: "sess-active".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_models(vec![
+            "deepseek/deepseek-v4.1-flash".to_string(),
+            "opencode_go/mimo-v2.6-flash".to_string(),
+        ]);
+        app.agent_state.current_model = "deepseek/deepseek-v4.1-flash".to_string();
+        app.agent_state.durable_selection = Some(crate::app::state::DurableModelSelection {
+            session_id: Some("sess-active".into()),
+            connection_id: None,
+            connection_display_name: None,
+            provider_kind: "deepseek".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+        });
+
+        let stale_connection = connection_summary("conn-opencode", "opencode_go", "opencode_go");
+        let stale_model = selected_model("conn-opencode", "mimo-v2.6-flash");
+        let stale_selection = selected_selection(&stale_connection, &stale_model);
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::SessionSelectionLoaded {
+                session_id: "sess-stale".into(),
+                selection: Some(stale_selection),
+                connections: vec![stale_connection],
+                models: vec![stale_model],
+                focused_connection_id: Some("conn-opencode".into()),
+                error: None,
+            },
+        )
+        .await;
+
+        assert_eq!(
+            app.agent_state.current_model, "deepseek/deepseek-v4.1-flash",
+            "a completion for a session that is no longer active must not overwrite the display"
+        );
+        assert_eq!(
+            app.agent_state
+                .durable_selection
+                .as_ref()
+                .and_then(|selection| selection.session_id.as_deref()),
+            Some("sess-active")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unselected_active_session_clears_its_stored_model_selection() {
+        use codegg_protocol::provider::SessionSelectionDto;
+
+        let mut app = App::new_for_testing("/tmp".into());
+        app.set_session(codegg::session::Session {
+            id: "sess-unselected".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_models(vec!["deepseek/deepseek-v4.1-flash".to_string()]);
+        app.agent_state.current_model = "deepseek/deepseek-v4.1-flash".to_string();
+        app.agent_state.durable_selection = Some(crate::app::state::DurableModelSelection {
+            session_id: Some("sess-unselected".into()),
+            connection_id: None,
+            connection_display_name: None,
+            provider_kind: "deepseek".into(),
+            model_id: "deepseek-v4.1-flash".into(),
+        });
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::SessionSelectionLoaded {
+                session_id: "sess-unselected".into(),
+                selection: Some(SessionSelectionDto::Unselected {}),
+                connections: Vec::new(),
+                models: Vec::new(),
+                focused_connection_id: None,
+                error: None,
+            },
+        )
+        .await;
+
+        assert!(
+            app.agent_state.durable_selection.is_none(),
+            "an authoritative unselected state must drop the old durable binding"
+        );
+    }
+}
+
+#[cfg(test)]
+mod model_favorites_tests {
+    use super::dispatch_tui_command;
+    use crate::app::{App, TuiCommand, TuiMsg};
+    use crate::components::component::DialogType;
+    use crate::components::dialogs::model::ModelDialog;
+    use codegg_protocol::core::ModelFavoriteDto;
+
+    fn favorite(connection_id: Option<&str>, model_id: &str) -> ModelFavoriteDto {
+        ModelFavoriteDto {
+            connection_id: connection_id.map(str::to_owned),
+            model_id: model_id.to_string(),
+            reasoning: None,
+        }
+    }
+
+    fn dialog_app() -> (App, tokio::sync::mpsc::Receiver<TuiCommand>) {
+        let mut app = App::new_for_testing("/tmp/model-favorites-dispatch".into());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        app.process_msg(TuiMsg::OpenModelDialog);
+        // Drop the open-time read queued by the dialog; these tests inject
+        // completions directly.
+        while rx.try_recv().is_ok() {}
+        (app, rx)
+    }
+
+    fn live_dialog_state(app: &App) -> (Vec<ModelFavoriteDto>, Option<String>) {
+        app.focus_manager
+            .with_dialog::<ModelDialog, _>(DialogType::Model, |dialog| {
+                (
+                    dialog.favorites().to_vec(),
+                    dialog.notice().map(str::to_owned),
+                )
+            })
+            .expect("the model dialog is mounted")
+    }
+
+    #[tokio::test]
+    async fn opening_the_picker_requests_the_daemon_favorites() {
+        let mut app = App::new_for_testing("/tmp/model-favorites-open".into());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        app.process_msg(TuiMsg::OpenModelDialog);
+        let mut queued = Vec::new();
+        while let Ok(cmd) = rx.try_recv() {
+            queued.push(cmd);
+        }
+        assert!(
+            queued
+                .iter()
+                .any(|cmd| matches!(cmd, TuiCommand::ModelFavoritesLoad)),
+            "opening the picker must read the global favorites, got {queued:?}"
+        );
+        assert!(
+            app.focus_manager.has_dialog(DialogType::Model),
+            "the picker is mounted for the favorites read"
+        );
+    }
+
+    #[tokio::test]
+    async fn favorites_load_completion_updates_ui_state_and_both_dialog_copies() {
+        let (mut app, _rx) = dialog_app();
+        let toasts_before = app.messages_state.toasts.history_len();
+        let favorites = vec![favorite(Some("conn-1"), "opencode/mimo")];
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesLoaded {
+                favorites: favorites.clone(),
+                revision: Some(3),
+                error: None,
+            },
+        )
+        .await;
+
+        assert_eq!(app.ui_state.model_favorites, favorites);
+        assert_eq!(app.ui_state.model_favorites_revision, Some(3));
+        assert!(app.ui_state.model_favorites_loaded);
+        assert_eq!(
+            app.dialog_state.model_dialog.favorites(),
+            favorites.as_slice()
+        );
+        assert_eq!(app.dialog_state.model_dialog.notice(), None);
+        assert_eq!(live_dialog_state(&app), (favorites, None));
+        assert_eq!(
+            app.messages_state.toasts.history_len(),
+            toasts_before,
+            "favorites feedback stays in the dialog, not the toast surface"
+        );
+    }
+
+    #[tokio::test]
+    async fn favorites_load_failure_preserves_the_previous_list_and_reports_a_dialog_notice() {
+        let (mut app, _rx) = dialog_app();
+        let previous = vec![favorite(Some("conn-1"), "opencode/mimo")];
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesLoaded {
+                favorites: previous.clone(),
+                revision: Some(2),
+                error: None,
+            },
+        )
+        .await;
+        let toasts_before = app.messages_state.toasts.history_len();
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesLoaded {
+                favorites: Vec::new(),
+                revision: None,
+                error: Some("daemon offline".to_string()),
+            },
+        )
+        .await;
+
+        assert_eq!(
+            app.ui_state.model_favorites, previous,
+            "a failed read must not erase the last daemon-confirmed list"
+        );
+        assert_eq!(app.ui_state.model_favorites_revision, Some(2));
+        assert!(app.ui_state.model_favorites_loaded);
+        assert_eq!(
+            app.dialog_state.model_dialog.notice(),
+            Some("Favorites unavailable: daemon offline")
+        );
+        let (live_favorites, live_notice) = live_dialog_state(&app);
+        assert_eq!(live_favorites, previous);
+        assert_eq!(
+            live_notice.as_deref(),
+            Some("Favorites unavailable: daemon offline")
+        );
+        assert_eq!(app.messages_state.toasts.history_len(), toasts_before);
+    }
+
+    #[tokio::test]
+    async fn favorites_set_completion_applies_the_confirmed_list_and_revision() {
+        let (mut app, _rx) = dialog_app();
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesLoaded {
+                favorites: Vec::new(),
+                revision: Some(1),
+                error: None,
+            },
+        )
+        .await;
+        let confirmed = vec![favorite(None, "deepseek/deepseek-v4.1-flash")];
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesSetFinished {
+                favorites: confirmed.clone(),
+                revision: Some(2),
+                error: None,
+                conflict: false,
+            },
+        )
+        .await;
+
+        assert_eq!(app.ui_state.model_favorites, confirmed);
+        assert_eq!(app.ui_state.model_favorites_revision, Some(2));
+        assert!(app.ui_state.model_favorites_loaded);
+        assert_eq!(
+            app.dialog_state.model_dialog.favorites(),
+            confirmed.as_slice()
+        );
+        assert_eq!(live_dialog_state(&app), (confirmed, None));
+    }
+
+    #[tokio::test]
+    async fn favorites_set_conflict_reloads_instead_of_keeping_the_guessed_list() {
+        let (mut app, mut rx) = dialog_app();
+        let previous = vec![favorite(Some("conn-1"), "opencode/mimo")];
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesLoaded {
+                favorites: previous.clone(),
+                revision: Some(3),
+                error: None,
+            },
+        )
+        .await;
+
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesSetFinished {
+                favorites: Vec::new(),
+                revision: None,
+                error: Some("expected 3, current 4".to_string()),
+                conflict: true,
+            },
+        )
+        .await;
+
+        assert_eq!(
+            app.ui_state.model_favorites, previous,
+            "the conflict must keep the previous confirmed list until the reload"
+        );
+        assert_eq!(app.ui_state.model_favorites_revision, Some(3));
+        assert_eq!(
+            app.dialog_state.model_dialog.notice(),
+            Some("Favorites not saved: expected 3, current 4")
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(TuiCommand::ModelFavoritesLoad)),
+            "a stale revision must enqueue an authoritative reload"
+        );
+
+        let authoritative = vec![favorite(None, "openai/gpt-4.1")];
+        dispatch_tui_command(
+            &mut app,
+            TuiCommand::ModelFavoritesLoaded {
+                favorites: authoritative.clone(),
+                revision: Some(4),
+                error: None,
+            },
+        )
+        .await;
+        assert_eq!(app.ui_state.model_favorites, authoritative);
+        assert_eq!(app.ui_state.model_favorites_revision, Some(4));
+        assert_eq!(live_dialog_state(&app), (authoritative, None));
+    }
+
+    #[tokio::test]
+    async fn favorites_toggle_while_loading_requests_a_reload_and_signals_the_operator() {
+        let (mut app, mut rx) = dialog_app();
+        let favorite = favorite(None, "anthropic/claude");
+
+        app.toggle_model_favorite(favorite);
+
+        assert!(
+            !app.ui_state.model_favorites_loaded,
+            "the toggle must not optimistically mark favorites loaded"
+        );
+        assert!(app.ui_state.model_favorites.is_empty());
+        assert_eq!(
+            app.ui_state.model_favorites_revision, None,
+            "no write happened, so no revision was adopted"
+        );
+        assert_eq!(
+            app.dialog_state.model_dialog.notice(),
+            Some("Favorites are still loading — try again")
+        );
+        assert_eq!(
+            live_dialog_state(&app).1.as_deref(),
+            Some("Favorites are still loading — try again")
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(TuiCommand::ModelFavoritesLoad)),
+            "a toggle before the initial read must request the read, not a write"
         );
     }
 }
