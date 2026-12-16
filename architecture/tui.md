@@ -6567,8 +6567,8 @@ what a key means:
 
 | Mode | Keys |
 |---|---|
-| Normal (the box opens here) | `i`/`a` enter the filter, `↑/↓`/`j`/`k` move across model rows and provider headers, `h`/`l` and `←/→` move the thinking level, `Ctrl+↑/↓` and `PgUp/PgDn` page, `f` toggles the selected model/reasoning combo as a favorite, `Ctrl+f` cycles favorite combos, `Ctrl+r` cycles the highlighted model's reasoning, `Ctrl+m` cycles all filtered models, `Enter` selects a model or collapses/expands the highlighted provider header, `Esc` clears a live filter and closes when there is none |
-| Insert | printable characters type into the filter (including `f`), `Backspace` edits it, `↑/↓` navigate, `←/→` move the thinking level, `Ctrl+f`/`Ctrl+r`/`Ctrl+m` still cycle and never type their letter, `Esc` returns to Normal **with the filter intact** |
+| Normal (the box opens here) | `i`/`a` enter the filter, `↑/↓`/`j`/`k` move across model rows and provider headers, `h`/`l` and `←/→` move the thinking level, `Ctrl+↑/↓` and `PgUp/PgDn` page, `f` toggles the selected model/reasoning combo as a favorite, `Ctrl+f` cycles favorite combos, `Ctrl+r` cycles the highlighted model's reasoning, `Ctrl+p` cycles all filtered models, `Enter` selects a model or collapses/expands the highlighted provider header, `Esc` clears a live filter and closes when there is none |
+| Insert | printable characters type into the filter (including `f`), `Backspace` edits it, `↑/↓` navigate, `←/→` move the thinking level, `Ctrl+f`/`Ctrl+r`/`Ctrl+p` still cycle and never type their letter, `Esc` returns to Normal **with the filter intact** |
 
 Three decisions are load-bearing, and each one is a rule about the
 operator's hands rather than about the code:
@@ -6630,7 +6630,9 @@ favorite combos in order with wrap, expands a collapsed group to reveal the
 target, and reports `No favorites yet — press f on a model to add one` or
 `Favorite unavailable: …` without selecting another model; `Ctrl+r` cycles
 the highlighted model's reasoning level through the same `cycle_level` path
-as `h`/`l`/`←/→`, and `Ctrl+m` cycles all filtered models with wrap. These
+as `h`/`l`/`←/→`, and `Ctrl+p` cycles all filtered models with wrap (`Ctrl+m` is
+byte `0x0D`, Enter, under the chord contract above, so the cycle-all chord uses
+`p`, matching the app's `Ctrl+p` model cycle). These
 chords are handled before the mode match, so Insert keeps typing literal
 `f`/`r`/`m` while the chords still cycle and never enter the filter (or the
 Configure tab's add-model fields).

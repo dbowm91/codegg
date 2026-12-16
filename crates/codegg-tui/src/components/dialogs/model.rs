@@ -1065,7 +1065,7 @@ impl ModelDialog {
                 hint.push("f", "fav")
                     .push("Ctrl+f", "fav")
                     .push("Ctrl+r", "lvl")
-                    .push("Ctrl+m", "model")
+                    .push("Ctrl+p", "model")
                     .push("Enter", "select/collapse")
                     .push("Ctrl+↑/↓", "page")
                     .push("Tab", "configure");
@@ -2341,7 +2341,7 @@ impl Component for ModelDialog {
                     self.cycle_reasoning_shortcut();
                     return None;
                 }
-                crossterm::event::KeyCode::Char('m') => {
+                crossterm::event::KeyCode::Char('p') => {
                     self.cycle_all_models();
                     return None;
                 }
@@ -4343,7 +4343,7 @@ mod mode_and_level_tests {
     }
 
     #[test]
-    fn ctrl_m_cycles_all_filtered_models_and_wraps() {
+    fn ctrl_p_cycles_all_filtered_models_and_wraps() {
         let mut dialog = ModelDialog::new(Arc::new(Theme::default()));
         dialog.set_models(vec![
             "openai/model-a".to_string(),
@@ -4352,15 +4352,15 @@ mod mode_and_level_tests {
         ]);
         dialog.initialize_selection();
         assert_eq!(dialog.selected().as_deref(), Some("anthropic/model-c"));
-        dialog.handle_key(ctrl('m'));
+        dialog.handle_key(ctrl('p'));
         assert_eq!(dialog.selected().as_deref(), Some("openai/model-a"));
-        dialog.handle_key(ctrl('m'));
+        dialog.handle_key(ctrl('p'));
         assert_eq!(dialog.selected().as_deref(), Some("openai/model-b"));
-        dialog.handle_key(ctrl('m'));
+        dialog.handle_key(ctrl('p'));
         assert_eq!(
             dialog.selected().as_deref(),
             Some("anthropic/model-c"),
-            "Ctrl+m wraps back to the first model"
+            "Ctrl+p wraps back to the first model"
         );
 
         dialog.clear_filter();
@@ -4372,11 +4372,11 @@ mod mode_and_level_tests {
         assert_eq!(filtered.len(), 2);
         dialog.handle_key(key(KeyCode::Up));
         assert_eq!(dialog.selected(), None, "the cursor is on the header");
-        dialog.handle_key(ctrl('m'));
+        dialog.handle_key(ctrl('p'));
         assert_eq!(
             dialog.selected().as_deref(),
             Some("openai/model-a"),
-            "from a header Ctrl+m selects the first filtered model"
+            "from a header Ctrl+p selects the first filtered model"
         );
 
         dialog.clear_filter();
@@ -4386,7 +4386,7 @@ mod mode_and_level_tests {
         // Collapse the openai group, then cycle into it: the target expands.
         dialog.handle_key(key(KeyCode::Up));
         dialog.handle_key(key(KeyCode::Enter));
-        dialog.handle_key(ctrl('m'));
+        dialog.handle_key(ctrl('p'));
         assert_eq!(dialog.selected().as_deref(), Some("openai/model-a"));
         assert!(
             !render_to_text(&mut dialog, 100, 20).contains("(collapsed)"),
@@ -4451,7 +4451,7 @@ mod mode_and_level_tests {
             "f fav",
             "Ctrl+f fav",
             "Ctrl+r lvl",
-            "Ctrl+m model",
+            "Ctrl+p model",
             "Enter select/collapse",
             "h/l level",
         ] {
@@ -4469,7 +4469,7 @@ mod mode_and_level_tests {
         dialog.start_adding_model();
         dialog.handle_key(ctrl('f'));
         dialog.handle_key(ctrl('r'));
-        dialog.handle_key(ctrl('m'));
+        dialog.handle_key(ctrl('p'));
         assert_eq!(dialog.new_model_name, "");
         dialog.handle_key(typed('f'));
         assert_eq!(dialog.new_model_name, "f");

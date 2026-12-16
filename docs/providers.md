@@ -459,7 +459,7 @@ name. That name is the connection's identity within the provider:
   collapses or expands its group; `f` favorites the highlighted
   model/reasoning combo, which then appears in the pinned favorites block at
   the top with its provider name. `Ctrl+f` cycles favorites, `Ctrl+r` cycles
-  the highlighted model's reasoning, and `Ctrl+m` cycles all filtered models.
+  the highlighted model's reasoning, and `Ctrl+p` cycles all filtered models.
 - a string addresses one connection: `provider:name/model`. `provider/model`
   still works while exactly one connection of that provider is active.
 

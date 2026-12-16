@@ -366,7 +366,17 @@ def _self_test() -> int:
             tree,
             "crates/codegg-tui/src/components/dialogs/model.rs",
             lambda text: text.replace(
-                "self.cycle_all_models();", "self.set_filter('m');"
+                "self.cycle_all_models();", "self.set_filter('p');"
+            ),
+        )
+
+    def cycling_chord_uses_ctrl_m(tree: Path) -> None:
+        edit(
+            tree,
+            "crates/codegg-tui/src/components/dialogs/model.rs",
+            lambda text: text.replace(
+                "crossterm::event::KeyCode::Char('p') => {\n                    self.cycle_all_models();",
+                "crossterm::event::KeyCode::Char('m') => {\n                    self.cycle_all_models();",
             ),
         )
 
@@ -489,6 +499,12 @@ def _self_test() -> int:
         "chord handler missing self.cycle_all_models",
     )
     case(
+        "a cycling chord uses Ctrl+m (Enter in legacy terminals)",
+        cycling_chord_uses_ctrl_m,
+        1,
+        "must not bind bare Ctrl+m",
+    )
+    case(
         "the favorites block is not painted before the models",
         favorites_extras_missing,
         1,
@@ -515,7 +531,7 @@ def _self_test() -> int:
         for failure in failures:
             print(f"model-select-convergence self-test failed: {failure}")
         return 1
-    print("model-select-convergence self-test ok (20 cases)")
+    print("model-select-convergence self-test ok (21 cases)")
     return 0
 
 
@@ -778,6 +794,15 @@ def main() -> int:
             failures.append(
                 f"model dialog chord handler missing {call} before mode dispatch"
             )
+    if "KeyCode::Char('p')" not in chord_block:
+        failures.append(
+            "model dialog model-cycling chord must use legacy-safe Ctrl+p "
+            "(Ctrl+m is Enter)"
+        )
+    if "KeyCode::Char('m')" in chord_block:
+        failures.append(
+            "model dialog must not bind bare Ctrl+m (0x0D is Enter in legacy terminals)"
+        )
     if "self.toggle_header_collapse(&key);" not in key_body:
         failures.append("Enter on a provider header must toggle collapse")
     favorite_call = "return self.toggle_selected_favorite();"

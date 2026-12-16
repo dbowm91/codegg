@@ -115,11 +115,11 @@ Boxes and filters. In a box, Esc closes from Normal mode in one press, discardin
 | `Enter` | Select the highlighted model, or collapse/expand a highlighted provider header |
 | `Ctrl+f` | Cycle favorite combos (wrapping; an unavailable favorite reports why without selecting another model) |
 | `Ctrl+r` | Cycle the highlighted model's reasoning level |
-| `Ctrl+m` | Cycle all filtered models |
+| `Ctrl+p` | Cycle all filtered models |
 | `i` or `a` | Enter the filter in Insert mode; `Esc` returns to Normal keeping the filter |
 | `Esc` (Normal) | Clear a live filter, or close the picker when there is none |
 
-Favorites are global daemon-owned user preferences and persist across sessions, projects and restarts. The picker does not update favorites optimistically: each toggle sends the last confirmed revision to the daemon, and a concurrent change (`preference_conflict`) shows a notice and reloads the daemon's current list. Provider collapse is local to the open dialog and never removes favorites. In Insert mode, `f`, `r` and `m` type into the filter; the `Ctrl+f`/`Ctrl+r`/`Ctrl+m` chords still cycle. The session panel and status line show the model the daemon actually has selected, including a runtime model the catalog does not list.
+Favorites are global daemon-owned user preferences and persist across sessions, projects and restarts. The picker does not update favorites optimistically: each toggle sends the last confirmed revision to the daemon, and a concurrent change (`preference_conflict`) shows a notice and reloads the daemon's current list. Provider collapse is local to the open dialog and never removes favorites. In Insert mode, `f`, `r` and `p` type into the filter; the `Ctrl+f`/`Ctrl+r`/`Ctrl+p` chords still cycle. The session panel and status line show the model the daemon actually has selected, including a runtime model the catalog does not list.
 
 ## Composer
 
