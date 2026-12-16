@@ -1,6 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 010 — Durable provider registration and OpenScale reasoning wire
 
-Status: active
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/010-status.md`
 
 Repository baseline: `work/workorder2-20261215` at `a9818a64d` (with uncommitted Milestone 005 work)
 

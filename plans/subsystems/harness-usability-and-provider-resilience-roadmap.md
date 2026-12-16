@@ -292,16 +292,17 @@ honestly rather than claimed.
 | 002 | closed | `plans/implementation/harness-usability-and-provider-resilience/002-display-polish-and-subagent-tab.md` | `plans/closure/harness-usability-and-provider-resilience/002-status.md` | — |
 | 003 | closed | `plans/implementation/harness-usability-and-provider-resilience/003-provider-catalog-and-local-connections.md` | `plans/closure/harness-usability-and-provider-resilience/003-status.md` | — |
 | 004 | closed | `plans/implementation/harness-usability-and-provider-resilience/004-eggpass-oauth-providers.md` | `plans/closure/harness-usability-and-provider-resilience/004-status.md` | — |
-| 005 | active | `plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md` | — | ADR-0095; live proof waits on 010 |
+| 005 | closed | `plans/implementation/harness-usability-and-provider-resilience/005-slow-provider-resilience.md` | `plans/closure/harness-usability-and-provider-resilience/005-status.md` | — |
 | 006 | ready | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | — | ADR-0096, ADR-0098 |
 | 007 | ready | `plans/implementation/harness-usability-and-provider-resilience/007-approval-policy-and-live-mode.md` | — | ADR-0097 |
 | 008 | ready | `plans/implementation/harness-usability-and-provider-resilience/008-model-display-and-picker.md` | — | — |
 | 009 | ready | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | 003, 005, 006, 007, 008 |
-| 010 | active | `plans/implementation/harness-usability-and-provider-resilience/010-durable-provider-registration-and-openscale-reasoning-wire.md` | — | Pre-acceptance corrective for 003/005 |
+| 010 | closed | `plans/implementation/harness-usability-and-provider-resilience/010-durable-provider-registration-and-openscale-reasoning-wire.md` | `plans/closure/harness-usability-and-provider-resilience/010-status.md` | — |
 
 ## Source verification
 
 Verified 2026-12-15 against repository baseline `7d6ecfe39` for the named modules, guards and docs
 (see sibling plans for symbol-level evidence); provider and Eggpass endpoint facts were checked
 against the cited external sources in the plans and ADRs. Status rows for 005 and 010 verified
-2026-12-16 against `a9818a64d` plus the uncommitted Milestone 005 changes.
+closed 2026-12-16 against `9d945e8b4` (Milestone 005 + Milestone 010 implementation) and the
+live receipt under `/Users/davidbowman/projects/screenshots/workorder2/receipts/005-slow-provider/`.

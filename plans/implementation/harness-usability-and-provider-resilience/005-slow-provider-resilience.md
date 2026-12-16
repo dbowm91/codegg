@@ -1,6 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 005 — Slow-provider resilience
 
-Status: ready for handoff
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/005-status.md`
 
 Repository baseline: `work/workorder2-20261215` at `7d6ecfe39`
 
