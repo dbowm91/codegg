@@ -729,7 +729,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 19461 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,064 · `src/` 5,608 · `crates/` 9,789, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 19462 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,064 · `src/` 5,609 · `crates/` 9,789, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 307 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 140 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 140 |
 | CI guard scripts | 120 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
@@ -1780,9 +1780,11 @@ On **2026-12-16**, Milestone 006 was re-measured with
 **102 → 104**, and *Test functions* was corrected from a stale **19372** to
 **19461** (4,064 / 5,608 / 9,789 per tree). The pre-milestone tree measured
 **19442** (the prior banked ceiling), so the milestone's 19 net new tests moved
-**19442 → 19461**, and the remaining 70 were existing measurement drift. The
-test-portfolio ceiling was re-banked from 19442 to 19461 after those tests;
-the remaining rows were confirmed unchanged by measurement.
+**19442 → 19461**, and the remaining 70 were existing measurement drift. A final
+paused-time test proving an omitted subagent wall clock outlives the old
+600-second default then moved *Test functions* **19461 → 19462** (4,064 / 5,609 /
+9,789 per tree), and the test-portfolio ceiling was re-banked from 19442 to 19462
+after those tests; the remaining rows were confirmed unchanged by measurement.
 
 Three coverage properties were also verified on the same tree, and each is now enforced by the structure of this document rather than by prose:
 

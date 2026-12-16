@@ -194,6 +194,27 @@ fn resolve_subagent_wall_clock_timeout_secs(
 const SUBAGENT_TIMEOUT_CANCELLATION_GRACE: tokio::time::Duration =
     tokio::time::Duration::from_secs(5);
 
+async fn run_subagent_execution<T, F>(
+    timeout_secs: Option<u64>,
+    cancellation: &tokio::sync::watch::Sender<bool>,
+    execution: F,
+) -> Result<T, Box<dyn std::error::Error + Send + Sync>>
+where
+    F: std::future::Future<Output = Result<T, Box<dyn std::error::Error + Send + Sync>>>,
+{
+    match timeout_secs {
+        Some(seconds) => {
+            run_with_subagent_wall_clock_timeout(
+                tokio::time::Duration::from_secs(seconds),
+                cancellation,
+                execution,
+            )
+            .await
+        }
+        None => execution.await,
+    }
+}
+
 async fn run_with_subagent_wall_clock_timeout<T, F>(
     timeout: tokio::time::Duration,
     cancellation: &tokio::sync::watch::Sender<bool>,
@@ -243,6 +264,20 @@ mod subagent_wall_clock_tests {
             .expect_err("a short explicit timeout is refused")
             .contains("at least 1200"));
         assert!(resolve_subagent_wall_clock_timeout_secs(Some(0), None).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_wall_clock_completes_past_the_old_six_hundred_second_default() {
+        let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
+        let started = tokio::time::Instant::now();
+        let result = run_subagent_execution(None, &cancel_tx, async {
+            tokio::time::sleep(tokio::time::Duration::from_secs(601)).await;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>("finished")
+        })
+        .await
+        .expect("no wall-clock timeout is installed");
+        assert_eq!(result, "finished");
+        assert!(started.elapsed() >= tokio::time::Duration::from_secs(601));
     }
 
     #[tokio::test]
@@ -1685,17 +1720,7 @@ async fn run_subagent_task_with_cancel(
                 scheduled,
                 specialized_cancellation.clone(),
             ));
-            match request.max_wall_clock_secs {
-                Some(timeout_secs) => {
-                    run_with_subagent_wall_clock_timeout(
-                        tokio::time::Duration::from_secs(timeout_secs),
-                        &child_cancel_tx,
-                        execution,
-                    )
-                    .await
-                }
-                None => execution.await,
-            }
+            run_subagent_execution(request.max_wall_clock_secs, &child_cancel_tx, execution).await
         } => {
             match result {
                 Ok((output, report, validation, artifacts, peer_fenced_response_aborted)) => {

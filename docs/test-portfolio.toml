@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19461
+ceiling = 19462
 banked_on = "2026-12-16"
-banked_at = "83a3877ff1576f2c17b07b77edc6522fd4c07b22"
-reason = "Milestone 006 adds execution-autonomy, subagent notification, compaction continuity, and /retry behavior tests."
+banked_at = "81a667051b1e06264cf4c7c8737c545dbc2f5344"
+reason = "Add paused-time proof that an omitted subagent wall clock outlives the old 600-second default."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
