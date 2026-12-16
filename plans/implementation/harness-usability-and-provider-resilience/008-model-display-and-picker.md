@@ -1,6 +1,12 @@
 # Harness Usability and Provider Resilience Milestone 008 — Model display and picker
 
-Status: ready for handoff
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/008-status.md`
+
+Implementation commits: `36ac6bef7` — feat(model): truthful model display and global /models favorites (M008); `1ccb5bdcd` — fix(model): use legacy-safe Ctrl+p for picker model cycling.
+
+Implementation deviation (2026-12-16): the cycle-all-models chord ships as `Ctrl+p` rather than the `Ctrl+m` wording below, because bare `Ctrl+m` is byte `0x0D` (Enter) in legacy terminal encoding under `architecture/tui.md`'s chord contract. The original requirement text is preserved as drafted.
 
 Repository baseline: `work/workorder2-20261215` at `7d6ecfe39`
 
