@@ -409,6 +409,8 @@ Approval and sandbox are separate settings. Approval controls how a request is r
 
 Use `/approval` and `/sandbox` to choose these settings. The CLI equivalents are `--approval-mode` and `--sandbox`. If a required filesystem sandbox cannot be applied, CodeGG refuses to start the target. See [docs/security-semantics.md](security-semantics.md).
 
+A mid-turn change takes effect on the active turn as soon as the daemon confirms it. The status line shows the confirmed mode and sandbox profile (for example `yolo · workspace-write`; Automatic without a configured reviewer adds `(reviewer unavailable)`). Read-only tools and workspace reads and writes inside the authorized roots proceed without prompting when the sandbox profile permits the operation; paths outside the roots, destructive or host-mutating shell operations, sensitive paths and stored denials still escalate or deny under the configured approval mode. Switching to `automatic` or `yolo` dismisses pending approval dialogs because the daemon re-evaluates those waits under the new mode; Automatic re-prompts when the reviewer defers or is unavailable. Switching to `interactive`, or an unrelated policy update while interactive, keeps the mounted dialog and its queue. Approvals that arrive while one is on screen wait in a queue, and answering or denying the visible one promotes the next queued request. A failed or stale policy update leaves the cached policy and pending approvals untouched and reports the error.
+
 ## Shell and terminal
 
 Selecting the Terminal panel loads and paints its shell but leaves the keyboard in
@@ -1268,6 +1270,8 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 - [Daemon](daemon.md)
 
 ## Source verification
+
+Checked 2026-12-16 for mid-turn `/approval` and pending-approval behavior against `crates/codegg-tui/src/app/mod.rs` (`show_permission_dialog`, `dismiss_pending_permissions_for_live_policy`, `promote_next_permission`), `crates/codegg-tui/src/commands/policy.rs` (`apply_policy_updated`, `compact_policy_line`), `crates/codegg-tui/src/app/input.rs` (`TuiMsg::SubmitPermission`), and `src/permission/approval.rs` (`ApprovalRouter::request_human_approval`).
 
 Checked 2026-12-16 for `/retry`, stopped/failed turn state, and failed-subagent notices against `crates/codegg-tui/src/commands/turn_control.rs`, `crates/codegg-tui/src/app/mod.rs::llm_buffer_key_hints`, `crates/codegg-protocol/src/core.rs::CoreRequest::SessionRetry`, `src/core/daemon_turns.rs::resolve_prompt_submit_composition_with_fallback`, `src/core/daemon_commands.rs` (the `retry` command form), and `src/agent/job_notification_recovery.rs`.
 

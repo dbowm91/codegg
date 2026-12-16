@@ -94,6 +94,22 @@ An advisory signal resolves under the active `approval_mode`: `interactive`
 prompts you, `automatic` routes to the bounded reviewer, and `yolo`
 auto-approves escalations while explicit text denies and the sandbox still apply.
 
+### Sandbox-scoped approvals and live policy
+
+Under `interactive` and `automatic`, read-only tools and structured workspace
+reads and writes inside the authorized roots do not prompt when the sandbox
+profile permits the operation. Paths outside those roots, destructive or
+host-mutating shell operations, sensitive paths, security escalations,
+explicit policy rules and stored decisions still escalate or deny under the
+configured approval mode. A stored Deny, hard security Deny and a configured
+`block_on_definite` preflight policy are never bypassed by sandbox auto-allow,
+`automatic` or `yolo`. A command preflight finding requests review only when
+it is an explicit escalation finding (`Warn` or `Block`); informational
+`Annotate` findings and clean runs never escalate on their own. Changing
+`/approval` or `/sandbox` takes effect on the active turn at the next
+permission decision and re-evaluates pending approvals; completed calls keep
+the policy they were decided under.
+
 ## Security Tool
 
 The `security` tool provides deterministic analysis:
@@ -181,3 +197,10 @@ in `assets/agents/security-review.toml`.
 Correction: `deny_critical_commands` defaults to unset, so critical-command
 denial is opt-in and best-effort (`crates/codegg-config/src/schema.rs`,
 `src/security/policy.rs`).
+
+Checked 2026-12-16 for sandbox-scoped approval and live policy against
+`PermissionChecker::check_sandbox_scoped`, `check_sandbox_scoped_mutation`,
+`src/agent/tool_batch.rs` (`preflight_requires_escalation`,
+`reroute_after_live_policy_change`), `src/permission/approval.rs`
+(`ApprovalRouter::request_human_approval`), and
+`crates/codegg-core/src/approval.rs` (`LivePolicyRegistry`).

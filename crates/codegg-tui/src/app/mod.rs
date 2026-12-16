@@ -13052,6 +13052,46 @@ impl App {
         self.mount_permission_dialog(perm_id, request);
     }
 
+    /// Dismiss visible and queued permission dialogs whose daemon-side wait
+    /// was re-evaluated by a live policy change to Automatic or YOLO.
+    ///
+    /// The daemon remains the authority: Automatic re-prompts if the
+    /// reviewer defers or is unavailable, and YOLO resolves eligible
+    /// escalations outright. Without this cleanup an approval that has
+    /// already resolved would stay mounted below the policy info dialog and
+    /// could not be answered afterwards.
+    pub fn dismiss_pending_permissions_for_live_policy(
+        &mut self,
+        mode: codegg_core::approval::ApprovalMode,
+    ) {
+        use codegg_core::approval::ApprovalMode;
+        if !matches!(mode, ApprovalMode::Automatic | ApprovalMode::Yolo) {
+            return;
+        }
+        if self.dialog_state.permission_dialog.is_none()
+            && self.dialog_state.permission_queue.is_empty()
+        {
+            return;
+        }
+        self.dialog_state.permission_dialog = None;
+        self.dialog_state.permission_perm_id = None;
+        self.dialog_state.permission_queue.clear();
+        let was_top = self.focus_manager.active_dialog_type()
+            == crate::components::component::DialogType::Permission;
+        self.focus_manager
+            .pop_dialog(crate::components::component::DialogType::Permission);
+        if was_top {
+            let active_type = self.focus_manager.active_dialog_type();
+            self.ui_state.dialog = if active_type != crate::components::component::DialogType::None
+            {
+                Dialog::from(active_type)
+            } else {
+                Dialog::None
+            };
+        }
+        self.sync_pending_permission_markers();
+    }
+
     /// Put a request on screen. Callers must have decided that nothing is
     /// showing; [`Self::show_permission_dialog`] owns that arbitration.
     fn mount_permission_dialog(

@@ -624,6 +624,8 @@ impl AgentLoop {
                 approval_mode: codegg_core::approval::ApprovalMode::Interactive,
                 sandbox_profile: codegg_core::approval::SandboxProfile::WorkspaceWrite,
                 network_intent: codegg_core::approval::NetworkIntent::LegacyUnrestricted,
+                live_policy: None,
+                policy_principal_id: None,
             },
             lifecycle: TurnLifecycle::new(),
             state: AgentLoopState {
@@ -1273,13 +1275,47 @@ impl AgentLoop {
         self.services.network_intent = intent;
     }
 
-    /// Capture the immutable effective execution-policy snapshot for
-    /// the turn/accepted-tool-batch boundary. Mode changes after capture
-    /// apply on the next boundary and cannot retroactively bless pending
-    /// actions.
+    /// Attach the daemon-owned live policy handle for `principal_id`.
+    ///
+    /// Every permission decision and pending human wait reads the current
+    /// published revision, so a mid-turn `/approval` change applies without
+    /// waiting for the next turn admission. Without this handle the loop uses
+    /// the fixed fields captured at construction.
+    pub fn set_live_policy(
+        &mut self,
+        registry: Arc<codegg_core::approval::LivePolicyRegistry>,
+        principal_id: String,
+    ) {
+        self.services.live_policy = Some(registry);
+        self.services.policy_principal_id = Some(principal_id);
+    }
+
+    /// Capture the effective execution-policy snapshot for a permission
+    /// decision. With a live policy handle this reads the current published
+    /// revision; without one it captures the loop's fixed policy fields.
+    /// Completed calls keep the snapshot they were accepted under, so a
+    /// later change is never applied retroactively.
     pub(super) fn capture_execution_snapshot(
         &self,
     ) -> codegg_core::approval::ExecutionPolicySnapshot {
+        if let (Some(registry), Some(principal_id)) = (
+            &self.services.live_policy,
+            &self.services.policy_principal_id,
+        ) {
+            if let Some(live) = registry.current(principal_id) {
+                return codegg_core::approval::ExecutionPolicySnapshot::capture(
+                    live.approval_mode,
+                    live.sandbox_profile,
+                    Some(principal_id.clone()),
+                    Some(self.session_id.clone()),
+                    Some(self.state.current_agent.clone()),
+                    Some(live.policy_revision()),
+                    None,
+                )
+                .with_network_intent(live.network_intent)
+                .expect("live network intent remains within its immutable ceiling");
+            }
+        }
         codegg_core::approval::ExecutionPolicySnapshot::capture(
             self.services.approval_mode,
             self.services.sandbox_profile,

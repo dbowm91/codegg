@@ -19,6 +19,11 @@ pub struct CoreDaemon {
     /// or generated on demand by [`Self::with_deps`].
     pub generation: String,
     pub pool: Option<sqlx::SqlitePool>,
+    /// Daemon-owned live runtime policy projection (approval mode, sandbox
+    /// profile, network intent), principal-scoped and revision-checked.
+    /// Active turns read it at each permission decision so `/approval`
+    /// changes apply mid-turn.
+    pub live_policy: Arc<codegg_core::approval::LivePolicyRegistry>,
     pub deps: CoreRuntimeDeps,
     /// The capability advertisement this
     /// daemon serves and enforces.
@@ -8767,5 +8772,261 @@ mod tests {
         } else {
             std::env::remove_var("OPENAI_API_KEY");
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn runtime_policy_set_publishes_live_policy_and_rejects_stale_revisions() {
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
+        let principal = daemon
+            .request_authority_for_client("local-daemon")
+            .principal_id()
+            .as_str()
+            .to_owned();
+
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-1".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("yolo".to_string()),
+                    sandbox_profile: None,
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("runtime policy update");
+        let preference = match response {
+            CoreResponse::ApprovalPreference { preference } => preference,
+            other => panic!("unexpected runtime policy response: {other:?}"),
+        };
+        assert_eq!(preference.revision, 1);
+        assert_eq!(
+            preference.approval_mode,
+            crate::protocol::core::ApprovalModeDto::Yolo
+        );
+        assert_eq!(
+            preference.sandbox_profile,
+            crate::protocol::core::SandboxProfileDto::WorkspaceWrite
+        );
+        let live = daemon
+            .live_policy
+            .current(&principal)
+            .expect("runtime policy update must publish the live projection");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Yolo
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::WorkspaceWrite
+        );
+        assert_eq!(live.revision, 1);
+        assert_eq!(live.policy_revision(), "runtime:1");
+
+        let stale = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-stale".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("interactive".to_string()),
+                    sandbox_profile: None,
+                    expected_revision: Some(0),
+                },
+            ))
+            .await
+            .expect("stale runtime policy update");
+        assert!(
+            matches!(
+                stale,
+                CoreResponse::Error { ref code, .. } if code == "preference_conflict"
+            ),
+            "a stale revision must be rejected with a typed conflict, got {stale:?}"
+        );
+        let unchanged = daemon
+            .live_policy
+            .current(&principal)
+            .expect("live policy remains published");
+        assert_eq!(unchanged.revision, 1);
+        assert_eq!(
+            unchanged.approval_mode,
+            codegg_core::approval::ApprovalMode::Yolo
+        );
+        let stored = codegg_core::approval::RuntimePreferenceStore::new(pool)
+            .get(&principal)
+            .await
+            .unwrap()
+            .expect("stored preference");
+        assert_eq!(stored.revision, 1);
+
+        let next = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-2".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("interactive".to_string()),
+                    sandbox_profile: Some("full_host".to_string()),
+                    expected_revision: Some(1),
+                },
+            ))
+            .await
+            .expect("current runtime policy update");
+        let preference = match next {
+            CoreResponse::ApprovalPreference { preference } => preference,
+            other => panic!("unexpected runtime policy response: {other:?}"),
+        };
+        assert_eq!(preference.revision, 2);
+        assert_eq!(
+            preference.approval_mode,
+            crate::protocol::core::ApprovalModeDto::Interactive
+        );
+        assert_eq!(
+            preference.sandbox_profile,
+            crate::protocol::core::SandboxProfileDto::FullHost
+        );
+        let live = daemon
+            .live_policy
+            .current(&principal)
+            .expect("live projection advances");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Interactive
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::FullHost
+        );
+        assert_eq!(live.revision, 2);
+        assert_eq!(live.policy_revision(), "runtime:2");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn legacy_approval_mode_set_still_publishes_live_policy() {
+        let daemon = test_daemon().await;
+        let principal = daemon
+            .request_authority_for_client("local-daemon")
+            .principal_id()
+            .as_str()
+            .to_owned();
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-legacy-approval-set".into(),
+                CoreRequest::ApprovalModeSet {
+                    approval_mode: "automatic".to_string(),
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("legacy approval mode set");
+        match response {
+            CoreResponse::ApprovalPreference { preference } => {
+                assert_eq!(preference.revision, 1);
+                assert_eq!(
+                    preference.approval_mode,
+                    crate::protocol::core::ApprovalModeDto::Automatic
+                );
+            }
+            other => panic!("unexpected legacy approval response: {other:?}"),
+        }
+        let live = daemon
+            .live_policy
+            .current(&principal)
+            .expect("legacy path must publish the live projection");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Automatic
+        );
+        assert_eq!(live.policy_revision(), "runtime:1");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn runtime_policy_reloads_from_persisted_preference_on_daemon_restart() {
+        let pool = in_memory_pool().await;
+        let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
+        let principal = daemon
+            .request_authority_for_client("local-daemon")
+            .principal_id()
+            .as_str()
+            .to_owned();
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "req-runtime-policy-persist".into(),
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some("automatic".to_string()),
+                    sandbox_profile: Some("read_only".to_string()),
+                    expected_revision: None,
+                },
+            ))
+            .await
+            .expect("persist runtime policy");
+        match response {
+            CoreResponse::ApprovalPreference { preference } => {
+                assert_eq!(preference.revision, 1);
+                assert_eq!(
+                    preference.approval_mode,
+                    crate::protocol::core::ApprovalModeDto::Automatic
+                );
+                assert_eq!(
+                    preference.sandbox_profile,
+                    crate::protocol::core::SandboxProfileDto::ReadOnly
+                );
+            }
+            other => panic!("unexpected runtime policy response: {other:?}"),
+        }
+        drop(daemon);
+
+        let restarted = CoreDaemon::new(Some(pool), None, None);
+        assert!(
+            restarted.live_policy.current(&principal).is_none(),
+            "a new process must rebuild its live projection from persisted state"
+        );
+        let seeded = restarted.seed_live_policy_for_principal(&principal).await;
+        assert_eq!(
+            seeded.0,
+            Some(codegg_core::approval::ApprovalMode::Automatic)
+        );
+        assert_eq!(
+            seeded.1,
+            Some(codegg_core::approval::SandboxProfile::ReadOnly)
+        );
+        assert_eq!(
+            seeded.2,
+            Some(codegg_core::approval::NetworkIntent::LegacyUnrestricted)
+        );
+        let live = restarted
+            .live_policy
+            .current(&principal)
+            .expect("restart must rebuild the live projection");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Automatic
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::ReadOnly
+        );
+        assert_eq!(live.revision, 1);
+        assert_eq!(live.policy_revision(), "runtime:1");
+
+        let fresh = CoreDaemon::new(Some(in_memory_pool().await), None, None);
+        let defaults = fresh
+            .seed_live_policy_for_principal("fresh-principal")
+            .await;
+        assert_eq!(defaults, (None, None, None));
+        let live = fresh
+            .live_policy
+            .current("fresh-principal")
+            .expect("absent preference must seed the defaults");
+        assert_eq!(
+            live.approval_mode,
+            codegg_core::approval::ApprovalMode::Interactive
+        );
+        assert_eq!(
+            live.sandbox_profile,
+            codegg_core::approval::SandboxProfile::WorkspaceWrite
+        );
+        assert_eq!(
+            live.network_intent,
+            codegg_core::approval::NetworkIntent::LegacyUnrestricted
+        );
+        assert_eq!(live.revision, 0);
+        assert_eq!(live.policy_revision(), "runtime:0");
     }
 }

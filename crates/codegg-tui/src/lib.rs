@@ -3199,6 +3199,266 @@ mod async_cmd_tests {
         assert!(!changed);
         assert_eq!(app.session_state.session_status, SessionStatus::Working);
     }
+
+    fn live_policy_preference(
+        mode: codegg::protocol::core::ApprovalModeDto,
+        profile: codegg::protocol::core::SandboxProfileDto,
+        revision: u64,
+    ) -> codegg::protocol::core::RuntimePreferenceDto {
+        codegg::protocol::core::RuntimePreferenceDto {
+            principal_id: "local-owner".to_string(),
+            approval_mode: mode,
+            sandbox_profile: profile,
+            network_intent: codegg::protocol::core::NetworkIntentDto::LegacyUnrestricted,
+            revision,
+            updated_at_ms: 1,
+            last_provider_connection_id: None,
+            last_model_id: None,
+            last_task_provider_connection_id: None,
+            last_task_model_id: None,
+            reasoning_selection: None,
+        }
+    }
+
+    fn live_policy_snapshot(
+        mode: codegg::protocol::core::ApprovalModeDto,
+        profile: codegg::protocol::core::SandboxProfileDto,
+        revision: u64,
+    ) -> codegg::protocol::core::ExecutionPolicySnapshotDto {
+        codegg::protocol::core::ExecutionPolicySnapshotDto {
+            approval_mode: mode,
+            sandbox_profile: profile,
+            network_intent: codegg::protocol::core::NetworkIntentDto::LegacyUnrestricted,
+            principal_id: Some("local-owner".to_string()),
+            session_id: None,
+            agent_id: None,
+            policy_revision: Some(format!("runtime:{revision}")),
+            reviewer_config_id: None,
+            captured_at_ms: 1,
+            sandbox_enforcement: None,
+            reviewer_available: false,
+            reviewer_detail: String::new(),
+        }
+    }
+
+    #[test]
+    fn live_policy_escalation_dismisses_pending_permission_dialogs() {
+        use codegg::protocol::core::{ApprovalModeDto, SandboxProfileDto};
+        for (mode, label) in [
+            (ApprovalModeDto::Automatic, "automatic"),
+            (ApprovalModeDto::Yolo, "yolo"),
+        ] {
+            let mut app = make_test_app();
+            app.show_permission_dialog("perm-1".into(), approval("bash", None));
+            app.show_permission_dialog("perm-2".into(), approval("edit", None));
+            assert_eq!(
+                app.focus_manager.active_dialog_type(),
+                crate::components::component::DialogType::Permission
+            );
+
+            let request_id = app.policy_ui.request.begin();
+            crate::commands::policy::apply_policy_updated(
+                &mut app,
+                request_id,
+                Some(live_policy_preference(
+                    mode,
+                    SandboxProfileDto::WorkspaceWrite,
+                    2,
+                )),
+                Some(live_policy_snapshot(
+                    mode,
+                    SandboxProfileDto::WorkspaceWrite,
+                    2,
+                )),
+                None,
+            );
+
+            assert!(
+                app.dialog_state.permission_dialog.is_none(),
+                "{label}: the visible approval dialog must be dismissed after live re-evaluation"
+            );
+            assert!(
+                app.dialog_state.permission_perm_id.is_none(),
+                "{label}: a dismissed dialog must not keep claiming a pending id"
+            );
+            assert!(
+                app.dialog_state.permission_queue.is_empty(),
+                "{label}: queued approvals resolved by the live change must be dismissed"
+            );
+            assert!(
+                app.pending_permission_for_tool("bash").is_none(),
+                "{label}: bash must have no answerable approval left"
+            );
+            assert!(
+                app.pending_permission_for_tool("edit").is_none(),
+                "{label}: edit must have no answerable approval left"
+            );
+            assert_eq!(
+                app.focus_manager.active_dialog_type(),
+                crate::components::component::DialogType::Control,
+                "{label}: the policy info dialog must be on top afterwards"
+            );
+            let line = app.policy_ui.status_line().expect("policy status line");
+            let expected_line = match mode {
+                ApprovalModeDto::Automatic => "automatic · workspace-write (reviewer unavailable)",
+                ApprovalModeDto::Yolo => "yolo · workspace-write",
+                ApprovalModeDto::Interactive => "interactive · workspace-write",
+            };
+            assert_eq!(line, expected_line);
+            assert_eq!(
+                app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+                Some(2)
+            );
+        }
+    }
+
+    #[test]
+    fn a_live_interactive_policy_update_keeps_pending_permission_dialogs() {
+        use codegg::protocol::core::{ApprovalModeDto, SandboxProfileDto};
+        let mut app = make_test_app();
+        app.show_permission_dialog("perm-1".into(), approval("bash", None));
+        app.show_permission_dialog("perm-2".into(), approval("edit", None));
+
+        let request_id = app.policy_ui.request.begin();
+        crate::commands::policy::apply_policy_updated(
+            &mut app,
+            request_id,
+            Some(live_policy_preference(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                3,
+            )),
+            Some(live_policy_snapshot(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                3,
+            )),
+            None,
+        );
+
+        assert_eq!(
+            app.dialog_state.permission_perm_id.as_deref(),
+            Some("perm-1"),
+            "interactive mode keeps the approval the user is looking at"
+        );
+        assert_eq!(
+            app.dialog_state
+                .permission_queue
+                .iter()
+                .map(|pending| pending.perm_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["perm-2"],
+            "interactive mode keeps queued approvals"
+        );
+        assert!(
+            app.dialog_state.permission_dialog.is_some(),
+            "interactive mode must not dismiss the mounted approval"
+        );
+        assert_eq!(
+            app.pending_permission_for_tool("bash").as_deref(),
+            Some("perm-1")
+        );
+        let line = app.policy_ui.status_line().expect("policy status line");
+        assert_eq!(line, "interactive · workspace-write");
+    }
+
+    #[test]
+    fn a_failed_policy_update_keeps_pending_approvals_and_cached_policy() {
+        use codegg::protocol::core::{ApprovalModeDto, SandboxProfileDto};
+        let mut app = make_test_app();
+        let request_id = app.policy_ui.request.begin();
+        crate::commands::policy::apply_policy_updated(
+            &mut app,
+            request_id,
+            Some(live_policy_preference(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                1,
+            )),
+            Some(live_policy_snapshot(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                1,
+            )),
+            None,
+        );
+        app.show_permission_dialog("perm-1".into(), approval("bash", None));
+
+        let request_id = app.policy_ui.request.begin();
+        crate::commands::policy::apply_policy_updated(
+            &mut app,
+            request_id,
+            None,
+            None,
+            Some("preference_conflict: stale preference revision".to_string()),
+        );
+
+        assert_eq!(
+            app.dialog_state.permission_perm_id.as_deref(),
+            Some("perm-1"),
+            "a failed policy update must not dismiss a still-pending approval"
+        );
+        assert_eq!(
+            app.pending_permission_for_tool("bash").as_deref(),
+            Some("perm-1")
+        );
+        assert_eq!(
+            app.policy_ui.status_line().as_deref(),
+            Some("interactive · workspace-write"),
+            "a failed update must leave the previously confirmed policy cached"
+        );
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(1)
+        );
+        assert!(
+            app.messages_state
+                .toasts
+                .iter()
+                .any(|toast| toast.message.contains("preference_conflict")),
+            "the conflict must be surfaced to the user"
+        );
+    }
+
+    #[test]
+    fn denying_a_visible_approval_promotes_the_next_queued_request() {
+        let mut app = make_test_app();
+        app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
+            endpoint: "ws://127.0.0.1:8080".into(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        app.remote_send_tx = Some(tx);
+        app.show_permission_dialog("perm-1".into(), approval("bash", None));
+        app.show_permission_dialog("perm-2".into(), approval("edit", None));
+
+        app.process_msg(crate::app::TuiMsg::SubmitPermission { choice_index: 2 });
+
+        match rx.try_recv().expect("denial must reach the remote channel") {
+            codegg::protocol::tui::TuiMessage::PermissionResponse { id, choice } => {
+                assert_eq!(id, "perm-1");
+                assert_eq!(choice, "deny", "choice index 2 must be a one-shot denial");
+            }
+            other => panic!("expected a PermissionResponse, got {other:?}"),
+        }
+        assert_eq!(
+            app.dialog_state.permission_perm_id.as_deref(),
+            Some("perm-2"),
+            "the next queued request must be visible after the denial"
+        );
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::Permission,
+            "the promoted approval must keep the permission dialog on top"
+        );
+        assert!(
+            app.dialog_state.permission_queue.is_empty(),
+            "the answered denial must not be requeued by close_dialog"
+        );
+        assert!(
+            app.pending_permission_for_tool("bash").is_none(),
+            "the denied request must not remain answerable"
+        );
+    }
 }
 pub mod document_session;
 pub mod editor;

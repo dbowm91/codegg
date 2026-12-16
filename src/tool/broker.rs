@@ -1855,6 +1855,7 @@ mod tests {
                 command_preflight: Some(super::super::authorization::CommandPreflightResult {
                     blocked: false,
                     summary: Some("bounded advisory".into()),
+                    escalation: None,
                 }),
                 scratch_scope: None,
             });

@@ -6,6 +6,8 @@ use codegg_protocol::core::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 
 use crate::error::StorageError;
 
@@ -616,6 +618,137 @@ impl ExecutionPolicySnapshot {
             reviewer_config_id: self.reviewer_config_id.clone(),
             captured_at_ms: now_millis(),
         })
+    }
+}
+
+/// A live, principal-scoped policy value read by active turns at each
+/// permission decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivePolicy {
+    pub approval_mode: ApprovalMode,
+    pub sandbox_profile: SandboxProfile,
+    pub network_intent: NetworkIntent,
+    pub revision: u64,
+}
+
+impl LivePolicy {
+    /// Snapshot revision string for this live policy. A permission receipt
+    /// names the revision it was decided under, so a policy change during
+    /// review invalidates a stale acceptance.
+    pub fn policy_revision(&self) -> String {
+        format!("runtime:{}", self.revision)
+    }
+}
+
+struct LivePolicyInner {
+    policies: RwLock<HashMap<String, LivePolicy>>,
+    generation: tokio::sync::watch::Sender<u64>,
+}
+
+/// Daemon-owned live projection of the persisted runtime policy.
+///
+/// The durable [`RuntimePreferenceStore`] is the persistence and
+/// compare-and-set authority. This registry is the in-memory fan-out active
+/// turns read at each permission decision, so a `RuntimePolicySet` change
+/// takes effect without waiting for the next turn admission. A publish with a
+/// stale or conflicting revision is ignored, so an out-of-order update can
+/// never overwrite newer policy.
+#[derive(Clone)]
+pub struct LivePolicyRegistry {
+    inner: Arc<LivePolicyInner>,
+}
+
+impl std::fmt::Debug for LivePolicyRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LivePolicyRegistry").finish_non_exhaustive()
+    }
+}
+
+impl Default for LivePolicyRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LivePolicyRegistry {
+    pub fn new() -> Self {
+        let (generation, _) = tokio::sync::watch::channel(0u64);
+        Self {
+            inner: Arc::new(LivePolicyInner {
+                policies: RwLock::new(HashMap::new()),
+                generation,
+            }),
+        }
+    }
+
+    /// Publish a persisted preference for `principal_id`.
+    ///
+    /// Returns `false` when the revision is stale or conflicts at the same
+    /// revision; the live value is unchanged in that case.
+    pub fn publish(&self, principal_id: &str, preference: &RuntimePreference) -> bool {
+        self.publish_parts(
+            principal_id,
+            preference.effective_approval_mode(),
+            preference.effective_sandbox_profile(),
+            preference.effective_network_intent(),
+            preference.revision,
+        )
+    }
+
+    /// Publish explicit policy values for `principal_id`.
+    ///
+    /// Revisions are monotonic: an older revision is rejected, and the same
+    /// revision with different values is a conflict and rejected.
+    pub fn publish_parts(
+        &self,
+        principal_id: &str,
+        approval_mode: ApprovalMode,
+        sandbox_profile: SandboxProfile,
+        network_intent: NetworkIntent,
+        revision: u64,
+    ) -> bool {
+        if principal_id.trim().is_empty() {
+            return false;
+        }
+        let Ok(mut guard) = self.inner.policies.write() else {
+            return false;
+        };
+        if let Some(existing) = guard.get(principal_id) {
+            if revision < existing.revision {
+                return false;
+            }
+            if revision == existing.revision {
+                return existing.approval_mode == approval_mode
+                    && existing.sandbox_profile == sandbox_profile
+                    && existing.network_intent == network_intent;
+            }
+        }
+        guard.insert(
+            principal_id.to_owned(),
+            LivePolicy {
+                approval_mode,
+                sandbox_profile,
+                network_intent,
+                revision,
+            },
+        );
+        drop(guard);
+        self.inner.generation.send_modify(|generation| {
+            *generation = generation.wrapping_add(1);
+        });
+        true
+    }
+
+    /// Read the current live policy for `principal_id`.
+    pub fn current(&self, principal_id: &str) -> Option<LivePolicy> {
+        let guard = self.inner.policies.read().ok()?;
+        guard.get(principal_id).cloned()
+    }
+
+    /// Subscribe to the change generation. Pending approval waits re-read
+    /// [`Self::current`] after a change and resolve under the new policy.
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.generation.subscribe()
     }
 }
 
@@ -2858,5 +2991,30 @@ mod tests {
         for forbidden in ["token", "secret", "api_key", "apikey", "bearer", "password"] {
             assert!(!raw.contains(forbidden), "preference leaks {forbidden}");
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn legacy_preference_rows_publish_effective_defaults_to_the_live_policy() {
+        let store = RuntimePreferenceStore::new(temp_pool().await);
+        // A legacy writer sets only the approval mode: the sandbox and
+        // network columns stay absent on the existing preference row.
+        let written = store
+            .set_approval_mode("legacy-owner", ApprovalMode::Yolo, None)
+            .await
+            .unwrap();
+        assert_eq!(written.sandbox_profile, None);
+        assert_eq!(written.network_intent, None);
+
+        let loaded = store.get("legacy-owner").await.unwrap().unwrap();
+        let registry = LivePolicyRegistry::new();
+        assert!(registry.publish("legacy-owner", &loaded));
+        let live = registry
+            .current("legacy-owner")
+            .expect("legacy preference must load into the live projection");
+        assert_eq!(live.approval_mode, ApprovalMode::Yolo);
+        assert_eq!(live.sandbox_profile, SandboxProfile::WorkspaceWrite);
+        assert_eq!(live.network_intent, NetworkIntent::LegacyUnrestricted);
+        assert_eq!(live.revision, loaded.revision);
+        assert_eq!(live.policy_revision(), "runtime:1");
     }
 }

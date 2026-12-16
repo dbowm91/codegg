@@ -307,6 +307,11 @@ pub struct TurnRunInput {
     /// Principal network intent, captured with the immutable turn
     /// policy and passed to canonical process owners.
     pub network_intent: Option<codegg_core::approval::NetworkIntent>,
+    /// Daemon-owned live policy projection. When present, permission
+    /// decisions and pending approvals observe mid-turn /approval changes.
+    pub live_policy: Option<std::sync::Arc<codegg_core::approval::LivePolicyRegistry>>,
+    /// Principal key for `live_policy`.
+    pub policy_principal_id: Option<String>,
     /// Runtime inference feedback bound to one concrete durable provider
     /// connection revision. `None` when the turn is not bound to a durable
     /// connection, in which case no credential verdict is inferred or
@@ -553,6 +558,8 @@ impl TurnRuntime for DefaultTurnRuntime {
             approval_mode,
             sandbox_profile,
             network_intent,
+            live_policy,
+            policy_principal_id,
             credential_observer,
             shared_job_notification_service,
             shared_ci_watch_service,
@@ -1194,6 +1201,8 @@ impl TurnRuntime for DefaultTurnRuntime {
             approval_mode,
             sandbox_profile,
             network_intent,
+            live_policy,
+            policy_principal_id,
             credential_observer,
             // The turn's process admission policy.
             process_admission: process_admission.clone(),

@@ -980,6 +980,7 @@ impl CoreDaemon {
             daemon_id,
             generation,
             pool: deps.pool.clone(),
+            live_policy: Arc::new(codegg_core::approval::LivePolicyRegistry::new()),
             collaboration: Arc::new(
                 codegg_core::collaboration::CollaborationService::with_defaults(deps.pool.clone()),
             ),

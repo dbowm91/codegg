@@ -177,12 +177,33 @@ pub fn tool_category_for_name(name: &str) -> ToolCategory {
         | "context_read"
         | "extension_search"
         | "todoread"
-        | "present" => ToolCategory::ReadOnly,
-        "extension_install_request" => ToolCategory::SafeMutating,
+        | "present"
+        | "unit_convert"
+        | "browser"
+        | "git_read"
+        | "git_query"
+        | "text_replace_check"
+        | "validate_json"
+        | "config_preflight"
+        | "text_equal"
+        | "identifier_inspect"
+        | "text_diff_explain"
+        | "text_fingerprint"
+        | "text_inspect"
+        | "command_preflight"
+        | "path_normalize"
+        | "math_eval"
+        | "validate_toml"
+        | "review"
+        | "lsp_read"
+        | "text_security_inspect"
+        | "structured_data_compare"
+        | "tool_program" => ToolCategory::ReadOnly,
+        "extension_install_request" | "skill_proposal" => ToolCategory::SafeMutating,
         // Safe-mutating (in-app state only)
         "todowrite" | "question" | "invalid" => ToolCategory::SafeMutating,
         // Shell
-        "bash" | "terminal" | "test" | "python_script" | "job" | "ci_watch" => {
+        "bash" | "test" | "python_script" | "job" | "ci_watch" | "verify" => {
             ToolCategory::ShellExec
         }
         // Explicit checked LSP preview application is a filesystem
@@ -1204,10 +1225,24 @@ impl PermissionChecker {
         path: Option<&str>,
         session_id: Option<&str>,
     ) -> PermissionResult {
+        self.check_with_category(tool, tool_category_for_name(tool), path, session_id)
+            .await
+    }
+
+    /// Permission check using the tool's **declared** category from its
+    /// [`crate::tool::Tool`] instance, the single classification authority.
+    /// The name map remains the fallback for callers without a registry.
+    pub async fn check_with_category(
+        &self,
+        tool: &str,
+        category: ToolCategory,
+        path: Option<&str>,
+        session_id: Option<&str>,
+    ) -> PermissionResult {
         // Read-only and safe-mutating tools never require permission.
         // Persistent Deny decisions in the store still take precedence
         // (so the user can explicitly revoke a previously-allowed tool).
-        if tool_category_for_name(tool).is_permission_free() {
+        if category.is_permission_free() {
             {
                 let store = self.store.read().await;
                 if let Some(PermissionLevel::Deny) = store.get_decision(tool, path, session_id) {
@@ -1296,23 +1331,102 @@ impl PermissionChecker {
         }
     }
 
+    /// Sandbox-scoped permission decision for a permission-free tool.
+    ///
+    /// A read-only tool auto-allows when its filesystem target is inside the
+    /// allowed roots (or the tool has no filesystem target); SafeMutating
+    /// in-app tools always auto-allow. A read outside the allowed roots stays
+    /// on the ordinary decision path so an explicit stored/operator decision
+    /// wins and an unconfigured request escalates to approval. Stored Deny and
+    /// hard policy denials always win.
+    pub async fn check_sandbox_scoped(
+        &self,
+        tool: &str,
+        category: ToolCategory,
+        path: Option<&str>,
+        session_id: Option<&str>,
+        allowed_roots: &[&Path],
+    ) -> PermissionResult {
+        if !category.is_permission_free() {
+            return self
+                .check_with_category(tool, category, path, session_id)
+                .await;
+        }
+
+        {
+            let store = self.store.read().await;
+            if let Some(PermissionLevel::Deny) = store.get_decision(tool, path, session_id) {
+                return PermissionResult::Deny;
+            }
+        }
+        if self.effective_policy_denies(tool, path, None).await
+            || (self.legacy_exec_mode && self.configured_policy_denies(tool, path, None).await)
+        {
+            return PermissionResult::Deny;
+        }
+        if category == ToolCategory::SafeMutating || path.is_none() {
+            return PermissionResult::Allow;
+        }
+        let requested = path.unwrap_or_default();
+        if self.is_under_any_root(Path::new(requested), allowed_roots) {
+            return PermissionResult::Allow;
+        }
+
+        // Outside the sandbox roots: an explicit stored Allow or operator
+        // rule still wins; otherwise the request escalates to approval.
+        {
+            let store = self.store.read().await;
+            if let Some(level) = store.get_decision(tool, Some(requested), session_id) {
+                return permission_result_for_level(tool, Some(requested), level);
+            }
+        }
+        if let Some(level) = self.effective_tool_rule(tool, Some(requested)).await {
+            return permission_result_for_level(tool, Some(requested), level);
+        }
+        if let Ok(canonical) = self.canonicalize_path(requested).await {
+            let canonical_string = canonical.to_string_lossy();
+            for (matcher, level) in &self.compiled_globs {
+                if matcher.is_match(canonical_string.as_ref()) {
+                    return permission_result_for_level(tool, Some(requested), level.clone());
+                }
+            }
+        }
+        match self.effective_default() {
+            PermissionLevel::Allow => PermissionResult::Allow,
+            PermissionLevel::Deny => PermissionResult::Deny,
+            PermissionLevel::Ask => PermissionResult::Ask(PermissionRequest {
+                tool: tool.to_string(),
+                path: Some(requested.to_string()),
+                args: None,
+            }),
+        }
+    }
+
     /// Resolve a model file mutation addressed to one of the host-authenticated
     /// writable roots (the session workspace or private scratch). The ordinary
     /// decision still wins whenever it is Allow or Deny. Only the general
     /// permission default Ask is relaxed; stored decisions, explicit tool
     /// rules, path rules, and hard policy denials remain authoritative.
-    pub async fn check_trusted_root_mutation(
+    ///
+    /// The relaxation requires an effective sandbox profile that permits
+    /// writes. A `ReadOnly` profile refuses the mutation (it is not
+    /// sandbox-abiding) and keeps the ordinary `Ask`.
+    pub async fn check_sandbox_scoped_mutation(
         &self,
         tool: &str,
         path: &str,
         allowed_roots: &[&Path],
         session_id: Option<&str>,
+        profile: codegg_core::approval::SandboxProfile,
     ) -> PermissionResult {
         if !matches!(tool, "write" | "edit" | "apply_patch" | "replace") {
             return PermissionResult::Deny;
         }
         let ordinary = self.check(tool, Some(path), session_id).await;
         if !matches!(&ordinary, PermissionResult::Ask(_)) {
+            return ordinary;
+        }
+        if profile == codegg_core::approval::SandboxProfile::ReadOnly {
             return ordinary;
         }
         let requested = Path::new(path);
@@ -1376,6 +1490,25 @@ impl PermissionChecker {
             }
         }
         PermissionResult::Allow
+    }
+
+    /// Compatibility wrapper: a structured mutation inside the authenticated
+    /// roots with the default `WorkspaceWrite` sandbox profile.
+    pub async fn check_trusted_root_mutation(
+        &self,
+        tool: &str,
+        path: &str,
+        allowed_roots: &[&Path],
+        session_id: Option<&str>,
+    ) -> PermissionResult {
+        self.check_sandbox_scoped_mutation(
+            tool,
+            path,
+            allowed_roots,
+            session_id,
+            codegg_core::approval::SandboxProfile::WorkspaceWrite,
+        )
+        .await
     }
 
     /// The non-authoritative redirect offer for a structured write of a
@@ -3011,6 +3144,153 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn declared_permission_free_tools_do_not_prompt() {
+        let checker = PermissionChecker::new(None, None);
+        let registry = crate::tool::ToolRegistry::with_defaults();
+        for tool in [
+            "math_eval",
+            "unit_convert",
+            "todoread",
+            "present",
+            "review",
+            "skill_proposal",
+        ] {
+            let category = registry
+                .get(tool)
+                .map(|registered| registered.category())
+                .unwrap_or_else(|| tool_category_for_name(tool));
+            let result = checker
+                .check_with_category(tool, category, None, None)
+                .await;
+            assert!(
+                matches!(result, PermissionResult::Allow),
+                "declared permission-free {tool} must not prompt, got {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_deny_beats_declared_permission_free_allow() {
+        let checker = PermissionChecker::new(None, None);
+        assert!(checker.always_deny("math_eval", None, Some("deny-s")).await);
+        let result = checker
+            .check_with_category("math_eval", ToolCategory::ReadOnly, None, Some("deny-s"))
+            .await;
+        assert!(matches!(result, PermissionResult::Deny));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn sandbox_scoped_reads_allow_inside_and_ask_outside_roots() {
+        let workspace = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let inside_file = workspace.path().join("inside.txt");
+        let outside_file = outside.path().join("outside.txt");
+        std::fs::write(&inside_file, "x").unwrap();
+        std::fs::write(&outside_file, "x").unwrap();
+        let checker = PermissionChecker::new(None, None);
+
+        let inside = checker
+            .check_sandbox_scoped(
+                "read",
+                ToolCategory::ReadOnly,
+                Some(inside_file.to_str().unwrap()),
+                Some("sandbox-read"),
+                &[workspace.path()],
+            )
+            .await;
+        assert!(matches!(inside, PermissionResult::Allow));
+
+        let outside_result = checker
+            .check_sandbox_scoped(
+                "read",
+                ToolCategory::ReadOnly,
+                Some(outside_file.to_str().unwrap()),
+                Some("sandbox-read"),
+                &[workspace.path()],
+            )
+            .await;
+        assert!(
+            matches!(outside_result, PermissionResult::Ask(_)),
+            "a read outside the allowed roots must escalate to approval: {outside_result:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stored_deny_beats_sandbox_scoped_allow() {
+        let workspace = tempfile::tempdir().unwrap();
+        let file = workspace.path().join("secret.txt");
+        std::fs::write(&file, "x").unwrap();
+        let checker = PermissionChecker::new(None, None);
+        let target = file.to_str().unwrap();
+        assert!(
+            checker
+                .always_deny("read", Some(target), Some("deny-read"))
+                .await
+        );
+        let result = checker
+            .check_sandbox_scoped(
+                "read",
+                ToolCategory::ReadOnly,
+                Some(target),
+                Some("deny-read"),
+                &[workspace.path()],
+            )
+            .await;
+        assert!(matches!(result, PermissionResult::Deny));
+    }
+
+    #[tokio::test]
+    async fn workspace_write_requires_a_profile_that_permits_writes() {
+        let workspace = tempfile::tempdir().unwrap();
+        let target = workspace.path().join("artifact.txt");
+        std::fs::write(&target, "x").unwrap();
+        let checker = PermissionChecker::new(None, None);
+        let path = target.to_str().unwrap();
+
+        let workspace_write = checker
+            .check_sandbox_scoped_mutation(
+                "write",
+                path,
+                &[workspace.path()],
+                Some("sandbox-write"),
+                codegg_core::approval::SandboxProfile::WorkspaceWrite,
+            )
+            .await;
+        assert!(matches!(workspace_write, PermissionResult::Allow));
+
+        let read_only = checker
+            .check_sandbox_scoped_mutation(
+                "write",
+                path,
+                &[workspace.path()],
+                Some("sandbox-write"),
+                codegg_core::approval::SandboxProfile::ReadOnly,
+            )
+            .await;
+        assert!(
+            matches!(read_only, PermissionResult::Ask(_)),
+            "a ReadOnly sandbox profile must keep a workspace mutation on the approval path: {read_only:?}"
+        );
+
+        let outside = tempfile::tempdir().unwrap();
+        let outside_target = outside.path().join("artifact.txt");
+        std::fs::write(&outside_target, "x").unwrap();
+        let outside_write = checker
+            .check_sandbox_scoped_mutation(
+                "write",
+                outside_target.to_str().unwrap(),
+                &[workspace.path()],
+                Some("sandbox-write"),
+                codegg_core::approval::SandboxProfile::FullHost,
+            )
+            .await;
+        assert!(
+            matches!(outside_write, PermissionResult::Ask(_)),
+            "a write outside the allowed roots must escalate even under FullHost: {outside_write:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn safe_mutating_tools_short_circuit_to_allow() {
         let checker = PermissionChecker::new(None, None);
         for tool in &["todowrite", "todoread", "question", "invalid"] {
@@ -3506,6 +3786,29 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn declared_tool_categories_match_the_permission_name_map() {
+        let registry = crate::tool::ToolRegistry::with_defaults();
+        let mut mismatches = Vec::new();
+        for tool in registry.list() {
+            let declared = tool.category();
+            let mapped = tool_category_for_name(tool.name());
+            if declared != mapped {
+                mismatches.push(format!(
+                    "{}: declared {:?}, map {:?}",
+                    tool.name(),
+                    declared,
+                    mapped
+                ));
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "tool category drift between declarations and name map:\n{}",
+            mismatches.join("\n")
+        );
+    }
+
     #[test]
     fn todo_read_is_read_only_and_write_remains_safe_mutating() {
         assert_eq!(tool_category_for_name("todoread"), ToolCategory::ReadOnly);

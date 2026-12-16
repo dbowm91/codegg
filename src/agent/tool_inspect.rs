@@ -213,6 +213,9 @@ pub(super) enum ToolPermissionOutcome {
         tool_call: ToolCall,
         receipt: PermissionDecisionReceipt,
         command_preflight: Option<crate::tool::authorization::CommandPreflightResult>,
+        /// The exact policy snapshot the acceptance was decided under; it
+        /// travels with the receipt into the execution context.
+        snapshot: codegg_core::approval::ExecutionPolicySnapshot,
     },
     Denied {
         tool_id: String,

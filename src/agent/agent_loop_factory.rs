@@ -44,6 +44,11 @@ pub struct AgentLoopBuildInput {
     /// Principal network intent captured independently of filesystem
     /// containment. Missing means legacy unrestricted networking.
     pub network_intent: Option<codegg_core::approval::NetworkIntent>,
+    /// Daemon-owned live policy projection for mid-turn policy changes.
+    /// `None` keeps the fixed approval/sandbox fields above.
+    pub live_policy: Option<Arc<codegg_core::approval::LivePolicyRegistry>>,
+    /// Principal key for `live_policy`.
+    pub policy_principal_id: Option<String>,
     /// Optional inference feedback bound to the session's selected
     /// provider connection revision.
     pub credential_observer:
@@ -160,6 +165,10 @@ pub fn build_agent_loop(input: AgentLoopBuildInput) -> crate::agent::r#loop::Age
     }
     if let Some(network_intent) = input.network_intent {
         agent_loop.set_network_intent(network_intent);
+    }
+    if let (Some(live_policy), Some(principal_id)) = (input.live_policy, input.policy_principal_id)
+    {
+        agent_loop.set_live_policy(live_policy, principal_id);
     }
     agent_loop
 }

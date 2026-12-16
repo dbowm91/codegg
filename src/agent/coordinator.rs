@@ -142,6 +142,11 @@ pub(super) struct AgentLoopServices {
     pub(super) sandbox_profile: codegg_core::approval::SandboxProfile,
     /// Principal network policy, independent from filesystem profile.
     pub(super) network_intent: codegg_core::approval::NetworkIntent,
+    /// Daemon-owned live policy projection shared with active turns. `None`
+    /// on pool-less/test loops that use the fixed fields above.
+    pub(super) live_policy: Option<Arc<codegg_core::approval::LivePolicyRegistry>>,
+    /// Principal key for [`Self::live_policy`]. Required with the registry.
+    pub(super) policy_principal_id: Option<String>,
 }
 
 /// Explicit lifecycle states used by the coordinator.

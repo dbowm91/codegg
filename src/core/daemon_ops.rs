@@ -634,9 +634,12 @@ impl CoreDaemon {
                     .set_approval_mode(&principal_id, mode, expected_revision)
                     .await
                 {
-                    Ok(pref) => Ok(CoreResponse::ApprovalPreference {
-                        preference: approval_preference_to_dto(&pref),
-                    }),
+                    Ok(pref) => {
+                        self.live_policy.publish(&principal_id, &pref);
+                        Ok(CoreResponse::ApprovalPreference {
+                            preference: approval_preference_to_dto(&pref),
+                        })
+                    }
                     Err(codegg_core::approval::PreferenceError::Conflict { expected, current }) => {
                         Ok(CoreResponse::Error {
                             code: "preference_conflict".to_string(),
@@ -674,9 +677,12 @@ impl CoreDaemon {
                     .set_sandbox_profile(&principal_id, profile, expected_revision)
                     .await
                 {
-                    Ok(pref) => Ok(CoreResponse::ApprovalPreference {
-                        preference: approval_preference_to_dto(&pref),
-                    }),
+                    Ok(pref) => {
+                        self.live_policy.publish(&principal_id, &pref);
+                        Ok(CoreResponse::ApprovalPreference {
+                            preference: approval_preference_to_dto(&pref),
+                        })
+                    }
                     Err(codegg_core::approval::PreferenceError::Conflict { expected, current }) => {
                         Ok(CoreResponse::Error {
                             code: "preference_conflict".to_string(),
@@ -714,9 +720,12 @@ impl CoreDaemon {
                     .set_network_intent(&principal_id, intent, expected_revision)
                     .await
                 {
-                    Ok(pref) => Ok(CoreResponse::ApprovalPreference {
-                        preference: approval_preference_to_dto(&pref),
-                    }),
+                    Ok(pref) => {
+                        self.live_policy.publish(&principal_id, &pref);
+                        Ok(CoreResponse::ApprovalPreference {
+                            preference: approval_preference_to_dto(&pref),
+                        })
+                    }
                     Err(codegg_core::approval::PreferenceError::Conflict { expected, current }) => {
                         Ok(CoreResponse::Error {
                             code: "preference_conflict".to_string(),
@@ -783,9 +792,12 @@ impl CoreDaemon {
                     .set_policy(&principal_id, mode, profile, expected_revision)
                     .await
                 {
-                    Ok(pref) => Ok(CoreResponse::ApprovalPreference {
-                        preference: approval_preference_to_dto(&pref),
-                    }),
+                    Ok(pref) => {
+                        self.live_policy.publish(&principal_id, &pref);
+                        Ok(CoreResponse::ApprovalPreference {
+                            preference: approval_preference_to_dto(&pref),
+                        })
+                    }
                     Err(codegg_core::approval::PreferenceError::Conflict { expected, current }) => {
                         Ok(CoreResponse::Error {
                             code: "preference_conflict".to_string(),

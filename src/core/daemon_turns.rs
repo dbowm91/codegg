@@ -294,6 +294,54 @@ impl CoreDaemon {
             .await;
     }
 
+    /// Resolve a principal's persisted runtime policy for turn admission,
+    /// publish it into the daemon-owned live projection, and return the
+    /// explicit turn values. Restart reloads the persisted preference; an
+    /// absent row seeds the Interactive/WorkspaceWrite defaults at revision 0
+    /// so active turns can still observe a mid-turn `/approval` change. A
+    /// stale or conflicting publish is rejected by the registry's revision
+    /// guard.
+    pub(crate) async fn seed_live_policy_for_principal(
+        &self,
+        principal_id: &str,
+    ) -> (
+        Option<codegg_core::approval::ApprovalMode>,
+        Option<codegg_core::approval::SandboxProfile>,
+        Option<codegg_core::approval::NetworkIntent>,
+    ) {
+        let Some(pool) = self.pool.clone() else {
+            return (None, None, None);
+        };
+        let store = codegg_core::approval::RuntimePreferenceStore::new(pool);
+        match store.get(principal_id).await {
+            Ok(Some(pref)) => {
+                self.live_policy.publish(principal_id, &pref);
+                (
+                    Some(pref.effective_approval_mode()),
+                    Some(pref.effective_sandbox_profile()),
+                    Some(pref.effective_network_intent()),
+                )
+            }
+            Ok(None) => {
+                self.live_policy.publish_parts(
+                    principal_id,
+                    codegg_core::approval::ApprovalMode::Interactive,
+                    codegg_core::approval::SandboxProfile::WorkspaceWrite,
+                    codegg_core::approval::NetworkIntent::LegacyUnrestricted,
+                    0,
+                );
+                (None, None, None)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "approval preference read failed; using defaults"
+                );
+                (None, None, None)
+            }
+        }
+    }
+
     pub(crate) async fn handle_turns_request(
         &self,
         request: CoreRequest,
@@ -1252,34 +1300,17 @@ impl CoreDaemon {
                     .await
                     .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
                 // Resolve the persisted principal approval/sandbox
-                // preference for this turn. Restart reloads the last
-                // preference; explicit turn overrides (none in this path)
-                // would win, then project ceiling, then persisted, then
-                // Interactive/WorkspaceWrite defaults. The snapshot is
-                // captured by the loop at the batch boundary so concurrent
-                // mode changes apply on the next turn, never retroactively.
-                let (approval_mode, sandbox_profile, network_intent) = match self.pool.clone() {
-                    None => (None, None, None),
-                    Some(pool) => {
-                        let store = codegg_core::approval::RuntimePreferenceStore::new(pool);
-                        let principal = authority.principal_id().as_str().to_owned();
-                        match store.get(&principal).await {
-                            Ok(Some(pref)) => (
-                                Some(pref.effective_approval_mode()),
-                                Some(pref.effective_sandbox_profile()),
-                                Some(pref.effective_network_intent()),
-                            ),
-                            Ok(None) => (None, None, None),
-                            Err(error) => {
-                                tracing::warn!(
-                                    error = %error,
-                                    "approval preference read failed; using defaults"
-                                );
-                                (None, None, None)
-                            }
-                        }
-                    }
-                };
+                // preference for this turn and seed the daemon-owned live
+                // projection. Restart reloads the last preference; explicit
+                // turn overrides (none in this path) would win, then project
+                // ceiling, then persisted, then Interactive/WorkspaceWrite
+                // defaults. The live handle lets each permission decision and
+                // pending approval observe a mid-turn /approval change; older
+                // revisions can never overwrite a newer published one.
+                let policy_principal_id = authority.principal_id().as_str().to_owned();
+                let (approval_mode, sandbox_profile, network_intent) = self
+                    .seed_live_policy_for_principal(&policy_principal_id)
+                    .await;
                 let credential_observer = selected_connection.as_ref().and_then(|connection| {
                     // Bind this turn's terminal inference outcome to the
                     // exact selected connection revision. A turn that is not
@@ -1333,6 +1364,8 @@ impl CoreDaemon {
                     approval_mode,
                     sandbox_profile,
                     network_intent,
+                    live_policy: Some(Arc::clone(&self.live_policy)),
+                    policy_principal_id: Some(policy_principal_id),
                     credential_observer,
                     // Daemon singletons: every turn shares one notifier
                     // + one watcher; closing a turn leaves watchers live.

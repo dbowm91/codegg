@@ -768,6 +768,10 @@ pub(crate) fn apply_policy_updated(
         preference.last_model_id.clone(),
     ));
     app.policy_ui.cached = Some(view.clone());
+    // A live change to Automatic/Yolo re-evaluates pending daemon waits; a
+    // dialog for one of those waits is no longer answerable. Automatic will
+    // re-publish if the reviewer defers to the human.
+    app.dismiss_pending_permissions_for_live_policy(view.effective_mode);
     let line = compact_policy_line(&view);
     if view.is_degraded() {
         app.messages_state.toasts.warning(&format!(

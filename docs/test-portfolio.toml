@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19462
+ceiling = 19493
 banked_on = "2026-12-16"
-banked_at = "81a667051b1e06264cf4c7c8737c545dbc2f5344"
-reason = "Add paused-time proof that an omitted subagent wall clock outlives the old 600-second default."
+banked_at = "692bfb920651af9c28eeafdcc8662c7ff62add23"
+reason = "M007 approval policy: live policy, sandbox-scoped auto-allow, preflight escalation, category consistency, and TUI pending-dialog tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
