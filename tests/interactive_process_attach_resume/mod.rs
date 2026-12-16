@@ -41,6 +41,8 @@
 //! the nextest `binary(...)` filter and the `linux-m004-native` lane's cargo target
 //! both still resolve to the same executable.
 
+#![recursion_limit = "512"]
+
 #[path = "interactive_process_attach_resume.inc"]
 pub mod interactive_process_attach_resume;
 
