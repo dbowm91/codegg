@@ -1138,6 +1138,9 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     // disposable cache. It mutates nothing, so it does not earn a dedicated
     // audit action; denial *is* audited upstream by `authorize_request`.
     "scratch_usage",
+    "provider_oauth_begin",
+    "provider_oauth_status",
+    "provider_oauth_cancel",
 ];
 
 /// Map one daemon operation name to its structural audit action.

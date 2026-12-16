@@ -12,7 +12,10 @@ use crate::components::hint_line::HintLine;
 use crate::components::list_filter::{KeyOutcome, ListFilter};
 use crate::input::InputMode;
 use crate::theme::Theme;
-use codegg_protocol::provider::{EggpoolTlsPolicy, ProviderCredentialKind, ProviderSetupEntryDto};
+use codegg_protocol::provider::{
+    EggpoolTlsPolicy, OAuthFlowStateDto, ProviderCredentialKind, ProviderOAuthFlowDto,
+    ProviderSetupEntryDto,
+};
 
 /// Auth modes a provider can support. `OAuthDevice` and `ExternalCommand`
 /// are reserved for future, officially-supported flows.
@@ -20,6 +23,7 @@ use codegg_protocol::provider::{EggpoolTlsPolicy, ProviderCredentialKind, Provid
 pub enum ProviderAuthMode {
     ApiKey,
     OAuthDevice,
+    OAuthLoopback,
     ExternalCommand,
     None,
 }
@@ -44,6 +48,10 @@ pub struct ProviderInfo {
     /// Accepted credential kinds from the setup catalog
     /// (`api_key` and/or `bearer`).
     pub credential_kinds: Vec<String>,
+    /// Setup-catalog auth flow: `credential`, `oauth_device`, or
+    /// `oauth_loopback`. OAuth entries skip the static credential
+    /// steps and run a daemon-owned sign-in flow instead.
+    pub auth_flow: String,
     pub requires_endpoint: bool,
     /// Non-secret default endpoint/origin when the catalog pins one.
     pub default_endpoint: Option<String>,
@@ -74,13 +82,21 @@ impl ProviderInfo {
     /// The DTO is the authority; the TUI never hard-codes provider names.
     pub fn from_setup_dto(dto: &ProviderSetupEntryDto) -> Self {
         let requires_api_key = dto.credential_kinds.iter().any(|kind| kind == "api_key");
-        let auth_modes = if dto.credential_kinds.is_empty() || requires_api_key {
-            vec![ProviderAuthMode::ApiKey]
+        let auth_flow = if dto.auth_flow.is_empty() {
+            "credential".to_string()
         } else {
+            dto.auth_flow.clone()
+        };
+        let auth_modes = match auth_flow.as_str() {
+            "oauth_device" => vec![ProviderAuthMode::OAuthDevice],
+            "oauth_loopback" => vec![ProviderAuthMode::OAuthLoopback],
+            _ if dto.credential_kinds.is_empty() || requires_api_key => {
+                vec![ProviderAuthMode::ApiKey]
+            }
             // Credential kinds without API key (e.g. bearer-only): the typed
             // credential-kind flow carries the secret, so legacy metadata
             // stays consistent with `requires_api_key == false`.
-            vec![ProviderAuthMode::None]
+            _ => vec![ProviderAuthMode::None],
         };
         Self {
             id: dto.id.clone(),
@@ -92,6 +108,7 @@ impl ProviderInfo {
             base_url_example: dto.default_endpoint.clone(),
             endpoint_policy: dto.endpoint_policy.clone(),
             credential_kinds: dto.credential_kinds.clone(),
+            auth_flow,
             requires_endpoint: dto.requires_endpoint,
             default_endpoint: dto.default_endpoint.clone(),
             connectable: dto.connectable,
@@ -151,6 +168,7 @@ impl ProviderInfo {
             base_url_example: None,
             endpoint_policy: "fixed".to_string(),
             credential_kinds: vec!["api_key".to_string()],
+            auth_flow: "credential".to_string(),
             requires_endpoint: false,
             default_endpoint: None,
             connectable: true,
@@ -173,6 +191,7 @@ impl ProviderInfo {
             base_url_example: None,
             endpoint_policy: "fixed".to_string(),
             credential_kinds: Vec::new(),
+            auth_flow: "credential".to_string(),
             requires_endpoint: false,
             default_endpoint: None,
             connectable: true,
@@ -184,6 +203,18 @@ impl ProviderInfo {
         self.auth_modes
             .iter()
             .any(|m| matches!(m, ProviderAuthMode::ApiKey))
+    }
+
+    /// Whether `/connect` runs a daemon-owned OAuth sign-in for this
+    /// provider instead of collecting a static credential.
+    pub fn is_oauth(&self) -> bool {
+        matches!(self.auth_flow.as_str(), "oauth_device" | "oauth_loopback")
+    }
+
+    /// Whether the OAuth sign-in redirects back to a localhost listener
+    /// (browser authorization-code) rather than a device code.
+    pub fn oauth_loopback(&self) -> bool {
+        self.auth_flow == "oauth_loopback"
     }
 }
 
@@ -209,6 +240,10 @@ pub struct ConnectDialog {
     pub tls_policy: EggpoolTlsPolicy,
     pub scope_personal: bool,
     pub operation_id: Option<String>,
+    /// Active (or last reported) daemon-owned OAuth sign-in flow. Present
+    /// while the dialog is on `ConnectStep::OAuthWaiting`; carries only
+    /// non-secret presentation state.
+    pub oauth_flow: Option<ProviderOAuthFlowDto>,
     /// When true the dialog is waiting for the daemon-owned setup catalog.
     /// The provider list stays empty until the response populates it; the
     /// dialog never falls back to an Eggpool-only list.
@@ -243,6 +278,7 @@ impl Clone for ConnectDialog {
             tls_policy: self.tls_policy,
             scope_personal: self.scope_personal,
             operation_id: self.operation_id.clone(),
+            oauth_flow: self.oauth_flow.clone(),
             loading: self.loading,
             load_error: self.load_error.clone(),
             rotation_target: self.rotation_target.clone(),
@@ -266,6 +302,8 @@ pub enum ConnectStep {
     EnterDisplayName,
     SelectScope,
     Review,
+    /// Started OAuth sign-in awaiting the browser or device approval.
+    OAuthWaiting,
 }
 
 impl ConnectDialog {
@@ -288,6 +326,7 @@ impl ConnectDialog {
             tls_policy: EggpoolTlsPolicy::Optional,
             scope_personal: true,
             operation_id: None,
+            oauth_flow: None,
             loading: false,
             load_error: None,
             rotation_target: None,
@@ -503,6 +542,14 @@ impl ConnectDialog {
             return false;
         }
         self.error_message = None;
+        if entry.is_oauth() {
+            // OAuth entries collect no static credential and no endpoint;
+            // go straight to the optional display label.
+            self.form_input = self.display_name.clone();
+            self.cursor_pos = self.form_input.len();
+            self.step = ConnectStep::EnterDisplayName;
+            return true;
+        }
         match entry.form_kind() {
             ConnectFormKind::EggpoolProxy => {
                 self.move_to_host_step();
@@ -667,7 +714,11 @@ impl ConnectDialog {
                 true
             }
             ConnectStep::EnterDisplayName => {
-                self.step = ConnectStep::EnterApiKey;
+                if self.selected_entry().is_some_and(|entry| entry.is_oauth()) {
+                    self.step = ConnectStep::SelectProvider;
+                } else {
+                    self.step = ConnectStep::EnterApiKey;
+                }
                 self.form_input.clear();
                 self.cursor_pos = 0;
                 true
@@ -682,6 +733,7 @@ impl ConnectDialog {
                 self.step = ConnectStep::SelectScope;
                 true
             }
+            ConnectStep::OAuthWaiting => false,
         }
     }
 
@@ -707,6 +759,7 @@ impl ConnectDialog {
         self.credential_kind = ProviderCredentialKind::ApiKey;
         self.display_name.clear();
         self.api_key_input.clear();
+        self.oauth_flow = None;
         self.cursor_pos = 0;
         self.error_message = None;
     }
@@ -827,6 +880,185 @@ impl ConnectDialog {
         self.error_message = None;
     }
 
+    /// Enter the OAuth waiting state with the non-secret flow snapshot.
+    pub fn move_to_oauth_waiting(&mut self, flow: ProviderOAuthFlowDto) {
+        self.oauth_flow = Some(flow);
+        self.step = ConnectStep::OAuthWaiting;
+        self.cursor_pos = 0;
+        self.error_message = None;
+    }
+
+    /// Apply a daemon-reported flow snapshot to this dialog. Ignores
+    /// snapshots for another flow or a dialog no longer waiting.
+    pub fn apply_oauth_flow(&mut self, flow: ProviderOAuthFlowDto) {
+        if self.step != ConnectStep::OAuthWaiting {
+            return;
+        }
+        if self
+            .oauth_flow
+            .as_ref()
+            .is_none_or(|current| current.flow_id != flow.flow_id)
+        {
+            return;
+        }
+        self.oauth_flow = Some(flow);
+        self.error_message = None;
+    }
+
+    /// Whether the OAuth flow is still awaiting user approval.
+    pub fn oauth_flow_pending(&self) -> bool {
+        self.oauth_flow.as_ref().is_some_and(|flow| {
+            matches!(
+                flow.state,
+                OAuthFlowStateDto::Starting | OAuthFlowStateDto::Pending
+            )
+        })
+    }
+
+    /// Reflect a user cancellation immediately; the daemon is asked to
+    /// cancel the flow through TuiMsg::CancelOAuthConnect.
+    pub fn cancel_oauth(&mut self) {
+        if let Some(flow) = self.oauth_flow.as_mut() {
+            if matches!(
+                flow.state,
+                OAuthFlowStateDto::Starting | OAuthFlowStateDto::Pending
+            ) {
+                flow.state = OAuthFlowStateDto::Cancelled;
+                flow.error_code = None;
+                flow.error_message = None;
+            }
+        }
+    }
+
+    fn oauth_waiting_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
+        let mut lines: Vec<Line<'static>> = vec![Line::from("")];
+        let Some(flow) = self.oauth_flow.as_ref() else {
+            lines.push(Line::from(Span::styled(
+                "Waiting for sign-in…".to_string(),
+                Style::default().fg(theme.foreground),
+            )));
+            return lines;
+        };
+        let mut push = |text: String, style: Style| {
+            lines.push(Line::from(Span::styled(text, style)));
+        };
+        match flow.state {
+            OAuthFlowStateDto::Starting => {
+                push(
+                    "Starting sign-in with the provider…".to_string(),
+                    Style::default().fg(theme.foreground),
+                );
+            }
+            OAuthFlowStateDto::Pending => {
+                if let Some(url) = flow.authorization_url.as_ref() {
+                    push(
+                        "Open this URL in your browser to finish signing in:".to_string(),
+                        Style::default().fg(theme.foreground),
+                    );
+                    push(url.clone(), Style::default().fg(theme.primary));
+                }
+                if let Some(uri) = flow.verification_uri.as_ref() {
+                    if flow.authorization_url.as_deref() != Some(uri.as_str()) {
+                        push(
+                            format!("Verification URL: {uri}"),
+                            Style::default().fg(theme.primary),
+                        );
+                    }
+                }
+                if let Some(code) = flow.user_code.as_ref() {
+                    push(
+                        format!("Code: {code}"),
+                        Style::default().fg(theme.foreground),
+                    );
+                }
+                if let Some(instructions) = flow.instructions.as_ref() {
+                    push(String::new(), Style::default());
+                    push(instructions.clone(), Style::default().fg(theme.muted));
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Waiting for sign-in to complete…".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Completed => {
+                push(
+                    "Sign-in complete. The provider connection is ready.".to_string(),
+                    Style::default().fg(theme.foreground),
+                );
+                if let Some(connection_id) = flow.connection_id.as_ref() {
+                    push(
+                        format!("Connection: {connection_id}"),
+                        Style::default().fg(theme.muted),
+                    );
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Failed => {
+                push(
+                    "Sign-in failed.".to_string(),
+                    Style::default().fg(theme.error),
+                );
+                if let Some(message) = flow.error_message.as_ref() {
+                    push(message.clone(), Style::default().fg(theme.error));
+                }
+                if let Some(code) = flow.error_code.as_ref() {
+                    push(format!("Code: {code}"), Style::default().fg(theme.muted));
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close, then start /connect again.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Cancelled => {
+                push(
+                    "Sign-in cancelled. No connection was created.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+            OAuthFlowStateDto::Expired => {
+                push(
+                    "Sign-in expired. Start a new sign-in from /connect.".to_string(),
+                    Style::default().fg(theme.error),
+                );
+                if let Some(message) = flow.error_message.as_ref() {
+                    push(message.clone(), Style::default().fg(theme.muted));
+                }
+                push(String::new(), Style::default());
+                push(
+                    "Press Esc to close.".to_string(),
+                    Style::default().fg(theme.muted),
+                );
+            }
+        }
+        lines
+    }
+    fn handle_oauth_waiting_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        if key.code != crossterm::event::KeyCode::Esc {
+            return None;
+        }
+        if self.oauth_flow_pending() {
+            let flow_id = self
+                .oauth_flow
+                .as_ref()
+                .map(|flow| flow.flow_id.clone())
+                .unwrap_or_default();
+            self.cancel_oauth();
+            return Some(TuiMsg::CancelOAuthConnect { flow_id });
+        }
+        Some(TuiMsg::CloseDialog)
+    }
+
     /// Provider filter keys and selection; Enter confirms only in Normal.
     fn handle_provider_list_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         use crossterm::event::KeyCode;
@@ -899,6 +1131,10 @@ impl ConnectDialog {
     /// only wait for the daemon keep the exit alone.
     fn step_hint(&self) -> HintLine {
         match self.step {
+            ConnectStep::OAuthWaiting if self.oauth_flow_pending() => {
+                HintLine::from_items(&[("Esc", "cancel sign-in")])
+            }
+            ConnectStep::OAuthWaiting => HintLine::from_items(&[("Esc", "close")]),
             ConnectStep::SelectProvider if self.filter.mode() == InputMode::Insert => {
                 HintLine::from_items(&[("Esc", "normal"), ("Backspace", "delete")])
             }
@@ -919,7 +1155,8 @@ impl ConnectDialog {
 
 impl Component for ConnectDialog {
     fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
-        if self.is_text_input_step()
+        if self.step == ConnectStep::OAuthWaiting
+            || self.is_text_input_step()
             || (self.step == ConnectStep::SelectProvider && self.filter.mode() == InputMode::Insert)
         {
             crate::components::component::DialogEscDisposition::PreserveInsert
@@ -929,6 +1166,9 @@ impl Component for ConnectDialog {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        if self.step == ConnectStep::OAuthWaiting {
+            return self.handle_oauth_waiting_key(key);
+        }
         if self.step == ConnectStep::SelectProvider {
             return self.handle_provider_list_key(key);
         }
@@ -1048,6 +1288,7 @@ impl Component for ConnectDialog {
                     None
                 }
                 ConnectStep::Review => Some(TuiMsg::SubmitConnect),
+                ConnectStep::OAuthWaiting => None,
             },
             crossterm::event::KeyCode::Backspace => {
                 if self.is_text_input_step() {
@@ -1197,6 +1438,10 @@ impl Component for ConnectDialog {
 
                     let api_key_status = if !provider.is_selectable() {
                         "Not yet supported in /connect".to_string()
+                    } else if provider.auth_flow == "oauth_loopback" {
+                        "OAuth: browser sign-in".to_string()
+                    } else if provider.auth_flow == "oauth_device" {
+                        "OAuth: device code".to_string()
                     } else if provider.credential_kinds.iter().any(|k| k == "bearer")
                         && provider.credential_kinds.iter().any(|k| k == "api_key")
                     {
@@ -1253,6 +1498,22 @@ impl Component for ConnectDialog {
 
                 let list = List::new(list_items);
                 frame.render_stateful_widget(list, list_area, &mut self.list_state);
+            }
+            ConnectStep::OAuthWaiting => {
+                let provider_name = self
+                    .providers
+                    .get(self.selected)
+                    .map(|provider| provider.name.clone())
+                    .unwrap_or_else(|| "Provider".to_string());
+                let title = format!("Connect to {provider_name}");
+                let inner_area = Section::verbatim(&title, theme)
+                    .focused(true)
+                    .hint(&self.step_hint().render(0))
+                    .draw(area, frame.buffer_mut());
+                let paragraph = Paragraph::new(self.oauth_waiting_lines(theme))
+                    .alignment(Alignment::Left)
+                    .wrap(Wrap { trim: false });
+                frame.render_widget(paragraph, inner_area);
             }
             ConnectStep::EnterEndpoint
             | ConnectStep::SelectCredentialKind
@@ -1329,6 +1590,7 @@ impl Component for ConnectDialog {
                         "",
                     ),
                     ConnectStep::Review => ("Review and press Enter to connect:", ""),
+                    ConnectStep::OAuthWaiting => ("", ""),
                     ConnectStep::SelectProvider => ("Select a provider:", ""),
                 };
 
@@ -1394,16 +1656,29 @@ impl Component for ConnectDialog {
                         }
                         ConnectFormKind::Fixed => {}
                     }
-                    let credential_label =
-                        if self.credential_is_optional() && self.api_key_input.trim().is_empty() {
+                    if provider.is_oauth() {
+                        let flow_label = if provider.oauth_loopback() {
+                            "OAuth (browser sign-in)"
+                        } else {
+                            "OAuth (device code)"
+                        };
+                        lines.push(Line::from(Span::styled(
+                            format!("Auth: {flow_label}"),
+                            Style::default().fg(theme.muted),
+                        )));
+                    } else {
+                        let credential_label = if self.credential_is_optional()
+                            && self.api_key_input.trim().is_empty()
+                        {
                             "none (optional)".to_string()
                         } else {
                             self.credential_kind_label().to_string()
                         };
-                    lines.push(Line::from(Span::styled(
-                        format!("Credential: {credential_label}"),
-                        Style::default().fg(theme.muted),
-                    )));
+                        lines.push(Line::from(Span::styled(
+                            format!("Credential: {credential_label}"),
+                            Style::default().fg(theme.muted),
+                        )));
+                    }
                     if !self.display_name.trim().is_empty() {
                         lines.push(Line::from(Span::styled(
                             format!("Display name: {}", self.display_name.trim()),
@@ -1587,6 +1862,7 @@ mod connect_restoration_tests {
             requires_endpoint,
             env_var: None,
             credential_required: true,
+            auth_flow: "credential".to_string(),
         }
     }
 
@@ -2101,6 +2377,313 @@ mod connect_restoration_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod connect_oauth_tests {
+    use super::*;
+    use crate::components::component::Component;
+    use codegg_protocol::provider::ProviderSetupEntryDto;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn oauth_dto(id: &str, name: &str, auth_flow: &str) -> ProviderSetupEntryDto {
+        ProviderSetupEntryDto {
+            id: id.to_string(),
+            display_name: name.to_string(),
+            description: format!("{name} sign-in"),
+            connectable: true,
+            credential_kinds: vec!["bearer".to_string()],
+            endpoint_policy: "fixed".to_string(),
+            default_endpoint: None,
+            requires_endpoint: false,
+            env_var: None,
+            credential_required: true,
+            auth_flow: auth_flow.to_string(),
+        }
+    }
+
+    fn oauth_dialog(auth_flow: &str) -> ConnectDialog {
+        let theme = Arc::new(Theme::dark());
+        let mut dialog = ConnectDialog::new_loading(Arc::clone(&theme));
+        dialog.set_setup_entries(&[
+            oauth_dto("chatgpt_oauth", "ChatGPT (OAuth)", "oauth_loopback"),
+            oauth_dto("xai_oauth", "x.ai (OAuth)", "oauth_device"),
+        ]);
+        dialog.selected = dialog
+            .providers
+            .iter()
+            .position(|provider| provider.auth_flow == auth_flow)
+            .expect("oauth entry present");
+        dialog
+    }
+
+    fn flow(state: OAuthFlowStateDto, provider_id: &str) -> ProviderOAuthFlowDto {
+        ProviderOAuthFlowDto {
+            flow_id: "oauth-flow-1".to_string(),
+            provider_id: provider_id.to_string(),
+            state,
+            authorization_url: None,
+            verification_uri: None,
+            user_code: None,
+            instructions: None,
+            connection_id: None,
+            error_code: None,
+            error_message: None,
+        }
+    }
+
+    fn rendered_text(dialog: &mut ConnectDialog, height: u16) -> String {
+        let theme = Arc::clone(&dialog.theme);
+        let mut terminal = Terminal::new(TestBackend::new(140, height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw connect dialog");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn oauth_entries_skip_static_fields_and_review_shows_oauth_flow() {
+        let enter = || KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+
+        let mut session = oauth_dialog("oauth_loopback");
+        let listed = rendered_text(&mut session, 30);
+        assert!(listed.contains("OAuth: browser sign-in"), "{listed}");
+        assert!(!listed.contains("API Key: Required"), "{listed}");
+
+        assert!(session.advance_from_provider_selection());
+        assert_eq!(session.step, ConnectStep::EnterDisplayName);
+        assert_eq!(session.handle_key(enter()), None);
+        assert_eq!(session.step, ConnectStep::SelectScope);
+        assert_eq!(session.handle_key(enter()), None);
+        assert_eq!(session.step, ConnectStep::Review);
+        let review = rendered_text(&mut session, 30);
+        assert!(review.contains("Auth: OAuth (browser sign-in)"), "{review}");
+        assert!(!review.contains("Credential:"), "{review}");
+        assert_eq!(session.handle_key(enter()), Some(TuiMsg::SubmitConnect));
+
+        let mut device = oauth_dialog("oauth_device");
+        let listed = rendered_text(&mut device, 30);
+        assert!(listed.contains("OAuth: device code"), "{listed}");
+        assert!(!listed.contains("API Key: Required"), "{listed}");
+        assert!(device.advance_from_provider_selection());
+        assert_eq!(device.step, ConnectStep::EnterDisplayName);
+        device.handle_key(enter());
+        device.handle_key(enter());
+        assert_eq!(device.step, ConnectStep::Review);
+        let review = rendered_text(&mut device, 30);
+        assert!(review.contains("Auth: OAuth (device code)"), "{review}");
+        assert!(!review.contains("Credential:"), "{review}");
+    }
+
+    #[test]
+    fn pending_loopback_flow_renders_url_instructions_and_cancel_hint() {
+        let mut dialog = oauth_dialog("oauth_loopback");
+        let mut pending = flow(OAuthFlowStateDto::Pending, "chatgpt_oauth");
+        pending.authorization_url = Some("https://auth.openai.com/oauth/authorize".to_string());
+        pending.instructions = Some("Finish signing in in your browser.".to_string());
+        dialog.move_to_oauth_waiting(pending);
+        let text = rendered_text(&mut dialog, 30);
+        assert!(text.contains("Connect to ChatGPT (OAuth)"), "{text}");
+        assert!(
+            text.contains("Open this URL in your browser to finish signing in:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("https://auth.openai.com/oauth/authorize"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Finish signing in in your browser."),
+            "{text}"
+        );
+        assert!(text.contains("Waiting for sign-in to complete…"), "{text}");
+        assert!(text.contains("cancel sign-in"), "{text}");
+    }
+
+    #[test]
+    fn pending_device_flow_renders_verification_uri_code_and_instructions() {
+        let mut dialog = oauth_dialog("oauth_device");
+        let mut pending = flow(OAuthFlowStateDto::Pending, "xai_oauth");
+        pending.verification_uri = Some("https://accounts.x.ai/device".to_string());
+        pending.user_code = Some("ABCD-1234".to_string());
+        pending.instructions = Some("Enter the code on the x.ai device page.".to_string());
+        dialog.move_to_oauth_waiting(pending);
+        let text = rendered_text(&mut dialog, 30);
+        assert!(text.contains("Connect to x.ai (OAuth)"), "{text}");
+        assert!(
+            text.contains("Verification URL: https://accounts.x.ai/device"),
+            "{text}"
+        );
+        assert!(text.contains("Code: ABCD-1234"), "{text}");
+        assert!(
+            text.contains("Enter the code on the x.ai device page."),
+            "{text}"
+        );
+        assert!(text.contains("Waiting for sign-in to complete…"), "{text}");
+    }
+
+    #[test]
+    fn completed_flow_renders_ready_connection_and_closes_on_escape() {
+        let mut dialog = oauth_dialog("oauth_loopback");
+        let mut completed = flow(OAuthFlowStateDto::Completed, "chatgpt_oauth");
+        completed.connection_id = Some("conn-chatgpt-1".to_string());
+        dialog.move_to_oauth_waiting(completed);
+        assert!(!dialog.oauth_flow_pending());
+        let text = rendered_text(&mut dialog, 30);
+        assert!(
+            text.contains("Sign-in complete. The provider connection is ready."),
+            "{text}"
+        );
+        assert!(text.contains("Connection: conn-chatgpt-1"), "{text}");
+        assert!(text.contains("Press Esc to close."), "{text}");
+        assert_eq!(
+            dialog.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(TuiMsg::CloseDialog)
+        );
+    }
+
+    #[test]
+    fn failed_cancelled_and_expired_flows_are_visible_terminal_states() {
+        let esc = || KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        let mut failed_dialog = oauth_dialog("oauth_device");
+        let mut failed = flow(OAuthFlowStateDto::Failed, "xai_oauth");
+        failed.error_code = Some("invalid_grant".to_string());
+        failed.error_message = Some("OAuth endpoint returned HTTP 400 (invalid_grant)".to_string());
+        failed_dialog.move_to_oauth_waiting(failed);
+        assert!(!failed_dialog.oauth_flow_pending());
+        let text = rendered_text(&mut failed_dialog, 30);
+        assert!(text.contains("Sign-in failed."), "{text}");
+        assert!(
+            text.contains("OAuth endpoint returned HTTP 400 (invalid_grant)"),
+            "{text}"
+        );
+        assert!(text.contains("Code: invalid_grant"), "{text}");
+        assert!(
+            text.contains("Press Esc to close, then start /connect again."),
+            "{text}"
+        );
+        assert_eq!(failed_dialog.handle_key(esc()), Some(TuiMsg::CloseDialog));
+
+        let mut cancelled_dialog = oauth_dialog("oauth_loopback");
+        cancelled_dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Cancelled, "chatgpt_oauth"));
+        let text = rendered_text(&mut cancelled_dialog, 30);
+        assert!(
+            text.contains("Sign-in cancelled. No connection was created."),
+            "{text}"
+        );
+        assert!(text.contains("Press Esc to close."), "{text}");
+        assert_eq!(
+            cancelled_dialog.handle_key(esc()),
+            Some(TuiMsg::CloseDialog)
+        );
+
+        let mut expired_dialog = oauth_dialog("oauth_device");
+        let mut expired = flow(OAuthFlowStateDto::Expired, "xai_oauth");
+        expired.error_message = Some("Device code expired".to_string());
+        expired_dialog.move_to_oauth_waiting(expired);
+        assert!(!expired_dialog.oauth_flow_pending());
+        let text = rendered_text(&mut expired_dialog, 30);
+        assert!(
+            text.contains("Sign-in expired. Start a new sign-in from /connect."),
+            "{text}"
+        );
+        assert!(text.contains("Device code expired"), "{text}");
+        assert_eq!(expired_dialog.handle_key(esc()), Some(TuiMsg::CloseDialog));
+    }
+
+    #[test]
+    fn escape_cancels_a_pending_flow_immediately_then_closes() {
+        let esc = || KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        let mut dialog = oauth_dialog("oauth_device");
+        dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Starting, "xai_oauth"));
+        assert_eq!(
+            dialog.handle_key(esc()),
+            Some(TuiMsg::CancelOAuthConnect {
+                flow_id: "oauth-flow-1".to_string()
+            })
+        );
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Cancelled)
+        );
+        assert!(!dialog.oauth_flow_pending());
+        let text = rendered_text(&mut dialog, 30);
+        assert!(
+            text.contains("Sign-in cancelled. No connection was created."),
+            "{text}"
+        );
+        assert!(text.contains("Press Esc to close."), "{text}");
+        assert_eq!(dialog.handle_key(esc()), Some(TuiMsg::CloseDialog));
+
+        let mut pending_dialog = oauth_dialog("oauth_loopback");
+        pending_dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Pending, "chatgpt_oauth"));
+        assert_eq!(
+            pending_dialog.handle_key(esc()),
+            Some(TuiMsg::CancelOAuthConnect {
+                flow_id: "oauth-flow-1".to_string()
+            })
+        );
+        assert!(
+            !pending_dialog.back_step(),
+            "a pending OAuth sign-in never navigates back"
+        );
+        assert_eq!(pending_dialog.step, ConnectStep::OAuthWaiting);
+    }
+
+    #[test]
+    fn flow_snapshots_apply_only_to_the_matching_waiting_flow() {
+        let mut dialog = oauth_dialog("oauth_device");
+        let mut pending = flow(OAuthFlowStateDto::Pending, "xai_oauth");
+        pending.authorization_url = Some("https://auth.x.ai/device".to_string());
+        dialog.apply_oauth_flow(pending.clone());
+        assert_eq!(dialog.step, ConnectStep::SelectProvider, "not waiting yet");
+        assert!(dialog.oauth_flow.is_none());
+
+        dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Starting, "xai_oauth"));
+        let mut foreign = pending.clone();
+        foreign.flow_id = "other-flow".to_string();
+        dialog.apply_oauth_flow(foreign);
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Starting),
+            "a snapshot for another flow is ignored"
+        );
+
+        dialog.apply_oauth_flow(pending);
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Pending)
+        );
+        assert_eq!(
+            dialog
+                .oauth_flow
+                .as_ref()
+                .and_then(|flow| flow.authorization_url.as_deref()),
+            Some("https://auth.x.ai/device")
+        );
+
+        let mut completed = flow(OAuthFlowStateDto::Completed, "xai_oauth");
+        completed.connection_id = Some("conn-xai-9".to_string());
+        dialog.apply_oauth_flow(completed);
+        assert!(!dialog.oauth_flow_pending());
+        dialog.cancel_oauth();
+        assert_eq!(
+            dialog.oauth_flow.as_ref().map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Completed),
+            "cancelling a terminal flow leaves the completed result visible"
+        );
+    }
+}
+
 #[cfg(test)]
 mod dialog_frame {
     use super::*;

@@ -747,6 +747,11 @@ pub struct ProviderSetupEntryDto {
     pub connectable: bool,
     /// Accepted credential kinds, e.g. `["api_key"]` or `["api_key", "bearer"]`.
     pub credential_kinds: Vec<String>,
+    /// How the credential is obtained: `credential` (static form),
+    /// `oauth_device` (device-code flow), or `oauth_loopback` (browser
+    /// authorization-code flow with a localhost callback).
+    #[serde(default = "default_auth_flow")]
+    pub auth_flow: String,
     /// Endpoint policy: `fixed`, `optional_override`, `required`, or
     /// `proxy_preset`.
     pub endpoint_policy: String,
@@ -764,6 +769,59 @@ pub struct ProviderSetupEntryDto {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_auth_flow() -> String {
+    "credential".to_string()
+}
+
+/// Non-secret lifecycle state of one daemon-owned provider OAuth flow.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuthFlowStateDto {
+    Starting,
+    Pending,
+    Completed,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+impl OAuthFlowStateDto {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired
+        )
+    }
+}
+
+/// Secret-free projection of one daemon-owned OAuth sign-in flow.
+///
+/// Carries only presentation and lifecycle state: authorization URL,
+/// verification URI, user code, instructions, the resulting connection id,
+/// and typed failure metadata. Tokens, authorization codes, device codes,
+/// PKCE verifiers, and client secrets never appear here; `authorization_url`
+/// necessarily carries the public state and PKCE challenge the browser echoes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProviderOAuthFlowDto {
+    pub flow_id: String,
+    pub provider_id: String,
+    pub state: OAuthFlowStateDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
 }
 
 /// What one import run did, or would have done.

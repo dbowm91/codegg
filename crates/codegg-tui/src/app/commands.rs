@@ -510,6 +510,11 @@ pub enum TuiCommand {
         providers: Vec<codegg::protocol::provider::ProviderSetupEntryDto>,
         error: Option<String>,
     },
+    /// Secret-free snapshot update for a daemon-owned OAuth sign-in flow
+    /// backing `/connect`.
+    OAuthFlowUpdated {
+        flow: codegg::protocol::provider::ProviderOAuthFlowDto,
+    },
     /// Completion for daemon-owned provider-neutral provisioning. The result
     /// is secret-free; the credential is never carried in a TUI command.
     ProviderConnectionFinished {

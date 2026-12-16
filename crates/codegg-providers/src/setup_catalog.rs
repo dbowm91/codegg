@@ -69,6 +69,21 @@ pub const CUSTOM_COMPATIBLE_ID: &str = "custom";
 pub const EGGPOOL_PRESET_ID: &str = "eggpool";
 /// Stable ID for the Azure OpenAI entry (endpoint-required, native transport).
 pub const AZURE_ID: &str = "azure";
+/// Stable ID for the ChatGPT OAuth entry.
+pub const CHATGPT_OAUTH_ID: &str = crate::oauth::CHATGPT_OAUTH_PROVIDER_ID;
+/// Stable ID for the x.ai OAuth entry.
+pub const XAI_OAUTH_ID: &str = crate::oauth::XAI_OAUTH_PROVIDER_ID;
+
+/// How a provider definition onboards its credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupAuthFlow {
+    /// Static credential entered in the setup form (`api_key` / bearer).
+    Credential,
+    /// OAuth device-authorization flow (x.ai).
+    OAuthDevice,
+    /// OAuth authorization-code flow with a localhost loopback callback (ChatGPT).
+    OAuthLoopback,
+}
 
 /// How a provider's endpoint is supplied during onboarding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +163,8 @@ pub enum SetupConstruction {
     MinimaxAnthropic,
     OpenAiCompatibleFixed,
     XaiCustom,
+    XaiOAuth,
+    ChatGptOAuth,
     OpenCodeGoAffinity,
     CompatibleProxy,
     CustomCompatible,
@@ -180,6 +197,8 @@ pub struct ProviderDefinition {
     pub env_var: Option<&'static str>,
     /// One-line non-secret description for selection surfaces.
     pub description: &'static str,
+    /// How onboarding obtains the credential.
+    pub auth_flow: SetupAuthFlow,
 }
 
 impl ProviderDefinition {
@@ -234,11 +253,22 @@ const fn definition(
         probe_strategy,
         env_var,
         description,
+        auth_flow: SetupAuthFlow::Credential,
     }
 }
 
 const fn credential_optional(mut definition: ProviderDefinition) -> ProviderDefinition {
     definition.credential_required = false;
+    definition
+}
+
+const fn oauth_device(mut definition: ProviderDefinition) -> ProviderDefinition {
+    definition.auth_flow = SetupAuthFlow::OAuthDevice;
+    definition
+}
+
+const fn oauth_loopback(mut definition: ProviderDefinition) -> ProviderDefinition {
+    definition.auth_flow = SetupAuthFlow::OAuthLoopback;
     definition
 }
 
@@ -274,6 +304,18 @@ pub fn provider_setup_catalog() -> &'static [ProviderDefinition] {
             Some("OPENAI_API_KEY"),
             "OpenAI API",
         ),
+        oauth_loopback(definition(
+            CHATGPT_OAUTH_ID,
+            "ChatGPT (OAuth)",
+            CredentialCapability::BearerOnly,
+            SetupEndpointPolicy::Fixed {
+                base_url: OPENAI_BASE_URL,
+            },
+            SetupConstruction::ChatGptOAuth,
+            SetupProbeStrategy::ProviderCatalog,
+            None,
+            "ChatGPT Responses API via OAuth sign-in (streaming only)",
+        )),
         definition(
             "google",
             "Google",
@@ -406,6 +448,18 @@ pub fn provider_setup_catalog() -> &'static [ProviderDefinition] {
             Some("XAI_API_KEY"),
             "xAI API (OpenAI-compatible)",
         ),
+        oauth_device(definition(
+            XAI_OAUTH_ID,
+            "x.ai (OAuth)",
+            CredentialCapability::BearerOnly,
+            SetupEndpointPolicy::Fixed {
+                base_url: XAI_BASE_URL,
+            },
+            SetupConstruction::XaiOAuth,
+            SetupProbeStrategy::ProviderCatalog,
+            None,
+            "xAI API via OAuth device sign-in (OpenAI-compatible)",
+        )),
         definition(
             "venice",
             "Venice",
@@ -696,6 +750,26 @@ pub fn build_durable_provider(
                 ))
             }
             SetupConstruction::XaiCustom => Ok(Box::new(crate::additional::create_xai(credential))),
+            SetupConstruction::XaiOAuth => {
+                let base_url = oauth_fixed_base(provider_id, XAI_BASE_URL);
+                Ok(Box::new(
+                    crate::openai_compatible::OpenAiCompatibleProvider::simple_with_credential(
+                        provider_id,
+                        &name,
+                        credential,
+                        &base_url,
+                    ),
+                ))
+            }
+            SetupConstruction::ChatGptOAuth => {
+                let base_url = oauth_fixed_base(provider_id, OPENAI_BASE_URL);
+                Ok(Box::new(crate::chatgpt::ChatGptProvider::new(
+                    provider_id,
+                    &name,
+                    credential,
+                    &base_url,
+                )))
+            }
             SetupConstruction::OpenCodeGoAffinity => {
                 Ok(Box::new(crate::additional::create_opencode_go(credential)))
             }
@@ -738,6 +812,86 @@ pub fn build_durable_provider(
         ))
     }
 }
+
+/// Resolve the fixed base URL for an OAuth construction.
+///
+/// Production always returns the catalog constant. Test-support builds may
+/// redirect only the OAuth provider origin at a loopback stub through the
+/// per-provider capture seam below; no configuration, protocol, or
+/// environment path can reach it.
+fn oauth_fixed_base(provider_id: &str, fixed: &'static str) -> String {
+    #[cfg(any(test, feature = "capture-test-support"))]
+    {
+        if let Some(base) = oauth_test_capture::oauth_test_base(provider_id) {
+            return base;
+        }
+    }
+    let _ = provider_id;
+    fixed.to_string()
+}
+
+/// Test-only origin redirection for embedded OAuth provider probes and turns.
+///
+/// Compiled only under `cfg(test)` or the opt-in `capture-test-support`
+/// feature and absent from the shipped binary. Each guard restores the
+/// previous origin on drop. Production builds never compile this module.
+#[cfg(any(test, feature = "capture-test-support"))]
+mod oauth_test_capture {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    fn bases() -> &'static Mutex<HashMap<String, String>> {
+        static BASES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+        BASES.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn oauth_test_base(provider_id: &str) -> Option<String> {
+        bases()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(provider_id)
+            .cloned()
+    }
+
+    /// Restores the previous origin for one OAuth provider when dropped.
+    #[must_use = "dropping the guard immediately restores the previous origin"]
+    pub struct OAuthTestBaseGuard {
+        provider_id: String,
+        previous: Option<String>,
+    }
+
+    impl Drop for OAuthTestBaseGuard {
+        fn drop(&mut self) {
+            let mut map = bases()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match self.previous.take() {
+                Some(base) => {
+                    map.insert(self.provider_id.clone(), base);
+                }
+                None => {
+                    map.remove(&self.provider_id);
+                }
+            }
+        }
+    }
+
+    /// Redirect the fixed origin for one OAuth provider in a test build.
+    pub fn set_oauth_test_base(provider_id: &str, base: &str) -> OAuthTestBaseGuard {
+        let base = base.trim_end_matches('/').to_string();
+        let previous = bases()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(provider_id.to_string(), base);
+        OAuthTestBaseGuard {
+            provider_id: provider_id.to_string(),
+            previous,
+        }
+    }
+}
+
+#[cfg(any(test, feature = "capture-test-support"))]
+pub use oauth_test_capture::{set_oauth_test_base, OAuthTestBaseGuard};
 
 /// Test-support: construct the OpenCode Go durable provider with only the
 /// **capture origin** redirected, so a loopback capture server can observe the
@@ -802,10 +956,11 @@ mod tests {
 
     #[test]
     fn catalog_capability_matrix_is_pinned() {
-        use CredentialCapability::{ApiKeyOnly, ApiKeyOrBearer};
+        use CredentialCapability::{ApiKeyOnly, ApiKeyOrBearer, BearerOnly};
         let expected: &[(&str, CredentialCapability)] = &[
             ("anthropic", ApiKeyOnly),
             ("openai", ApiKeyOnly),
+            ("chatgpt_oauth", BearerOnly),
             ("google", ApiKeyOnly),
             ("openrouter", ApiKeyOnly),
             ("opencode_zen", ApiKeyOnly),
@@ -817,6 +972,7 @@ mod tests {
             ("together", ApiKeyOrBearer),
             ("perplexity", ApiKeyOrBearer),
             ("xai", ApiKeyOrBearer),
+            ("xai_oauth", BearerOnly),
             ("venice", ApiKeyOrBearer),
             ("minimax", ApiKeyOnly),
             ("opencode_go", ApiKeyOrBearer),
@@ -856,6 +1012,8 @@ mod tests {
             ("neuralwatt", NEURALWATT_BASE_URL),
             ("ollama", OLLAMA_BASE_URL),
             ("lm_studio", LM_STUDIO_BASE_URL),
+            ("chatgpt_oauth", OPENAI_BASE_URL),
+            ("xai_oauth", XAI_BASE_URL),
         ] {
             let definition = setup_definition(provider_id)
                 .unwrap_or_else(|| panic!("catalog is missing '{provider_id}'"));
@@ -865,6 +1023,30 @@ mod tests {
                 "default endpoint changed for '{provider_id}'"
             );
         }
+    }
+
+    #[test]
+    fn oauth_catalog_entries_declare_flow_and_fixed_endpoints() {
+        let chatgpt = setup_definition(CHATGPT_OAUTH_ID).expect("chatgpt_oauth defined");
+        assert_eq!(chatgpt.auth_flow, SetupAuthFlow::OAuthLoopback);
+        assert_eq!(
+            chatgpt.credential_capability,
+            CredentialCapability::BearerOnly
+        );
+        assert!(chatgpt.connectable);
+        assert!(chatgpt.credential_required);
+        assert_eq!(chatgpt.fixed_base_url(), Some(OPENAI_BASE_URL));
+        assert_eq!(chatgpt.construction, SetupConstruction::ChatGptOAuth);
+
+        let xai = setup_definition(XAI_OAUTH_ID).expect("xai_oauth defined");
+        assert_eq!(xai.auth_flow, SetupAuthFlow::OAuthDevice);
+        assert_eq!(xai.credential_capability, CredentialCapability::BearerOnly);
+        assert!(xai.connectable);
+        assert!(xai.credential_required);
+        assert_eq!(xai.fixed_base_url(), Some(XAI_BASE_URL));
+        assert_eq!(xai.construction, SetupConstruction::XaiOAuth);
+        assert_eq!(xai.env_var, None);
+        assert_eq!(chatgpt.env_var, None);
     }
 
     #[test]
@@ -944,6 +1126,35 @@ mod tests {
                 SetupEndpointPolicy::RequiredEndpoint | SetupEndpointPolicy::ProxyPreset { .. }
             );
             let base_url = needs_endpoint.then_some("https://provision.example/v1");
+            if definition.auth_flow != SetupAuthFlow::Credential {
+                // OAuth entries accept bearer credentials only; a static API key
+                // is refused before any transport is built.
+                let api_key_result = build_durable_provider(
+                    definition.id,
+                    api_key("catalog-build-key"),
+                    base_url,
+                    "Catalog",
+                );
+                assert!(
+                    matches!(
+                        api_key_result,
+                        Err(ConnectionError::UnsupportedCredentialKind { .. })
+                    ),
+                    "'{}' must refuse an API key credential",
+                    definition.id
+                );
+                let provider = build_durable_provider(
+                    definition.id,
+                    bearer("catalog-bearer"),
+                    base_url,
+                    "Catalog",
+                )
+                .unwrap_or_else(|error| {
+                    panic!("'{}' OAuth bearer did not build: {error:?}", definition.id)
+                });
+                assert_eq!(provider.id(), definition.id);
+                continue;
+            }
             // API keys must always work for connectable definitions.
             let provider = build_durable_provider(
                 definition.id,

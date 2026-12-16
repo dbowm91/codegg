@@ -423,6 +423,11 @@ impl CoreDaemon {
         if let Some(provisioner) = eggpool_provisioner.as_ref() {
             provisioner.start_background_refresh();
         }
+        let oauth_flows = eggpool_provisioner.as_ref().map(|provisioner| {
+            Arc::new(crate::auth::oauth::OAuthFlowService::new(Arc::clone(
+                provisioner,
+            )))
+        });
         let selection_service = match deps.pool.clone() {
             Some(pool) => {
                 let session_store = Arc::new(codegg_core::session::SessionStore::new(pool.clone()));
@@ -1014,6 +1019,7 @@ impl CoreDaemon {
             _writer_permit_reconcile_handle: writer_permit_reconcile_handle,
             _continuation_reconcile_handle: continuation_reconcile_handle,
             eggpool_provisioner,
+            oauth_flows,
             selection_service,
             asset_refresh,
             project_activation,

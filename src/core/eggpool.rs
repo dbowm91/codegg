@@ -48,7 +48,7 @@ use codegg_protocol::provider::{
 };
 use codegg_providers::qualification::{CatalogOutcome, CredentialVerification};
 use codegg_providers::setup_catalog::{
-    self, SetupEndpointPolicy, SetupProbeStrategy, AZURE_ID, CUSTOM_COMPATIBLE_ID,
+    self, SetupAuthFlow, SetupEndpointPolicy, SetupProbeStrategy, AZURE_ID, CUSTOM_COMPATIBLE_ID,
     EGGPOOL_PRESET_ID,
 };
 
@@ -68,6 +68,8 @@ pub enum EggpoolError {
     UnsupportedCredentialKind,
     #[error("credential is required for this provider")]
     CredentialRequired,
+    #[error("provider '{0}' requires an OAuth sign-in flow")]
+    OAuthFlowRequired(String),
     #[error("credential store unavailable")]
     CredentialStore,
     #[error(
@@ -188,6 +190,31 @@ impl ProbeReason {
             Self::CatalogOversized => "catalog_oversized",
             Self::Cancelled => "cancelled",
         }
+    }
+}
+
+/// Input for provisioning one OAuth-backed provider connection.
+pub struct OAuthConnectionProvisionRequest {
+    pub kind: codegg_providers::OAuthProviderKind,
+    pub credentials: eggpass_auth::Credentials,
+    pub display_name: Option<String>,
+    pub scope: ProviderConnectionScope,
+    pub operation_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum ProvisionCredential<'a> {
+    None,
+    Static(&'a str),
+    OAuth {
+        kind: codegg_providers::OAuthProviderKind,
+        credentials: &'a eggpass_auth::Credentials,
+    },
+}
+
+impl ProvisionCredential<'_> {
+    fn is_some(&self) -> bool {
+        !matches!(self, Self::None)
     }
 }
 
@@ -450,6 +477,29 @@ impl ProviderConnectionProvisioner {
         });
     }
 
+    pub(crate) fn credential_store_handle(&self) -> Option<Arc<codegg_providers::CredentialStore>> {
+        self.credential_store.clone()
+    }
+
+    /// The provider reference and any stored OAuth credential for one
+    /// connection, read before deletion so the daemon can revoke and cancel.
+    pub(crate) async fn connection_secret_context(
+        &self,
+        connection_id: &ProviderConnectionId,
+    ) -> Option<(String, Option<eggpass_auth::Credentials>)> {
+        let store =
+            codegg_core::provider_connections::ProviderConnectionStore::new(self.pool.clone());
+        let connection = store.get(connection_id).await.ok().flatten()?;
+        let binding = connection.secret_binding?;
+        let credentials = self.credential_store.as_ref().and_then(|store| {
+            store
+                .oauth_credentials(&binding.provider_ref, Some(&binding.account_ref))
+                .ok()
+                .flatten()
+        });
+        Some((binding.provider_ref, credentials))
+    }
+
     /// Compatibility adapter: the legacy Eggpool-named request runs through
     /// the same generic provisioning service as every other provider.
     pub async fn create(
@@ -474,8 +524,42 @@ impl ProviderConnectionProvisioner {
         &self,
         request: CreateProviderConnectionRequest,
     ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
+        self.create_connection_inner(request, None).await
+    }
+
+    /// Provision a connection whose credential comes from a completed
+    /// daemon-owned OAuth flow. Shares the exact normalization, declaration,
+    /// probe, finalize, and compensation pipeline as static provisioning.
+    pub async fn create_oauth_connection(
+        &self,
+        request: OAuthConnectionProvisionRequest,
+    ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
+        let provider_id = request.kind.provider_id().to_string();
+        let inner = CreateProviderConnectionRequest {
+            provider_id,
+            endpoint: None,
+            port: None,
+            tls_policy: None,
+            credential: None,
+            credential_kind: ProviderCredentialKind::Bearer,
+            display_name: request.display_name,
+            scope: request.scope,
+            operation_id: request.operation_id,
+        };
+        self.create_connection_inner(inner, Some((request.kind, request.credentials)))
+            .await
+    }
+
+    async fn create_connection_inner(
+        &self,
+        request: CreateProviderConnectionRequest,
+        oauth: Option<(
+            codegg_providers::OAuthProviderKind,
+            eggpass_auth::Credentials,
+        )>,
+    ) -> Result<CreateEggpoolConnectionResult, EggpoolError> {
         self.reconcile_once().await?;
-        let spec = normalize_generic(&request)?;
+        let spec = normalize_generic(&request, oauth.as_ref().map(|(kind, _)| *kind))?;
         let operation_id = request
             .operation_id
             .clone()
@@ -615,13 +699,19 @@ impl ProviderConnectionProvisioner {
             .await
             .map_err(|_| EggpoolError::Storage)?;
         self.operations.insert(operation_id.clone(), cancel.clone());
-        let secret = request
-            .credential
-            .as_ref()
-            .map(|credential| credential.expose());
+        let credential = match oauth.as_ref() {
+            Some((kind, credentials)) => ProvisionCredential::OAuth {
+                kind: *kind,
+                credentials,
+            },
+            None => match request.credential.as_ref() {
+                Some(credential) => ProvisionCredential::Static(credential.expose()),
+                None => ProvisionCredential::None,
+            },
+        };
         let result = self
             .create_inner(
-                secret,
+                credential,
                 &spec,
                 ProvisioningTarget {
                     operation_id: &operation_id,
@@ -669,7 +759,7 @@ impl ProviderConnectionProvisioner {
 
     async fn create_inner(
         &self,
-        secret: Option<&str>,
+        credential: ProvisionCredential<'_>,
         spec: &NormalizedSpec,
         target: ProvisioningTarget<'_>,
         superseded: Option<(String, i64)>,
@@ -681,28 +771,36 @@ impl ProviderConnectionProvisioner {
             account_id,
             connection,
         } = target;
-        let store = match secret {
-            Some(_) => Some(
+        let store = if credential.is_some() {
+            Some(
                 self.credential_store
                     .clone()
                     .ok_or(EggpoolError::CredentialStore)?,
-            ),
-            None => None,
+            )
+        } else {
+            None
         };
         // Credential write uses the canonical create-on-write resolver: a
         // fresh local store bootstraps the managed key, while pre-existing
         // encrypted material without a usable key fails closed with
         // `MasterKeyMissing` (never a silent replacement key). The write is
         // operation-owned: compensation below removes exactly this binding.
-        if let (Some(secret), Some(store)) = (secret, store.as_ref()) {
-            if let Err(error) = store.put(
-                &spec.provider_id,
-                Some(account_id),
-                spec.credential_kind,
-                secret,
-                None,
-                Vec::new(),
-            ) {
+        if let Some(store) = store.as_ref() {
+            let write_result = match &credential {
+                ProvisionCredential::None => Ok(()),
+                ProvisionCredential::Static(secret) => store.put(
+                    &spec.provider_id,
+                    Some(account_id),
+                    spec.credential_kind,
+                    secret,
+                    None,
+                    Vec::new(),
+                ),
+                ProvisionCredential::OAuth { kind, credentials } => {
+                    store.put_oauth(&spec.provider_id, Some(account_id), *kind, credentials)
+                }
+            };
+            if let Err(error) = write_result {
                 self.fail(operation_id, ProbeReason::AuthenticationFailed.code())
                     .await;
                 return Err(match error {
@@ -745,25 +843,44 @@ impl ProviderConnectionProvisioner {
 
         // Bounded validation/model discovery selected by the provider
         // definition. Both strategies run outside the final transaction.
-        let probe_secret = secret.unwrap_or("");
-        let probe = match spec.probe_strategy {
-            SetupProbeStrategy::AuthenticatedCompatibleCatalog => tokio::time::timeout(
-                WORKFLOW_TIMEOUT,
-                probe(
-                    spec.endpoint.as_str(),
-                    probe_secret,
-                    Some(spec.provider_id.as_str()),
-                    cancel.clone(),
-                ),
-            )
-            .await
-            .map_err(|_| EggpoolError::Probe(ProbeReason::Timeout))?
-            .map_err(EggpoolError::Probe),
-            SetupProbeStrategy::ProviderCatalog => {
-                probe_provider_catalog(spec, probe_secret, cancel.clone())
-                    .await
-                    .map_err(EggpoolError::Probe)
-            }
+        let probe_secret = match &credential {
+            ProvisionCredential::Static(secret) => *secret,
+            _ => "",
+        };
+        let oauth_credential = match &credential {
+            ProvisionCredential::OAuth { .. } => store
+                .as_ref()
+                .and_then(|store| {
+                    store
+                        .get_credential(&spec.provider_id, Some(account_id))
+                        .ok()
+                        .flatten()
+                })
+                .map(Some)
+                .ok_or(EggpoolError::Probe(ProbeReason::AuthenticationFailed)),
+            _ => Ok(None),
+        };
+        let probe = match oauth_credential {
+            Err(error) => Err(error),
+            Ok(oauth_credential) => match spec.probe_strategy {
+                SetupProbeStrategy::AuthenticatedCompatibleCatalog => tokio::time::timeout(
+                    WORKFLOW_TIMEOUT,
+                    probe(
+                        spec.endpoint.as_str(),
+                        probe_secret,
+                        Some(spec.provider_id.as_str()),
+                        cancel.clone(),
+                    ),
+                )
+                .await
+                .map_err(|_| EggpoolError::Probe(ProbeReason::Timeout))?
+                .map_err(EggpoolError::Probe),
+                SetupProbeStrategy::ProviderCatalog => {
+                    probe_provider_catalog(spec, probe_secret, oauth_credential, cancel.clone())
+                        .await
+                        .map_err(EggpoolError::Probe)
+                }
+            },
         };
         let mut probe = match probe {
             Ok(value) => value,
@@ -790,7 +907,7 @@ impl ProviderConnectionProvisioner {
                 return Err(error);
             }
         };
-        if secret.is_none() {
+        if !spec.has_credential {
             probe.credential = CredentialVerification::NoCredentialRequired;
         }
 
@@ -3012,11 +3129,19 @@ fn declaration_input(
                         .get_credential(provider_id, Some(&account_id))
                         .ok()
                         .flatten();
-                    let unchanged = existing.as_ref().is_some_and(|credential| {
-                        credential.secret == resolved.credential.secret
-                            && credential.kind == resolved.credential.kind
-                            && credential.expires_at == resolved.credential.expires_at
-                    });
+                    // An OAuth record's refreshable envelope is authoritative:
+                    // never overwrite it with the plaintext bearer projection
+                    // `put` would write.
+                    let oauth_preserved = existing
+                        .as_ref()
+                        .is_some_and(|credential| credential.is_oauth())
+                        && resolved.credential.is_oauth();
+                    let unchanged = oauth_preserved
+                        || existing.as_ref().is_some_and(|credential| {
+                            credential.secret == resolved.credential.secret
+                                && credential.kind == resolved.credential.kind
+                                && credential.expires_at == resolved.credential.expires_at
+                        });
                     if !unchanged {
                         if credentials
                             .find_record(provider_id, Some(&account_id))
@@ -3171,6 +3296,7 @@ fn provider_kind_from_declaration(provider_id: &str) -> ProviderKind {
 /// their own default port.
 fn normalize_generic(
     request: &CreateProviderConnectionRequest,
+    oauth: Option<codegg_providers::OAuthProviderKind>,
 ) -> Result<NormalizedSpec, EggpoolError> {
     let provider_id = request.provider_id.trim();
     if provider_id.is_empty() || provider_id.chars().any(char::is_control) {
@@ -3183,16 +3309,34 @@ fn normalize_generic(
     if !definition.connectable {
         return Err(EggpoolError::UnsupportedProvider(provider_id.to_string()));
     }
-    let credential_kind = match request.credential_kind {
-        ProviderCredentialKind::ApiKey => codegg_providers::CredentialKind::ApiKey,
-        ProviderCredentialKind::Bearer => codegg_providers::CredentialKind::BearerToken,
+    let (credential_kind, has_credential) = if let Some(kind) = oauth {
+        let expected_flow = match kind {
+            codegg_providers::OAuthProviderKind::Xai => SetupAuthFlow::OAuthDevice,
+            codegg_providers::OAuthProviderKind::ChatGpt => SetupAuthFlow::OAuthLoopback,
+        };
+        if kind.provider_id() != provider_id || definition.auth_flow != expected_flow {
+            return Err(EggpoolError::UnsupportedProvider(provider_id.to_string()));
+        }
+        if request.credential.is_some() {
+            return Err(EggpoolError::UnsupportedCredentialKind);
+        }
+        (codegg_providers::CredentialKind::BearerToken, true)
+    } else {
+        if definition.auth_flow != SetupAuthFlow::Credential {
+            return Err(EggpoolError::OAuthFlowRequired(provider_id.to_string()));
+        }
+        let credential_kind = match request.credential_kind {
+            ProviderCredentialKind::ApiKey => codegg_providers::CredentialKind::ApiKey,
+            ProviderCredentialKind::Bearer => codegg_providers::CredentialKind::BearerToken,
+        };
+        if !definition.credential_capability.accepts(credential_kind) {
+            return Err(EggpoolError::UnsupportedCredentialKind);
+        }
+        if definition.credential_required && request.credential.is_none() {
+            return Err(EggpoolError::CredentialRequired);
+        }
+        (credential_kind, request.credential.is_some())
     };
-    if !definition.credential_capability.accepts(credential_kind) {
-        return Err(EggpoolError::UnsupportedCredentialKind);
-    }
-    if definition.credential_required && request.credential.is_none() {
-        return Err(EggpoolError::CredentialRequired);
-    }
     let mut display_name =
         display_name_for(request.display_name.as_deref(), definition.display_name)?;
     let mut scope = scope_from_generic(&request.scope)?;
@@ -3279,7 +3423,7 @@ fn normalize_generic(
         display_name,
         credential_kind,
         probe_strategy: definition.probe_strategy,
-        has_credential: request.credential.is_some(),
+        has_credential,
     })
 }
 
@@ -3829,6 +3973,7 @@ fn map_probe_reason(reason: codegg_providers::EggpoolProbeReasonCode) -> ProbeRe
 async fn probe_provider_catalog(
     spec: &NormalizedSpec,
     secret: &str,
+    oauth_credential: Option<codegg_providers::Credential>,
     cancel: CancellationToken,
 ) -> Result<ProbeResult, ProbeReason> {
     use codegg_providers::Provider as _;
@@ -3837,14 +3982,14 @@ async fn probe_provider_catalog(
     const MODEL_STRING_LIMIT: usize = 256;
 
     let started = Instant::now();
-    let credential = match spec.credential_kind {
+    let credential = oauth_credential.unwrap_or_else(|| match spec.credential_kind {
         codegg_providers::CredentialKind::ApiKey => {
             codegg_providers::Credential::api_key(secret.to_owned())
         }
         codegg_providers::CredentialKind::BearerToken => {
             codegg_providers::Credential::bearer(secret.to_owned(), None)
         }
-    };
+    });
     let provider = setup_catalog::build_durable_provider(
         &spec.provider_id,
         credential,
@@ -3944,6 +4089,7 @@ fn error_code(error: &EggpoolError) -> &'static str {
         EggpoolError::Probe(reason) => reason.code(),
         EggpoolError::Cancelled => "cancelled",
         EggpoolError::CredentialStore => "credential_store_unavailable",
+        EggpoolError::OAuthFlowRequired(_) => "oauth_flow_required",
         EggpoolError::MasterKeyMissing => "master_key_missing",
         EggpoolError::InvalidEndpoint(_) => "invalid_endpoint",
         EggpoolError::InvalidScope(_) => "invalid_scope",
@@ -5220,7 +5366,7 @@ mod tests {
         let pool = migrated_pool().await;
         let provisioner = ProviderConnectionProvisioner::with_credential_store(pool, None);
         let request = generic_request("openai");
-        let spec = normalize_generic(&request).expect("normalize provider request");
+        let spec = normalize_generic(&request, None).expect("normalize provider request");
         let id = ProviderConnectionId::new();
         let declaration = declaration_for_spec(&spec, "account-test");
         let path = provisioner
@@ -5252,7 +5398,7 @@ mod tests {
         let provisioner = ProviderConnectionProvisioner::with_credential_store(pool.clone(), None);
         let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
         let request = generic_request("openai");
-        let spec = normalize_generic(&request).expect("normalize provider request");
+        let spec = normalize_generic(&request, None).expect("normalize provider request");
         let id = ProviderConnectionId::new();
         let mut declaration = declaration_for_spec(&spec, "hand-edit-account");
         let path = provisioner
@@ -6235,8 +6381,11 @@ mod tests {
         // staged before the first call models a crash, not concurrency.
         provisioner.reconcile_once().await.expect("warm reconcile");
         let submitted = request(&host);
-        let spec = normalize_generic(&CreateProviderConnectionRequest::from(submitted.clone()))
-            .expect("normalize");
+        let spec = normalize_generic(
+            &CreateProviderConnectionRequest::from(submitted.clone()),
+            None,
+        )
+        .expect("normalize");
         let key = idempotency_key(&spec);
         sqlx::query(
             "INSERT INTO provider_provisioning (operation_id, connection_id, idempotency_key, provider_kind, display_name, endpoint, tls_policy, scope_kind, scope_ref, secret_ref, secret_provider_ref, secret_account_ref, state, time_created, time_updated) VALUES ('op-inflight', 'conn-inflight', ?, ?, ?, ?, ?, ?, ?, 'sr', ?, 'acct', 'probing', 0, 0)",
@@ -7255,7 +7404,7 @@ mod tests {
     /// provider therefore needs no address to be typed anywhere.
     #[test]
     fn a_connect_derives_its_endpoint_from_the_provider_catalog() {
-        let fixed = normalize_generic(&generic_request("google"))
+        let fixed = normalize_generic(&generic_request("google"), None)
             .expect("a fixed-endpoint provider resolves with no operator endpoint");
         assert_eq!(
             fixed.endpoint.as_str().trim_end_matches('/'),
@@ -7264,14 +7413,14 @@ mod tests {
         );
         let mut overridden = generic_request("google");
         overridden.endpoint = Some("https://example.invalid/v1".to_owned());
-        let error = normalize_generic(&overridden)
+        let error = normalize_generic(&overridden, None)
             .expect_err("a fixed-endpoint provider owns its endpoint");
         assert!(
             matches!(&error, EggpoolError::InvalidEndpoint(message) if message
                 .contains("managed by the provider definition")),
             "the refusal names the reason: {error:?}"
         );
-        let optional = normalize_generic(&generic_request("openai"))
+        let optional = normalize_generic(&generic_request("openai"), None)
             .expect("an optional-override provider falls back to the catalog");
         assert_eq!(
             optional.endpoint.as_str().trim_end_matches('/'),
@@ -7284,7 +7433,7 @@ mod tests {
         ] {
             let mut local = generic_request(provider_id);
             local.credential = None;
-            let spec = normalize_generic(&local).unwrap_or_else(|error| {
+            let spec = normalize_generic(&local, None).unwrap_or_else(|error| {
                 panic!("{provider_id} resolves without a credential: {error:?}")
             });
             assert_eq!(
@@ -7302,7 +7451,7 @@ mod tests {
         let mut local_custom = generic_request("custom");
         local_custom.credential = None;
         local_custom.endpoint = Some("http://127.0.0.1:9000/v1".to_string());
-        let spec = normalize_generic(&local_custom).expect("custom accepts no credential");
+        let spec = normalize_generic(&local_custom, None).expect("custom accepts no credential");
         assert!(!spec.has_credential);
         assert_eq!(spec.tls_policy, TlsPolicy::Disabled);
     }
@@ -7764,13 +7913,13 @@ mod tests {
 
     #[test]
     fn generic_unsupported_provider_and_credential_kind_are_typed() {
-        let unknown = normalize_generic(&generic_request("no_such_provider"))
+        let unknown = normalize_generic(&generic_request("no_such_provider"), None)
             .expect_err("unknown provider must be rejected");
         assert!(matches!(unknown, EggpoolError::UnsupportedProvider(_)));
 
         let mut bearer_for_api_key_only = generic_request("openai");
         bearer_for_api_key_only.credential_kind = ProviderCredentialKind::Bearer;
-        let kind_error = normalize_generic(&bearer_for_api_key_only)
+        let kind_error = normalize_generic(&bearer_for_api_key_only, None)
             .expect_err("bearer must be rejected for an API-key-only provider");
         assert!(matches!(
             kind_error,
@@ -7780,25 +7929,25 @@ mod tests {
         let mut endpoint_for_fixed = generic_request("mistral");
         endpoint_for_fixed.endpoint = Some("https://mistral.example/v1".to_string());
         assert!(matches!(
-            normalize_generic(&endpoint_for_fixed),
+            normalize_generic(&endpoint_for_fixed, None),
             Err(EggpoolError::InvalidEndpoint(_))
         ));
 
         let mut missing_endpoint = generic_request("custom");
         missing_endpoint.tls_policy = Some(ProviderTlsPolicy::Disabled);
         assert!(matches!(
-            normalize_generic(&missing_endpoint),
+            normalize_generic(&missing_endpoint, None),
             Err(EggpoolError::InvalidEndpoint(_))
         ));
 
-        let secret_leak = normalize_generic(&generic_request("azure"))
+        let secret_leak = normalize_generic(&generic_request("azure"), None)
             .expect_err("azure without an endpoint must fail");
         assert!(!format!("{secret_leak:?}").contains("generic-test-key"));
 
         let mut missing_credential = generic_request("openai");
         missing_credential.credential = None;
         assert!(matches!(
-            normalize_generic(&missing_credential),
+            normalize_generic(&missing_credential, None),
             Err(EggpoolError::CredentialRequired)
         ));
 
@@ -7806,7 +7955,7 @@ mod tests {
         malformed_custom.credential = None;
         malformed_custom.endpoint = Some("ftp://local.example/v1".to_string());
         assert!(matches!(
-            normalize_generic(&malformed_custom),
+            normalize_generic(&malformed_custom, None),
             Err(EggpoolError::InvalidEndpoint(_))
         ));
     }

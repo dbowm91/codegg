@@ -186,6 +186,7 @@ pub struct ProviderCapabilities {
 const OPENAI_COMPATIBLE_STRIPPING_PROVIDERS: &[&str] = &[
     "openai_compatible",
     "xai",
+    "xai_oauth",
     "mistral",
     "groq",
     "deepinfra",
@@ -951,7 +952,10 @@ pub(crate) fn resolve_provider_credential(
     let usable: Vec<crate::auth_types::StoredCredentialRecord> = store
         .records_for_provider(provider_id)
         .into_iter()
-        .filter(|record| record.expires_at.is_none_or(|expires_at| expires_at > now))
+        .filter(|record| {
+            record.encrypted_oauth.is_some()
+                || record.expires_at.is_none_or(|expires_at| expires_at > now)
+        })
         .collect();
     let chosen = match usable.as_slice() {
         [] => return Ok(None),
@@ -972,11 +976,17 @@ pub(crate) fn resolve_provider_credential(
         }
     };
     let chosen = chosen.clone();
-    let Ok(Some(secret)) = store.get_plaintext(provider_id, chosen.account_id.as_deref(), |_| true)
-    else {
-        return Ok(None);
+    let credential = match store.get_credential(provider_id, chosen.account_id.as_deref()) {
+        Ok(Some(credential)) => credential,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            if chosen.encrypted_oauth.is_some() {
+                return Err(error);
+            }
+            return Ok(None);
+        }
     };
-    if secret.is_empty() {
+    if credential.secret.is_empty() {
         return Ok(None);
     }
     tracing::debug!(
@@ -984,11 +994,7 @@ pub(crate) fn resolve_provider_credential(
         provider_id
     );
     Ok(Some(ResolvedAuth {
-        credential: crate::auth_types::Credential {
-            kind: chosen.kind,
-            secret,
-            expires_at: chosen.expires_at,
-        },
+        credential,
         source: crate::auth_types::ResolvedAuthSource::UserStore,
     }))
 }
@@ -1108,6 +1114,157 @@ fn register_credential_provider<F>(
                     );
                     scope.failures.borrow_mut().push((name.to_string(), e));
                 }
+            }
+        }
+    }
+}
+
+/// Resolve registration keys for an embedded OAuth provider.
+///
+/// OAuth providers never read config or environment credentials: only a
+/// connection pin or a stored OAuth credential record is admissible.
+fn resolve_oauth_registrations(
+    provider_id: &str,
+    scope: &RegistrationScope<'_>,
+) -> Vec<(
+    String,
+    Result<Option<ResolvedAuth>, crate::auth_types::AuthError>,
+)> {
+    let mut registration_keys = Vec::new();
+    for pin in scope
+        .pins
+        .iter()
+        .filter(|pin| pin.provider_id == provider_id)
+    {
+        if !registration_keys.contains(&pin.registration_key) {
+            registration_keys.push(pin.registration_key.clone());
+        }
+    }
+    if registration_keys.is_empty() {
+        registration_keys.push(provider_id.to_string());
+    }
+    registration_keys
+        .into_iter()
+        .map(|registration_key| {
+            let resolved = resolve_oauth_credential(provider_id, &registration_key, scope);
+            (registration_key, resolved)
+        })
+        .collect()
+}
+
+fn resolve_oauth_credential(
+    provider_id: &str,
+    registration_key: &str,
+    scope: &RegistrationScope<'_>,
+) -> Result<Option<ResolvedAuth>, crate::auth_types::AuthError> {
+    if let Some(pin) = scope
+        .pins
+        .iter()
+        .find(|pin| pin.registration_key == registration_key)
+    {
+        if pin.credential.secret.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(ResolvedAuth {
+            credential: pin.credential.clone(),
+            source: crate::auth_types::ResolvedAuthSource::ConnectionBinding,
+        }));
+    }
+    let Some(store) = scope.store else {
+        return Ok(None);
+    };
+    let usable: Vec<crate::auth_types::StoredCredentialRecord> = store
+        .records_for_provider(provider_id)
+        .into_iter()
+        .filter(|record| {
+            record.kind == CredentialKind::BearerToken && record.encrypted_oauth.is_some()
+        })
+        .collect();
+    let chosen = match usable.as_slice() {
+        [] => return Ok(None),
+        [only] => only,
+        ambiguous => {
+            let candidates = ambiguous
+                .iter()
+                .map(|record| match &record.account_id {
+                    Some(account) => account.as_str(),
+                    None => "no-account",
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(crate::auth_types::AuthError::AmbiguousCredential {
+                provider_id: provider_id.to_string(),
+                candidates,
+            });
+        }
+    };
+    let credential = match store.get_credential(provider_id, chosen.account_id.as_deref())? {
+        Some(credential) if !credential.secret.is_empty() => credential,
+        _ => return Ok(None),
+    };
+    Ok(Some(ResolvedAuth {
+        credential,
+        source: crate::auth_types::ResolvedAuthSource::UserStore,
+    }))
+}
+
+/// Register an embedded OAuth provider from pins or stored OAuth records.
+fn register_oauth_provider(
+    registry: &mut ProviderRegistry,
+    disabled: Option<&Vec<String>>,
+    name: &str,
+    display_name: &str,
+    scope: &RegistrationScope<'_>,
+) {
+    if !disabled
+        .map(|d| !d.contains(&name.to_string()))
+        .unwrap_or(true)
+    {
+        return;
+    }
+    for (registration_key, resolved) in resolve_oauth_registrations(name, scope) {
+        match resolved {
+            Ok(Some(resolved)) if !resolved.credential.secret.is_empty() => {
+                match crate::setup_catalog::build_durable_provider(
+                    name,
+                    resolved.credential,
+                    None,
+                    display_name,
+                ) {
+                    Ok(provider) => {
+                        tracing::debug!(
+                            "register_oauth_provider: registering provider '{}' via {}",
+                            name,
+                            resolved.source.as_str()
+                        );
+                        registry.register_as(registration_key, provider);
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "register_oauth_provider: provider '{}' could not be built: {}",
+                            name,
+                            error
+                        );
+                        scope.failures.borrow_mut().push((
+                            name.to_string(),
+                            crate::auth_types::AuthError::Invalid(error.to_string()),
+                        ));
+                    }
+                }
+            }
+            Ok(_) => {
+                tracing::debug!(
+                    "register_oauth_provider: provider '{}' has no connected OAuth credential",
+                    name
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "register_oauth_provider: provider '{}' could not be resolved: {}",
+                    name,
+                    error
+                );
+                scope.failures.borrow_mut().push((name.to_string(), error));
             }
         }
     }
@@ -1279,10 +1436,12 @@ pub fn register_builtin_with_config_connections(
         };
         // An expired bound record is dead material. It is left unpinned so the
         // ordinary resolution order reports it as missing rather than letting a
-        // turn fail later as an opaque upstream 401.
-        if credential
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= chrono::Utc::now())
+        // turn fail later as an opaque upstream 401. OAuth records are
+        // refreshable, so their access-token expiry is not a dead binding.
+        if !credential.is_oauth()
+            && credential
+                .expires_at
+                .is_some_and(|expires_at| expires_at <= chrono::Utc::now())
         {
             continue;
         }
@@ -1520,6 +1679,23 @@ pub(crate) fn register_builtins_with_store(
         |cred| Box::new(crate::additional::create_generalcompute(cred)),
     );
 
+    // Embedded OAuth providers read only connection pins or stored OAuth
+    // records — never config or environment credentials.
+    register_oauth_provider(
+        registry,
+        disabled,
+        crate::oauth::XAI_OAUTH_PROVIDER_ID,
+        "x.ai (OAuth)",
+        &scope,
+    );
+    register_oauth_provider(
+        registry,
+        disabled,
+        crate::oauth::CHATGPT_OAUTH_PROVIDER_ID,
+        "ChatGPT (OAuth)",
+        &scope,
+    );
+
     if registry.list().is_empty() {
         register_builtin(registry);
     }
@@ -1652,10 +1828,12 @@ pub fn register_builtin_with_config_for_turn(
             // An expired bound record is dead material, not a usable one. It
             // is reported as missing rather than pinned, because sending it
             // would fail later as an opaque provider 401 instead of naming the
-            // binding the operator has to rotate.
-            if credential
-                .expires_at
-                .is_some_and(|expires_at| expires_at <= chrono::Utc::now())
+            // binding the operator has to rotate. OAuth records refresh
+            // through their binding, so only static records are consumed here.
+            if !credential.is_oauth()
+                && credential
+                    .expires_at
+                    .is_some_and(|expires_at| expires_at <= chrono::Utc::now())
             {
                 return Err(TurnCredentialError::Missing {
                     provider_id: provider_id.to_string(),

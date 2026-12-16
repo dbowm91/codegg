@@ -189,6 +189,9 @@
   // materialization. This api_key env reference resolves when the variable is
   // set; prefer env references or the credential store, never a literal key.
   // A literal project-layer auth.value warns because it lives in the checkout.
+  // OAuth providers (xai_oauth and chatgpt_oauth) have no declaration here:
+  // run /connect and finish sign-in in the browser or device page. Their
+  // access and refresh tokens stay encrypted in the credential store.
   "connections": {
     "work-anthropic": {
       "provider_kind": "anthropic",

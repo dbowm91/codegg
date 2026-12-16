@@ -50,6 +50,33 @@ by default; you may override the endpoint, and an empty credential is accepted.
 credential for local gateways that do not check one. A malformed endpoint is
 refused.
 
+### OAuth sign-in providers
+
+`/connect` offers two OAuth sign-in entries in addition to the API-key and
+bearer providers above:
+
+| Id | Display name | Sign-in flow | Fixed endpoint |
+|---|---|---|---|
+| `xai_oauth` | x.ai (OAuth) | Device code | `https://api.x.ai/v1` |
+| `chatgpt_oauth` | ChatGPT (OAuth) | Browser sign-in with localhost callback | `https://api.openai.com/v1` |
+
+These entries never accept a static API key: `/connect` starts a daemon-owned
+OAuth flow and creates the connection only after sign-in succeeds. Access and
+refresh tokens are stored encrypted in the credential store, never in
+configuration files. Tokens refresh automatically through the embedded
+eggpass-auth token manager; when a provider rejects an access token with 401,
+CodeGG refreshes once and retries the request. A corrupt or missing stored
+token shows a re-authentication error instead of crashing.
+
+`xai_oauth` uses x.ai's OpenAI-compatible Chat Completions API.
+`chatgpt_oauth` uses the ChatGPT Responses API with streaming only: ChatGPT
+requests are translated to Responses and unsupported request fields are
+stripped, with `store` forced off and an input array used.
+
+Deleting an OAuth connection clears its stored tokens, cancels any pending
+sign-in for that provider and makes a best-effort revocation request. A
+cancelled, failed or expired sign-in creates no connection.
+
 ### OpenCode Go model support
 
 CodeGG chooses OpenCode Go's endpoint from a reviewed model mapping. Models
@@ -250,15 +277,20 @@ but do not resolve:
 | `stored` | Supported. Resolves against the credential store. |
 | `none` | Supported. Explicitly uses no credential. |
 | `external_command` | Parses, but resolution returns an unsupported error. |
-| `oauth_device` | Parses, but resolution returns an unsupported error. |
+| `oauth_device` | Parses, but provider auth config resolution returns an unsupported error. |
 
 A provider configured with an unsupported mode is logged and skipped; it does
 not prevent your other providers from loading. **API keys and stored keys
-are the working credential paths today.**
+are the working config credential paths; OAuth sign-in for the `xai_oauth`
+and `chatgpt_oauth` entries is configured through `/connect` instead of a
+config `auth` block.**
 
 Some providers accept API keys only: `anthropic`, `openai`, `google`,
 `openrouter`, `opencode_zen`, and `minimax`. They reject stored bearer tokens.
-Expired stored credentials also fail before a network request.
+The OAuth entries accept only bearer credentials and reject static API keys;
+for OAuth records an expired access token is refreshed rather than rejected
+before the request. Expired static stored credentials still fail before a
+network request.
 
 ## Model discovery
 
@@ -330,6 +362,17 @@ Deleting one connection removes only that connection and its own credential;
 sibling connections of the same provider stay active. When session or tool
 references still block deletion, `/connections` reports the blocking references
 truthfully and keeps the row tombstoned until those references clear.
+
+Choosing an OAuth entry in `/connect` skips endpoint and key entry: give an
+optional display name, review the flow, and press Enter to begin. For the
+x.ai device flow the dialog shows a verification URL and code while the daemon
+polls for completion. For ChatGPT the dialog shows a browser sign-in URL; the
+daemon listens on a localhost callback and completes the connection when the
+browser returns. The dialog shows pending, completed, failed, cancelled and
+expired states and never displays tokens. Esc cancels a pending sign-in; a
+cancellation, failure or expiry leaves no connection behind. Completion shows
+the new connection as ready and refreshes connection selection. If a sign-in
+fails or expires, close the dialog and run `/connect` again.
 
 ### Catalog status and credential status
 
@@ -486,6 +529,19 @@ Corrected: only Anthropic, OpenAI, Google, and OpenRouter honor a custom `auth.e
 Verified 2026-12-10 for the removal contract against `release_session_references`
 and `delete_permanently` in `crates/codegg-core/src/provider_connections.rs` and
 the `ConnectionMissing` arm in `src/core/daemon_turns.rs`.
+
+Verified 2026-12-16 for the OAuth sign-in entries, flow states, adapter
+constraints and cleanup against `XAI_OAUTH_ID`, `CHATGPT_OAUTH_ID`,
+`SetupAuthFlow`, `SetupConstruction::XaiOAuth`,
+`SetupConstruction::ChatGptOAuth` and the fixed base URLs in
+`crates/codegg-providers/src/setup_catalog.rs`; `OAuthProviderKind`,
+`OAuthBinding` and the token lifecycle in
+`crates/codegg-providers/src/oauth.rs`; `ChatGptProvider` in
+`crates/codegg-providers/src/chatgpt.rs`; `OAuthFlowService` in
+`src/auth/oauth.rs`; and `ConnectDialog`/`ConnectStep::OAuthWaiting` plus the
+`TuiCommand::OAuthFlowUpdated` arm in `crates/codegg-tui`. Scope note: live
+interactive provider sign-in was not exercised; local stub OAuth servers
+verify the wiring and persistence only.
 
 Verified 2026-12-15 for the catalog entries, endpoints, credential
 requirements, and optional-credential flow against `ProviderDefinition`,

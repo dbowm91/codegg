@@ -329,9 +329,11 @@ impl SecretResolver for CredentialStoreAdapter {
                 account: AccountDescription(secret_ref.account_id.clone()),
             })?;
 
-        if record
-            .expires_at
-            .is_some_and(|expires_at| expires_at <= Utc::now())
+        let refreshable_oauth = record.encrypted_oauth.is_some();
+        if !refreshable_oauth
+            && record
+                .expires_at
+                .is_some_and(|expires_at| expires_at <= Utc::now())
         {
             return Err(SecretResolutionError::Expired {
                 provider_id: secret_ref.provider_id.clone(),
@@ -345,24 +347,26 @@ impl SecretResolver for CredentialStoreAdapter {
             });
         }
 
-        let secret = self
+        let credential = self
             .store
-            .get_plaintext(
-                &secret_ref.provider_id,
-                secret_ref.account_id.as_deref(),
-                |_| true,
-            )
+            .get_credential(&secret_ref.provider_id, secret_ref.account_id.as_deref())
             .map_err(SecretResolutionError::Store)?
             .ok_or_else(|| SecretResolutionError::Missing {
                 provider_id: secret_ref.provider_id.clone(),
                 account: AccountDescription(secret_ref.account_id.clone()),
             })?;
+        if credential.oauth.is_none()
+            && credential
+                .expires_at
+                .is_some_and(|expires_at| expires_at <= Utc::now())
+        {
+            return Err(SecretResolutionError::Expired {
+                provider_id: secret_ref.provider_id.clone(),
+                account: AccountDescription(secret_ref.account_id.clone()),
+            });
+        }
 
-        Ok(Credential {
-            kind: record.kind,
-            secret,
-            expires_at: record.expires_at,
-        })
+        Ok(credential)
     }
 }
 

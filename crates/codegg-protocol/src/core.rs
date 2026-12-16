@@ -13,9 +13,9 @@ use crate::provider::{
     ConnectionDetailDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
     ConnectionRotateChange, ConnectionRotateStatusDto, CreateEggpoolConnectionRequest,
     CreateEggpoolConnectionResult, CreateProviderConnectionRequest, CreateProviderConnectionResult,
-    ProviderConnectionImportReportDto, ProviderConnectionSummaryDto, ProviderModelDto,
-    ProviderSetupEntryDto, PurgeOutcome, SecretInput, SecretInputRef, SessionLifecycleProjection,
-    SessionSelectionDto, UpdateSessionSelectionRequest,
+    ProviderConnectionImportReportDto, ProviderConnectionScope, ProviderConnectionSummaryDto,
+    ProviderModelDto, ProviderOAuthFlowDto, ProviderSetupEntryDto, PurgeOutcome, SecretInput,
+    SecretInputRef, SessionLifecycleProjection, SessionSelectionDto, UpdateSessionSelectionRequest,
 };
 
 /// Core protocol version.
@@ -1712,6 +1712,10 @@ pub enum CoreResponse {
     ProviderConnectionCreated {
         result: CreateProviderConnectionResult,
     },
+    /// Secret-free snapshot of a daemon-owned provider OAuth sign-in flow.
+    ProviderOAuthFlow {
+        flow: ProviderOAuthFlowDto,
+    },
     ProviderConnectionImported {
         report: ProviderConnectionImportReportDto,
     },
@@ -3098,6 +3102,26 @@ pub enum CoreRequest {
     /// Secret-free daemon-owned provider setup catalog for selection
     /// surfaces. Carries no secrets and is safe for remote transport.
     ProviderSetupList,
+    /// Start a daemon-owned OAuth sign-in flow (x.ai device or ChatGPT
+    /// loopback) that provisions a durable connection on completion. Carries
+    /// no secret; the optional flow_id is an opaque client-chosen handle used
+    /// only to correlate status/cancel and must be unique.
+    ProviderOAuthBegin {
+        provider_id: String,
+        #[serde(default)]
+        display_name: Option<String>,
+        scope: ProviderConnectionScope,
+        #[serde(default)]
+        flow_id: Option<String>,
+    },
+    /// Read the current non-secret snapshot of one OAuth flow.
+    ProviderOAuthStatus {
+        flow_id: String,
+    },
+    /// Cancel one pending OAuth flow and discard transient sign-in state.
+    ProviderOAuthCancel {
+        flow_id: String,
+    },
     EggpoolConnectionCancel {
         operation_id: String,
     },

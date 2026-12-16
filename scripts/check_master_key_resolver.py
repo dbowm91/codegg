@@ -70,6 +70,7 @@ READ_ALLOWLIST = {
         "get_plaintext",  # CredentialStore read
         "get_credential",  # CredentialStore read
         "resolve_write_key",  # fast-path existence probe, then get_or_create
+        "load_oauth_credentials",  # CredentialStore OAuth envelope read
     },
     "crates/codegg-providers/src/connection.rs": {
         "resolve",  # CredentialStoreAdapter::resolve (read)

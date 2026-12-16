@@ -55,7 +55,10 @@ struct FakeConnectDaemon {
 }
 
 fn catalog_dtos() -> Vec<ProviderSetupEntryDto> {
-    use codegg::provider::{setup_catalog::SetupEndpointPolicy, CredentialCapability};
+    use codegg::provider::{
+        setup_catalog::{SetupAuthFlow, SetupEndpointPolicy},
+        CredentialCapability,
+    };
     codegg::provider::provider_setup_catalog()
         .iter()
         .map(|definition| {
@@ -64,6 +67,7 @@ fn catalog_dtos() -> Vec<ProviderSetupEntryDto> {
                 CredentialCapability::ApiKeyOrBearer => {
                     vec!["api_key".to_string(), "bearer".to_string()]
                 }
+                CredentialCapability::BearerOnly => vec!["bearer".to_string()],
             };
             let (endpoint_policy, default_endpoint) = match definition.endpoint_policy {
                 SetupEndpointPolicy::Fixed { base_url } => {
@@ -87,6 +91,11 @@ fn catalog_dtos() -> Vec<ProviderSetupEntryDto> {
                 requires_endpoint: definition.requires_endpoint(),
                 env_var: definition.env_var.map(str::to_string),
                 credential_required: definition.credential_required,
+                auth_flow: match definition.auth_flow {
+                    SetupAuthFlow::Credential => "credential".to_string(),
+                    SetupAuthFlow::OAuthDevice => "oauth_device".to_string(),
+                    SetupAuthFlow::OAuthLoopback => "oauth_loopback".to_string(),
+                },
             }
         })
         .collect()

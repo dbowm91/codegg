@@ -38,6 +38,7 @@ fn dto(id: &str, kinds: &[&str], policy: &str) -> ProviderSetupEntryDto {
         requires_endpoint: false,
         env_var: None,
         credential_required: true,
+        auth_flow: "credential".to_string(),
     }
 }
 

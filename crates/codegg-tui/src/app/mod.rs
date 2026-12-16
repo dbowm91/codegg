@@ -59,6 +59,33 @@ fn fit_row(parts: &[&str], budget: usize) -> String {
     crate::components::hint_line::fit_parts(parts, budget)
 }
 
+/// Build a terminal failed OAuth flow snapshot from a daemon or transport
+/// error, bounded so an oversized message cannot reach the dialog.
+fn failed_oauth_flow(
+    flow_id: &str,
+    provider_id: &str,
+    code: String,
+    message: String,
+) -> codegg::protocol::provider::ProviderOAuthFlowDto {
+    let message: String = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(300)
+        .collect();
+    codegg::protocol::provider::ProviderOAuthFlowDto {
+        flow_id: flow_id.to_string(),
+        provider_id: provider_id.to_string(),
+        state: codegg::protocol::provider::OAuthFlowStateDto::Failed,
+        authorization_url: None,
+        verification_uri: None,
+        user_code: None,
+        instructions: None,
+        connection_id: None,
+        error_code: Some(code.chars().take(64).collect()),
+        error_message: Some(message),
+    }
+}
+
 pub mod state;
 pub use state::session::GitSidebarInfo;
 pub use state::*;
@@ -6873,6 +6900,12 @@ impl App {
             }
             Dialog::Connect => {
                 self.task_registry.cancel_kind(TuiTaskKind::Command);
+                let oauth_flow_id = self
+                    .dialog_state
+                    .connect_dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.oauth_flow.as_ref())
+                    .map(|flow| flow.flow_id.clone());
                 let operation_id = self
                     .dialog_state
                     .connect_dialog
@@ -6892,7 +6925,10 @@ impl App {
                             live.operation_id.take();
                         },
                     );
-                if let (Some(client), Some(operation_id)) = (self.core_client.clone(), operation_id)
+                if let Some(flow_id) = oauth_flow_id {
+                    self.cancel_oauth_connect(flow_id);
+                } else if let (Some(client), Some(operation_id)) =
+                    (self.core_client.clone(), operation_id)
                 {
                     tokio::spawn(async move {
                         let _ = client
@@ -8383,12 +8419,34 @@ impl App {
         }
     }
 
+    fn cancel_oauth_connect(&mut self, flow_id: String) {
+        let Some(client) = self.core_client.clone() else {
+            return;
+        };
+        crate::async_cmd::spawn_tui_task(
+            self.tui_cmd_tx.clone(),
+            "provider_oauth_cancel",
+            async move {
+                let request = codegg::core::new_request(
+                    uuid::Uuid::new_v4().to_string(),
+                    codegg::protocol::core::CoreRequest::ProviderOAuthCancel { flow_id },
+                );
+                match client.request(request).await {
+                    Ok(codegg::protocol::core::CoreResponse::ProviderOAuthFlow { flow }) => {
+                        Some(TuiCommand::OAuthFlowUpdated { flow })
+                    }
+                    _ => None,
+                }
+            },
+        );
+    }
+
     fn handle_connect_send(&mut self) {
         use crate::components::dialogs::connect::{ConnectFormKind, ConnectStep};
         use crate::task_lifecycle::TuiTaskKind;
         use codegg_protocol::provider::{
-            ConnectionRotateChange, CreateProviderConnectionRequest, ProviderConnectionScope,
-            SecretInput,
+            ConnectionRotateChange, CreateProviderConnectionRequest, OAuthFlowStateDto,
+            ProviderConnectionScope, ProviderOAuthFlowDto, SecretInput,
         };
 
         // Read the live FocusManager-owned dialog when present; the
@@ -8561,6 +8619,131 @@ impl App {
                         live.set_error(format!("{} is not yet supported in /connect", entry.name));
                     },
                 );
+            return;
+        }
+        if entry.is_oauth() {
+            let Some(client) = self.core_client.clone() else {
+                if let Some(dialog) = self.dialog_state.connect_dialog.as_mut() {
+                    dialog.set_error("Daemon connection is unavailable".to_string());
+                }
+                return;
+            };
+            let flow_id = format!("oauth-{}", uuid::Uuid::new_v4());
+            let provider_id = entry.id.clone();
+            let scope = ProviderConnectionScope::Personal {
+                owner_id: "local-user".to_string(),
+            };
+            let display_name = (!display_name_text.trim().is_empty())
+                .then(|| display_name_text.trim().to_string());
+            let initial = ProviderOAuthFlowDto {
+                flow_id: flow_id.clone(),
+                provider_id: provider_id.clone(),
+                state: OAuthFlowStateDto::Starting,
+                authorization_url: None,
+                verification_uri: None,
+                user_code: None,
+                instructions: None,
+                connection_id: None,
+                error_code: None,
+                error_message: None,
+            };
+            if let Some(dialog) = self.dialog_state.connect_dialog.as_mut() {
+                dialog.operation_id = Some(flow_id.clone());
+                dialog.move_to_oauth_waiting(initial.clone());
+            }
+            self.focus_manager
+                .with_dialog_mut::<crate::components::dialogs::connect::ConnectDialog, _>(
+                    crate::components::component::DialogType::Connect,
+                    |live| {
+                        live.operation_id = Some(flow_id.clone());
+                        live.move_to_oauth_waiting(initial.clone());
+                    },
+                );
+            let tx = self.tui_cmd_tx.clone();
+            crate::async_cmd::spawn_registered_tui_task(
+                self.tui_cmd_tx.clone(),
+                &mut self.task_registry,
+                TuiTaskKind::Command,
+                "provider_oauth_flow",
+                async move {
+                    let begin_request = codegg::core::new_request(
+                        uuid::Uuid::new_v4().to_string(),
+                        codegg::protocol::core::CoreRequest::ProviderOAuthBegin {
+                            provider_id: provider_id.clone(),
+                            display_name,
+                            scope,
+                            flow_id: Some(flow_id.clone()),
+                        },
+                    );
+                    let flow = match client.request(begin_request).await {
+                        Ok(codegg::protocol::core::CoreResponse::ProviderOAuthFlow { flow }) => {
+                            flow
+                        }
+                        Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
+                            failed_oauth_flow(&flow_id, &provider_id, code, message)
+                        }
+                        Ok(_) => failed_oauth_flow(
+                            &flow_id,
+                            &provider_id,
+                            "oauth_unexpected_response".to_string(),
+                            "Unexpected OAuth sign-in response".to_string(),
+                        ),
+                        Err(error) => failed_oauth_flow(
+                            &flow_id,
+                            &provider_id,
+                            "oauth_request_failed".to_string(),
+                            error.to_string(),
+                        ),
+                    };
+                    let mut last = flow.clone();
+                    if let Some(tx) = tx.as_ref() {
+                        let _ = send_tui(tx, TuiCommand::OAuthFlowUpdated { flow: flow.clone() });
+                    }
+                    if flow.state.is_terminal() {
+                        return None;
+                    }
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        let status_request = codegg::core::new_request(
+                            uuid::Uuid::new_v4().to_string(),
+                            codegg::protocol::core::CoreRequest::ProviderOAuthStatus {
+                                flow_id: flow_id.clone(),
+                            },
+                        );
+                        let next = match client.request(status_request).await {
+                            Ok(codegg::protocol::core::CoreResponse::ProviderOAuthFlow {
+                                flow,
+                            }) => flow,
+                            Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
+                                failed_oauth_flow(&flow_id, &provider_id, code, message)
+                            }
+                            Ok(_) => failed_oauth_flow(
+                                &flow_id,
+                                &provider_id,
+                                "oauth_unexpected_response".to_string(),
+                                "Unexpected OAuth sign-in response".to_string(),
+                            ),
+                            Err(error) => failed_oauth_flow(
+                                &flow_id,
+                                &provider_id,
+                                "oauth_request_failed".to_string(),
+                                error.to_string(),
+                            ),
+                        };
+                        let terminal = next.state.is_terminal();
+                        let changed = next != last;
+                        if changed {
+                            last = next.clone();
+                            if let Some(tx) = tx.as_ref() {
+                                let _ = send_tui(tx, TuiCommand::OAuthFlowUpdated { flow: next });
+                            }
+                        }
+                        if terminal {
+                            return None;
+                        }
+                    }
+                },
+            );
             return;
         }
         // Build the provider-neutral create request from the typed form.
@@ -17638,6 +17821,125 @@ mod connection_rotation_tests {
         assert!(
             error.contains("empty"),
             "the dialog must make the blank field deliberate, got: {error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod oauth_connect_dispatch_tests {
+    use super::*;
+    use crate::components::dialogs::connect::ConnectDialog;
+    use codegg::protocol::provider::{
+        OAuthFlowStateDto, ProviderOAuthFlowDto, ProviderSetupEntryDto,
+    };
+
+    fn oauth_setup_entry() -> ProviderSetupEntryDto {
+        ProviderSetupEntryDto {
+            id: "chatgpt_oauth".to_string(),
+            display_name: "ChatGPT (OAuth)".to_string(),
+            description: "ChatGPT sign-in".to_string(),
+            connectable: true,
+            credential_kinds: vec!["bearer".to_string()],
+            auth_flow: "oauth_loopback".to_string(),
+            endpoint_policy: "fixed".to_string(),
+            default_endpoint: None,
+            requires_endpoint: false,
+            env_var: None,
+            credential_required: true,
+        }
+    }
+
+    fn flow(state: OAuthFlowStateDto) -> ProviderOAuthFlowDto {
+        ProviderOAuthFlowDto {
+            flow_id: "oauth-flow-1".to_string(),
+            provider_id: "chatgpt_oauth".to_string(),
+            state,
+            authorization_url: None,
+            verification_uri: None,
+            user_code: None,
+            instructions: None,
+            connection_id: None,
+            error_code: None,
+            error_message: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_completion_updates_the_dialog_and_toasts_once() {
+        let mut app = App::new_for_testing("oauth-dispatch".to_string());
+        let theme = Arc::clone(&app.ui_state.theme);
+        let mut dialog = ConnectDialog::new_loading(theme);
+        dialog.set_setup_entries(&[oauth_setup_entry()]);
+        dialog.move_to_oauth_waiting(flow(OAuthFlowStateDto::Starting));
+        app.dialog_state.connect_dialog = Some(dialog);
+        let toasts_before = app.messages_state.toasts.history_len();
+        let messages_before = app.messages_state.messages.messages.len();
+
+        let mut pending = flow(OAuthFlowStateDto::Pending);
+        pending.authorization_url = Some("https://auth.openai.com/oauth/authorize".to_string());
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            &mut app,
+            TuiCommand::OAuthFlowUpdated { flow: pending },
+        )
+        .await;
+        assert_eq!(
+            app.dialog_state
+                .connect_dialog
+                .as_ref()
+                .and_then(|dialog| dialog.oauth_flow.as_ref())
+                .map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Pending)
+        );
+        assert_eq!(app.messages_state.toasts.history_len(), toasts_before);
+        assert_eq!(app.messages_state.messages.messages.len(), messages_before);
+
+        let mut completed = flow(OAuthFlowStateDto::Completed);
+        completed.connection_id = Some("conn-chatgpt-9".to_string());
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            &mut app,
+            TuiCommand::OAuthFlowUpdated {
+                flow: completed.clone(),
+            },
+        )
+        .await;
+        assert_eq!(
+            app.dialog_state
+                .connect_dialog
+                .as_ref()
+                .and_then(|dialog| dialog.oauth_flow.as_ref())
+                .map(|flow| flow.state),
+            Some(OAuthFlowStateDto::Completed)
+        );
+        assert_eq!(app.messages_state.toasts.history_len(), toasts_before + 1);
+        let toast = app
+            .messages_state
+            .toasts
+            .history()
+            .next()
+            .expect("completion toast");
+        assert_eq!(
+            toast.message,
+            "ChatGPT (OAuth) connected — OAuth sign-in complete"
+        );
+        assert_eq!(
+            app.messages_state.messages.messages.len(),
+            messages_before + 1
+        );
+
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            &mut app,
+            TuiCommand::OAuthFlowUpdated { flow: completed },
+        )
+        .await;
+        assert_eq!(
+            app.messages_state.toasts.history_len(),
+            toasts_before + 1,
+            "repeated completion snapshots must not repeat the toast"
+        );
+        assert_eq!(
+            app.messages_state.messages.messages.len(),
+            messages_before + 1,
+            "completion is recorded in the transcript once"
         );
     }
 }

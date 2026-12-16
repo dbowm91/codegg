@@ -610,6 +610,23 @@ scripts/verify.sh quick
 
 ## Source verification
 
+**2026-12-16 re-verification (Work Order 2, plan 004).** Embedded Eggpass
+provider OAuth adds three daemon operations — `provider_oauth_begin`,
+`provider_oauth_status`, and `provider_oauth_cancel` — and all three are
+**uninstrumented**: they manage a secret-free in-memory flow lifecycle in the
+daemon, their snapshots carry no secrets, and authorization denials are audited
+upstream by the canonical authorization path. They are listed in
+`UNINSTRUMENTED_OPERATIONS` in
+`crates/codegg-core/src/audit_instrumentation.rs`. Re-measured with the
+guard's own parser: `INSTRUMENTED_OPERATIONS` holds **122** entries (120 real
+operations plus the two synthetic names `provider_connection_use` and
+`user_prompt_queue_deliver`), `UNINSTRUMENTED_OPERATIONS` holds **177**,
+the two lists have zero overlap and together cover every one of the **295**
+operations discovered in `authorization/policy.rs`, and
+`REQUIRED_AUDIT_COVERAGE` holds **31** rows — one per `AuditAction::ALL`.
+`python3 scripts/check_audit_coverage.py --verbose` and `--self-test`
+verified the classification.
+
 **2026-12-10 re-verification (S002 WP-D).** Confirmed the project trust
 classification in `crates/codegg-core/src/audit_instrumentation.rs`: the durable
 `project_agent_trust_record` mutation maps to `config_change`, while the

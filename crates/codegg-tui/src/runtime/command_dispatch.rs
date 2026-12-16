@@ -1376,6 +1376,55 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                     },
                 );
         }
+        TuiCommand::OAuthFlowUpdated { flow } => {
+            let is_current = app
+                .dialog_state
+                .connect_dialog
+                .as_ref()
+                .and_then(|dialog| dialog.oauth_flow.as_ref())
+                .is_some_and(|current| current.flow_id == flow.flow_id);
+            if !is_current {
+                return;
+            }
+            let already_completed = app
+                .dialog_state
+                .connect_dialog
+                .as_ref()
+                .and_then(|dialog| dialog.oauth_flow.as_ref())
+                .is_some_and(|current| {
+                    current.state == codegg::protocol::provider::OAuthFlowStateDto::Completed
+                });
+            let completed = flow.state == codegg::protocol::provider::OAuthFlowStateDto::Completed;
+            if let Some(dialog) = app.dialog_state.connect_dialog.as_mut() {
+                dialog.apply_oauth_flow(flow.clone());
+            }
+            app.focus_manager
+                .with_dialog_mut::<crate::components::dialogs::connect::ConnectDialog, _>(
+                    crate::components::component::DialogType::Connect,
+                    |live| {
+                        live.apply_oauth_flow(flow.clone());
+                    },
+                );
+            if completed && !already_completed {
+                let provider_name = app
+                    .dialog_state
+                    .connect_dialog
+                    .as_ref()
+                    .and_then(|dialog| dialog.selected_entry().map(|entry| entry.name.clone()))
+                    .unwrap_or_else(|| flow.provider_id.clone());
+                let message = format!("{provider_name} connected — OAuth sign-in complete");
+                app.messages_state.toasts.success(&message);
+                record_completion_message(app, &message);
+                if let Some(tx) = app.tui_cmd_tx.clone() {
+                    let _ = send_tui(
+                        &tx,
+                        TuiCommand::SessionSelectionRefresh {
+                            focus_connection_id: None,
+                        },
+                    );
+                }
+            }
+        }
         TuiCommand::ProviderConnectionFinished {
             operation_id,
             provider_id,

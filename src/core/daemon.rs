@@ -74,6 +74,10 @@ pub struct CoreDaemon {
     /// Daemon-owned Eggpool provisioning service. It is present only for
     /// SQLite-backed daemons; legacy in-memory daemons retain compatibility.
     pub eggpool_provisioner: Option<Arc<crate::core::eggpool::EggpoolProvisioner>>,
+    /// Daemon-owned embedded OAuth sign-in flows (eggpass-auth). Present
+    /// only with a SQLite-backed credential store; holds non-secret flow
+    /// state and transient loopback/polling tasks.
+    pub oauth_flows: Option<Arc<crate::auth::oauth::OAuthFlowService>>,
     /// Daemon-owned bounded
     /// attach/resume handler family over the scheduler-owned PTY
     /// engine. Always present; shares the scheduler's admission
@@ -5776,6 +5780,7 @@ pub(crate) fn eggpool_error_code(error: &crate::core::eggpool::EggpoolError) -> 
             "unsupported_credential_kind"
         }
         crate::core::eggpool::EggpoolError::CredentialRequired => "credential_required",
+        crate::core::eggpool::EggpoolError::OAuthFlowRequired(_) => "oauth_flow_required",
         crate::core::eggpool::EggpoolError::CredentialStore => "credential_store_unavailable",
         crate::core::eggpool::EggpoolError::MasterKeyMissing => "master_key_missing",
         crate::core::eggpool::EggpoolError::Conflict => "connection_conflict",
@@ -5862,6 +5867,9 @@ pub(crate) fn eggpool_error_message(error: &crate::core::eggpool::EggpoolError) 
         }
         crate::core::eggpool::EggpoolError::CredentialRequired => {
             "This provider requires a credential; enter an API key or bearer token"
+        }
+        crate::core::eggpool::EggpoolError::OAuthFlowRequired(_) => {
+            "This provider requires OAuth sign-in through /connect"
         }
         crate::core::eggpool::EggpoolError::Rotation(_) => "Provider connection rotation failed",
         crate::core::eggpool::EggpoolError::Refresh(_) => "Provider connection refresh failed",

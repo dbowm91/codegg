@@ -223,11 +223,44 @@ impl OpenAiCompatibleProvider {
         reserved
     }
 
+    /// Resolve the bearer token for this request. OAuth credentials refresh
+    /// through their shared `TokenManager` before the request is built.
+    async fn active_secret(&self) -> Result<String, ProviderError> {
+        let Some(oauth) = self.config.credential.oauth.as_ref() else {
+            return Ok(self.config.credential.secret.clone());
+        };
+        oauth.access_token().await.map_err(|error| {
+            ProviderError::Auth(format!(
+                "OAuth credential for provider '{}' could not be refreshed: {error}",
+                self.id
+            ))
+        })
+    }
+
+    fn models_request(
+        &self,
+        endpoint: &ModelsEndpoint,
+        secret: &str,
+        options: &crate::eggpool::EggpoolProbeOptions,
+    ) -> Result<eggfetch_core::RequestBuilder, ProviderError> {
+        let mut request = self
+            .client
+            .request(endpoint.method.clone(), &endpoint.url)
+            .map_err(ProviderError::from)?
+            .timeout(crate::provider_core::non_streaming_timeout())
+            .max_decoded_body_size(options.response_byte_limit);
+        if !secret.is_empty() {
+            request = request.header(&self.config.auth_header, &format!("Bearer {secret}"));
+        }
+        Ok(request)
+    }
+
     fn request_builder(
         &self,
         request: &ChatRequest,
         url: &str,
         body: &serde_json::Value,
+        auth_secret: &str,
     ) -> Result<eggfetch_core::RequestBuilder, ProviderError> {
         let auth_name =
             HeaderName::from_bytes(self.config.auth_header.as_bytes()).map_err(|_| {
@@ -243,15 +276,14 @@ impl OpenAiCompatibleProvider {
         }
 
         let mut builder = self.client.post(url).map_err(ProviderError::from)?;
-        if !self.config.credential.secret.is_empty() {
+        if !auth_secret.is_empty() {
             let auth_value =
-                HeaderValue::from_str(&self.config.credential.authorization_header_value())
-                    .map_err(|_| {
-                        ProviderError::api(
-                            "invalid_header",
-                            "configured authentication value is invalid",
-                        )
-                    })?;
+                HeaderValue::from_str(&format!("Bearer {auth_secret}")).map_err(|_| {
+                    ProviderError::api(
+                        "invalid_header",
+                        "configured authentication value is invalid",
+                    )
+                })?;
             let auth_value = auth_value.to_str().map_err(|_| {
                 ProviderError::api(
                     "invalid_header",
@@ -642,6 +674,7 @@ impl Provider for OpenAiCompatibleProvider {
             first_tool_arg_shape
         );
 
+        let auth_secret = self.active_secret().await?;
         let mut resp = {
             tracing::debug!(
                 "OpenAiCompatible({}): sending request to {}, auth_header={}, model={}",
@@ -650,11 +683,33 @@ impl Provider for OpenAiCompatibleProvider {
                 self.config.auth_header,
                 request.model
             );
-            self.request_builder(request, &url, &body)?
+            self.request_builder(request, &url, &body, &auth_secret)?
                 .send()
                 .await
                 .map_err(ProviderError::from)?
         };
+
+        // Bounded 401 refresh-and-retry for OAuth credentials: refresh once
+        // through the coalesced TokenManager and replay the same request.
+        if resp.status() == http::StatusCode::UNAUTHORIZED {
+            if let Some(oauth) = self.config.credential.oauth.as_ref() {
+                let refreshed = oauth.force_refresh(&auth_secret).await.map_err(|error| {
+                    ProviderError::Auth(format!(
+                        "OAuth token refresh failed for provider '{}': {error}",
+                        self.id
+                    ))
+                })?;
+                tracing::debug!(
+                    "OpenAiCompatible({}): retrying once after OAuth 401",
+                    self.name
+                );
+                resp = self
+                    .request_builder(request, &url, &body, &refreshed)?
+                    .send()
+                    .await
+                    .map_err(ProviderError::from)?;
+            }
+        }
 
         if resp.status() == http::StatusCode::TOO_MANY_REQUESTS {
             return Err(ProviderError::rate_limit_from_headers(resp.headers()));
@@ -709,23 +764,16 @@ impl Provider for OpenAiCompatibleProvider {
         // probe).
         let options = crate::eggpool::EggpoolProbeOptions::default();
 
-        let mut request = self
-            .client
-            .request(endpoint.method.clone(), &endpoint.url)
-            .map_err(ProviderError::from)?
-            .timeout(crate::provider_core::non_streaming_timeout())
-            .max_decoded_body_size(options.response_byte_limit);
-        if !self.config.credential.secret.is_empty() {
-            request = request.header(
-                &self.config.auth_header,
-                &self.config.credential.authorization_header_value(),
-            );
-        }
+        let auth_secret = self.active_secret().await?;
 
         if self.id == "opencode_go" {
             crate::request_budget::admit_opencode_go_request(false)?;
         }
-        let mut response = match request.send().await {
+        let mut response = match self
+            .models_request(&endpoint, &auth_secret, &options)?
+            .send()
+            .await
+        {
             Ok(response) => response,
             Err(error) => {
                 tracing::warn!("discovery failed for {}: {}", self.name, error);
@@ -733,7 +781,37 @@ impl Provider for OpenAiCompatibleProvider {
             }
         };
 
+        if response.status() == http::StatusCode::UNAUTHORIZED {
+            if let Some(oauth) = self.config.credential.oauth.as_ref() {
+                let refreshed = oauth.force_refresh(&auth_secret).await.map_err(|error| {
+                    ProviderError::Auth(format!(
+                        "OAuth token refresh failed for provider '{}': {error}",
+                        self.id
+                    ))
+                })?;
+                response = match self
+                    .models_request(&endpoint, &refreshed, &options)?
+                    .send()
+                    .await
+                {
+                    Ok(response) => response,
+                    Err(error) => {
+                        tracing::warn!("discovery retry failed for {}: {}", self.name, error);
+                        return discovery_failed(&self.id, endpoint.required, models);
+                    }
+                };
+            }
+        }
+
         if !response.status().is_success() {
+            if self.config.credential.oauth.is_some()
+                && matches!(response.status().as_u16(), 401 | 403)
+            {
+                return Err(ProviderError::from_http_status(
+                    response.status().as_u16(),
+                    "OAuth access token was rejected",
+                ));
+            }
             tracing::warn!(
                 "discovery for {} returned HTTP {}",
                 self.name,

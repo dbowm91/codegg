@@ -108,6 +108,9 @@ pub enum CredentialCapability {
     /// Full `Credential` envelope; either an API key or a bearer token is
     /// accepted and the kind is preserved end-to-end.
     ApiKeyOrBearer,
+    /// OAuth-backed bearer envelope only. Static API keys are rejected; the
+    /// credential must carry an embedded OAuth binding.
+    BearerOnly,
 }
 
 impl CredentialCapability {
@@ -115,6 +118,7 @@ impl CredentialCapability {
         match self {
             CredentialCapability::ApiKeyOnly => kind == CredentialKind::ApiKey,
             CredentialCapability::ApiKeyOrBearer => true,
+            CredentialCapability::BearerOnly => kind == CredentialKind::BearerToken,
         }
     }
 
@@ -122,6 +126,7 @@ impl CredentialCapability {
         match self {
             CredentialCapability::ApiKeyOnly => "api_key_only",
             CredentialCapability::ApiKeyOrBearer => "api_key_or_bearer",
+            CredentialCapability::BearerOnly => "bearer_only",
         }
     }
 }
@@ -137,8 +142,16 @@ pub fn incompatible_credential_message(
         CredentialKind::ApiKey => "api-key",
         CredentialKind::BearerToken => "bearer",
     };
+    let hint = match capability {
+        CredentialCapability::BearerOnly => {
+            "complete OAuth sign-in for this provider with /connect"
+        }
+        CredentialCapability::ApiKeyOnly | CredentialCapability::ApiKeyOrBearer => {
+            "store an API-key credential for this provider/account"
+        }
+    };
     format!(
-        "stored {kind_label} credential for provider '{provider_id}' is not supported by this provider path (capability: {}); store an API-key credential for this provider/account",
+        "stored {kind_label} credential for provider '{provider_id}' is not supported by this provider path (capability: {}); {hint}",
         capability.as_str()
     )
 }
@@ -150,6 +163,9 @@ pub struct Credential {
     pub kind: CredentialKind,
     pub secret: String,
     pub expires_at: Option<DateTime<Utc>>,
+    /// Present for OAuth connections: refreshes and retries through the
+    /// embedded eggpass-auth `TokenManager`.
+    pub oauth: Option<std::sync::Arc<crate::oauth::OAuthBinding>>,
 }
 
 // Repo policy: never log secrets. The derived Debug would render the
@@ -160,6 +176,13 @@ impl std::fmt::Debug for Credential {
             .field("kind", &self.kind)
             .field("secret", &mask_secret(&self.secret))
             .field("expires_at", &self.expires_at)
+            .field(
+                "oauth",
+                &self
+                    .oauth
+                    .as_ref()
+                    .map(|binding| binding.provider_id().to_string()),
+            )
             .finish()
     }
 }
@@ -170,6 +193,7 @@ impl Credential {
             kind: CredentialKind::ApiKey,
             secret: secret.into(),
             expires_at: None,
+            oauth: None,
         }
     }
 
@@ -178,7 +202,28 @@ impl Credential {
             kind: CredentialKind::BearerToken,
             secret: secret.into(),
             expires_at,
+            oauth: None,
         }
+    }
+
+    /// Build an OAuth-backed bearer credential from a stored binding and its
+    /// current access token.
+    pub fn oauth_bearer(
+        secret: impl Into<String>,
+        expires_at: Option<DateTime<Utc>>,
+        binding: std::sync::Arc<crate::oauth::OAuthBinding>,
+    ) -> Self {
+        Self {
+            kind: CredentialKind::BearerToken,
+            secret: secret.into(),
+            expires_at,
+            oauth: Some(binding),
+        }
+    }
+
+    /// True when this credential refreshes through an embedded OAuth binding.
+    pub fn is_oauth(&self) -> bool {
+        self.oauth.is_some()
     }
 
     pub fn authorization_header_value(&self) -> String {
@@ -443,7 +488,7 @@ impl AuthResolver {
                         Some(record) => record,
                         None => return Err(AuthError::NotFound(ctx.provider_id.clone())),
                     };
-                    if is_expired(record.expires_at) {
+                    if record.encrypted_oauth.is_none() && is_expired(record.expires_at) {
                         return Err(AuthError::Expired(ctx.provider_id.clone()));
                     }
                     if !ctx.capability.accepts(record.kind) {
@@ -455,7 +500,7 @@ impl AuthResolver {
                     }
                     match store.get_credential(&ctx.provider_id, account.as_deref())? {
                         Some(credential) => {
-                            if is_expired(credential.expires_at) {
+                            if credential.oauth.is_none() && is_expired(credential.expires_at) {
                                 return Err(AuthError::Expired(ctx.provider_id.clone()));
                             }
                             if credential.secret.is_empty() {
@@ -515,7 +560,7 @@ impl AuthResolver {
         }
         if let Some(store) = ctx.store.as_ref() {
             if let Some(record) = store.find_record(&ctx.provider_id, ctx.account_id.as_deref()) {
-                if is_expired(record.expires_at) {
+                if record.encrypted_oauth.is_none() && is_expired(record.expires_at) {
                     return Err(AuthError::Expired(ctx.provider_id.clone()));
                 }
                 if !ctx.capability.accepts(record.kind) {
@@ -527,7 +572,7 @@ impl AuthResolver {
                 }
                 match store.get_credential(&ctx.provider_id, ctx.account_id.as_deref())? {
                     Some(credential) => {
-                        if is_expired(credential.expires_at) {
+                        if credential.oauth.is_none() && is_expired(credential.expires_at) {
                             return Err(AuthError::Expired(ctx.provider_id.clone()));
                         }
                         if !credential.secret.is_empty() {
@@ -596,6 +641,11 @@ pub struct StoredCredentialRecord {
     pub scopes: Vec<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Encrypted eggpass-auth credential envelope for OAuth records. Absent
+    /// on static API-key/bearer records, which older code paths continue to
+    /// read unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted_oauth: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -604,12 +654,22 @@ struct StoreFile {
     version: u32,
     #[serde(default)]
     records: Vec<StoredCredentialRecord>,
+    /// Installation-stable OAuth host identifier (ChatGPT requires it on
+    /// every authorization request). Persisted once beside the records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    oauth_host_id: Option<String>,
 }
 
 #[derive(Debug)]
-pub struct CredentialStore {
+struct CredentialStoreInner {
     path: PathBuf,
     records: Mutex<Vec<StoredCredentialRecord>>,
+    oauth_host_id: Mutex<Option<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CredentialStore {
+    inner: std::sync::Arc<CredentialStoreInner>,
 }
 
 impl CredentialStore {
@@ -628,15 +688,26 @@ impl CredentialStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let records = load_from_disk(&path).unwrap_or_default();
+        let (records, oauth_host_id) = load_from_disk(&path).unwrap_or_default();
         Ok(Self {
-            path,
-            records: Mutex::new(records),
+            inner: std::sync::Arc::new(CredentialStoreInner {
+                path,
+                records: Mutex::new(records),
+                oauth_host_id: Mutex::new(oauth_host_id),
+            }),
         })
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.inner.path
+    }
+
+    fn host_id_snapshot(&self) -> Option<String> {
+        self.inner
+            .oauth_host_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn put(
@@ -653,10 +724,12 @@ impl CredentialStore {
         // fresh store atomically creates one. A store that already holds
         // encrypted material without a usable key fails with
         // `MasterKeyMissing` instead of orphaning that ciphertext.
+        let host_id = self.host_id_snapshot();
         let master = self.resolve_write_key()?;
         let encrypted = crate::crypto::encrypt_to_string(secret, master.expose())?;
         let now = Utc::now();
         let mut records = self
+            .inner
             .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -668,6 +741,7 @@ impl CredentialStore {
             rec.encrypted_secret = encrypted;
             rec.expires_at = expires_at;
             rec.scopes = scopes;
+            rec.encrypted_oauth = None;
             rec.updated_at = now;
         } else {
             records.push(StoredCredentialRecord {
@@ -679,9 +753,159 @@ impl CredentialStore {
                 scopes,
                 created_at: now,
                 updated_at: now,
+                encrypted_oauth: None,
             });
         }
-        write_to_disk(&self.path, &records)
+        write_to_disk(&self.inner.path, &records, host_id.as_deref())
+    }
+
+    /// Persist an embedded OAuth credential set at one exact account binding.
+    ///
+    /// The access token is also encrypted into `encrypted_secret` so existing
+    /// metadata/hint/redaction paths see a normal bearer record; the full
+    /// eggpass-auth credential envelope (including the refresh token) lives
+    /// only in the additive `encrypted_oauth` field.
+    pub fn put_oauth(
+        &self,
+        provider_id: &str,
+        account_id: Option<&str>,
+        kind: crate::oauth::OAuthProviderKind,
+        credentials: &eggpass_auth::Credentials,
+    ) -> Result<(), AuthError> {
+        if kind.provider_id() != provider_id {
+            return Err(AuthError::Invalid(format!(
+                "provider '{provider_id}' is not an OAuth provider"
+            )));
+        }
+        if credentials.access_token().is_empty() || credentials.client_id().is_empty() {
+            return Err(AuthError::Invalid(format!(
+                "OAuth credential for provider '{provider_id}' is incomplete"
+            )));
+        }
+        let issuer = credentials.issuer();
+        if !issuer.is_empty() && issuer != kind.issuer() {
+            return Err(AuthError::Invalid(format!(
+                "OAuth credential for provider '{provider_id}' belongs to a different issuer"
+            )));
+        }
+        let host_id = self.host_id_snapshot();
+        let master = self.resolve_write_key()?;
+        let envelope = crate::oauth::encode_oauth_envelope(kind, credentials)?;
+        let encrypted_oauth = crate::crypto::encrypt_to_string(&envelope, master.expose())?;
+        let encrypted_secret =
+            crate::crypto::encrypt_to_string(credentials.access_token(), master.expose())?;
+        let expires_at = credentials
+            .expires_at()
+            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0));
+        let scopes = credentials
+            .scope()
+            .map(|scope| {
+                scope
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let now = Utc::now();
+        let mut records = self
+            .inner
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let existing = records
+            .iter_mut()
+            .find(|r| r.provider_id == provider_id && r.account_id.as_deref() == account_id);
+        if let Some(rec) = existing {
+            rec.kind = CredentialKind::BearerToken;
+            rec.encrypted_secret = encrypted_secret;
+            rec.expires_at = expires_at;
+            rec.scopes = scopes;
+            rec.encrypted_oauth = Some(encrypted_oauth);
+            rec.updated_at = now;
+        } else {
+            records.push(StoredCredentialRecord {
+                provider_id: provider_id.to_string(),
+                account_id: account_id.map(|s| s.to_string()),
+                kind: CredentialKind::BearerToken,
+                encrypted_secret,
+                expires_at,
+                scopes,
+                created_at: now,
+                updated_at: now,
+                encrypted_oauth: Some(encrypted_oauth),
+            });
+        }
+        write_to_disk(&self.inner.path, &records, host_id.as_deref())
+    }
+
+    /// Read and decode the stored OAuth credential envelope for one exact
+    /// account. Returns `Ok(None)` when no record exists.
+    pub fn load_oauth_credentials(
+        &self,
+        provider_id: &str,
+        account_id: Option<&str>,
+        expected_kind: crate::oauth::OAuthProviderKind,
+    ) -> Result<Option<eggpass_auth::Credentials>, AuthError> {
+        let rec = match self.find_record(provider_id, account_id) {
+            Some(rec) => rec,
+            None => return Ok(None),
+        };
+        let Some(encrypted_oauth) = rec.encrypted_oauth.as_deref() else {
+            return Err(AuthError::Invalid(format!(
+                "stored credential for provider '{provider_id}' is not an OAuth credential; reconnect the provider"
+            )));
+        };
+        let master = match codegg_config::encryption::get_master_key() {
+            Some(master) => master,
+            None => return Err(AuthError::MasterKeyMissing),
+        };
+        let envelope =
+            crate::crypto::decrypt_from_string(encrypted_oauth, &master).map_err(|_| {
+                AuthError::Invalid(format!(
+                    "stored OAuth credential for provider '{provider_id}' is corrupt; reconnect the provider"
+                ))
+            })?;
+        crate::oauth::decode_oauth_envelope(provider_id, expected_kind, &envelope).map(Some)
+    }
+
+    /// Best-effort read for connection deletion/revocation; corrupt material
+    /// yields `None` so cleanup still removes the record.
+    pub fn oauth_credentials(
+        &self,
+        provider_id: &str,
+        account_id: Option<&str>,
+    ) -> Result<Option<eggpass_auth::Credentials>, AuthError> {
+        let Some(kind) = crate::oauth::OAuthProviderKind::for_provider_id(provider_id) else {
+            return Ok(None);
+        };
+        match self.load_oauth_credentials(provider_id, account_id, kind) {
+            Ok(value) => Ok(value),
+            Err(AuthError::Invalid(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Installation-stable OAuth host id, generated once and persisted with
+    /// the credential store.
+    pub fn oauth_host_id(&self) -> Result<String, AuthError> {
+        let mut host = self
+            .inner
+            .oauth_host_id
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = host.clone() {
+            return Ok(existing);
+        }
+        let generated = eggpass_provider::provider::openai::generate_host_id();
+        *host = Some(generated.clone());
+        let records = self
+            .inner
+            .records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        write_to_disk(&self.inner.path, &records, host.as_deref())?;
+        Ok(generated)
     }
 
     /// Canonical create-on-write key resolver for this store. Reads stay on
@@ -698,24 +922,27 @@ impl CredentialStore {
                 .map_err(AuthError::from);
         }
         let is_default = codegg_config::encryption::default_credential_path()
-            .is_some_and(|default| default == self.path);
+            .is_some_and(|default| default == self.inner.path);
         if is_default {
             // Default location: the canonical bootstrap also guards the
             // sibling MCP token store against cross-store orphaning.
             return codegg_config::encryption::get_or_create_master_key().map_err(AuthError::from);
         }
         let fresh = self
+            .inner
             .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_empty()
-            && !codegg_config::encryption::credential_file_has_encrypted_material(&self.path);
+            && !codegg_config::encryption::credential_file_has_encrypted_material(&self.inner.path);
         codegg_config::encryption::get_or_create_master_key_for_store(fresh)
             .map_err(AuthError::from)
     }
 
     pub fn remove(&self, provider_id: &str, account_id: Option<&str>) -> Result<bool, AuthError> {
+        let host_id = self.host_id_snapshot();
         let mut records = self
+            .inner
             .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -729,13 +956,14 @@ impl CredentialStore {
         }
         let removed = records.len() != original_len;
         if removed {
-            write_to_disk(&self.path, &records)?;
+            write_to_disk(&self.inner.path, &records, host_id.as_deref())?;
         }
         Ok(removed)
     }
 
     pub fn list(&self) -> Vec<StoredCredentialRecord> {
-        self.records
+        self.inner
+            .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -748,7 +976,8 @@ impl CredentialStore {
     /// unsorted, so "first match" here is insertion order — which is exactly
     /// the coin flip callers must not inherit.
     pub fn records_for_provider(&self, provider_id: &str) -> Vec<StoredCredentialRecord> {
-        self.records
+        self.inner
+            .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
@@ -768,6 +997,7 @@ impl CredentialStore {
             None => return Ok(None),
         };
         let records = self
+            .inner
             .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -797,7 +1027,8 @@ impl CredentialStore {
         provider_id: &str,
         account_id: Option<&str>,
     ) -> Option<StoredCredentialRecord> {
-        self.records
+        self.inner
+            .records
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
@@ -826,24 +1057,49 @@ impl CredentialStore {
             None => return Ok(None),
         };
         let plain = crate::crypto::decrypt_from_string(&rec.encrypted_secret, &master)?;
+        let oauth = match rec.encrypted_oauth.as_deref() {
+            Some(_) => {
+                let kind = crate::oauth::OAuthProviderKind::for_provider_id(provider_id)
+                    .ok_or_else(|| {
+                        AuthError::Invalid(format!(
+                            "stored OAuth credential belongs to unknown provider '{provider_id}'"
+                        ))
+                    })?;
+                let _ = self.load_oauth_credentials(provider_id, account_id, kind)?;
+                let binding = crate::oauth::OAuthBinding::from_store(
+                    self.clone(),
+                    provider_id,
+                    account_id,
+                    kind,
+                )?;
+                Some(std::sync::Arc::new(binding))
+            }
+            None => None,
+        };
         Ok(Some(Credential {
             kind: rec.kind,
             secret: plain,
             expires_at: rec.expires_at,
+            oauth,
         }))
     }
 }
 
-fn load_from_disk(path: &Path) -> Option<Vec<StoredCredentialRecord>> {
+fn load_from_disk(path: &Path) -> Option<(Vec<StoredCredentialRecord>, Option<String>)> {
     let text = fs::read_to_string(path).ok()?;
     let parsed: StoreFile = serde_json::from_str(&text).ok()?;
-    Some(parsed.records)
+    Some((parsed.records, parsed.oauth_host_id))
 }
 
-fn write_to_disk(path: &Path, records: &[StoredCredentialRecord]) -> Result<(), AuthError> {
+fn write_to_disk(
+    path: &Path,
+    records: &[StoredCredentialRecord],
+    oauth_host_id: Option<&str>,
+) -> Result<(), AuthError> {
     let file = StoreFile {
         version: 1,
         records: records.to_vec(),
+        oauth_host_id: oauth_host_id.map(str::to_string),
     };
     let mut body = serde_json::to_string_pretty(&file)?;
     body.push('\n');
@@ -989,7 +1245,7 @@ mod tests {
             std::env::temp_dir().join(format!("codegg-credentials-{}", uuid::Uuid::new_v4()));
         let store = CredentialStore::at_path(path.clone()).unwrap();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = store.records.lock().unwrap();
+            let _guard = store.inner.records.lock().unwrap();
             panic!("poison credential store lock");
         }));
 

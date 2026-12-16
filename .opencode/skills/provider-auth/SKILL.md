@@ -23,7 +23,9 @@ to violate.
 | Trait + registry | `crates/codegg-providers/src/provider_core.rs` | `Provider` trait, `ProviderRegistry`, `register_builtin`, `register_builtin_with_config`, `credential_capability_for`; derive current provider totals from the registry rather than pinning them here |
 | Setup catalog + durable builders | `crates/codegg-providers/src/setup_catalog.rs` | Pre-credential `ProviderDefinition` catalog (endpoint policy, capability, construction/probe strategy); `build_durable_provider` shared by `ProviderConnectionFactory` and the provisioner; Eggpool is a `ProxyPreset`, `custom` the compatible entry |
 | Backends | `anthropic.rs`, `openai.rs`, `google.rs`, `openrouter.rs`, `opencode_zen.rs`, `opencode_go.rs`, `provider_profile.rs`, `additional.rs`, `openai_compatible.rs`, `azure.rs`, `vertex.rs`, `bedrock.rs`, `copilot.rs`, `cloudflare.rs`, `gitlab.rs`, `eggpool.rs` | Per-provider request/stream/models mapping; `provider_profile.rs` owns the shared-profile adapter and `opencode_go.rs` the multi-surface dispatch |
-| Auth types | `crates/codegg-providers/src/auth_types.rs` | `AuthConfig`, `Credential`, `CredentialKind`, `CredentialCapability`, `CredentialStore`, `AuthResolver`, `AuthError`; `ExternalCommand` unsupported |
+| Auth types | `crates/codegg-providers/src/auth_types.rs` | `AuthConfig`, `Credential`, `CredentialKind`, `CredentialCapability`, `CredentialStore`, `AuthResolver`, `AuthError`; `ExternalCommand` unsupported; `Credential.oauth`, `CredentialCapability::BearerOnly`, `put_oauth`/`load_oauth_credentials`/`oauth_host_id` |
+| Embedded OAuth bindings + ChatGPT adapter | `crates/codegg-providers/src/oauth.rs`, `crates/codegg-providers/src/chatgpt.rs` | `OAuthProviderKind`, `OAuthBinding` (shared `TokenManager`), `StoreOAuthBridge`, envelope codec; `ChatGptProvider` (Responses-only around `eggpass-provider` `REQUEST_POLICY`, `chat_request_to_responses`, `ResponsesToChat`, `normalize_catalogue`); upstream `eggpass-auth`/`eggpass-provider` pinned in `Cargo.toml` |
+| Daemon OAuth flows | `src/auth/oauth.rs`, `src/core/daemon_providers.rs`, `src/core/eggpool.rs` | `OAuthFlowService` (start/status/cancel/cancel_pending_for_provider/revoke_credentials), loopback listener `127.0.0.1:0` exact callback path, `ProviderOAuthBegin`/`Status`/`Cancel`, `create_oauth_connection`, deletion cancel+revoke |
 | Auth CLI | `src/auth/cli.rs`, `src/auth/mod.rs` | `codegg auth set-key/status/logout`; the clap `AuthSubcommand` enum lives in `crates/codegg-cli/src/main.rs`, the handlers are `AuthCli` (`status`/`set_key`/`logout`); `src/auth` re-exports providers types |
 | Crypto | `crates/codegg-providers/src/crypto.rs`, `codegg_config::encryption` | AES-256-GCM + Argon2id; master key via `get_master_key()` (`CODEGG_MASTER_KEY`) |
 | Resilience | `circuit.rs`, `fallback.rs`, `cache.rs`, `discovery.rs`, `provider_profile.rs` | `CircuitBreaker`, `FallbackProvider`, response cache, SQLite discovery cache, profile-driven models endpoint. **No shipped model catalog** — `models.rs`/`catalog.rs` were removed; see `architecture/provider.md` "Model discovery authority" |
@@ -107,7 +109,22 @@ to violate.
    durable-builder arm — never a second name list, and never a fake
    API-key coercion for OAuth/signing/multi-field auth. The
    `catalog_covers_builtin_registration_order_with_explicit_disposition`
-   test enforces this.
+   test enforces this. OAuth entries carry `SetupAuthFlow::OAuthDevice`
+   (x.ai) or `OAuthLoopback` (ChatGPT), `CredentialCapability::BearerOnly`,
+   fixed base URLs and `SetupConstruction::{XaiOAuth,ChatGptOAuth}`; the DTO
+   exposes `auth_flow` and the TUI derives the flow from it, never from
+   provider ids.
+4b-1. **OAuth follows the pinned upstream crates, not a local rewrite.**
+   `eggpass-auth`/`eggpass-provider` own PKCE/state, device polling, token
+   exchange/refresh/revocation and ChatGPT Responses shaping; call their APIs,
+   never a parallel implementation. `src/auth/oauth.rs` owns daemon flow state,
+   the `127.0.0.1:0` loopback listener, cancellation/expiry, `Drop` cleanup
+   and `create_oauth_connection`; static create for an OAuth entry returns
+   `oauth_flow_required`. Flow DTOs carry no tokens/codes/verifiers/client
+   secrets; `CredentialStore::put_oauth` is additive (`encrypted_oauth` +
+   host id), static records stay unchanged, and refreshable OAuth records never
+   fail as `Expired`. Full contract: `architecture/auth.md` and
+   `architecture/provider.md`.
 4d. **Declared connection auth is a reconcile-time projection.**
    `reconcile_once` resolves declarations in the global layer with
    `LOCAL_OWNER_PRINCIPAL_ID` and routes auth through `AuthResolver`. Persist a
@@ -334,4 +351,4 @@ endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-10 for the one-time import, the declaration contracts, the rotation contract and the single write against `import_declarations`, `declaration_for_row`, `declaration_for_import`, `reconcile_once` (global `LOCAL_OWNER_PRINCIPAL_ID` resolution), `declaration_input`, `provider_auth_config`, `finalize` and `retired_by_replacement` in `src/core/eggpool.rs`, `rotate_transaction`, `declaration_for_rotation` and `rotation_declaration_error` in `src/core/eggpool.rs`, `adopt_config_materialized`, `adopt_config_materialized_in`, `materialize_declaration` and `apply_definition` in `crates/codegg-core/src/provider_connections.rs`, `apply_deltas_to_path` in `crates/codegg-config/src/config_write.rs`, `ConnectionDeclaration::resolve` in `crates/codegg-config/src/schema.rs`, the `provider_connection_import` descriptor in `crates/codegg-core/src/authorization/policy.rs`, the `connections import` command in `crates/codegg-cli/src/main.rs`, `ModelAddress::parse`, `registration_key` and `resolve_qualified_model` in `crates/codegg-core/src/session/qualified_model.rs`, `resolve_turn_provider` and `connection_credential_locators` in `src/core/session_selection.rs`, `turn_registry_locators` in `src/core/daemon_turns.rs`, `register_as` and `register_builtin_with_config_connections` in `crates/codegg-providers/src/provider_core.rs`, `AuthResolver::resolve` / `CredentialStore::put` in `crates/codegg-providers/src/auth_types.rs`, and `scripts/check_provider_connection_definition_authority.py`.
+Verified 2026-12-16: setup-catalog OAuth entries/flow fields (`crates/codegg-providers/src/{setup_catalog,oauth,chatgpt,auth_types}.rs`), daemon flows (`src/auth/oauth.rs`, `src/core/{daemon_providers,eggpool}.rs`), protocol DTOs/policy (`crates/codegg-protocol/src/provider.rs`, `crates/codegg-core/src/authorization/policy.rs`), connection/rotation/import contracts (`src/core/eggpool.rs`, `crates/codegg-core/src/{provider_connections.rs,session/qualified_model.rs}`, `src/core/{session_selection,daemon_turns}.rs`, `crates/codegg-providers/src/provider_core.rs`); live interactive OAuth sign-in not exercised.

@@ -81,6 +81,8 @@ flate2 = "1"
 tar = "0.4"
 walkdir = "2"
 eggfetch-core = { version = "0.2.2", default-features = false }
+eggpass-auth = { git = "https://github.com/eggstack/eggpass", rev = "85b843c3bbe149e9f9c0c56c4f490fde08a5d648" }
+eggpass-provider = { git = "https://github.com/eggstack/eggpass", rev = "85b843c3bbe149e9f9c0c56c4f490fde08a5d648" }
 http = "1"
 tokio-stream = { version = "0.1", features = ["sync"] }
 parking_lot = "0.12"
@@ -145,6 +147,8 @@ tracing.workspace = true
 
 # HTTP / Streaming
 eggfetch-core = { workspace = true, features = ["http1", "tls-rustls", "json"] }
+eggpass-auth.workspace = true
+eggpass-provider.workspace = true
 
 # Async / Streams
 tokio-stream = { workspace = true, optional = true }

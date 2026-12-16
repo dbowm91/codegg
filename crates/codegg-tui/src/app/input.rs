@@ -171,6 +171,9 @@ impl App {
             TuiMsg::SubmitConnect => {
                 self.handle_connect_send();
             }
+            TuiMsg::CancelOAuthConnect { flow_id } => {
+                self.cancel_oauth_connect(flow_id);
+            }
             TuiMsg::CloseDialog => {
                 let _ = self.dialog_state.project_init_draft.take();
                 self.close_dialog();

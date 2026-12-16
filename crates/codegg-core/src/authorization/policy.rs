@@ -265,6 +265,21 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
         R::ProviderSetupList => {
             OperationDescriptor::new("provider_setup_list", ScopeKind::Enumeration, None)
         }
+        R::ProviderOAuthBegin { .. } => OperationDescriptor::new(
+            "provider_oauth_begin",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
+        R::ProviderOAuthStatus { .. } => OperationDescriptor::new(
+            "provider_oauth_status",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectRead),
+        ),
+        R::ProviderOAuthCancel { .. } => OperationDescriptor::new(
+            "provider_oauth_cancel",
+            ScopeKind::Opaque,
+            Some(Capability::ProjectConfigure),
+        ),
         R::EggpoolConnectionCancel { .. } => OperationDescriptor::new(
             "eggpool_connection_cancel",
             ScopeKind::Opaque,
@@ -1745,6 +1760,20 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             request: dummy_provider_connection_create(),
         },
         R::ProviderSetupList,
+        R::ProviderOAuthBegin {
+            provider_id: String::new(),
+            display_name: None,
+            scope: codegg_protocol::provider::ProviderConnectionScope::Personal {
+                owner_id: String::new(),
+            },
+            flow_id: None,
+        },
+        R::ProviderOAuthStatus {
+            flow_id: String::new(),
+        },
+        R::ProviderOAuthCancel {
+            flow_id: String::new(),
+        },
         R::EggpoolConnectionCancel {
             operation_id: String::new(),
         },

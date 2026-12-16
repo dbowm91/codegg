@@ -329,3 +329,9 @@ declaration against `ConnectionDeclaration::resolve` in
 `src/core/eggpool.rs`; the provider definitions in
 `crates/codegg-providers/src/setup_catalog.rs`; and
 `codegg.example.jsonc`.
+
+Verified 2026-12-16 against `ConnectionDeclaration::resolve` in
+`crates/codegg-config/src/schema.rs` and the `OAuthFlowRequired` path in
+`src/core/eggpool.rs`: OAuth providers (`xai_oauth`, `chatgpt_oauth`) have no
+config declaration; `codegg.example.jsonc` states that they are connected
+through `/connect` and never declares OAuth token material.

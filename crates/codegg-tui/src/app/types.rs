@@ -218,6 +218,10 @@ pub enum TuiMsg {
     },
     SelectSession(Box<Session>),
     SubmitConnect,
+    /// Cancel the active daemon-owned OAuth sign-in flow from `/connect`.
+    CancelOAuthConnect {
+        flow_id: String,
+    },
     /// The footer's element selection was committed: adopt it, store it, close; the app resolves the ids.
     StatusLineCommit {
         segments: Vec<String>,

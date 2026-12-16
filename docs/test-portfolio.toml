@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19372
-banked_on = "2026-12-15"
-banked_at = "96b56b0f62c1dba63f536332fa4402ab4f2902ca"
-reason = "S006: 39 tests for ADR-0093 rerun authority, refusal manifest, and sessionless surfaces"
+ceiling = 19404
+banked_on = "2026-12-16"
+banked_at = "fefd41d512733c072363de99cc54998bf3ff160c"
+reason = "Plan 004 OAuth providers: credential/OAuth storage, eggpass-provider adapter shaping, daemon OAuth flow integration (x.ai device, ChatGPT loopback), TUI /connect OAuth flow states + completion dispatch"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
