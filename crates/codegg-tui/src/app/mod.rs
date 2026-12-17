@@ -12732,7 +12732,7 @@ impl App {
     /// whole session subscription to refresh one run's transcript is a far
     /// larger blast radius than the read itself.
     ///
-    /// A no-op when there is no active session or project: there is nothing
+    /// A no-op when no session or project is active: there is nothing
     /// to re-read, and the tab keeps the transcript it already has.
     pub(crate) fn refresh_delegated_transcript(&mut self) {
         let (Some(project_id), Some(session_id)) = (

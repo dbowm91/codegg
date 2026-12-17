@@ -568,7 +568,7 @@ pub enum TuiCommand {
     ///
     /// The picker has to name the connection each row belongs to before any
     /// session exists, and the session-scoped selection load cannot answer
-    /// that: it reports "no active session", the box lists bare provider ids,
+    /// that: it is unavailable without a session, the box lists bare provider ids,
     /// and a kind with two connections is addressable by neither of them.
     ModelDialogConnectionsLoad,
     /// Completion for ModelDialogConnectionsLoad.

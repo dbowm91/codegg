@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 003 — Toast policy and cross-session delivery
 
-Status: ready for handoff
+Status: superseded by `plans/implementation/sessionless-ide-surface-corrective/008-audit-corrective-toast-corpus-cross-session-and-project-vocabulary.md` (2026-12-17) — WP-A policy/skill and WP-B startup surfaces landed; WP-C, WP-D and WP-E are carried by S008. This document is left otherwise unchanged; it is history, not an amendment target.
 Repository baseline: `f930830ae` on `feat/auto-20261128-eff72923`; the §17 worklist is re-measured at `58a98df44` in §17.5
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md#7-milestones`
