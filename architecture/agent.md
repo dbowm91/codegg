@@ -252,9 +252,10 @@ deadline. Every attempt publishes `ProviderAttemptStarted`; failures publish
   error. The partial buffer is discarded, so an abandoned tool-call start
   is never executed and two generations never merge.
 - Provider inference has no total wall-clock deadline. Inactivity bounds
-  resolve per selected provider (`provider.<id>.timeout`, default 300 s
-  setup, 300 s first event, 180 s inter-event idle) and the idle timer resets
-  on every decoded event; `Disabled(true)` removes the inactivity bounds.
+  resolve per selected provider (`provider.<id>.timeout`, default 1,800 s
+  setup, 1,800 s first event, 1,800 s inter-event idle) and the idle timer
+  resets on every decoded event and on content-free stream activity without
+  visible output; `Disabled(true)` removes the inactivity bounds.
 - Backoff is bounded exponential (1s/2s/4s, 30s cap) with full jitter;
   a server `Retry-After` hint, honored up to 60 s, raises the floor. Sleeps,
   setup/first-event waits, the inter-event loop and active streams observe
@@ -1667,6 +1668,18 @@ verification remains authoritative.
 - [scheduler.md](scheduler.md) — global admission scheduler
 
 ## Source Verification
+
+Verified 2026-12-17 for lax provider inactivity defaults and stream-activity
+liveness against `DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS` and
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in `crates/codegg-config/src/schema.rs`,
+`ChatEvent::StreamActivity` in `crates/codegg-providers/src/provider_core.rs`,
+`shared_stream` in `crates/codegg-providers/src/wire.rs`, and
+`stream_once_inner` and `stream_idle_timeout` in
+`src/agent/provider_turn.rs`. Defaults are 1,800 s for setup, first event
+and inter-event idle; activity restarts the active bound without visible
+output. This supersedes the 300 s / 300 s / 180 s defaults in the 2026-12-16
+entry below.
 
 Verified 2026-12-16 for plan 006 execution autonomy against
 `SubagentConfig` and `ExecutionConfig` in `crates/codegg-config/src/schema.rs`,

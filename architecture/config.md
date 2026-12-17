@@ -515,8 +515,10 @@ an integer `Ms(u64)` (one inactivity bound in milliseconds applied to setup,
 first event and inter-event idle), `Disabled(bool)` (`true` removes the
 inactivity bounds; `false` selects defaults), and
 `Phases(ProviderTimeoutPhases)` with optional `setup_ms`, `first_event_ms`,
-`idle_ms` and `retry_attempts`. Omitted phase fields default to 300000 ms,
-300000 ms, 180000 ms, and 3 attempts (ceiling 8). `deny_unknown_fields`
+`idle_ms` and `retry_attempts`. Omitted phase fields default to 1800000 ms,
+1800000 ms, 1800000 ms, and 3 attempts (ceiling 8); a content-free stream
+activity signal restarts the active bound without visible output.
+`deny_unknown_fields`
 rejects any other key such as `total_ms`; `Config::validate` rejects zero
 bounds and `retry_attempts` outside 1-8. No shape represents a total request
 deadline.
@@ -905,6 +907,15 @@ cargo test -p codegg-config -- validation   # validation tests
 - `docs/browser.md` — browser review settings and the review loop
 
 ## Source verification
+
+Verified 2026-12-17 for the lax inference defaults against
+`DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`, `DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS`, `ProviderTimeout::resolve` and
+`Config::validate` in `crates/codegg-config/src/schema.rs`, and
+`stream_once_inner` in `src/agent/provider_turn.rs`. Omitted phase fields
+default to 1,800,000 ms each with 3 attempts (ceiling 8); `StreamActivity`
+restarts the active bound without visible output. This supersedes the
+300000/300000/180000 defaults in the 2026-12-16 entry below.
 
 Verified 2026-12-16 for opt-in `execution` and `subagent` caps against
 `ExecutionConfig` and `SubagentConfig::validate` in

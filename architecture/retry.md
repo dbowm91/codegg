@@ -77,9 +77,11 @@ pub enum UnifiedRetryDisposition { Never, Transient, RateLimited { retry_after }
   from the shared chain.
 - Inactivity bounds resolve per selected provider from
   `provider.<id>.timeout` (`ProviderTimeout::resolve`): setup (response
-  headers) default 300 s, first event default 300 s, inter-event idle default
-  180 s. Each decoded event resets the idle timer. `Disabled(true)` removes
-  inactivity bounds; no shape maps to a total deadline.
+  headers) default 1,800 s, first event default 1,800 s, inter-event idle
+  default 1,800 s. Each decoded event resets the idle timer, and a
+  content-free `ChatEvent::StreamActivity` resets it without visible output.
+  `Disabled(true)` removes inactivity bounds; no shape maps to a total
+  deadline.
 - Retries occur only before visible output and only for `Transient`
   failures: full-jitter exponential backoff capped at 30 s, floored by a
   server `Retry-After` hint honored up to 60 s (`MAX_RETRY_AFTER_HINT`).
@@ -226,6 +228,17 @@ invented API idempotency, no scheduler-attempt ownership change, no
 approval/sandbox or provider-failover change.
 
 ## Source verification
+
+Verified 2026-12-17 for the lax inactivity defaults and stream-activity
+liveness against `DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS` and
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in `crates/codegg-config/src/schema.rs`,
+`ChatEvent::StreamActivity` in `crates/codegg-providers/src/provider_core.rs`,
+`shared_stream` in `crates/codegg-providers/src/wire.rs`, and
+`stream_once_inner` in `src/agent/provider_turn.rs`. Provider inference
+defaults are 1,800 s for setup, first event and inter-event idle; activity
+restarts the active bound without visible output. This supersedes the
+300 s / 300 s / 180 s defaults in the 2026-12-16 entry below.
 
 Verified 2026-12-16 for the provider-inference retry contract against
 `RetryContext::for_provider_inference`, `RetryContext::for_operation`,
