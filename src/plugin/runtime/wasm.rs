@@ -586,6 +586,7 @@ fn invoke_legacy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::plugin::PLUGIN_PROTOCOL_VERSION;
 
     #[test]
     fn wasm_spec_from_manifest_relative_path() {
