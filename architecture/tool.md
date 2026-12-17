@@ -1322,3 +1322,5 @@ the method and the correction history are in
 2026-12-06 — checked `src/test_runner/types.rs::TestStatus`, `src/test_runner/parse.rs::TestParseState::is_no_tests`, `src/test_runner/runner.rs::build_report` and `persist_to_run_store`, `src/test_runner/report.rs::format_test_report_with_cap`, and `src/test_runner/projection.rs::format_report_body`; recognized zero-test output has a distinct `no_tests` report status and headline.
 
 2026-12-06 — checked `src/tool/glob.rs::GlobTool::execute`; `GlobBuilder::literal_separator` keeps `*` segment-local while `**` remains recursive.
+
+2026-12-17 — checked `src/tool/list.rs::ListTool::execute` and `count_ignored_list_entries`, `src/tool/glob.rs::GlobTool::execute` and `count_ignored_glob_matches`, and `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; all three skip `.git` and `.codegg` by default via `is_internal_discovery_name` and include them with `include_ignored:true`, and `repo_map` reports `internal` in `filtered_by`.

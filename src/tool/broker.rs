@@ -1341,6 +1341,9 @@ impl ToolBroker {
                 ToolValue::infrastructure_error(format!("Execution backend unavailable: {message}"))
             }
             ToolError::Execution(_) => ToolValue::execution_error(format!("Tool error: {error}")),
+            ToolError::Format(message) => {
+                ToolValue::execution_error(format!("Invalid tool input: {message}"))
+            }
             other => ToolValue::infrastructure_error(format!("Tool error: {other}")),
         }
     }
@@ -1832,6 +1835,19 @@ mod tests {
 
         let denied = broker.terminal_error_value(&ToolError::Permission("denied".into()));
         assert_eq!(denied.terminal_status, ToolTerminalStatus::Denied);
+    }
+
+    #[test]
+    fn format_error_is_an_input_validation_error() {
+        let registry = make_registry_with_test_tool();
+        let broker = ToolBroker::with_config(&registry, ToolBrokerConfig::default());
+
+        let format = broker
+            .terminal_error_value(&ToolError::Format("program compilation failed: bad".into()));
+        assert_eq!(format.terminal_status, ToolTerminalStatus::Error);
+        assert!(format.display.contains("Invalid tool input"));
+        assert!(format.display.contains("program compilation failed"));
+        assert!(!format.display.contains("backend unavailable"));
     }
 
     #[test]

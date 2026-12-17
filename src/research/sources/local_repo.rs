@@ -150,6 +150,9 @@ impl LocalRepoSource {
             return None;
         }
         let content = tokio::fs::read(path).await.ok()?;
+        if content.iter().take(8192).any(|byte| *byte == 0) {
+            return None;
+        }
         // Chunk+cap: match only the leading window instead of lowercasing
         // megabytes per file.
         let text = String::from_utf8_lossy(&content);
@@ -176,6 +179,7 @@ impl LocalRepoSource {
         // Ranked candidates: (score, path-string, matched, content bytes).
         let mut ranked: Vec<(usize, String, Vec<String>, Vec<u8>)> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_hashes: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         // Seed repo-how files first so walk-order truncation can never hide
         // `scripts/verify.sh`, `AGENTS.md`, or `architecture/testing.md`
@@ -184,7 +188,8 @@ impl LocalRepoSource {
             let path = self.project_root.join(seed);
             if let Some((score, matched, content)) = self.score_path(&path, &keywords).await {
                 let key = path.display().to_string();
-                if seen.insert(key.clone()) {
+                let hash = format!("{:x}", Sha256::digest(&content));
+                if seen.insert(key.clone()) && seen_hashes.insert(hash) {
                     ranked.push((score, key, matched, content));
                 }
             }
@@ -195,9 +200,7 @@ impl LocalRepoSource {
         for entry in WalkDir::new(&self.project_root)
             .follow_links(false)
             .into_iter()
-            .filter_entry(|e| {
-                e.file_type().is_dir() || !SKIP_DIRS.contains(&e.file_name().to_str().unwrap_or(""))
-            })
+            .filter_entry(|e| !SKIP_DIRS.contains(&e.file_name().to_str().unwrap_or("")))
             .filter_map(|e| e.ok())
         {
             if !entry.file_type().is_file() {
@@ -215,8 +218,10 @@ impl LocalRepoSource {
                 continue;
             }
             if let Some((score, matched, content)) = self.score_path(path, &keywords).await {
-                seen.insert(key.clone());
-                ranked.push((score, key, matched, content));
+                let hash = format!("{:x}", Sha256::digest(&content));
+                if seen.insert(key.clone()) && seen_hashes.insert(hash) {
+                    ranked.push((score, key, matched, content));
+                }
             }
         }
 
@@ -479,5 +484,60 @@ mod tests {
             first.ends_with("scripts/verify.sh"),
             "verify-how query must surface scripts/verify.sh first, got: {first}"
         );
+    }
+
+    #[tokio::test]
+    async fn search_local_skips_vcs_and_harness_internals() {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in [
+            ".git/hooks",
+            ".codegg/context_artifacts",
+            "node_modules/pkg",
+            "target/debug",
+        ] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
+        std::fs::write(
+            dir.path().join(".git/hooks/pre-commit.sample"),
+            "capital france hook capital",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".codegg/context_artifacts/answer.json"),
+            "capital france context",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("node_modules/pkg/index.js"),
+            "capital france module",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("target/debug/app.txt"),
+            "capital france build",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "the capital of france is paris",
+        )
+        .unwrap();
+        let source = LocalRepoSource::new(dir.path().to_path_buf());
+        let request = test_request("What is the capital of France?");
+        let results = source.search_local(&request, &test_plan()).await.unwrap();
+        let uris: Vec<&str> = results.iter().map(|source| source.uri.as_str()).collect();
+        assert_eq!(uris.len(), 1, "only project content should match: {uris:?}");
+        assert!(uris[0].ends_with("notes.txt"));
+    }
+
+    #[tokio::test]
+    async fn search_local_deduplicates_identical_content() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("one.txt"), "capital france paris").unwrap();
+        std::fs::write(dir.path().join("two.txt"), "capital france paris").unwrap();
+        let source = LocalRepoSource::new(dir.path().to_path_buf());
+        let request = test_request("capital france");
+        let results = source.search_local(&request, &test_plan()).await.unwrap();
+        assert_eq!(results.len(), 1, "identical content should be one source");
     }
 }

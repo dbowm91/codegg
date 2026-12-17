@@ -2,7 +2,9 @@ use crate::error::ToolError;
 use crate::tool::contract::{
     IdempotencyClass, ToolCachePolicy, ToolCallerPolicy, ToolContract, ToolEffectClass,
 };
-use crate::tool::util::{canonicalize_path, tolerant_opt_usize, validate_path};
+use crate::tool::util::{
+    canonicalize_path, is_internal_discovery_name, tolerant_opt_usize, validate_path,
+};
 use crate::tool::{Tool, ToolCategory};
 use async_trait::async_trait;
 use ignore::WalkBuilder;
@@ -60,7 +62,7 @@ impl Tool for ListTool {
     }
 
     fn description(&self) -> &str {
-        "List directory tree with ignore patterns (node_modules, .git, etc.). Results are sorted and returned in bounded pages (`offset` is zero-based; `max_files` defaults to 300). Use the returned `next_offset` to continue; each scan is capped at 100,000 entries. Workspace-scoped; resolves against the session workspace root. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly."
+        "List directory tree with ignore patterns (node_modules, .git, etc.). Results are sorted and returned in bounded pages (`offset` is zero-based; `max_files` defaults to 300). Use the returned `next_offset` to continue; each scan is capped at 100,000 entries. Workspace-scoped; resolves against the session workspace root. `read` sees ignored files; discovery skips them and `.git`/`.codegg` internals unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -185,6 +187,9 @@ impl Tool for ListTool {
                 .ignore(!include_ignored)
                 .follow_links(false)
                 .max_depth(Some(3))
+                .filter_entry(move |entry| {
+                    include_ignored || !is_internal_discovery_name(entry.file_name())
+                })
                 .build();
 
             let mut entries = Vec::new();
@@ -305,6 +310,9 @@ fn count_ignored_list_entries(dir: &std::path::Path) -> usize {
             .ignore(!include_ignored)
             .follow_links(false)
             .max_depth(Some(3))
+            .filter_entry(move |entry| {
+                include_ignored || !is_internal_discovery_name(entry.file_name())
+            })
             .build();
         let mut count = 0usize;
         for entry in walk {
@@ -397,6 +405,41 @@ mod tests {
         assert_eq!(
             lines, sorted,
             "entries must be plain lexicographic, got: {lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_skips_git_and_codegg_by_default() {
+        let dir = tempfile::tempdir().expect("list fixture");
+        std::fs::create_dir_all(dir.path().join(".git/hooks")).expect("git dir");
+        std::fs::create_dir_all(dir.path().join(".codegg/runs")).expect("codegg dir");
+        std::fs::write(dir.path().join(".git/hooks/pre-commit.sample"), b"x").unwrap();
+        std::fs::write(dir.path().join(".codegg/runs/run.json"), b"x").unwrap();
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        let tool = ListTool::new().with_allowed_root(dir.path().to_path_buf());
+        let out = tool.execute(serde_json::json!({})).await.expect("list");
+        let lines = list_entry_lines(&out);
+        assert!(lines.contains(&"notes.txt"), "{lines:?}");
+        assert!(
+            !lines.iter().any(|line| line.starts_with(".git/")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.starts_with(".codegg/")),
+            "{lines:?}"
+        );
+        let included = tool
+            .execute(serde_json::json!({"include_ignored": true}))
+            .await
+            .expect("list include_ignored");
+        let included_lines = list_entry_lines(&included);
+        assert!(
+            included_lines.iter().any(|line| *line == ".git/"),
+            "{included_lines:?}"
+        );
+        assert!(
+            included_lines.iter().any(|line| *line == ".codegg/"),
+            "{included_lines:?}"
         );
     }
 }

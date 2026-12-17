@@ -1933,6 +1933,8 @@ impl TaskTool {
         let mut last_child_tool_call: Option<String> = None;
         let mut last_child_tool_call_age_secs: Option<u64> = None;
         let mut turn_count: Option<u64> = None;
+        let mut newest_visible_at: Option<i64> = None;
+        let mut newest_model_at: Option<i64> = None;
         if let Some(store) = self.transcript_store.clone() {
             match store.read(&run.run_id, 0, 1).await {
                 Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(page)) => {
@@ -1967,6 +1969,19 @@ impl TaskTool {
                                         continue;
                                     }
                                     visible.push(entry);
+                                    newest_visible_at = Some(
+                                        newest_visible_at.map_or(entry.created_at, |current| {
+                                            current.max(entry.created_at)
+                                        }),
+                                    );
+                                    if entry.kind
+                                        == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage
+                                    {
+                                        newest_model_at = Some(newest_model_at.map_or(
+                                            entry.created_at,
+                                            |current| current.max(entry.created_at),
+                                        ));
+                                    }
                                 }
                                 transcript_excluded_system_prompt = excluded > 0;
                                 // Turn count derives from the visible
@@ -2075,6 +2090,31 @@ impl TaskTool {
             Some(age) => text.push_str(&format!("\nHeartbeat: {age}s ago")),
             None => text.push_str("\nHeartbeat: unknown"),
         }
+        let last_model_activity_age_secs = newest_model_at.and_then(age_secs);
+        let no_progress_seconds = newest_visible_at
+            .and_then(age_secs)
+            .or(run_started_age_secs);
+        let child_started = live_attached
+            || transcript_state == "present"
+            || last_child_tool_call.is_some()
+            || run.started_at.is_some();
+        let stall_warning = no_progress_warning(
+            run.status.is_terminal(),
+            live_attached,
+            no_progress_seconds,
+            transcript_state,
+        );
+        text.push_str(&format!("\nChild started: {child_started}"));
+        match last_model_activity_age_secs {
+            Some(age) => text.push_str(&format!("\nLast model activity: {age}s ago")),
+            None => text.push_str("\nLast model activity: none"),
+        }
+        if let Some(age) = no_progress_seconds {
+            text.push_str(&format!("\nNo progress: {age}s"));
+        }
+        if let Some(warning) = &stall_warning {
+            text.push_str(&format!("\n{warning}"));
+        }
         if !transcript_tail.is_empty() {
             // Same rule for the tail: `transcript_tail` owns it, and a
             // supervisor reading this prose is pointed at the field.
@@ -2100,6 +2140,9 @@ impl TaskTool {
             "job_age_secs": job_age_secs,
             "job_cancel_requested": job_cancel_requested,
             "heartbeat_age_secs": heartbeat_age_secs,
+            "child_started": child_started,
+            "last_model_activity_age_secs": last_model_activity_age_secs,
+            "no_progress_seconds": no_progress_seconds,
             "last_child_tool_call": last_child_tool_call,
             "last_child_tool_call_age_secs": last_child_tool_call_age_secs,
             "turn_count": turn_count,
@@ -4068,6 +4111,24 @@ impl TaskTool {
     }
 }
 
+fn no_progress_warning(
+    terminal: bool,
+    live_attached: bool,
+    no_progress_seconds: Option<u64>,
+    transcript_state: &str,
+) -> Option<String> {
+    if terminal || live_attached {
+        return None;
+    }
+    let age = no_progress_seconds?;
+    if age < 60 {
+        return None;
+    }
+    Some(format!(
+        "No progress warning: no visible child activity or live loop for {age}s; the child may be stalled or not started (transcript_state={transcript_state})"
+    ))
+}
+
 #[cfg(test)]
 mod identity_tests {
     use super::next_durable_depth;
@@ -5641,6 +5702,23 @@ mod tests {
             Some(2),
             "turn count derives from orchestrator model messages, got: {output}"
         );
+        assert_eq!(
+            parsed["child_started"],
+            serde_json::Value::Bool(true),
+            "a run with a transcript has started, got: {output}"
+        );
+        assert!(
+            parsed["last_model_activity_age_secs"].is_u64(),
+            "last model activity age is reported, got: {output}"
+        );
+        assert!(
+            parsed["no_progress_seconds"].is_u64(),
+            "no-progress age is reported, got: {output}"
+        );
+        assert!(
+            !text.contains("No progress warning"),
+            "a terminal snapshot does not warn, got: {text}"
+        );
 
         // D6: the wait-timeout snapshot is this same answer.
         let snapshot = tool
@@ -5674,5 +5752,17 @@ mod tests {
             "abc-123"
         );
         assert_eq!(normalize_id_ref("abc-123"), "abc-123");
+    }
+
+    #[test]
+    fn snapshot_stall_warning_reports_no_progress() {
+        let warning = super::no_progress_warning(false, false, Some(120), "absent")
+            .expect("a stalled run warns");
+        assert!(warning.contains("No progress warning"), "{warning}");
+        assert!(warning.contains("120s"), "{warning}");
+        assert!(warning.contains("transcript_state=absent"), "{warning}");
+        assert!(super::no_progress_warning(false, false, Some(30), "absent").is_none());
+        assert!(super::no_progress_warning(true, false, Some(120), "absent").is_none());
+        assert!(super::no_progress_warning(false, true, Some(120), "present").is_none());
     }
 }

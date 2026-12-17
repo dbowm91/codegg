@@ -307,6 +307,10 @@ honestly rather than claimed.
 | 017 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/017-sandbox-helper-diagnostic.md` | `plans/closure/harness-usability-and-provider-resilience/017-status.md` | Implementation `65c9cddef`; missing-helper error names the build command; driver stages the helper and iteration 3 has no missing-helper error |
 | 018 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/018-agent-tool-usability-fixes.md` | `plans/closure/harness-usability-and-provider-resilience/018-status.md` | Implementation `65c9cddef`; grep skips `.git`/`.codegg`/binary, concise task/tool_search output, present hint, todo-id regression test; iteration 3 does not repeat these findings |
 | 019 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/019-lax-provider-inactivity-defaults-and-stream-activity.md` | `plans/closure/harness-usability-and-provider-resilience/019-status.md` | Implementation `0cd933953`; 1,800,000 ms defaults and `StreamActivity`; clean WP C iteration 3 completed in 1,778,235 ms with zero timeouts and `agentfindings.md` |
+| 020 | implemented 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/020-research-local-evidence-hygiene-and-explicit-no-answer.md` | — | Corrective from WP C iteration 3: research prunes `.git`/`.codegg`/`node_modules`/`target`/`.svn`, skips binary and duplicate content, and always states `## Answer` and `## Limitations` when no verified answer exists; research tests 178 passed |
+| 021 | implemented 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/021-discovery-tool-internal-directory-skipping.md` | — | Corrective from WP C iteration 3: default `list`, `glob` and `repo_map` skip `.git`/`.codegg` unless `include_ignored:true`; `repo_map.filtered_by` names `internal` |
+| 022 | implemented 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/022-tool-program-compile-error-classification.md` | — | Corrective from WP C iteration 3: compile/validation failures are `Invalid tool input` execution errors with the compiler reason; the description states the restricted grammar |
+| 023 | implemented 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/023-subagent-progress-diagnostics-and-stall-warning.md` | — | Corrective from WP C iteration 3: `task get` snapshot reports `child_started`, model-activity and no-progress ages, and a 60 s stall warning |
 
 ## Source verification
 
@@ -346,3 +350,7 @@ Rows 014-019 verified closed 2026-12-17 against implementation commits `65c9cdde
 `plans/closure/harness-usability-and-provider-resilience/`, and the clean WP C iteration 3 receipt
 under `/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-c-agentfindings/iteration-3/`;
 row 009 updated active with WP C iteration 3 completed and iteration 4 pending.
+Rows 020-023 registered implemented 2026-12-17 against repository baseline `faf52b3c6` and the
+preserved WP C iteration 3 receipt under
+`/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-c-agentfindings/iteration-3/`;
+their focused tests passed and live verification plus closure records are pending WP C iteration 4.

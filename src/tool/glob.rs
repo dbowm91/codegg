@@ -8,7 +8,7 @@ use crate::error::ToolError;
 use crate::tool::contract::{
     IdempotencyClass, ToolCachePolicy, ToolCallerPolicy, ToolContract, ToolEffectClass,
 };
-use crate::tool::util::{canonicalize_path, validate_path};
+use crate::tool::util::{canonicalize_path, is_internal_discovery_name, validate_path};
 use crate::tool::{Tool, ToolCategory};
 
 const MAX_PATTERN_SIZE: usize = 4096;
@@ -55,7 +55,7 @@ impl Tool for GlobTool {
     }
 
     fn description(&self) -> &str {
-        "Find files matching a glob pattern. Results are sorted and returned in bounded pages (`offset` is zero-based; `limit` defaults to 200, max 1000; each response is capped at 16 KiB). Use the returned `next_offset` to continue. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly. Always pass `path` as the search root (the 100k-entry cap applies to the root, so a narrow `path` makes `include_ignored` work)."
+        "Find files matching a glob pattern. Results are sorted and returned in bounded pages (`offset` is zero-based; `limit` defaults to 200, max 1000; each response is capped at 16 KiB). Use the returned `next_offset` to continue. `read` sees ignored files; discovery skips them and `.git`/`.codegg` internals unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly. Always pass `path` as the search root (the 100k-entry cap applies to the root, so a narrow `path` makes `include_ignored` work)."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -183,6 +183,9 @@ impl Tool for GlobTool {
             .git_exclude(!include_ignored)
             .ignore(!include_ignored)
             .follow_links(false)
+            .filter_entry(move |entry| {
+                include_ignored || !is_internal_discovery_name(entry.file_name())
+            })
             .build();
 
         let (matches, truncated, walk_error) = tokio::task::spawn_blocking(move || {
@@ -373,6 +376,7 @@ fn count_ignored_glob_matches(
         .git_exclude(false)
         .ignore(false)
         .follow_links(false)
+        .filter_entry(|entry| !is_internal_discovery_name(entry.file_name()))
         .build();
     let mut count = 0usize;
     for entry in walk.take(MAX_WALK_ENTRIES) {
@@ -519,5 +523,33 @@ mod tests {
         assert!(!output.contains("truncated: false"), "{output}");
         assert!(output.contains("scan incomplete"), "{output}");
         assert!(!output.contains("next_offset="), "{output}");
+    }
+
+    #[tokio::test]
+    async fn glob_skips_git_and_codegg_by_default() {
+        let temp = tempfile::tempdir().expect("glob fixture");
+        std::fs::create_dir_all(temp.path().join(".git/hooks")).unwrap();
+        std::fs::create_dir_all(temp.path().join(".codegg/runs")).unwrap();
+        std::fs::write(temp.path().join(".git/hooks/pre-commit.sample"), "x").unwrap();
+        std::fs::write(temp.path().join(".codegg/runs/run.json"), "x").unwrap();
+        std::fs::write(temp.path().join("a.txt"), "x").unwrap();
+        let tool = GlobTool::new().with_allowed_root(temp.path().to_path_buf());
+        let out = tool
+            .execute(json!({"pattern": "**/*", "path": temp.path().to_string_lossy()}))
+            .await
+            .expect("glob");
+        assert!(out.contains("a.txt"), "{out}");
+        assert!(!out.contains(".git"), "{out}");
+        assert!(!out.contains(".codegg"), "{out}");
+        let included = tool
+            .execute(json!({
+                "pattern": "**/*",
+                "path": temp.path().to_string_lossy(),
+                "include_ignored": true
+            }))
+            .await
+            .expect("glob include_ignored");
+        assert!(included.contains(".git"), "{included}");
+        assert!(included.contains(".codegg"), "{included}");
     }
 }

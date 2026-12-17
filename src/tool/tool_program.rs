@@ -179,7 +179,7 @@ impl Tool for ToolProgramTool {
             r#"Submit a read-only restricted-Python program compiled to safe IR and checked against a frozen tool manifest. "#,
             r#"Statements: assignment, if/elif/else, bounded for/range, assert, call, parallel, submit_job, emit, fail, pass. "#,
             r#"Expressions: boolean, comparison, bitwise and arithmetic operators; literals; indexing/slicing; len, str, int, bool; "#,
-            r#"and allow-listed method calls. No imports, while, def, try/except, arbitrary attributes, or type(). "#,
+            r#"and allow-listed method calls; builtins len, str, int and bool. No imports, while, def, try/except, arbitrary attributes, type(), list(), conditional (ternary) expressions, or augmented assignment (+=). Compile errors are reported as input validation errors with the compiler reason. "#,
             r#"call() returns a tool's structured JSON result directly: inspect objects with result["field"], arrays with result[index], "#,
             r#"and use len() on strings, arrays, or objects. Results remain metered by max_value_growth. "#,
             r#"Only requested tools with DirectOrProgrammatic or ProgrammaticOnly caller policy, a ReadOnly or ReadValidate effect, and an output schema are callable; "#,
@@ -204,7 +204,7 @@ impl Tool for ToolProgramTool {
                         r#"Restricted Python subset: assignments, if/elif/else, bounded for/range, assert, call, parallel, submit_job, emit, fail, pass; "#,
                         r#"boolean/comparison/bitwise/arithmetic expressions; strings, numbers, booleans, None, and list/tuple/dict literals; "#,
                         r#"indexing/slicing, len/str/int/bool, and allow-listed method calls. No imports, while, defs, try/except, "#,
-                        r#"comprehensions, type(), or arbitrary attribute access. call() results are structured JSON, "#,
+                        r#"comprehensions, type(), list(), conditional (ternary) expressions, augmented assignment, or arbitrary attribute access. call() results are structured JSON, "#,
                         r#"inspectable with len(result), result["field"], result[index], and nested indexing. "#,
                         r#"Each call dict needs a tool key; extra args may be dict keys or trailing k=v pairs. "#,
                         r#"Example: result = call({"tool": "read", "path": "src/main.rs"})."#
@@ -881,6 +881,37 @@ mod tests {
                 "must not surface a JSON parse position, got: {error}"
             );
         });
+    }
+
+    #[test]
+    fn tool_program_ternary_is_a_compilation_error() {
+        let tool = ToolProgramTool::new();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let error = tool
+                .execute(json!({"source": "emit(1 if true else 2)\n", "tools": ["read"]}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("conditional expressions (ternary) are not supported"),
+                "must name the unsupported construct, got: {error}"
+            );
+            assert!(
+                !error.contains("backend unavailable"),
+                "a compile error is not a backend failure, got: {error}"
+            );
+        });
+    }
+
+    #[test]
+    fn description_states_restricted_grammar_limits() {
+        let tool = ToolProgramTool::new();
+        let desc = tool.description();
+        assert!(desc.contains("conditional (ternary)"), "{desc}");
+        assert!(desc.contains("augmented assignment"), "{desc}");
+        assert!(desc.contains("list()"), "{desc}");
+        assert!(desc.contains("validation errors"), "{desc}");
     }
 
     #[test]

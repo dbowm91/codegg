@@ -1833,3 +1833,8 @@ variants `SoloPreferred`/`ConvergenceCapable`
 `AgentLoopBuildInput` (`agent_loop_factory.rs:27`); the 10 built-in agents in
 `generated.rs` (and 10 `assets/agents/*.toml`); and the absence of
 `src/agent/team.rs`.
+
+2026-12-17 — checked `src/tool/task.rs::format_durable_task_get`; the durable
+snapshot reports `child_started`, `last_model_activity_age_secs` and
+`no_progress_seconds`, and emits a no-progress warning for a non-terminal run
+without a live loop after 60 s.

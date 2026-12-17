@@ -596,3 +596,17 @@ in this entry):
 - **Corrected**: grep skips `.git`/`.codegg` path components and NUL-containing
   binary files, and reports the binary-skip count (`is_binary_file`,
   `src/tool/grep.rs`).
+- **Corrected**: research local evidence now prunes `.git`, `.codegg`, `target`,
+  `node_modules` and `.svn` directories (the walk predicate previously skipped
+  only matching file names), skips NUL-containing binaries, and deduplicates
+  candidates by content hash (`LocalRepoSource::search_local` and `score_path`,
+  `src/research/sources/local_repo.rs`). A report with no verified claim states
+  that no verified answer was produced, and an enabled-network report with zero
+  web sources declares that limitation (`render_agent_answer`,
+  `src/research/synthesis.rs`).
+
+Verified 2026-12-17 (M020) against `src/research/sources/local_repo.rs::search_local`
+and `score_path`, and `src/research/synthesis.rs::render_agent_answer`; focused
+research tests (178) passed including `search_local_skips_vcs_and_harness_internals`,
+`search_local_deduplicates_identical_content`, `answer_states_when_no_verified_claim_exists`
+and `answer_notes_zero_web_sources_when_network_enabled`.

@@ -814,3 +814,9 @@ caller policies/effect classes/cache TTLs, `ProgramCacheConfig` defaults
 (300s TTL, 100 per tool, 1000 total — `program_cache.rs:63-68`), and the
 `CallRequest`/`CallResult`/`CompletedCall` locations in `interpreter.rs`
 (`:582`/`:591`/`:660`).
+
+2026-12-17 — checked `src/tool/broker.rs::terminal_error_value` and
+`src/tool/tool_program.rs::execute_impl`; a `ToolError::Format` compile failure now
+maps to `ToolValue::execution_error` ("Invalid tool input: ...") rather than
+`InfrastructureError`, and the description states the version-1 grammar limits
+(no ternary, augmented assignment, `list()`, `type()`).

@@ -44,6 +44,13 @@ pub fn is_unresolved_workspace_root(root: &Path) -> bool {
     root == Path::new(UNRESOLVED_WORKSPACE_ROOT)
 }
 
+pub const INTERNAL_DISCOVERY_DIRS: &[&str] = &[".git", ".codegg"];
+
+pub fn is_internal_discovery_name(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|name| INTERNAL_DISCOVERY_DIRS.contains(&name))
+}
+
 /// The error a workspace-scoped tool must return when it has no root.
 fn missing_root_error() -> ToolError {
     ToolError::MissingWorkspaceRoot {
