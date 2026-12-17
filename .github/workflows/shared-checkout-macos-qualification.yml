@@ -27,6 +27,8 @@ on:
       - main
     paths:
       - '.github/workflows/shared-checkout-macos-qualification.yml'
+      - 'docs/security-test-filters.toml'
+      - 'scripts/check_test_filter_execution.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'crates/codegg-core/src/run_placement.rs'
@@ -42,6 +44,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/shared-checkout-macos-qualification.yml'
+      - 'docs/security-test-filters.toml'
+      - 'scripts/check_test_filter_execution.py'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'crates/codegg-core/src/run_placement.rs'
@@ -136,7 +140,8 @@ jobs:
           CODEGG_SANDBOX_QUALIFICATION: required
         run: |
           set -o pipefail
-          cargo test --locked -p codegg --test security_permission sandbox_containment -- --nocapture --test-threads=1 \
+          python3 scripts/check_test_filter_execution.py --run -- \
+            cargo test --locked -p codegg --test security_permission sandbox_containment -- --nocapture --test-threads=1 \
             | tee "$RUNNER_TEMP/shared-checkout-macos/sandbox_containment.log"
 
       # C005: the lane ran only `sandbox_containment`, so the members that
