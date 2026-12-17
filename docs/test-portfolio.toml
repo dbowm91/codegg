@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19558
+ceiling = 19562
 banked_on = "2026-12-17"
-banked_at = "b2a08b80acc2a6839ae8ce22cd04231790af4b69"
-reason = "M014-M018 add focused tests for research child authority, report extraction/fallback, relative allowed paths, delegated child session events, sandbox helper diagnostic, grep filtering, and tool usability"
+banked_at = "65c9cddef1b82f4e547a52483aa17de549190dc0"
+reason = "M019 stream-activity liveness tests: two provider-turn mechanics tests (first-event/inter-event reset) and two wire emission tests (buffered tool-call fragments, filtered private reasoning)"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

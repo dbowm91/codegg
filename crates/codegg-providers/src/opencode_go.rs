@@ -664,6 +664,7 @@ fn provider_chat_event_kind(event: &crate::ChatEvent) -> &'static str {
     match event {
         crate::ChatEvent::TextDelta(_) => "text_delta",
         crate::ChatEvent::ReasoningDelta(_) => "reasoning_delta",
+        crate::ChatEvent::StreamActivity => "stream_activity",
         crate::ChatEvent::ToolCall(_) => "tool_call",
         crate::ChatEvent::ToolResult { .. } => "tool_result",
         crate::ChatEvent::Finish { .. } => "finish",

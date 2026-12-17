@@ -121,7 +121,7 @@ impl AgentLoop {
                     stop_reason = reason.to_string();
                     usage = Some(turn_usage.clone());
                 }
-                ChatEvent::ReasoningDelta(_) | ChatEvent::Error(_) => {}
+                ChatEvent::ReasoningDelta(_) | ChatEvent::StreamActivity | ChatEvent::Error(_) => {}
             }
         }
         AgentLoopTerminalOutput {

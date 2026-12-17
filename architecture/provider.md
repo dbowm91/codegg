@@ -1539,10 +1539,14 @@ authority. The profile carries no secrets and never owns a credential.
 **Stream liveness.** The provider imposes **no per-chunk deadline** on any of
 its three surfaces, and that is a policy statement rather than an omission.
 Long-stream liveness is owned by the agent layer: per-provider configurable
-inactivity bounds whose defaults are 300 s for stream setup, 300 s for the
-first streamed event, and 180 s between events (`ProviderTimeout`, resolved
+inactivity bounds whose defaults are 1,800 s (30 min) for stream setup, the
+first streamed event and the gap between events (`ProviderTimeout`, resolved
 by `provider_timeout_bounds` in `src/agent/provider_turn.rs`), plus prompt
-cancellation and an attempt-bounded pre-output retry policy. There is no
+cancellation and an attempt-bounded pre-output retry policy. A content-free
+`ChatEvent::StreamActivity` from `shared_stream` in
+`crates/codegg-providers/src/wire.rs` restarts the active bound when bytes
+produce no visible event — a buffered tool-call argument delta or filtered
+private reasoning — without marking visible output or replaying. There is no
 total provider inference deadline. A provider-level chunk deadline *below*
 the agent's own idle bound fires first and reports a slow but valid stream as
 a provider error, so the agent's bound never applies.
@@ -2451,7 +2455,7 @@ config file (`codegg_config::schema::ProviderConfig`,
 | `base_url` | Endpoint override. Honoured only where the setup definition's endpoint policy allows it. |
 | `enterprise_url` | Enterprise endpoint override. |
 | `set_cache_key` | Whether the provider's results are cache-keyed. |
-| `timeout` | `ProviderTimeout` — untagged enum: `Ms(u64)` (one inactivity bound in ms for setup, first event and inter-event idle), `Disabled(bool)` (`true` disables inactivity bounds; `false` selects defaults), or `Phases { setup_ms, first_event_ms, idle_ms, retry_attempts }`. Defaults 300000 / 300000 / 180000 ms and 3 attempts (ceiling 8); every bound must be positive; no field accepts a total deadline (`deny_unknown_fields`). |
+| `timeout` | `ProviderTimeout` — untagged enum: `Ms(u64)` (one inactivity bound in ms for setup, first event and inter-event idle), `Disabled(bool)` (`true` disables inactivity bounds; `false` selects defaults), or `Phases { setup_ms, first_event_ms, idle_ms, retry_attempts }`. Defaults 1800000 / 1800000 / 1800000 ms and 3 attempts (ceiling 8); every bound must be positive; no field accepts a total deadline (`deny_unknown_fields`). |
 | `chunk_timeout` | Retired and inert. It is not a `ProviderConfig` field; a legacy key is ignored on load and reload and is not a working setting. |
 | `whitelist` / `blacklist` | Model id filters applied to the discovered catalog. |
 | `models` | `HashMap<String, ModelConfig>` — **additive** model declarations (see "Model discovery authority"); never a replacement for discovery. |
@@ -2504,7 +2508,7 @@ pub fn create_http_client() -> eggfetch_core::Client {
     // explicit ordinary-client redirect following capped at 10 hops.
     // No client-global absolute total: long model streams are bounded by
     // agent-level configurable setup / first-event / idle inactivity bounds
-    // (defaults 300s / 300s / 180s) and prompt cancellation.
+    // (defaults 1800s / 1800s / 1800s) and prompt cancellation.
     // Bounded metadata calls apply `non_streaming_timeout()` (60s total)
     // per request.
 }
@@ -2674,6 +2678,18 @@ OpenAI Chat and Responses audio use the `input_audio` member with base64 `data` 
 - [model-adapters.md](model-adapters.md) — resolved model adapter and wire policy
 
 ## Source verification
+
+Verified 2026-12-17 for lax provider inactivity defaults and stream-activity
+liveness against `DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS` and
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in `crates/codegg-config/src/schema.rs`;
+`ChatEvent::StreamActivity` in `crates/codegg-providers/src/provider_core.rs`;
+`shared_stream` and `normalize_openai_event` in
+`crates/codegg-providers/src/wire.rs`; and `stream_once_inner`,
+`stream_idle_timeout` and `chat_event_kind` in `src/agent/provider_turn.rs`.
+Setup, first-event and idle defaults are 1,800 s each; an activity signal
+restarts the active bound without marking visible output or replaying. This
+supersedes the 300 s / 300 s / 180 s defaults recorded in the entry below.
 
 Verified 2026-12-17 for canonical stream-error retry against
 `crates/codegg-providers/src/wire.rs::{push_event,SharedStreamDecoder}` and

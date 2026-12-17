@@ -165,7 +165,7 @@
       // inactivity bound used for setup, first event and inter-event idle),
       // a boolean (true disables inactivity bounds; false uses defaults), or
       // an object with optional `setup_ms`, `first_event_ms`, `idle_ms` and
-      // `retry_attempts`. Defaults: 300000 / 300000 / 180000 ms, 3 attempts
+      // `retry_attempts`. Defaults: 1800000 / 1800000 / 1800000 ms, 3 attempts
       // (max 8). No shape is a total request deadline. A duration string such
       // as "60s" is rejected and invalidates the file.
       "timeout": 60000,

@@ -193,6 +193,7 @@ fn assistant_parts(
                     text: message.to_string(),
                 });
             }
+            ChatEvent::StreamActivity => {}
             ChatEvent::Finish { .. } => flush(&mut parts, &mut open),
         }
     }

@@ -909,6 +909,14 @@ async fn stream_once_inner(
             );
             break;
         };
+        if matches!(&event, Ok(ChatEvent::StreamActivity)) {
+            tracing::trace!(
+                attempt_id = %attempt_id,
+                provider_span_id = ?span_id,
+                "provider_stream_activity"
+            );
+            continue;
+        }
         decoded_event_count = decoded_event_count.saturating_add(1);
         last_decoded_event_elapsed = setup_started.elapsed();
         match event {
@@ -1066,6 +1074,7 @@ fn chat_event_kind(event: &ChatEvent) -> &'static str {
     match event {
         ChatEvent::TextDelta(_) => "text_delta",
         ChatEvent::ReasoningDelta(_) => "reasoning_delta",
+        ChatEvent::StreamActivity => "stream_activity",
         ChatEvent::ToolCall(_) => "tool_call",
         ChatEvent::ToolResult { .. } => "tool_result",
         ChatEvent::Finish { .. } => "finish",
@@ -1447,11 +1456,11 @@ mod tests {
         let bounds = ResolvedProviderTimeout::default();
         assert_eq!(
             stream_idle_timeout(0, &bounds),
-            Some(Duration::from_secs(300))
+            Some(Duration::from_secs(1800))
         );
         assert_eq!(
             stream_idle_timeout(1, &bounds),
-            Some(Duration::from_secs(180))
+            Some(Duration::from_secs(1800))
         );
         let mut events = Box::pin(stream::once(async {
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -1959,9 +1968,9 @@ mod tests {
         let (default_loop, _workspace) = loop_with_provider(Box::new(default_provider));
         let defaults = provider_timeout_bounds(&default_loop);
         assert_eq!(defaults, ResolvedProviderTimeout::default());
-        assert_eq!(defaults.setup, Some(Duration::from_secs(300)));
-        assert_eq!(defaults.first_event, Some(Duration::from_secs(300)));
-        assert_eq!(defaults.idle, Some(Duration::from_secs(180)));
+        assert_eq!(defaults.setup, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.first_event, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.idle, Some(Duration::from_secs(1800)));
         assert_eq!(defaults.retry_attempts, 3);
     }
 
@@ -2121,10 +2130,10 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn default_first_event_bound_accepts_a_245_second_wait() {
+    async fn default_first_event_bound_accepts_a_1500_second_wait() {
         let provider = TimedProvider::new(vec![TimedScript {
             steps: vec![
-                TimedStep::Delay(Duration::from_secs(245)),
+                TimedStep::Delay(Duration::from_secs(1500)),
                 TimedStep::Item(text_event("slow")),
                 TimedStep::Item(Ok(finish(1, 1))),
             ],
@@ -2136,13 +2145,94 @@ mod tests {
         let events =
             ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
                 .await
-                .expect("245s first event is within the 300s default bound");
+                .expect("1500s first event is within the 1800s default bound");
         let elapsed = started.elapsed();
         assert!(events
             .iter()
             .any(|event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "slow")));
-        assert!(elapsed >= Duration::from_secs(245));
-        assert!(elapsed < Duration::from_secs(246));
+        assert!(elapsed >= Duration::from_secs(1500));
+        assert!(elapsed < Duration::from_secs(1501));
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stream_activity_resets_the_first_event_bound_without_visible_output() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(Ok(ChatEvent::StreamActivity)),
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(Ok(ChatEvent::StreamActivity)),
+                TimedStep::Delay(Duration::from_millis(40)),
+                TimedStep::Item(text_event("after activity")),
+                TimedStep::Item(Ok(finish(1, 1))),
+            ],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 60, 10, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("each activity arrives within the 60ms first-event bound");
+        let elapsed = started.elapsed();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(elapsed >= Duration::from_millis(120));
+        assert!(elapsed < Duration::from_millis(200));
+        assert!(events.iter().any(
+            |event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "after activity")
+        ));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::StreamActivity)),
+            "activity is liveness, not a delivered event: {events:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn stream_activity_resets_the_inter_event_bound() {
+        let provider = TimedProvider::new(vec![TimedScript {
+            steps: vec![
+                TimedStep::Delay(Duration::from_millis(10)),
+                TimedStep::Item(text_event("start")),
+                TimedStep::Delay(Duration::from_millis(30)),
+                TimedStep::Item(Ok(ChatEvent::StreamActivity)),
+                TimedStep::Delay(Duration::from_millis(30)),
+                TimedStep::Item(text_event("more")),
+                TimedStep::Item(Ok(finish(2, 2))),
+            ],
+            ..TimedScript::default()
+        }]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 50, 1)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let started = tokio::time::Instant::now();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("each 30ms gap stays below the 50ms idle bound");
+        let elapsed = started.elapsed();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(elapsed >= Duration::from_millis(70));
+        assert!(elapsed < Duration::from_millis(150));
+        let text: Vec<&str> = events
+            .iter()
+            .filter_map(|event| match event {
+                ChatEvent::TextDelta(delta) => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, vec!["start", "more"]);
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]

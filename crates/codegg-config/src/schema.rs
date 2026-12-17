@@ -2008,11 +2008,11 @@ impl ProviderConfig {
 }
 
 /// Default setup (response headers) inactivity bound in milliseconds.
-pub const DEFAULT_PROVIDER_SETUP_TIMEOUT_MS: u64 = 300_000;
+pub const DEFAULT_PROVIDER_SETUP_TIMEOUT_MS: u64 = 1_800_000;
 /// Default first-event inactivity bound in milliseconds.
-pub const DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS: u64 = 300_000;
+pub const DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS: u64 = 1_800_000;
 /// Default inter-event stream inactivity bound in milliseconds.
-pub const DEFAULT_PROVIDER_IDLE_TIMEOUT_MS: u64 = 180_000;
+pub const DEFAULT_PROVIDER_IDLE_TIMEOUT_MS: u64 = 1_800_000;
 /// Default total attempts for one provider inference request, including the first.
 pub const DEFAULT_PROVIDER_RETRY_ATTEMPTS: u8 = 3;
 /// Hard ceiling for configured provider retry attempts.
@@ -7015,9 +7015,9 @@ mod provider_timeout_config_tests {
             Some(Duration::from_millis(DEFAULT_PROVIDER_IDLE_TIMEOUT_MS))
         );
         assert_eq!(defaults.retry_attempts, DEFAULT_PROVIDER_RETRY_ATTEMPTS);
-        assert_eq!(defaults.setup, Some(Duration::from_secs(300)));
-        assert_eq!(defaults.first_event, Some(Duration::from_secs(300)));
-        assert_eq!(defaults.idle, Some(Duration::from_secs(180)));
+        assert_eq!(defaults.setup, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.first_event, Some(Duration::from_secs(1800)));
+        assert_eq!(defaults.idle, Some(Duration::from_secs(1800)));
         assert_eq!(defaults.retry_attempts, 3);
 
         let partial = timeout_for(r#"{"idle_ms":2500}"#).resolve();

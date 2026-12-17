@@ -29,10 +29,9 @@ pub const MAX_BUFFER_SIZE: usize = 1024 * 1024;
 /// `bytes_stream()`), so a client-global 60s total would terminate healthy
 /// long model streams. Long-stream liveness is owned by the agent layer:
 /// per-provider configurable inactivity bounds (`setup_ms`, `first_event_ms`,
-/// `idle_ms`; defaults 300s / 300s / 180s), prompt cancellation, and an
-/// attempt-bounded pre-output retry policy with no wall-clock chain deadline.
-/// Non-streaming call sites apply this bound explicitly per request via
-/// `non_streaming_timeout()`.
+/// `idle_ms`; defaults 1800s each); `StreamActivity` restarts the active bound.
+/// Prompt cancellation and an attempt-bounded pre-output retry policy apply; there
+/// is no wall-clock deadline. Non-streaming calls use `non_streaming_timeout()`.
 pub(crate) const NON_STREAMING_PROVIDER_TOTAL: Duration = Duration::from_secs(60);
 
 /// Request-level timeout for finite non-streaming provider operations.
@@ -528,6 +527,8 @@ pub struct ImageUrl {
 pub enum ChatEvent {
     TextDelta(Arc<String>),
     ReasoningDelta(Arc<String>),
+    /// Content-free liveness: bytes or filtered events arrived, no output event did.
+    StreamActivity,
     ToolCall(ToolCall),
     ToolResult {
         tool_call_id: Arc<String>,

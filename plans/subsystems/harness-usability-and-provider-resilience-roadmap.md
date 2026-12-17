@@ -306,6 +306,7 @@ honestly rather than claimed.
 | 016 | active | `plans/implementation/harness-usability-and-provider-resilience/016-delegated-child-session-events.md` | — | WP C iteration 1 recorded 56 delegated-child `session_events` foreign-key failures |
 | 017 | active | `plans/implementation/harness-usability-and-provider-resilience/017-sandbox-helper-diagnostic.md` | — | WP C iteration 1 missing `codegg-sandbox-helper` left bash/python_script unusable; error lacked a build hint |
 | 018 | active | `plans/implementation/harness-usability-and-provider-resilience/018-agent-tool-usability-fixes.md` | — | WP C iteration 1 `agentfindings.md` tool usability defects (grep noise, apply_patch wording, verbose task/tool_search, present hint, todo ids) |
+| 019 | active | `plans/implementation/harness-usability-and-provider-resilience/019-lax-provider-inactivity-defaults-and-stream-activity.md` | — | WP C iteration 2: eight pre-output 300 s first-event timeouts and one 180 s post-output inter-event timeout; defaults become 30 minutes and stream activity restarts the wait |
 
 ## Source verification
 
@@ -336,3 +337,7 @@ row 009 updated active with WP A, WP B and WP D passed and WP C pending.
 Rows 014-018 registered active 2026-12-17 as the corrective plans from the preserved WP C
 iteration 1 `agentfindings.md` and live observations under
 `/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-c-agentfindings/iteration-1/`.
+Row 019 registered active 2026-12-17 against baseline `65c9cddef` and the preserved WP C iteration 2
+receipt under
+`/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-c-agentfindings/iteration-2/`;
+ADR-0099 accepted 2026-12-17 supersedes ADR-0095 default values and adds stream-activity liveness.

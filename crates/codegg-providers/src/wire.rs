@@ -669,7 +669,10 @@ where
                         if let Some(event) = event {
                             return Some((event, (stream, decoder, pending, finished)));
                         }
-                        continue;
+                        return Some((
+                            Ok(ChatEvent::StreamActivity),
+                            (stream, decoder, pending, finished),
+                        ));
                     }
                     if finished {
                         return None;
@@ -677,7 +680,13 @@ where
                     let next = stream.next().await;
                     match next {
                         Some(Ok(bytes)) => match decoder.push(bytes.as_ref()) {
-                            Ok(events) => pending.extend(events.into_iter().map(Ok)),
+                            Ok(events) => {
+                                if events.is_empty() && !bytes.as_ref().is_empty() {
+                                    pending.push_back(Ok(ChatEvent::StreamActivity));
+                                } else {
+                                    pending.extend(events.into_iter().map(Ok));
+                                }
+                            }
                             Err(error) => {
                                 pending.push_back(Err(error));
                                 finished = true;
@@ -2250,6 +2259,80 @@ mod tests {
         let output: Vec<_> = openai_chat_stream(stream, None).collect().await;
         assert!(output.iter().all(Result::is_ok));
         assert!(matches!(output.last(), Some(Ok(ChatEvent::Finish { .. }))));
+    }
+
+    #[tokio::test]
+    async fn buffered_tool_call_argument_deltas_emit_stream_activity_before_the_tool_call() {
+        let text = OPENCODE_GO_CHAT_NARRATE_THEN_ACT;
+        let tool_call_at = text
+            .find("\"tool_calls\"")
+            .expect("the captured stream carries a tool call");
+        let line_start = text[..tool_call_at]
+            .rfind("\ndata: ")
+            .map(|index| index + 1)
+            .expect("the tool-call frame starts with an SSE data prefix");
+        let suffix = &text.as_bytes()[line_start..];
+        let split = suffix.len() / 2;
+        let stream = futures_util::stream::iter([
+            Ok::<_, std::io::Error>(suffix[..split].to_vec()),
+            Ok(suffix[split..].to_vec()),
+        ]);
+        let output: Vec<_> = openai_chat_stream(stream, None).collect().await;
+        let events: Vec<_> = output
+            .into_iter()
+            .map(|event| event.expect("buffered fragments must not surface an error"))
+            .collect();
+        let activity = events
+            .iter()
+            .position(|event| matches!(event, ChatEvent::StreamActivity))
+            .expect("buffered tool-call fragments must emit stream activity");
+        let completed = events
+            .iter()
+            .position(|event| matches!(event, ChatEvent::ToolCall(_)))
+            .expect("the tool call must complete once its stop arrives");
+        assert!(
+            activity < completed,
+            "activity must precede the completed tool call: {events:?}"
+        );
+        let call = events
+            .iter()
+            .find_map(|event| match event {
+                ChatEvent::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .expect("one completed tool call");
+        assert_eq!(call.name.as_str(), "get_weather");
+        assert_eq!(call.arguments["city"], "Paris");
+    }
+
+    #[tokio::test]
+    async fn filtered_private_reasoning_emits_stream_activity_without_reasoning_delta() {
+        let bytes = concat!(
+            "data: {\"id\":\"r1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\"private thought\"}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let policy = std::sync::Arc::new(crate::ProviderWirePolicy {
+            include_reasoning_content: false,
+            ..Default::default()
+        });
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(bytes)]);
+        let output: Vec<_> = openai_chat_stream(stream, Some(policy)).collect().await;
+        let events: Vec<_> = output
+            .into_iter()
+            .map(|event| event.expect("a filtered delta is not an error"))
+            .collect();
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, ChatEvent::ReasoningDelta(_))),
+            "private reasoning must not reach the turn: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, ChatEvent::StreamActivity)),
+            "a filtered chunk is still a liveness signal: {events:?}"
+        );
     }
 
     #[test]

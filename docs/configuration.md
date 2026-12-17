@@ -157,7 +157,7 @@ the file from loading. Validate changes before relying on them.
 | Key | Accepted shapes |
 |---|---|
 | `autoupdate` | `true` / `false`, or a string. **Not** an object. This setting is inert; run `codegg upgrade` explicitly. |
-| `provider.<id>.timeout` | An integer number of **milliseconds** (one inactivity bound applied to setup, first event and idle), a boolean (`true` disables inactivity bounds; `false` uses defaults), or an object with optional positive `setup_ms`, `first_event_ms`, `idle_ms`, and `retry_attempts` (1-8). Defaults: 300000 / 300000 / 180000 ms and 3 attempts. A duration string such as `"60s"` is rejected; no shape is a total deadline. |
+| `provider.<id>.timeout` | An integer number of **milliseconds** (one inactivity bound applied to setup, first event and idle), a boolean (`true` disables inactivity bounds; `false` uses defaults), or an object with optional positive `setup_ms`, `first_event_ms`, `idle_ms`, and `retry_attempts` (1-8). Defaults: 1800000 / 1800000 / 1800000 ms and 3 attempts. A duration string such as `"60s"` is rejected; no shape is a total deadline. |
 | `lsp` | `false`, or a map keyed by **server id**. |
 | `formatter` | `false`, or a map keyed by **file extension**. |
 | `plugin` | An array of path strings or `[path, options]` entries. |
@@ -355,3 +355,10 @@ validation against `ProviderTimeout`, `ProviderTimeoutPhases`,
 `ResolvedProviderTimeout` and `Config::validate` in
 `crates/codegg-config/src/schema.rs`; `provider_timeout_bounds` in
 `src/agent/provider_turn.rs`; and `codegg.example.jsonc`.
+
+Verified 2026-12-17 for the `provider.<id>.timeout` default values against
+`DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`, `DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS`
+and `DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in
+`crates/codegg-config/src/schema.rs`, `Config::validate` and
+`ProviderTimeout::resolve`, and `codegg.example.jsonc`. Defaults are 1800000 ms
+for setup, first event and idle.

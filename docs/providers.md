@@ -139,10 +139,13 @@ CodeGG puts no total wall-clock deadline on a model request. A healthy but slow
 provider can stay queued and then stream for as long as it keeps making
 progress. Only inactivity and your cancellation stop a waiting request:
 
-- Setup (waiting for response headers) defaults to 300 seconds.
-- The first streamed event defaults to a 300-second wait.
-- The gap between streamed events defaults to 180 seconds; the timer resets
-  each time an event arrives.
+- Setup (waiting for response headers) defaults to 1,800 seconds.
+- The first streamed event defaults to a 1,800-second wait.
+- The gap between streamed events defaults to 1,800 seconds; the timer resets
+  each time an event arrives or the stream reports activity.
+- Stream activity also resets the wait when it produces no visible event:
+  buffered tool-call arguments and filtered private reasoning keep the
+  request alive without being shown or replayed.
 
 Override these per provider under `provider.<id>.timeout` with an object:
 
@@ -151,9 +154,9 @@ Override these per provider under `provider.<id>.timeout` with an object:
   "provider": {
     "openscale": {
       "timeout": {
-        "setup_ms": 300000,
-        "first_event_ms": 300000,
-        "idle_ms": 180000,
+        "setup_ms": 1800000,
+        "first_event_ms": 1800000,
+        "idle_ms": 1800000,
         "retry_attempts": 3
       }
     }
@@ -627,3 +630,14 @@ against `crates/codegg-tui/src/components/dialogs/model.rs` (`handle_key`,
 `crates/codegg-tui/src/app/mod.rs` (`toggle_model_favorite`,
 `apply_model_favorites_loaded`, `apply_model_favorites_set_finished`), and
 `crates/codegg-core/src/approval.rs::ModelFavoriteStore`.
+
+Verified 2026-12-17 for the lax inactivity defaults and stream-activity liveness
+against `DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`,
+`DEFAULT_PROVIDER_FIRST_EVENT_TIMEOUT_MS` and
+`DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in `crates/codegg-config/src/schema.rs`;
+`ChatEvent::StreamActivity` and `ProviderWirePolicy` in
+`crates/codegg-providers/src/provider_core.rs`; `shared_stream` in
+`crates/codegg-providers/src/wire.rs`; and `stream_once_inner` in
+`src/agent/provider_turn.rs`. Defaults are 1,800 s for setup, first event and
+idle; a content-free activity signal restarts the active bound without visible
+output.

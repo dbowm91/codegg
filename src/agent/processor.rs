@@ -68,6 +68,7 @@ impl EventProcessor {
                 self.cached_tokens = usage.cached_tokens;
                 self.is_complete = true;
             }
+            ChatEvent::StreamActivity => {}
             ChatEvent::Error(err) => {
                 tracing::error!("Stream error: {}", err);
             }
