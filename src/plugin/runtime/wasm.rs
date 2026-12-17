@@ -649,6 +649,38 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "plugins")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn valid_empty_module_is_compiled_and_rejected_for_missing_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let module_path = dir.path().join("empty.wasm");
+        // A valid Wasm v1 header with no sections or exports.
+        std::fs::write(&module_path, b"\0asm\x01\0\0\0").unwrap();
+        let runtime = WasmRuntime::with_defaults(WasmRuntimeSpec {
+            module_path,
+            timeout_ms: Some(10_000),
+            memory_max_mb: None,
+            fuel_per_call: None,
+            entrypoint: None,
+        });
+        let invocation = PluginInvocation {
+            protocol_version: PLUGIN_PROTOCOL_VERSION,
+            invocation_id: "test-empty-module".into(),
+            plugin_id: "test".into(),
+            capability: crate::protocol::plugin::PluginCapabilityInvocation::Command {
+                name: "test".into(),
+            },
+            args: Vec::new(),
+            input: serde_json::Value::Null,
+            context: Default::default(),
+        };
+
+        assert!(matches!(
+            runtime.invoke(invocation).await,
+            Err(RuntimeError::Spawn(message)) if message == "WASM module has no memory export"
+        ));
+    }
+
     #[test]
     fn wasm_module_cache_integration() {
         let cache = Arc::new(crate::plugin::runtime::wasm_cache::WasmModuleCache::new());

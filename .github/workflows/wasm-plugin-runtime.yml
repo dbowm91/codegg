@@ -1,0 +1,37 @@
+name: Wasm plugin runtime
+
+on:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/plugin/**'
+      - '.github/workflows/wasm-plugin-runtime.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/plugin/**'
+      - '.github/workflows/wasm-plugin-runtime.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-plugin-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wasm-plugin-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Wasm runtime unit tests with plugins enabled
+        run: cargo test --locked -p codegg --features plugins --lib plugin::runtime::wasm -- --test-threads=1
