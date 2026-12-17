@@ -514,17 +514,44 @@ pub(crate) fn outside_workspace_warning(
     }
     let mut candidates: Vec<String> = Vec::new();
     if let Some(argv) = pipeline.intent.parsed_argv.clone() {
-        candidates.extend(argv);
+        // `echo`/`printf` only print their arguments: an absolute-looking
+        // word there names no file the command touches.
+        let literal_command = argv
+            .first()
+            .and_then(|arg| Path::new(arg).file_name())
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| matches!(name, "echo" | "printf"));
+        if !literal_command {
+            candidates.extend(argv);
+        }
     } else {
-        // ComplexShell has no typed argv; scan the raw command lexically.
-        // Quoted absolute paths still name the same file, so they count.
-        for token in pipeline.intent.command.split(|ch: char| {
-            ch.is_whitespace() || ";|&<>()".contains(ch) || ch == '"' || ch == '\''
-        }) {
-            if token.is_empty() {
-                continue;
+        // ComplexShell has no typed argv; scan the raw command lexically,
+        // skipping quoted literal text so `echo '/x'` does not warn.
+        let mut token = String::new();
+        let mut quote: Option<char> = None;
+        for ch in pipeline.intent.command.chars() {
+            match quote {
+                Some(active) => {
+                    if ch == active {
+                        quote = None;
+                    }
+                }
+                None if ch == '"' || ch == '\'' => {
+                    if !token.is_empty() {
+                        candidates.push(std::mem::take(&mut token));
+                    }
+                    quote = Some(ch);
+                }
+                None if ch.is_whitespace() || ";|&<>()".contains(ch) => {
+                    if !token.is_empty() {
+                        candidates.push(std::mem::take(&mut token));
+                    }
+                }
+                None => token.push(ch),
             }
-            candidates.push(token.to_string());
+        }
+        if !token.is_empty() {
+            candidates.push(token);
         }
     }
     let mut outside: Vec<String> = Vec::new();
@@ -532,6 +559,20 @@ pub(crate) fn outside_workspace_warning(
         // Tilde and absolute paths only; relative paths stay inside.
         let is_abs = token.starts_with('/') || token.starts_with("~/");
         if !is_abs {
+            continue;
+        }
+        // Known interpreter paths are how the command runs, not files it
+        // operates on.
+        if matches!(
+            token.as_str(),
+            "/bin/sh"
+                | "/bin/bash"
+                | "/bin/zsh"
+                | "/usr/bin/env"
+                | "/usr/bin/sh"
+                | "/usr/bin/bash"
+                | "/usr/bin/zsh"
+        ) {
             continue;
         }
         // Device nodes are the common safe redirect (`2>/dev/null`);
@@ -1473,5 +1514,23 @@ mod tests {
             outside_workspace_warning(&devnull, Some(&workspace), Some(&scratch)).is_none(),
             "/dev/null redirect must not warn"
         );
+        for quiet in [
+            "/bin/sh -c 'echo ok'",
+            "/bin/bash -c \"echo ok\"",
+            "/usr/bin/env sh",
+            "echo '/etc/hosts'",
+            "printf '%s' /etc/hosts",
+        ] {
+            let command = prepare_command(quiet, &ctx);
+            assert!(
+                outside_workspace_warning(&command, Some(&workspace), Some(&scratch)).is_none(),
+                "{quiet} must not warn"
+            );
+        }
+        let real = prepare_command("cat /bin/sh /etc/passwd", &ctx);
+        let real_warning = outside_workspace_warning(&real, Some(&workspace), Some(&scratch))
+            .expect("an unquoted outside path must still warn");
+        assert!(real_warning.contains("/etc/passwd"), "{real_warning}");
+        assert!(!real_warning.contains("/bin/sh"), "{real_warning}");
     }
 }

@@ -59,7 +59,19 @@ reaches the model follows the same resolved media capability rule as the
 
 The `test` tool and other managed process work use the daemon's scheduler. Under `--standalone`, tools that require daemon scheduling refuse rather than starting unsupervised work. A required filesystem sandbox that cannot be enforced also refuses before the process starts.
 
+## Shell, plan mode and timeouts
+
+`bash` runs commands under POSIX `sh -c` on Unix, not bash; Windows uses the
+configured shell. Plan mode allows read-only `git_query` while mutating tools
+remain blocked. A timed-out command keeps its captured output tail and labels the
+result with `timed_out`, `stdout_truncated` and `stderr_truncated`.
+
 ## Source verification
+
+2026-12-17 — checked `src/tool/bash.rs::BashTool::description` (POSIX `sh` on Unix),
+`src/tool/disclosure.rs::PLAN_ALLOWED` (`git_query`), and
+`src/tool/bash/process.rs::partial_timeout_report` (`timed_out`,
+`stdout_truncated`, `stderr_truncated`).
 
 Verified 2026-12-04 against `ReadTool::execute_structured` and
 `read_png_and_pdf_return_typed_attachments_without_base64_text` in
@@ -78,3 +90,8 @@ Verified 2026-12-04 for MCP resource media against
 `src/tool/mcp_resource.rs::McpResourceReadTool::execute_result`,
 `src/mcp/protocol.rs::parse_resource_contents`, and
 `src/agent/media.rs::prepare_tool_attachments`.
+
+2026-12-17 — checked `src/tool/bash/policy.rs::outside_workspace_warning` and
+`src/tool/session_working_directory.rs`: the path guard skips known interpreter
+paths and quoted literal text (warnings stay advisory), and a working-directory set
+reports `applies_to: later_turns` with the same-turn limitation.

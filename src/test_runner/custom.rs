@@ -41,6 +41,22 @@ pub const CUSTOM_COMMAND_ALLOWLIST: &[AllowedTestCommand] = &[
         argv_prefix: &["uv", "run", "pytest"],
     },
     AllowedTestCommand {
+        label: "python3 -m pytest",
+        argv_prefix: &["python3", "-m", "pytest"],
+    },
+    AllowedTestCommand {
+        label: "python -m pytest",
+        argv_prefix: &["python", "-m", "pytest"],
+    },
+    AllowedTestCommand {
+        label: "python3 -m unittest",
+        argv_prefix: &["python3", "-m", "unittest"],
+    },
+    AllowedTestCommand {
+        label: "python -m unittest",
+        argv_prefix: &["python", "-m", "unittest"],
+    },
+    AllowedTestCommand {
         label: "go test",
         argv_prefix: &["go", "test"],
     },
@@ -451,6 +467,17 @@ mod tests {
     fn custom_allows_uv_run_pytest_with_normal_args() {
         assert!(validate_custom_command("uv run pytest").is_ok());
         assert!(validate_custom_command("uv run pytest -k name").is_ok());
+    }
+
+    #[test]
+    fn custom_allows_module_pytest_and_unittest_without_console_script() {
+        let v = validate_custom_command("python3 -m pytest -q tests/").expect("module pytest");
+        assert_eq!(v.argv, vec!["python3", "-m", "pytest", "-q", "tests/"]);
+        assert_eq!(v.label, "python3 -m pytest");
+        assert!(validate_custom_command("python -m pytest").is_ok());
+        assert!(validate_custom_command("python3 -m unittest discover").is_ok());
+        assert!(validate_custom_command("python -m unittest").is_ok());
+        assert!(validate_custom_command("python3 -c 'import os'").is_err());
     }
 
     #[test]

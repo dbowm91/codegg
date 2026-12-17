@@ -189,10 +189,12 @@ impl ResolvedVerification {
             })?
             .to_path_buf();
         if !cwd.join("Cargo.toml").is_file() {
-            return Err(ToolError::Execution(
-                "verify has no deterministic resolver for this project; use bash or the project-specific tool instead"
-                    .into(),
-            ));
+            let message = if crate::test_runner::resolve::has_python_test_markers(&cwd) {
+                "verify has no deterministic resolver for this Python project (its resolver is Cargo-only: Cargo.toml not found); use test(scope=auto) for python3 -m pytest or bash instead"
+            } else {
+                "verify has no deterministic resolver for this project (its resolver is Cargo-only: Cargo.toml not found); use bash or the project-specific tool instead"
+            };
+            return Err(ToolError::Execution(message.into()));
         }
         let package_manifest = if let Some(package) = package {
             if let Some(manifest) = Self::workspace_package_manifest(&cwd, package) {
@@ -628,6 +630,27 @@ mod tests {
         let unsupported =
             ResolvedVerification::resolve(&json!({"action": "check"}), Some(other.path()), None);
         assert!(unsupported.is_err());
+    }
+
+    #[test]
+    fn resolver_error_names_cargo_only_and_suggests_test_for_python() {
+        let root = tempdir().expect("tempdir");
+        std::fs::write(root.path().join("pyproject.toml"), "[project]\nname='p'\n")
+            .expect("pyproject");
+        std::fs::create_dir_all(root.path().join("tests")).expect("tests dir");
+        std::fs::write(
+            root.path().join("tests").join("test_greeting.py"),
+            "def test_greeting():\n    assert True\n",
+        )
+        .expect("test file");
+
+        let error =
+            ResolvedVerification::resolve(&json!({"action": "check"}), Some(root.path()), None)
+                .expect_err("python project has no Cargo resolver");
+        let message = error.to_string();
+        assert!(message.contains("resolver is Cargo-only"), "{message}");
+        assert!(message.contains("test(scope=auto)"), "{message}");
+        assert!(message.contains("python3 -m pytest"), "{message}");
     }
 
     #[test]

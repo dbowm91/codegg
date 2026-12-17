@@ -604,16 +604,23 @@ fn to_submitted(job: &JobRecord) -> SubmittedJob {
 /// Match a durable payload against a caller submission key. Only payload
 /// variants carrying a retry identity participate in post-restart
 /// recovery: ToolProgram stores its key explicitly; Python submissions
-/// derive `python:{source_hash}` at the call site.
+/// store their per-invocation key on the payload, with the legacy
+/// `python:{source_hash}` shape kept for pre-existing rows.
 fn payload_matches_submission_key(payload: &JobPayload, key: &str) -> bool {
     match payload {
         JobPayload::ToolProgram { submission_key, .. } => submission_key == key,
         JobPayload::SubagentRun { delegation_key, .. } => delegation_key == key,
         JobPayload::AgentTurn { submission_key, .. } => submission_key.as_deref() == Some(key),
         JobPayload::Python {
-            source_hash: Some(hash),
+            submission_key,
+            source_hash,
             ..
-        } => key == format!("python:{hash}"),
+        } => match submission_key.as_deref() {
+            Some(stored) => stored == key,
+            None => source_hash
+                .as_deref()
+                .is_some_and(|hash| key == format!("python:{hash}")),
+        },
         _ => false,
     }
 }
@@ -2285,6 +2292,7 @@ mod tests {
             mode: "analyze".into(),
             source: Some("print(1)".into()),
             source_hash: Some(source_hash.clone()),
+            submission_key: None,
             cwd: Some("/tmp".into()),
             timeout_secs: None,
             sandbox_profile: None,

@@ -9,8 +9,39 @@ const TEST_RUN_LOGS: &str = "test-runs";
 const MILLIS_PER_DAY: i64 = 24 * 60 * 60 * 1000;
 const MAX_SCAN_DEPTH: usize = 3;
 
+/// Self-ignoring ignore file for harness runtime state. `*` keeps every
+/// runtime artifact out of `git status` (including this file itself), while
+/// the negations keep project-owned skills, agents and instructions visible.
+const CODEGG_GITIGNORE: &str = "# CodeGG runtime state is not project source.\n*\n!skills/\n!skills/**\n!agents/\n!agents/**\n!instructions.md\n";
+
 fn codegg_dir(workspace_root: &Path) -> PathBuf {
     workspace_root.join(".codegg")
+}
+
+fn workspace_has_git_ancestor(root: &Path) -> bool {
+    let mut current = Some(root);
+    while let Some(directory) = current {
+        if directory.join(".git").exists() {
+            return true;
+        }
+        current = directory.parent();
+    }
+    false
+}
+
+/// Write the self-ignoring `.codegg/.gitignore` when harness runtime state
+/// exists inside a Git work tree. An existing file is never overwritten, and
+/// a workspace outside Git gains no file.
+fn ensure_codegg_gitignore(workspace_root: &Path) {
+    let directory = codegg_dir(workspace_root);
+    if !directory.exists() || !workspace_has_git_ancestor(workspace_root) {
+        return;
+    }
+    let path = directory.join(".gitignore");
+    if path.exists() {
+        return;
+    }
+    let _ = std::fs::write(path, CODEGG_GITIGNORE);
 }
 
 fn age_cutoff_ms(now_ms: i64) -> i64 {
@@ -176,6 +207,7 @@ fn gc_test_run_logs(workspace_root: &Path, now_ms: i64) -> usize {
 }
 
 pub fn gc_workspace_caches(workspace_root: &Path, now_ms: i64) -> usize {
+    ensure_codegg_gitignore(workspace_root);
     let cutoff_ms = age_cutoff_ms(now_ms);
     let artifact_dir = codegg_dir(workspace_root).join(ARTIFACT_CACHE);
     let mut reclaimed = 0;
@@ -319,6 +351,58 @@ mod tests {
             "a directory the index still points at must be kept"
         );
         assert_eq!(reclaimed, 0, "nothing may be reclaimed");
+    }
+
+    #[test]
+    fn self_ignoring_codegg_gitignore_keeps_project_skills_visible() {
+        let workspace = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir(workspace.path().join(".git")).expect("git dir");
+        let codegg = workspace.path().join(".codegg");
+        std::fs::create_dir_all(codegg.join("context_artifacts")).expect("cache");
+        let now_ms = chrono::Utc::now().timestamp_millis();
+
+        super::gc_workspace_caches(workspace.path(), now_ms);
+
+        let ignore = codegg.join(".gitignore");
+        let content = std::fs::read_to_string(&ignore).expect("ignore file");
+        assert!(
+            content.lines().any(|line| line == "*"),
+            "runtime state is ignored"
+        );
+        assert!(
+            content.contains("!skills/**"),
+            "project skills stay visible"
+        );
+        assert!(
+            content.contains("!agents/**"),
+            "project agents stay visible"
+        );
+        assert!(
+            content.contains("!instructions.md"),
+            "project instructions stay visible"
+        );
+    }
+
+    #[test]
+    fn codegg_gitignore_is_not_written_outside_git_or_over_existing() {
+        let outside = tempfile::tempdir().expect("tmp");
+        let outside_cache = outside.path().join(".codegg").join("runs");
+        std::fs::create_dir_all(&outside_cache).expect("cache");
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        super::gc_workspace_caches(outside.path(), now_ms);
+        assert!(!outside.path().join(".codegg").join(".gitignore").exists());
+
+        let inside = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir(inside.path().join(".git")).expect("git dir");
+        let codegg = inside.path().join(".codegg");
+        std::fs::create_dir_all(codegg.join("runs")).expect("cache");
+        let ignore = codegg.join(".gitignore");
+        std::fs::write(&ignore, "custom user rules\n").expect("custom ignore");
+        super::gc_workspace_caches(inside.path(), now_ms);
+        assert_eq!(
+            std::fs::read_to_string(&ignore).unwrap(),
+            "custom user rules\n"
+        );
     }
 
     #[test]

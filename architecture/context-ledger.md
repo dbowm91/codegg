@@ -430,3 +430,11 @@ only; no build or test run):
   (`crates/codegg-config/src/schema.rs:972`); and the accepted user config
   filenames `codegg.jsonc` / `codegg.json`
   (`crates/codegg-config/src/paths.rs:46-73`).
+
+2026-12-17 — checked `src/workspace_cache.rs::ensure_codegg_gitignore` and
+`gc_workspace_caches`: when a `.codegg` tree sits under a Git ancestor, the runtime
+writes a self-ignoring `.codegg/.gitignore` that keeps runtime state out of
+`git status` while `.codegg/skills/`, `.codegg/agents/` and `.codegg/instructions.md`
+stay visible; an existing ignore file is never overwritten. Checked
+`src/tool/broker.rs::register_artifacts`: persisted artifact text is redacted
+before storage, and its hash, length and token estimate derive from the redacted body.

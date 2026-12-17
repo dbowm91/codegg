@@ -108,6 +108,9 @@ fn partial_timeout_report(command: &str, stdout: &str, stderr: &str) -> String {
     if out.trim().is_empty() && err.trim().is_empty() {
         msg.push_str("\n\n[no output was produced before termination]");
     }
+    msg.push_str(&format!(
+        "\n\ntimed_out: true\nstdout_truncated: {out_trunc}\nstderr_truncated: {err_trunc}"
+    ));
     msg
 }
 
@@ -830,6 +833,7 @@ impl BashTool {
         timeout: Duration,
         session_id: Option<String>,
         network_intent: codegg_core::approval::NetworkIntent,
+        invocation_key: Option<String>,
     ) -> Result<DispatchOutcome, ToolError> {
         use crate::python_script::PythonExecutionMode;
 
@@ -865,7 +869,14 @@ impl BashTool {
         // Scheduler-owned path: submit through JobSubmissionService
         if let Some(ref submission) = self.submission {
             return self
-                .dispatch_python_via_scheduler(&request, submission, mode, timeout, network_intent)
+                .dispatch_python_via_scheduler(
+                    &request,
+                    submission,
+                    mode,
+                    timeout,
+                    network_intent,
+                    invocation_key.as_deref(),
+                )
                 .await;
         }
 
@@ -883,6 +894,7 @@ impl BashTool {
         mode: &str,
         timeout: Duration,
         network_intent: codegg_core::approval::NetworkIntent,
+        invocation_key: Option<&str>,
     ) -> Result<DispatchOutcome, ToolError> {
         use codegg_core::jobs::{
             ExecutionTarget, IdempotencyClass, JobKind, JobPayload, JobPriority, JobSource, NewJob,
@@ -909,12 +921,19 @@ impl BashTool {
             crate::python_script::PythonExecutionMode::Transform => IdempotencyClass::NonIdempotent,
         };
 
+        let key = crate::python_script::tool::python_submission_key(
+            request,
+            &source_hash,
+            invocation_key,
+        )?;
+
         let payload = JobPayload::Python {
             script_path: String::new(),
             args: vec![],
             mode: request.mode.to_string(),
             source: Some(request.code.clone()),
             source_hash: Some(source_hash.clone()),
+            submission_key: Some(key.as_str().to_string()),
             cwd: Some(request.cwd.to_string_lossy().to_string()),
             timeout_secs: request.timeout_secs,
             sandbox_profile: None,
@@ -954,9 +973,6 @@ impl BashTool {
             depends_on: vec![],
             target: ExecutionTarget::default(),
         };
-
-        let key = crate::scheduler::submission::SubmissionKey::new(format!("python:{source_hash}"))
-            .map_err(|e| ToolError::Execution(format!("invalid submission key: {e}")))?;
 
         let submitted = submission
             .submit(Some(key), spec)
@@ -1561,6 +1577,7 @@ impl BashTool {
                     timeout,
                     session_id.clone(),
                     network_intent,
+                    audit_ctx.and_then(|ctx| ctx.invocation_key.clone()),
                 )
                 .await
             }
@@ -1888,6 +1905,8 @@ impl BashTool {
                 // (never source-hash-only) so two independent invocations of
                 // the same script stay distinct while retries dedup.
                 let cwd = canonical_workdir.unwrap_or(Path::new("."));
+                let key_digest =
+                    crate::tool::tool_program_context::stable_digest(&bg.invocation_key);
                 let payload = codegg_core::jobs::JobPayload::Python {
                     script_path: String::new(),
                     args: vec![],
@@ -1896,6 +1915,7 @@ impl BashTool {
                     source_hash: Some(
                         crate::python_script::source_store::compute_digest(script),
                     ),
+                    submission_key: Some(format!("bash-bg:{key_digest}")),
                     cwd: Some(cwd.to_string_lossy().into_owned()),
                     timeout_secs: Some(timeout.as_secs()),
                     sandbox_profile: bg.sandbox_profile,
@@ -2301,6 +2321,9 @@ mod timeout_partial_output_tests {
             msg.contains("unused variable"),
             "stderr must survive: {msg}"
         );
+        assert!(msg.contains("timed_out: true"), "{msg}");
+        assert!(msg.contains("stdout_truncated: false"), "{msg}");
+        assert!(msg.contains("stderr_truncated: false"), "{msg}");
     }
 
     #[test]
@@ -2319,6 +2342,8 @@ mod timeout_partial_output_tests {
             "timeout text must stay bounded"
         );
         assert!(msg.contains("earlier output truncated"), "{msg}");
+        assert!(msg.contains("stdout_truncated: true"), "{msg}");
+        assert!(msg.contains("stderr_truncated: false"), "{msg}");
     }
 
     /// On a timeout the tail is the signal: it shows where the command

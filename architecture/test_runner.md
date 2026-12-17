@@ -21,7 +21,7 @@ through the scheduler.
 | `mod.rs` | Re-exports |
 | `types.rs` | Core types: enums, structs, `TestEventSink` trait, lifecycle snapshots |
 | `resolve.rs` | Command resolver: maps `TestScope` → `ResolvedTestCommand` |
-| `custom.rs` | Shared custom command allowlist (13 entries, argv-prefix bounded) |
+| `custom.rs` | Shared custom command allowlist (17 entries, argv-prefix bounded) |
 | `parse.rs` | Line-by-line output parser with ANSI escape stripping |
 | `report.rs` | Text formatter: `format_test_report()` |
 | `runner.rs` | Streaming runner over a managed child (timeout, stall, redaction, RunStore) |
@@ -33,8 +33,9 @@ through the scheduler.
 
 1. **Resolution**: `resolve_test_command()` maps `TestScope` to a concrete argv + cwd.
    Auto scope detects Rust (Cargo.toml) or Python (pyproject.toml / pytest.ini / tests/*.py).
+   Python commands resolve to `python3 -m pytest` rather than a console `pytest` binary.
    `Changed` scope is currently a fallback to `Auto` with a prefixed label.
-2. **Custom validation**: `validate_custom_command()` enforces the 13-entry allowlist
+2. **Custom validation**: `validate_custom_command()` enforces the 17-entry allowlist
    via argv-token-bounded prefix matching. It includes `cargo clippy` for supervised
    quality checks and rejects Clippy's source-mutating `--fix` option. Shell
    metacharacters, command substitution, quoting, and bidi Unicode control characters
@@ -483,7 +484,7 @@ runner 8, index 17, projection 21, resolve 15); the BashDispatch submitter is
 `src/tool/bash/process.rs`, not `src/tool/bash.rs`. Verified accurate: 10
 files, 13 `FailureClass` variants, the four enums at `types.rs:5/22/29/38`,
 `ResolvedTestCommand` 4 fields, `TestFailure` 5, `TestTimeout` 3, `TestReport`
-14, `TestParseState` 8, `TestScope` 8 variants, 13-entry allowlist, runner
+14, `TestParseState` 8, `TestScope` 8 variants, 17-entry allowlist, runner
 constants (`runner.rs:24-28`), formatter constants, index constant values,
 `TestJobExecutor` (`src/scheduler/executors.rs:68`/`83`).
 
@@ -529,7 +530,8 @@ Verified accurate: 10 files; 13 `FailureClass` variants with `Display`,
 `BashDispatch` bypass; the four scalar enums; the `TestRunRequest` (9 fields),
 `ResolvedTestCommand` (4), `TestFailure` (5), `TestTimeout` (3), `TestReport`
 (14), and `TestParseState` (8) field lists; the `TestEventSink` trait shape;
-the 13-entry allowlist and its argv-token-bounded matching; the formatter and
+the 17-entry allowlist and its argv-token-bounded matching; Python commands
+resolve to `python3 -m pytest`; the formatter and
 index constant values; the language-detection rules (including the
 `tests/`-must-contain-`.py` refinement that keeps Rust workspaces out of
 `AmbiguousEcosystem`); the `Resolve` → `Reject` backends; the record-ownership
@@ -539,3 +541,9 @@ Verified 2026-11-08: custom command validation adds the `cargo clippy` argv
 prefix for managed test-job execution and rejects `--fix` for both PATH and
 absolute Cargo executables. Tool schema, TUI request validation, and architecture
 documentation identify Clippy as a supervised quality check.
+
+2026-12-17 — checked `src/test_runner/resolve.rs` (`python3 -m pytest` for auto,
+workspace and file scopes), `src/test_runner/custom.rs::CUSTOM_COMMAND_ALLOWLIST`
+(17 entries, including `python3 -m pytest`, `python -m pytest`, `python3 -m unittest`
+and `python -m unittest`), and `src/tool/verify.rs` (the missing-`Cargo.toml` message
+names the Cargo-only resolver and points at `test` or `bash`).

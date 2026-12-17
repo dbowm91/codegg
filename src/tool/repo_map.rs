@@ -145,7 +145,7 @@ impl RepoMapTool {
         }
         entries.sort();
         let body = format!(
-            "[local_tree root={} entries={} truncated={truncated} include_ignored={include_ignored} filtered_by={filter_summary}]\n{}",
+            "[repo_map fallback] remote lookup failed (no_native_tree); local tree follows\n[local_tree root={} entries={} truncated={truncated} include_ignored={include_ignored} filtered_by={filter_summary}]\n{}",
             root.display(),
             entries.len(),
             entries.join("\n")
@@ -158,6 +158,8 @@ impl RepoMapTool {
         let truncated = truncated || capped_truncated;
         let value = serde_json::json!({
             "status": "local_tree",
+            "fallback": "local",
+            "remote_status": "no_native_tree",
             "root": root.display().to_string(),
             "entries": entries,
             "truncated": truncated,
@@ -181,7 +183,7 @@ impl Tool for RepoMapTool {
          repo (remote-only or unmapped, status no_native_tree) and a local root is bound, the structured path \
          returns a bounded local tree of the authorized checkout instead (LocalTrusted, reports its \
          active ignore filters including internal for .git/.codegg, supports include_ignored:true, is bounded by max_entries/max_depth, and is \
-         capped by max_repo_map_output_chars); with no authorized local root it \
+         capped by max_repo_map_output_chars; the output starts with a [repo_map fallback] line naming no_native_tree and the value reports fallback: local with remote_status: no_native_tree); with no authorized local root it \
          auto-prefixes [local_scope reason] and suggests the list/glob fallback instead. Local retrieval \
          uses the daemon-authorized root with workspace_root fallback and a typed reason when \
          unbound. Pass detail='summary' (or compact:true) for a compact canonical_name/path/description \
@@ -341,10 +343,18 @@ mod tests {
         let (output, value, truncated) =
             RepoMapTool::local_tree_fallback(&serde_json::json!({}), dir.path(), 15_000);
         assert!(!truncated);
+        assert!(
+            output.starts_with(
+                "[repo_map fallback] remote lookup failed (no_native_tree); local tree follows"
+            ),
+            "fallback line must lead, got: {output}"
+        );
         assert!(output.contains("[local_tree"));
         assert!(output.contains("a.txt"));
         assert!(output.contains("sub/"));
         assert_eq!(value["status"], "local_tree");
+        assert_eq!(value["fallback"], "local");
+        assert_eq!(value["remote_status"], "no_native_tree");
         let entries = value["entries"].as_array().expect("entry array");
         let names: Vec<&str> = entries.iter().filter_map(|v| v.as_str()).collect();
         let mut sorted = names.clone();

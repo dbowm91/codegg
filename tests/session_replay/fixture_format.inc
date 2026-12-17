@@ -43,6 +43,7 @@ fn fixture_round_trip_covers_every_supported_variant() {
             ChatEvent::ToolResult { .. } => "tool_result",
             ChatEvent::Finish { .. } => "finish",
             ChatEvent::Error(_) => "error",
+            ChatEvent::StreamActivity => "stream_activity",
         })
         .collect();
     assert_eq!(

@@ -142,6 +142,12 @@ impl EditTool {
             )));
         }
 
+        if old_string.is_empty() {
+            return Err(ToolError::Execution(
+                "old_string must not be empty; edit replaces existing text. Use write to create or replace a file, or apply_patch mode=update to add lines.".to_string(),
+            ));
+        }
+
         let new_string = input["new_string"]
             .as_str()
             .ok_or_else(|| ToolError::Execution("missing 'new_string' parameter".to_string()))?
@@ -376,6 +382,11 @@ fn exact_match_line_numbers(content: &str, old_string: &str) -> Vec<usize> {
 }
 
 fn try_edit(content: &str, old_string: &str, new_string: &str) -> Result<EditOutcome, String> {
+    if old_string.is_empty() {
+        return Err(
+            "old_string must not be empty; use write or apply_patch to insert lines".to_string(),
+        );
+    }
     if !old_string.is_empty() {
         let dup_lines = exact_match_line_numbers(content, old_string);
         if dup_lines.len() > 1 {
@@ -960,6 +971,28 @@ mod tests {
             "must list lines 1 and 4, got: {err}"
         );
         assert!(err.contains("text_replace_check"), "got: {err}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn empty_old_string_refuses_before_reading_the_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let tool = EditTool::new().with_allowed_root(directory.path().to_path_buf());
+        let err = tool
+            .execute(serde_json::json!({
+                "path": "does-not-exist.txt",
+                "old_string": "",
+                "new_string": "prefixed\n"
+            }))
+            .await
+            .expect_err("empty old_string must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("old_string must not be empty"), "got: {msg}");
+        assert!(msg.contains("write"), "must name write: {msg}");
+        assert!(msg.contains("apply_patch"), "must name apply_patch: {msg}");
+        assert!(
+            !msg.contains("read failed"),
+            "refusal must precede the path read, got: {msg}"
+        );
     }
 
     #[test]

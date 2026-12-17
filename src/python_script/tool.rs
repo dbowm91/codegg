@@ -257,6 +257,9 @@ pub struct PythonScriptTool {
     /// containment root for the spawned interpreter.
     workspace_root: Option<std::path::PathBuf>,
     default_workdir: Option<std::path::PathBuf>,
+    /// Bound session identity: selects the persistent session scratch dir
+    /// for `CODEGG_SCRATCH_DIR` like `bash`, and feeds the Python job row.
+    session_id: Option<String>,
 }
 
 impl PythonScriptTool {
@@ -266,6 +269,7 @@ impl PythonScriptTool {
             submission_service: None,
             workspace_root: None,
             default_workdir: None,
+            session_id: None,
         }
     }
 
@@ -275,6 +279,7 @@ impl PythonScriptTool {
             submission_service: None,
             workspace_root: None,
             default_workdir: None,
+            session_id: None,
         }
     }
 
@@ -293,6 +298,11 @@ impl PythonScriptTool {
         self
     }
 
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+
     pub fn with_scheduler(
         run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
         submission_service: Option<Arc<JobSubmissionService>>,
@@ -302,6 +312,7 @@ impl PythonScriptTool {
             submission_service,
             workspace_root: None,
             default_workdir: None,
+            session_id: None,
         }
     }
 }
@@ -344,6 +355,7 @@ impl PythonScriptTool {
         submission: &Arc<JobSubmissionService>,
         sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
         network_intent: codegg_core::approval::NetworkIntent,
+        invocation_key: Option<&str>,
     ) -> Result<String, ToolError> {
         use codegg_core::jobs::{
             ExecutionTarget, IdempotencyClass, JobKind, JobPayload, JobPriority, JobSource, NewJob,
@@ -373,12 +385,15 @@ impl PythonScriptTool {
             PythonExecutionMode::Transform => IdempotencyClass::NonIdempotent,
         };
 
+        let key = python_submission_key(request, &source_hash, invocation_key)?;
+
         let payload = JobPayload::Python {
             script_path: String::new(),
             args: vec![],
             mode: request.mode.to_string(),
             source: Some(request.code.clone()),
             source_hash: Some(source_hash.clone()),
+            submission_key: Some(key.as_str().to_string()),
             cwd: Some(request.cwd.to_string_lossy().to_string()),
             timeout_secs: request.timeout_secs,
             sandbox_profile,
@@ -418,10 +433,6 @@ impl PythonScriptTool {
             relation_kind: None,
             target: ExecutionTarget::default(),
         };
-
-        // Derive a submission key from source hash for idempotency
-        let key = SubmissionKey::new(format!("python:{source_hash}"))
-            .map_err(|e| ToolError::Execution(format!("invalid submission key: {e}")))?;
 
         let submitted = submission
             .submit_with_labels(Some(key), spec, labels)
@@ -496,7 +507,11 @@ impl Tool for PythonScriptTool {
 
     async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError> {
         let input = self.apply_default_workdir(input);
-        let request = build_python_request(&input, self.workspace_root.as_deref())?;
+        let request = build_python_request(
+            &input,
+            self.workspace_root.as_deref(),
+            self.session_id.as_deref(),
+        )?;
 
         // Scheduler-owned path: submit through JobSubmissionService
         if let Some(ref submission) = self.submission_service {
@@ -506,6 +521,7 @@ impl Tool for PythonScriptTool {
                     submission,
                     None,
                     codegg_core::approval::NetworkIntent::LegacyUnrestricted,
+                    None,
                 )
                 .await;
         }
@@ -522,7 +538,18 @@ impl Tool for PythonScriptTool {
         ctx: Option<crate::tool::backend::ToolExecutionContext>,
     ) -> Result<crate::tool::backend::StructuredToolResult, ToolError> {
         let input = self.apply_default_workdir(input);
-        let request = build_python_request(&input, self.workspace_root.as_deref())?;
+        let session_id = ctx
+            .as_ref()
+            .and_then(|context| context.session_id.clone())
+            .or_else(|| self.session_id.clone());
+        let invocation_key = ctx
+            .as_ref()
+            .and_then(|context| context.invocation_key.clone());
+        let request = build_python_request(
+            &input,
+            self.workspace_root.as_deref(),
+            session_id.as_deref(),
+        )?;
         let snapshot = crate::tool::authorization::accepted_execution_snapshot(
             ctx.as_ref()
                 .and_then(|context| context.execution_authorization.as_ref()),
@@ -551,7 +578,13 @@ impl Tool for PythonScriptTool {
             ));
         };
         let output = self
-            .execute_via_scheduler(&request, submission, Some(profile), network_intent)
+            .execute_via_scheduler(
+                &request,
+                submission,
+                Some(profile),
+                network_intent,
+                invocation_key.as_deref(),
+            )
             .await?;
         Ok(crate::tool::backend::StructuredToolResult::legacy(
             self.name(),
@@ -567,6 +600,7 @@ impl Tool for PythonScriptTool {
 fn build_python_request(
     input: &serde_json::Value,
     workspace_root: Option<&std::path::Path>,
+    session_id: Option<&str>,
 ) -> Result<PythonScriptRequest, ToolError> {
     let code = input
         .get("code")
@@ -643,9 +677,40 @@ fn build_python_request(
         // agree no matter how the root was spelled on the way in.
         workspace_root: workspace_root.and_then(|root| root.canonicalize().ok()),
         timeout_secs: timeout,
-        session_id: None,
+        session_id: session_id.map(String::from),
         intent,
     })
+}
+
+/// Derive the per-invocation submission key for a Python job.
+///
+/// The key binds the source hash to the invocation identity plus the request
+/// shape (mode, cwd, intent), so distinct calls with identical source never
+/// collide or replay while a transport retry of one call keeps its key. The
+/// digest bounds the key well under `MAX_SUBMISSION_KEY_BYTES`.
+pub(crate) fn python_submission_key(
+    request: &PythonScriptRequest,
+    source_hash: &str,
+    invocation_key: Option<&str>,
+) -> Result<SubmissionKey, ToolError> {
+    use sha2::{Digest, Sha256};
+    let nonce = match invocation_key.filter(|key| !key.is_empty()) {
+        Some(key) => key.to_string(),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(source_hash.as_bytes());
+    hasher.update(b"\n");
+    hasher.update(request.mode.to_string().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(request.cwd.to_string_lossy().as_bytes());
+    hasher.update(b"\n");
+    hasher.update(request.intent.as_deref().unwrap_or("").as_bytes());
+    hasher.update(b"\n");
+    hasher.update(nonce.as_bytes());
+    let identity = format!("{:x}", hasher.finalize());
+    SubmissionKey::new(format!("python:{source_hash}:{}", &identity[..32]))
+        .map_err(|e| ToolError::Execution(format!("invalid submission key: {e}")))
 }
 
 #[cfg(test)]
@@ -661,12 +726,55 @@ mod tests {
             .with_workspace_root(root.path().to_path_buf())
             .with_default_workdir(nested.clone());
         let input = tool.apply_default_workdir(serde_json::json!({"code":"print(1)"}));
-        let request = build_python_request(&input, Some(root.path())).unwrap();
+        let request = build_python_request(&input, Some(root.path()), None).unwrap();
         assert_eq!(request.cwd, nested.canonicalize().unwrap());
         let explicit =
             tool.apply_default_workdir(serde_json::json!({"code":"print(1)","workdir":"."}));
-        let request = build_python_request(&explicit, Some(root.path())).unwrap();
+        let request = build_python_request(&explicit, Some(root.path()), None).unwrap();
         assert_eq!(request.cwd, nested.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn request_carries_the_bound_session_id_for_scratch_parity() {
+        let root = tempfile::tempdir().unwrap();
+        let request = build_python_request(
+            &serde_json::json!({"code":"print(1)"}),
+            Some(root.path()),
+            Some("session-scratch-parity"),
+        )
+        .unwrap();
+        assert_eq!(
+            request.session_id.as_deref(),
+            Some("session-scratch-parity")
+        );
+    }
+
+    #[test]
+    fn submission_key_is_per_invocation_and_stable_for_one_call() {
+        let request = PythonScriptRequest {
+            code: "print('dedupe-probe')".into(),
+            mode: PythonExecutionMode::Analyze,
+            cwd: std::path::PathBuf::from("/workspace"),
+            workspace_root: None,
+            timeout_secs: Some(10),
+            session_id: None,
+            intent: Some("first".into()),
+        };
+        let hash = crate::python_script::source_store::compute_digest(&request.code);
+        let first = python_submission_key(&request, &hash, Some("invocation-a")).unwrap();
+        let second = python_submission_key(&request, &hash, Some("invocation-b")).unwrap();
+        let retry = python_submission_key(&request, &hash, Some("invocation-a")).unwrap();
+        assert_ne!(first.as_str(), second.as_str());
+        assert_eq!(first.as_str(), retry.as_str());
+        assert!(first.as_str().len() <= 256);
+        let mut different_intent = request.clone();
+        different_intent.intent = Some("second".into());
+        let same_nonce_different_intent =
+            python_submission_key(&different_intent, &hash, Some("invocation-a")).unwrap();
+        assert_ne!(first.as_str(), same_nonce_different_intent.as_str());
+        let fresh_a = python_submission_key(&request, &hash, None).unwrap();
+        let fresh_b = python_submission_key(&request, &hash, None).unwrap();
+        assert_ne!(fresh_a.as_str(), fresh_b.as_str());
     }
 
     fn constrained_context() -> crate::tool::backend::ToolExecutionContext {

@@ -3212,7 +3212,9 @@ impl TaskTool {
                     .await
                     .map_err(|error| ToolError::Execution(error.to_string()))?;
                 self.publish_group_projection(&summary);
-                let mut output = format_group_summary(&summary, !rejected.is_empty(), &rejected);
+                let progress = group_member_progress(&self, &summary).await;
+                let mut output =
+                    format_group_summary(&summary, !rejected.is_empty(), &rejected, &progress);
                 if !placement_reasons.is_empty() {
                     output.push_str("\nPlacement rationale:\n");
                     output.push_str(&placement_reasons.join("\n"));
@@ -3252,7 +3254,8 @@ impl TaskTool {
                     } else {
                         self.publish_group_projection(&summary);
                     }
-                    Ok(format_group_summary(&summary, timed_out, &[]))
+                    let progress = group_member_progress(&self, &summary).await;
+                    Ok(format_group_summary(&summary, timed_out, &[], &progress))
                 }
                 // Legacy path: `wait` used to return `WaitTimedOut(summary)`.
                 // No production caller constructs it anymore, but the shape
@@ -3264,7 +3267,8 @@ impl TaskTool {
                     } else {
                         self.publish_group_projection(&summary);
                     }
-                    Ok(format_group_summary(&summary, true, &[]))
+                    let progress = group_member_progress(&self, &summary).await;
+                    Ok(format_group_summary(&summary, true, &[], &progress))
                 }
                 Err(error) => Err(ToolError::Execution(error.to_string())),
             };
@@ -4249,10 +4253,126 @@ fn explicit_placement_requires_durable_scheduler(
     !matches!(placement, codegg_core::run_placement::RunPlacement::Auto)
 }
 
+#[derive(Default)]
+struct GroupMemberProgress {
+    turn_count: Option<u64>,
+    last_child_tool_call_age_secs: Option<u64>,
+    no_progress_seconds: Option<u64>,
+    stall_warning: Option<String>,
+}
+
+/// Bounded per-member progress, using the same transcript windows and
+/// stall threshold as `task get`.
+async fn group_member_progress(
+    tool: &TaskTool,
+    summary: &AgentRunGroupSummary,
+) -> Vec<GroupMemberProgress> {
+    let mut progress = Vec::with_capacity(summary.members.len());
+    for member in &summary.members {
+        progress.push(member_progress_snapshot(tool, member).await);
+    }
+    progress
+}
+
+async fn member_progress_snapshot(
+    tool: &TaskTool,
+    member: &codegg_core::agent_run_group::AgentRunGroupMemberSummary,
+) -> GroupMemberProgress {
+    let live_attached = match &tool.run_control {
+        Some(control) => control.is_live(&member.run_id).await,
+        None => false,
+    };
+    let mut turn_count: Option<u64> = None;
+    let mut last_child_tool_call_age_secs: Option<u64> = None;
+    let mut newest_visible_at: Option<i64> = None;
+    let mut transcript_state = "unavailable";
+    if let Some(store) = tool.transcript_store.clone() {
+        match store.read(&member.run_id, 0, 1).await {
+            Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(page)) => {
+                if page.total_entries == 0 {
+                    transcript_state = "empty";
+                } else {
+                    let window = page
+                        .total_entries
+                        .min(codegg_core::agent_run_transcript::MAX_TRANSCRIPT_READ_LIMIT as i64);
+                    let from = page.total_entries.saturating_sub(window);
+                    match store.read(&member.run_id, from, window as usize).await {
+                        Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Present(
+                            tail,
+                        )) => {
+                            transcript_state = "present";
+                            let mut visible_turns = 0u64;
+                            for entry in &tail.entries {
+                                let is_system_prompt = entry.role
+                                    == codegg_core::agent_run_transcript::TranscriptRole::Internal
+                                    || (entry.ordinal == 0
+                                        && entry.kind
+                                            == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage);
+                                if is_system_prompt {
+                                    continue;
+                                }
+                                newest_visible_at =
+                                    Some(newest_visible_at.map_or(entry.created_at, |current| {
+                                        current.max(entry.created_at)
+                                    }));
+                                if entry.kind
+                                    == codegg_core::agent_run_transcript::TranscriptKind::ModelMessage
+                                {
+                                    visible_turns += 1;
+                                }
+                            }
+                            turn_count = Some(visible_turns);
+                            for entry in tail.entries.iter().rev() {
+                                if entry.kind
+                                    == codegg_core::agent_run_transcript::TranscriptKind::ToolCall
+                                {
+                                    last_child_tool_call_age_secs = age_secs(entry.created_at);
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Absent) => {
+                            transcript_state = "absent";
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            Ok(codegg_core::agent_run_transcript::AgentRunTranscriptRead::Absent) => {
+                transcript_state = "absent";
+            }
+            Err(_) => {}
+        }
+    }
+    let run_started_age_secs = match &tool.agent_runs {
+        Some(store) => match store.get_run(&member.run_id).await {
+            Ok(Some(run)) => run.started_at.and_then(age_secs),
+            _ => None,
+        },
+        None => None,
+    };
+    let no_progress_seconds = newest_visible_at
+        .and_then(age_secs)
+        .or(run_started_age_secs);
+    let stall_warning = no_progress_warning(
+        member.status.is_terminal(),
+        live_attached,
+        no_progress_seconds,
+        transcript_state,
+    );
+    GroupMemberProgress {
+        turn_count,
+        last_child_tool_call_age_secs,
+        no_progress_seconds,
+        stall_warning,
+    }
+}
+
 fn format_group_summary(
     summary: &AgentRunGroupSummary,
     timed_out: bool,
     rejected: &[String],
+    progress: &[GroupMemberProgress],
 ) -> String {
     let mut lines = vec![
         format!("Group: {}", summary.group.group_id),
@@ -4272,9 +4392,22 @@ fn format_group_summary(
     if let Some(winner) = &summary.group.winner_run_id {
         lines.push(format!("Winner: {winner}"));
     }
-    for member in &summary.members {
+    for (index, member) in summary.members.iter().enumerate() {
+        let member_progress = progress.get(index);
+        let turn_count = member_progress
+            .and_then(|value| value.turn_count)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let last_tool_age = member_progress
+            .and_then(|value| value.last_child_tool_call_age_secs)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
+        let no_progress = member_progress
+            .and_then(|value| value.no_progress_seconds)
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "unknown".to_string());
         lines.push(format!(
-            "- {}: {}{}",
+            "- {}: {}{}, turn_count={turn_count}, last_child_tool_call_age_secs={last_tool_age}, no_progress_seconds={no_progress}",
             member.run_id,
             member.status.as_str(),
             member
@@ -4283,6 +4416,9 @@ fn format_group_summary(
                 .map(|value| format!(", result {value}"))
                 .unwrap_or_default()
         ));
+        if let Some(warning) = member_progress.and_then(|value| value.stall_warning.as_deref()) {
+            lines.push(format!("  {warning}"));
+        }
     }
     if !rejected.is_empty() {
         lines.push(format!("Rejected children: {}", rejected.len()));
@@ -5764,5 +5900,68 @@ mod tests {
         assert!(super::no_progress_warning(false, false, Some(30), "absent").is_none());
         assert!(super::no_progress_warning(true, false, Some(120), "absent").is_none());
         assert!(super::no_progress_warning(false, true, Some(120), "present").is_none());
+    }
+
+    #[test]
+    fn group_summary_reports_per_member_progress_and_stall_warning() {
+        use codegg_core::agent_run::AgentRunStatus;
+        use codegg_core::agent_run_group::{
+            AgentRunGroupMemberSummary, AgentRunGroupOwner, AgentRunGroupRecord,
+            AgentRunGroupSummary, RunGroupStatus, RunJoinPolicy,
+        };
+        use codegg_core::identity::AgentRunGroupId;
+        let run_id = AgentRunId::new();
+        let summary = AgentRunGroupSummary {
+            group: AgentRunGroupRecord {
+                group_id: AgentRunGroupId::new(),
+                root_run_id: run_id.clone(),
+                owner_run_id: run_id.clone(),
+                owner: AgentRunGroupOwner::Turn {
+                    session_id: "session".to_string(),
+                    turn_id: "turn".to_string(),
+                },
+                member_run_ids: vec![run_id.clone()],
+                join_policy: RunJoinPolicy::All,
+                cancel_remaining_on_satisfaction: false,
+                status: RunGroupStatus::Running,
+                created_at: 0,
+                completed_at: None,
+                winner_run_id: None,
+                idempotency_key: "group-key".to_string(),
+            },
+            members: vec![AgentRunGroupMemberSummary {
+                ordinal: 0,
+                run_id: run_id.clone(),
+                status: AgentRunStatus::Running,
+                result_ref: None,
+                failure_class: None,
+                failure_message: None,
+            }],
+            successful: 0,
+            failed: 0,
+            active: 1,
+            timed_out: true,
+        };
+        let progress = vec![super::GroupMemberProgress {
+            turn_count: Some(2),
+            last_child_tool_call_age_secs: Some(7),
+            no_progress_seconds: Some(120),
+            stall_warning: super::no_progress_warning(false, false, Some(120), "present"),
+        }];
+        let output = super::format_group_summary(&summary, true, &[], &progress);
+        assert!(output.contains("turn_count=2"), "{output}");
+        assert!(
+            output.contains("last_child_tool_call_age_secs=7"),
+            "{output}"
+        );
+        assert!(output.contains("no_progress_seconds=120"), "{output}");
+        assert!(output.contains("No progress warning"), "{output}");
+        let idle = vec![super::GroupMemberProgress::default()];
+        let idle_output = super::format_group_summary(&summary, false, &[], &idle);
+        assert!(idle_output.contains("turn_count=unknown"), "{idle_output}");
+        assert!(
+            !idle_output.contains("No progress warning"),
+            "{idle_output}"
+        );
     }
 }

@@ -356,6 +356,7 @@ pub fn verification_digest_for_job(job: &JobRecord) -> Result<VerificationDigest
                 timeout_secs: payload_timeout,
                 sandbox_profile: _,
                 network_intent: _,
+                submission_key: _,
             } => {
                 // Script/source digest participates; the path string alone is
                 // execution identity only when no inline source exists.
@@ -1612,6 +1613,7 @@ mod tests {
             mode: "file".to_string(),
             source: Some("print(1)".to_string()),
             source_hash: None,
+            submission_key: None,
             cwd: None,
             timeout_secs: None,
             sandbox_profile: None,

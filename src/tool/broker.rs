@@ -1364,7 +1364,7 @@ impl ToolBroker {
     ) -> Result<ToolValue, BrokerError> {
         let display_len = value.display.len();
         if display_len > self.config.max_output_display_bytes {
-            let persisted_content = value.display.clone();
+            let persisted_content = crate::context::evidence::redact_evidence_text(&value.display);
             let session_id = ctx
                 .session_id
                 .as_deref()
@@ -1790,6 +1790,50 @@ mod tests {
         assert!(result.truncated);
         assert_eq!(result.artifacts.len(), 1);
         assert_eq!(result.artifacts[0].byte_length, 5);
+    }
+
+    #[tokio::test]
+    async fn persisted_artifacts_redact_secrets_and_hash_the_redacted_body() {
+        use crate::context::ContextArtifactStore;
+        let registry = make_registry_with_test_tool();
+        let store = std::sync::Arc::new(crate::context::InMemoryArtifactStore::new());
+        let broker = ToolBroker::with_config(
+            &registry,
+            ToolBrokerConfig {
+                max_output_display_bytes: 8,
+                ..ToolBrokerConfig::default()
+            },
+        )
+        .with_artifact_store(store.clone());
+        let secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+
+        let result = broker
+            .register_artifacts(
+                "security",
+                ToolValue::success(format!("token {secret} tail")),
+                &make_ctx(),
+                "redaction-check",
+            )
+            .await
+            .expect("artifact registration");
+
+        assert_eq!(result.artifacts.len(), 1);
+        let artifact = store
+            .get(&result.artifacts[0].artifact_id)
+            .await
+            .expect("store read")
+            .expect("artifact present");
+        assert!(!artifact.redacted_content.contains(secret));
+        assert!(artifact.redacted_content.contains("[redacted]"));
+        assert_eq!(
+            artifact.content_hash,
+            crate::context::compute_content_hash(&artifact.redacted_content)
+        );
+        assert_eq!(artifact.raw_bytes_len, artifact.redacted_content.len());
+        assert_eq!(
+            result.artifacts[0].byte_length,
+            artifact.redacted_content.len() as u64
+        );
     }
 
     #[test]

@@ -1286,6 +1286,12 @@ pub enum JobPayload {
         /// is `Some`; verified before execution and on restart recovery.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_hash: Option<String>,
+        /// Explicit logical-invocation retry identity. Distinct model tool
+        /// calls carry distinct keys even when their source text is equal;
+        /// a transport retry of one call reuses its key. Never derived from
+        /// source content alone, so identical source can run more than once.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submission_key: Option<String>,
         /// Workspace-relative CWD for execution.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,

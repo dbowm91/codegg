@@ -176,6 +176,7 @@ impl ScriptedEvent {
                 stop_reason: stop_reason.to_string(),
             }),
             ChatEvent::Error(_) => None,
+            ChatEvent::StreamActivity => None,
         }
     }
 }

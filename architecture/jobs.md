@@ -1251,3 +1251,9 @@ principal gate, `cpu_quota_percent` and the `cpu_quota_milli_percent`
 field name, the `NodeTelemetryService` cache/failure/timeout bounds
 (30 s / 3 s / 10 s), and the 45-test count in
 `tests/scheduler_jobs/durable_jobs_phase4.inc`.
+
+2026-12-17 — checked `crates/codegg-core/src/jobs/mod.rs::JobPayload::Python`,
+`src/scheduler/submission.rs::payload_matches_submission_key`, and
+`src/python_script/tool.rs::python_submission_key`; Python payloads now carry an
+optional `submission_key` that reconciliation matches exactly, with the legacy
+`python:{source_hash}` fallback retained for older rows.

@@ -181,6 +181,19 @@ pub fn validate_target_path(path: &Path, allowed_root: &Path) -> Result<PathBuf,
     Ok(normalized)
 }
 
+/// True when a filesystem failure means the target itself is a directory.
+pub fn is_directory_target_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::IsADirectory
+}
+
+/// Actionable refusal for a file write tool whose target is a directory.
+pub fn directory_target_error(tool: &str, path: &Path) -> ToolError {
+    ToolError::Execution(format!(
+        "path is a directory: {}; {tool} writes files, not directories — choose a file path (for example a file inside that directory)",
+        path.display()
+    ))
+}
+
 /// Return a normalized path beneath a known host temporary root. This is
 /// advisory for structured-tool recovery only and grants no path authority.
 pub fn relative_to_known_temp_root(path: &Path) -> Option<PathBuf> {

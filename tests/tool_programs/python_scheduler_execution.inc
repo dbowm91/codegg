@@ -91,6 +91,7 @@ impl TestHarness {
                 mode: mode.to_string(),
                 source: Some(source.to_string()),
                 source_hash: Some(source_hash.clone()),
+                submission_key: None,
                 cwd: Some("/tmp".to_string()),
                 timeout_secs: Some(30),
                 sandbox_profile: None,
@@ -175,6 +176,7 @@ async fn disabled_scheduler_returns_typed_error() {
             source_hash: Some(codegg::python_script::source_store::compute_digest(
                 "print(1)",
             )),
+            submission_key: None,
             cwd: Some("/tmp".to_string()),
             timeout_secs: Some(30),
             sandbox_profile: None,
@@ -319,6 +321,7 @@ async fn python_payload_validates_mode() {
             source_hash: Some(codegg::python_script::source_store::compute_digest(
                 "print(1)",
             )),
+            submission_key: None,
             cwd: Some("/tmp".to_string()),
             timeout_secs: Some(30),
             sandbox_profile: None,
@@ -369,6 +372,7 @@ async fn source_hash_mismatch_rejected_at_validation() {
             mode: "analyze".to_string(),
             source: Some("print(1)".to_string()),
             source_hash: Some("wrong_hash".to_string()),
+            submission_key: None,
             cwd: Some("/tmp".to_string()),
             timeout_secs: Some(30),
             sandbox_profile: None,
@@ -430,6 +434,7 @@ async fn legacy_script_path_payload_rejected_without_source() {
             mode: "analyze".to_string(),
             source: None, // Legacy: no inline source
             source_hash: None,
+            submission_key: None,
             cwd: Some("/tmp".to_string()),
             timeout_secs: Some(30),
             sandbox_profile: None,
@@ -590,6 +595,7 @@ async fn python_executor_cancelled_before_launch() {
             source_hash: Some(codegg::python_script::source_store::compute_digest(
                 "import time; time.sleep(10)",
             )),
+            submission_key: None,
             cwd: Some("/tmp".to_string()),
             timeout_secs: Some(30),
             sandbox_profile: None,
@@ -677,6 +683,7 @@ async fn python_executor_rejects_cwd_outside_workspace() {
             source_hash: Some(codegg::python_script::source_store::compute_digest(
                 "print(1)",
             )),
+            submission_key: None,
             cwd: Some("/nonexistent/workspace/malicious".to_string()),
             timeout_secs: Some(30),
             sandbox_profile: None,

@@ -1089,6 +1089,10 @@ impl ToolRegistry {
             Some(directory) => python_tool.with_default_workdir(directory),
             None => python_tool,
         };
+        let python_tool = match options.session_id.clone() {
+            Some(session_id) => python_tool.with_session_id(session_id),
+            None => python_tool,
+        };
         registry.register(python_tool);
         let tool_program_tool = if let Some(submission) = options.submission.clone() {
             let mut tool =

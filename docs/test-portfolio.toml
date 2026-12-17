@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19573
+ceiling = 19586
 banked_on = "2026-12-17"
-banked_at = "faf52b3c6159618f45f4cab510cea6b0bc43ae76"
-reason = "M020-M023 add focused research, discovery, broker and task snapshot tests"
+banked_at = "fb9b29a60ecd2cf3e9908d020654cb7711b92d69"
+reason = "M024-M032 focused regression tests: python submission/scratch, workspace cache/redaction, test resolution, text inspection, edit/directory diagnostics, plan allowlist, shell warnings, cwd response, repo_map fallback and group progress"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -102,7 +102,7 @@ fn resolve_auto(workdir: &Path) -> Result<ResolvedTestCommand> {
         }),
         (false, true) => Ok(ResolvedTestCommand {
             language: TestLanguage::Python,
-            argv: vec!["pytest".into()],
+            argv: vec!["python3".into(), "-m".into(), "pytest".into()],
             cwd: workdir.to_path_buf(),
             scope_label: "auto-python".to_string(),
         }),
@@ -138,7 +138,7 @@ fn resolve_workspace(workdir: &Path) -> Result<ResolvedTestCommand> {
     if has_python_test_markers(workdir) {
         return Ok(ResolvedTestCommand {
             language: TestLanguage::Python,
-            argv: vec!["pytest".into()],
+            argv: vec!["python3".into(), "-m".into(), "pytest".into()],
             cwd: workdir.to_path_buf(),
             scope_label: "workspace".to_string(),
         });
@@ -293,7 +293,12 @@ fn resolve_file(workdir: &Path, path: &Path) -> Result<ResolvedTestCommand> {
         });
     }
     if has_python_test_markers(workdir) {
-        let argv = vec!["pytest".into(), path.to_string_lossy().into_owned()];
+        let argv = vec![
+            "python3".into(),
+            "-m".into(),
+            "pytest".into(),
+            path.to_string_lossy().into_owned(),
+        ];
         let label = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -441,7 +446,7 @@ mod tests {
         let dir = temp_dir_with_files("py", &["pyproject.toml"]);
         let result = resolve_test_command(&request(TestScope::Auto, dir.path())).unwrap();
         assert_eq!(result.language, TestLanguage::Python);
-        assert_eq!(result.argv, vec!["pytest"]);
+        assert_eq!(result.argv, vec!["python3", "-m", "pytest"]);
         assert_eq!(result.scope_label, "auto-python");
     }
 
@@ -471,7 +476,10 @@ mod tests {
         let result =
             resolve_test_command(&request(TestScope::File(path.clone()), dir.path())).unwrap();
         assert_eq!(result.language, TestLanguage::Python);
-        assert_eq!(result.argv, vec!["pytest", path.to_string_lossy().as_ref()]);
+        assert_eq!(
+            result.argv,
+            vec!["python3", "-m", "pytest", path.to_string_lossy().as_ref()]
+        );
         assert_eq!(result.scope_label, "file:test_foo.py");
     }
 
@@ -573,7 +581,7 @@ mod tests {
         let dir = temp_dir_with_files("changed-py", &["pyproject.toml"]);
         let result = resolve_test_command(&request(TestScope::Changed, dir.path())).unwrap();
         assert_eq!(result.language, TestLanguage::Python);
-        assert_eq!(result.argv, vec!["pytest"]);
+        assert_eq!(result.argv, vec!["python3", "-m", "pytest"]);
         assert_eq!(result.scope_label, "changed-fallback:auto-python");
     }
 

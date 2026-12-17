@@ -3,7 +3,8 @@ use crate::preflight::{PreflightDecision, PreflightService};
 use crate::tool::backend::ToolExecutionContext;
 use crate::tool::patch_util::apply_unified_diff;
 use crate::tool::util::{
-    canonicalize_path, check_path_for_symlinks, validate_path, validate_target_path,
+    canonicalize_path, check_path_for_symlinks, directory_target_error, is_directory_target_error,
+    validate_path, validate_target_path,
 };
 use crate::tool::writer_fence::{
     acquire_writer_permit, settle_writer_fence, writer_fence_key, NativeEffectClass,
@@ -196,9 +197,21 @@ impl ApplyPatchTool {
                 ));
             }
 
+            if validated_path.is_dir() {
+                return Err((
+                    directory_target_error("apply_patch mode=delete", &validated_path),
+                    WriterFenceOutcome::NoEffect,
+                ));
+            }
             // `remove_file` unlinks the entry: when it fails the file is
             // still in place, so nothing was deleted.
             std::fs::remove_file(&validated_path).map_err(|e| {
+                if is_directory_target_error(&e) {
+                    return (
+                        directory_target_error("apply_patch mode=delete", &validated_path),
+                        WriterFenceOutcome::NoEffect,
+                    );
+                }
                 let message = format!("failed to delete file: {e}");
                 (
                     ToolError::Execution(message.clone()),
@@ -246,7 +259,7 @@ impl ApplyPatchTool {
         // nothing.
         if is_unified_diff_shape(content) {
             return Err(ToolError::Execution(
-                "mode=create takes file contents, not a diff; use mode=update with @@ hunks (bare @@ -<start>[,<count>] +<start>[,<count>] @@, no \"*** Begin Patch ***\" wrapper)".to_string(),
+                "mode=create expects raw file contents; you supplied a unified diff (found `@@`). Pass raw contents, or use mode=update with @@ hunks for an existing file.".to_string(),
             ));
         }
         // Config format validation for create mode
@@ -312,6 +325,12 @@ impl ApplyPatchTool {
         .await?;
 
         let effect = match tokio::task::spawn_blocking(move || {
+            if validated_path.is_dir() {
+                return Err((
+                    directory_target_error("apply_patch mode=create", &validated_path),
+                    WriterFenceOutcome::NoEffect,
+                ));
+            }
             // Exclusive create (O_EXCL): refuse when the file already exists
             // before any truncation, so mode=create can never clobber.
             if validated_path.exists() {
@@ -335,6 +354,12 @@ impl ApplyPatchTool {
             // leave a partially written file behind: the effect is unproven,
             // not absent.
             std::fs::write(&validated_path, content_owned).map_err(|e| {
+                if is_directory_target_error(&e) {
+                    return (
+                        directory_target_error("apply_patch mode=create", &validated_path),
+                        WriterFenceOutcome::NoEffect,
+                    );
+                }
                 let message = format!("failed to create file: {e}");
                 (
                     ToolError::Execution(message.clone()),
@@ -442,6 +467,12 @@ impl ApplyPatchTool {
         .await?;
 
         let effect = match tokio::task::spawn_blocking(move || {
+            if validated_path.is_dir() {
+                return Err((
+                    directory_target_error("apply_patch mode=overwrite", &validated_path),
+                    WriterFenceOutcome::NoEffect,
+                ));
+            }
             let old_content = if validated_path.exists() {
                 std::fs::read_to_string(&validated_path).unwrap_or_default()
             } else {
@@ -456,6 +487,12 @@ impl ApplyPatchTool {
                 })?;
             }
             std::fs::write(&validated_path, content_owned).map_err(|e| {
+                if is_directory_target_error(&e) {
+                    return (
+                        directory_target_error("apply_patch mode=overwrite", &validated_path),
+                        WriterFenceOutcome::NoEffect,
+                    );
+                }
                 let message = format!("failed to overwrite file: {e}");
                 (
                     ToolError::Execution(message.clone()),
@@ -554,6 +591,12 @@ impl ApplyPatchTool {
                 ));
             }
 
+            if new_full.is_dir() {
+                return Err((
+                    directory_target_error("apply_patch mode=move", &new_full),
+                    WriterFenceOutcome::NoEffect,
+                ));
+            }
             if let Some(parent) = new_full.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| {
                     (
@@ -629,8 +672,19 @@ impl ApplyPatchTool {
                 })?
             };
 
-            let original = std::fs::read_to_string(&validated_path)
-                .map_err(|e| ToolError::Execution(format!("failed to read file: {e}")))?;
+            if validated_path.is_dir() {
+                return Err(directory_target_error(
+                    "apply_patch mode=update",
+                    &validated_path,
+                ));
+            }
+            let original = std::fs::read_to_string(&validated_path).map_err(|e| {
+                if is_directory_target_error(&e) {
+                    directory_target_error("apply_patch mode=update", &validated_path)
+                } else {
+                    ToolError::Execution(format!("failed to read file: {e}"))
+                }
+            })?;
 
             let result =
                 apply_unified_diff(&original, &patch_owned).map_err(ToolError::Execution)?;
@@ -664,6 +718,12 @@ impl ApplyPatchTool {
             // leave a partially written file behind: the effect is unproven,
             // not absent.
             std::fs::write(&validated_path, &result).map_err(|e| {
+                if is_directory_target_error(&e) {
+                    return (
+                        directory_target_error("apply_patch mode=update", &validated_path),
+                        WriterFenceOutcome::NoEffect,
+                    );
+                }
                 let message = format!("failed to write file: {e}");
                 (
                     ToolError::Execution(message.clone()),
@@ -910,7 +970,7 @@ mod tests {
                 .expect_err("create with diff shape must fail");
             let msg = err.to_string();
             assert!(
-                msg.contains("mode=create takes file contents, not a diff"),
+                msg.contains("mode=create expects raw file contents"),
                 "unexpected create rejection: {msg}"
             );
             assert!(
@@ -1105,6 +1165,39 @@ mod tests {
             .expect("relative delete must succeed like read/update");
         assert!(out.contains("Deleted"), "got: {out}");
         assert!(!temp.path().join("scratch_probe_test.txt").exists());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn directory_targets_get_actionable_errors_and_stay_untouched() {
+        let temp = TempDir::new().expect("temp dir");
+        let target = temp.path().join("folder");
+        std::fs::create_dir(&target).expect("create target directory");
+        let tool = ApplyPatchTool::new().with_allowed_root(temp.path().to_path_buf());
+        for (mode, patch) in [
+            ("create", "content\n"),
+            ("overwrite", "content\n"),
+            ("update", "@@ -1,1 +1,1 @@\n-old\n+new\n"),
+            ("delete", ""),
+        ] {
+            let err = tool
+                .execute(serde_json::json!({
+                    "path": "folder",
+                    "mode": mode,
+                    "patch": patch,
+                }))
+                .await
+                .expect_err("directory target must be refused");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("is a directory"),
+                "{mode} must say directory, got: {msg}"
+            );
+            assert!(
+                msg.contains("choose a file path"),
+                "{mode} must be actionable, got: {msg}"
+            );
+            assert!(target.is_dir(), "{mode} must not touch the directory");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -820,3 +820,11 @@ caller policies/effect classes/cache TTLs, `ProgramCacheConfig` defaults
 maps to `ToolValue::execution_error` ("Invalid tool input: ...") rather than
 `InfrastructureError`, and the description states the version-1 grammar limits
 (no ternary, augmented assignment, `list()`, `type()`).
+
+2026-12-17 — checked `src/tool/deterministic.rs`: `apply_deterministic_noise_filter`
+now applies to `text_inspect` as well as the security/identifier inspectors,
+ASCII-only single-character confusables are dropped, and `config_yaml_unsupported_result`
+returns `success: true` with `ok: true`/`valid: false`/`verdict: unsupported_format`.
+Also checked `crates/codegg-core/src/jobs/mod.rs::JobPayload::Python`; its additive
+`submission_key` field carries the per-invocation Python submission identity into
+the scheduler without changing the Tool Program grammar or value surface.

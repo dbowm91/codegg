@@ -1838,3 +1838,9 @@ variants `SoloPreferred`/`ConvergenceCapable`
 snapshot reports `child_started`, `last_model_activity_age_secs` and
 `no_progress_seconds`, and emits a no-progress warning for a non-terminal run
 without a live loop after 60 s.
+
+2026-12-17 — checked `src/tool/task.rs::group_member_progress`,
+`member_progress_snapshot` and `format_group_summary`; `status_group` and timed-out
+`wait_group` now print each member's `turn_count`,
+`last_child_tool_call_age_secs`, `no_progress_seconds` and the same 60 s stall
+warning used by `task get`.

@@ -270,6 +270,7 @@ pub const PLAN_ALLOWED: &[&str] = &[
     "todoread",
     "todowrite",
     "bash",
+    "git_query",
     "plan_enter",
     "plan_exit",
     "tool_search",
@@ -445,7 +446,15 @@ mod tests {
 
     #[test]
     fn plan_mode_allows_inspection_and_search_but_not_mutation() {
-        for allowed in ["read", "glob", "grep", "list", "repo_search", "tool_search"] {
+        for allowed in [
+            "read",
+            "glob",
+            "grep",
+            "list",
+            "repo_search",
+            "git_query",
+            "tool_search",
+        ] {
             assert!(plan_allowed(allowed), "{allowed} should be plan-allowed");
         }
         for denied in ["edit", "write", "apply_patch", "task", "commit", "research"] {
