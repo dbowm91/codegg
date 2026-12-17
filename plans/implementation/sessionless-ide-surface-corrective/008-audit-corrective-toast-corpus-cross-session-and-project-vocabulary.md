@@ -1,6 +1,6 @@
 # Sessionless IDE Surface Milestone 008 — Audit corrective: toast corpus, cross-session delivery, and project vocabulary
 
-Status: proposed
+Status: ready for handoff — promoted 2026-12-17 after review
 Repository baseline: `4155db565` on `feat/auto-20261217-8ab62ae2` (clean at plan time, 2026-12-17)
 
 Source roadmap: `plans/subsystems/sessionless-ide-surface-corrective-addendum.md#7-milestones`
