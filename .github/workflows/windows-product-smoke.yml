@@ -1,0 +1,89 @@
+name: Windows product smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/codegg-cli/**'
+      - 'crates/codegg-client/**'
+      - 'src/core/instance.rs'
+      - 'src/core/transport/**'
+      - '.github/workflows/windows-product-smoke.yml'
+  push:
+    branches: [main, work/sandbox-platform-parity]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/codegg-cli/**'
+      - 'crates/codegg-client/**'
+      - 'src/core/instance.rs'
+      - 'src/core/transport/**'
+      - '.github/workflows/windows-product-smoke.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-product-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  daemon-cli:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the default CLI
+        run: cargo build --locked -p codegg-cli --bin codegg
+      - name: Connect twice to a disposable daemon over a named pipe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $suffix = [guid]::NewGuid().ToString('N')
+          $root = Join-Path $env:RUNNER_TEMP "codegg-product-$suffix"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:CODEGG_DAEMON_HOME = Join-Path $root 'daemon'
+          $endpoint = "npipe://codegg-product-$suffix"
+          $binary = (Resolve-Path './target/debug/codegg.exe').Path
+          $stdout = Join-Path $root 'daemon.stdout'
+          $stderr = Join-Path $root 'daemon.stderr'
+          $daemon = Start-Process -FilePath $binary -ArgumentList @('daemon', 'start', '--endpoint', $endpoint) -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+          try {
+            $daemonId = $null
+            for ($attempt = 0; $attempt -lt 60; $attempt++) {
+              $daemon.Refresh()
+              if ($daemon.HasExited) { throw "Daemon exited early with code $($daemon.ExitCode)" }
+              $status = (& $binary daemon status --endpoint $endpoint | Out-String)
+              if ($LASTEXITCODE -eq 0 -and $status -match '(?m)^\s*Daemon ID: (\S+)\s*$') {
+                $daemonId = $Matches[1]
+                if (-not $status.Contains("Endpoint: $endpoint")) { throw "Unexpected endpoint: $status" }
+                break
+              }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $daemonId) { throw 'Timed out waiting for a live daemon snapshot' }
+            $again = (& $binary daemon status --endpoint $endpoint | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $again -notmatch '(?m)^\s*Daemon ID: (\S+)\s*$') {
+              throw "Independent second client failed: $again"
+            }
+            if ($Matches[1] -cne $daemonId) { throw 'Second client saw a different daemon identity' }
+            if (-not $again.Contains("Endpoint: $endpoint")) { throw "Unexpected endpoint: $again" }
+          } catch {
+            Get-Content $stdout,$stderr -Tail 50 -ErrorAction SilentlyContinue
+            throw
+          } finally {
+            $daemon.Refresh()
+            # Windows daemon stop is not implemented. Clean up only the child started here.
+            if (-not $daemon.HasExited) {
+              $daemon.Kill()
+              if (-not $daemon.WaitForExit(10000)) { throw 'Disposable daemon did not exit' }
+            }
+            $daemon.Dispose()
+          }

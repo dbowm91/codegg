@@ -558,3 +558,86 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod strict_read_candidate {
+    use super::*;
+
+    // Candidate text only. No launch path may select it before native qualification.
+    fn compile(policy: &BackendPolicy) -> Result<String, &'static str> {
+        for root in policy
+            .read_roots
+            .iter()
+            .chain(&policy.read_dir_roots)
+            .chain(&policy.write_roots)
+            .chain(&policy.denied_roots)
+        {
+            let text = root.to_str().ok_or("non-UTF-8 policy path")?;
+            if !text.starts_with('/')
+                || text.split('/').skip(1).any(|part| {
+                    part.is_empty()
+                        || part == "."
+                        || part == ".."
+                        || part.chars().any(char::is_control)
+                })
+            {
+                return Err("expected a non-root normalized absolute policy path");
+            }
+        }
+
+        let mut profile =
+            String::from("(version 1)\n(allow default)\n(deny file-read*)\n(deny file-write*)\n");
+        for root in &policy.read_roots {
+            push_subpath(&mut profile, "allow", "file-read*", root);
+        }
+        for root in &policy.read_dir_roots {
+            let mut rule = String::new();
+            push_subpath(&mut rule, "allow", "file-read-metadata", root);
+            profile.push_str(&rule.replacen("(subpath ", "(literal ", 1));
+        }
+        for root in &policy.write_roots {
+            push_subpath(&mut profile, "allow", "file-write*", root);
+        }
+        for root in &policy.denied_roots {
+            push_subpath(&mut profile, "deny", "file-read*", root);
+            push_subpath(&mut profile, "deny", "file-write*", root);
+        }
+        Ok(profile)
+    }
+
+    #[test]
+    fn renders_distinct_rules_without_changing_the_shipped_profile() {
+        let paths = |path: &str| vec![std::path::PathBuf::from(path)];
+        let policy = BackendPolicy {
+            read_roots: paths("/fixture/repo"),
+            read_dir_roots: paths("/fixture"),
+            write_roots: paths("/fixture/repo/out"),
+            denied_roots: paths("/fixture/repo/private"),
+        };
+        assert_eq!(
+            compile(&policy).unwrap(),
+            concat!(
+                "(version 1)\n(allow default)\n(deny file-read*)\n(deny file-write*)\n",
+                "(allow file-read* (subpath \"/fixture/repo\"))\n",
+                "(allow file-read-metadata (literal \"/fixture\"))\n",
+                "(allow file-write* (subpath \"/fixture/repo/out\"))\n",
+                "(deny file-read* (subpath \"/fixture/repo/private\"))\n",
+                "(deny file-write* (subpath \"/fixture/repo/private\"))\n",
+            )
+        );
+        assert!(!sbpl_profile(&policy).contains("(deny file-read*)"));
+    }
+
+    #[test]
+    fn rejects_ambiguous_paths_instead_of_rendering_a_partial_candidate() {
+        for path in [
+            "", "/", "relative", "/a/../b", "/a/./b", "/a//b", "/a/", "/a\nb",
+        ] {
+            let policy = BackendPolicy {
+                read_roots: vec![path.into()],
+                ..Default::default()
+            };
+            assert!(compile(&policy).is_err(), "accepted {path:?}");
+        }
+    }
+}

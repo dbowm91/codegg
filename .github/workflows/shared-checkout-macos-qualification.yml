@@ -25,6 +25,7 @@ on:
   push:
     branches:
       - main
+      - work/sandbox-platform-parity
     paths:
       - '.github/workflows/shared-checkout-macos-qualification.yml'
       - 'docs/security-test-filters.toml'
@@ -143,6 +144,9 @@ jobs:
           python3 scripts/check_test_filter_execution.py --run -- \
             cargo test --locked -p codegg --test security_permission sandbox_containment -- --nocapture --test-threads=1 \
             | tee "$RUNNER_TEMP/shared-checkout-macos/sandbox_containment.log"
+
+      - name: Seatbelt strict-read candidate renderer
+        run: python3 scripts/check_test_filter_execution.py --run -- cargo test --locked -p codegg-sandbox --lib strict_read_candidate -- --nocapture
 
       # C005: the lane ran only `sandbox_containment`, so the members that
       # assert the resolved sandbox profile is threaded into the registry and

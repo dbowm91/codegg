@@ -357,3 +357,16 @@ tests = [
   "seatbelt_keeps_read_only_developer_tool_probes_operational",
 ]
 security = "Real Seatbelt write confinement, credential denial, setup refusal, and tool compatibility must execute; a green filter is not evidence by itself."
+
+
+[[filter]]
+workflow = ".github/workflows/shared-checkout-macos-qualification.yml"
+job = "macos-qualification"
+step = "Seatbelt strict-read candidate renderer"
+command = "cargo test --locked -p codegg-sandbox --lib strict_read_candidate -- --nocapture"
+filter = "strict_read_candidate"
+tests = [
+  "renders_distinct_rules_without_changing_the_shipped_profile",
+  "rejects_ambiguous_paths_instead_of_rendering_a_partial_candidate",
+]
+security = "The candidate renderer must preserve explicit deny precedence and refuse ambiguous inputs; text witnesses do not certify kernel enforcement."
