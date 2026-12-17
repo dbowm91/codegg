@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Milestone 019 — Lax provider inactivity defaults and stream-activity liveness
 
-Status: implemented
+Status: closed
 Repository baseline: `65c9cddef`
 
 Source roadmap: `plans/subsystems/harness-usability-and-provider-resilience-roadmap.md#7-milestones`

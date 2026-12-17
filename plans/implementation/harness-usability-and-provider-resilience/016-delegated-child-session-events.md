@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Milestone 016 — Delegated child session event persistence
 
-Status: implemented
+Status: closed
 Repository baseline: `b2a08b80a`
 
 Source roadmap: `plans/subsystems/harness-usability-and-provider-resilience-roadmap.md#7-milestones`

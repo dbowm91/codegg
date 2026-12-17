@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Milestone 018 — Agent tool usability fixes from agentfindings
 
-Status: implemented
+Status: closed
 Repository baseline: `b2a08b80a`
 
 Source roadmap: `plans/subsystems/harness-usability-and-provider-resilience-roadmap.md#7-milestones`

@@ -1,6 +1,6 @@
 # Harness Usability and Provider Resilience Milestone 014 — Research child authority, report contract, and timeout
 
-Status: implemented
+Status: closed
 Repository baseline: `b2a08b80a`
 
 Source roadmap: `plans/subsystems/harness-usability-and-provider-resilience-roadmap.md#7-milestones`

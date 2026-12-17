@@ -301,12 +301,12 @@ honestly rather than claimed.
 | 011 | closed | `plans/implementation/harness-usability-and-provider-resilience/011-shared-runtime-preference-revision.md` | `plans/closure/harness-usability-and-provider-resilience/011-status.md` | — |
 | 012 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/012-delegated-child-approval-inheritance-and-human-channel.md` | `plans/closure/harness-usability-and-provider-resilience/012-status.md` | Implementation `f6efc7fbd`; clean WP B attempt 4 at `f3c09ff4d` passed |
 | 013 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/013-pre-output-stream-error-retry.md` | `plans/closure/harness-usability-and-provider-resilience/013-status.md` | Implementation `f3c09ff4d`; canonical pre-output stream error transient retry; clean WP B attempt 4 passed |
-| 014 | active | `plans/implementation/harness-usability-and-provider-resilience/014-research-child-authority-report-and-timeout.md` | — | WP C iteration 1 research evidence children denied tools and hit the 120 s child timeout; research report validation discarded a Markdown answer |
-| 015 | active | `plans/implementation/harness-usability-and-provider-resilience/015-relative-allowed-paths-and-redaction.md` | — | WP C iteration 1 relative `allowed_paths: ["."]` became child root `.` and corrupted fetched output as `<workspace>` |
-| 016 | active | `plans/implementation/harness-usability-and-provider-resilience/016-delegated-child-session-events.md` | — | WP C iteration 1 recorded 56 delegated-child `session_events` foreign-key failures |
-| 017 | active | `plans/implementation/harness-usability-and-provider-resilience/017-sandbox-helper-diagnostic.md` | — | WP C iteration 1 missing `codegg-sandbox-helper` left bash/python_script unusable; error lacked a build hint |
-| 018 | active | `plans/implementation/harness-usability-and-provider-resilience/018-agent-tool-usability-fixes.md` | — | WP C iteration 1 `agentfindings.md` tool usability defects (grep noise, apply_patch wording, verbose task/tool_search, present hint, todo ids) |
-| 019 | active | `plans/implementation/harness-usability-and-provider-resilience/019-lax-provider-inactivity-defaults-and-stream-activity.md` | — | WP C iteration 2: eight pre-output 300 s first-event timeouts and one 180 s post-output inter-event timeout; defaults become 30 minutes and stream activity restarts the wait |
+| 014 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/014-research-child-authority-report-and-timeout.md` | `plans/closure/harness-usability-and-provider-resilience/014-status.md` | Implementation `65c9cddef`; research children authorized and ran past 120 s in WP C iteration 3; JSON report contract with Markdown fallback |
+| 015 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/015-relative-allowed-paths-and-redaction.md` | `plans/closure/harness-usability-and-provider-resilience/015-status.md` | Implementation `65c9cddef`; relative allowed paths resolve against the workspace root, scheduler fails closed, redaction skips degenerate paths |
+| 016 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/016-delegated-child-session-events.md` | `plans/closure/harness-usability-and-provider-resilience/016-status.md` | Implementation `65c9cddef`; `ensure_delegated_child` creates the child row before events; no FK warnings in iteration-2/3 logs |
+| 017 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/017-sandbox-helper-diagnostic.md` | `plans/closure/harness-usability-and-provider-resilience/017-status.md` | Implementation `65c9cddef`; missing-helper error names the build command; driver stages the helper and iteration 3 has no missing-helper error |
+| 018 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/018-agent-tool-usability-fixes.md` | `plans/closure/harness-usability-and-provider-resilience/018-status.md` | Implementation `65c9cddef`; grep skips `.git`/`.codegg`/binary, concise task/tool_search output, present hint, todo-id regression test; iteration 3 does not repeat these findings |
+| 019 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/019-lax-provider-inactivity-defaults-and-stream-activity.md` | `plans/closure/harness-usability-and-provider-resilience/019-status.md` | Implementation `0cd933953`; 1,800,000 ms defaults and `StreamActivity`; clean WP C iteration 3 completed in 1,778,235 ms with zero timeouts and `agentfindings.md` |
 
 ## Source verification
 
@@ -341,3 +341,8 @@ Row 019 registered active 2026-12-17 against baseline `65c9cddef` and the preser
 receipt under
 `/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-c-agentfindings/iteration-2/`;
 ADR-0099 accepted 2026-12-17 supersedes ADR-0095 default values and adds stream-activity liveness.
+Rows 014-019 verified closed 2026-12-17 against implementation commits `65c9cddef` (014-018) and
+`0cd933953` plus doc citation sync `2d3f0a683` (019), the closure records under
+`plans/closure/harness-usability-and-provider-resilience/`, and the clean WP C iteration 3 receipt
+under `/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-c-agentfindings/iteration-3/`;
+row 009 updated active with WP C iteration 3 completed and iteration 4 pending.
