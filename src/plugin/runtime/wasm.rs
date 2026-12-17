@@ -654,8 +654,8 @@ mod tests {
     async fn valid_empty_module_is_compiled_and_rejected_for_missing_memory() {
         let dir = tempfile::tempdir().unwrap();
         let module_path = dir.path().join("empty.wasm");
-        // A valid Wasm v1 header with no sections or exports.
-        std::fs::write(&module_path, b"\0asm\x01\0\0\0").unwrap();
+        let empty_wasm_v1 = b"\0asm\x01\0\0\0";
+        std::fs::write(&module_path, empty_wasm_v1).unwrap();
         let runtime = WasmRuntime::with_defaults(WasmRuntimeSpec {
             module_path,
             timeout_ms: Some(10_000),
