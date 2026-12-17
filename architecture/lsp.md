@@ -228,6 +228,23 @@ be added as a client-controlled LSP request field. The native qualification
 must exercise a completed duplex LSP exchange and host-proc denial, plus
 refusal before target execution on a host with restricted user namespaces.
 
+#### macOS parity prerequisites
+
+Constrained macOS turns currently get no LSP service. This is not a Seatbelt
+availability check: the live process owner requires Linux protected mounts and
+process isolation, and verifies a Bubblewrap setup receipt. The finite Seatbelt
+launcher is not a substitute for that live launch contract. The current
+Seatbelt profile also allows general host reads outside its sensitive-path
+deny set.
+
+Before enabling constrained macOS LSP, qualify the required read and write
+policy through the native helper. The live owner must verify the selected
+helper's setup result, preserve supervised pipes, carry the immutable workspace
+and profile into restarts, and refuse unavailable required capabilities without
+falling back to the daemon-wide service. Native macOS qualification must cover
+a duplex exchange, restart, shutdown and descendant cleanup, and setup refusal
+before any server target starts.
+
 ### Tier 1 vs Tier 2 compatibility
 
 The `compatibility.rs` module defines explicit, data-driven profiles per
