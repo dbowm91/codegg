@@ -296,11 +296,11 @@ honestly rather than claimed.
 | 006 | closed | `plans/implementation/harness-usability-and-provider-resilience/006-subagent-and-execution-autonomy.md` | `plans/closure/harness-usability-and-provider-resilience/006-status.md` | — |
 | 007 | closed | `plans/implementation/harness-usability-and-provider-resilience/007-approval-policy-and-live-mode.md` | `plans/closure/harness-usability-and-provider-resilience/007-status.md` | — |
 | 008 | closed | `plans/implementation/harness-usability-and-provider-resilience/008-model-display-and-picker.md` | `plans/closure/harness-usability-and-provider-resilience/008-status.md` | — |
-| 009 | active | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | WP A and WP D passed (WP D clean receipt at `149615625`); WP B attempt 2 failed on a delegated-child approval wait corrected by M012; attempt 3 confirmed the child fix but hit a permanent pre-output `provider_stream` error corrected by active M013; WP B attempt 4 and WP C pending |
+| 009 | active | `plans/implementation/harness-usability-and-provider-resilience/009-live-acceptance-and-agentfindings.md` | — | WP A, WP D and WP B passed (WP B clean attempt 4 receipt at `f3c09ff4d`); WP C exact `agentfindings` prompt iterations pending |
 | 010 | closed | `plans/implementation/harness-usability-and-provider-resilience/010-durable-provider-registration-and-openscale-reasoning-wire.md` | `plans/closure/harness-usability-and-provider-resilience/010-status.md` | — |
 | 011 | closed | `plans/implementation/harness-usability-and-provider-resilience/011-shared-runtime-preference-revision.md` | `plans/closure/harness-usability-and-provider-resilience/011-status.md` | — |
-| 012 | active | `plans/implementation/harness-usability-and-provider-resilience/012-delegated-child-approval-inheritance-and-human-channel.md` | — | Corrective for WP B attempt 2 delegated-child approval wait |
-| 013 | active | `plans/implementation/harness-usability-and-provider-resilience/013-pre-output-stream-error-retry.md` | — | Corrective for WP B attempt 3 pre-output `provider_stream` event classified permanent; canonical `error` becomes transient `ProviderError::Stream` |
+| 012 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/012-delegated-child-approval-inheritance-and-human-channel.md` | `plans/closure/harness-usability-and-provider-resilience/012-status.md` | Implementation `f6efc7fbd`; clean WP B attempt 4 at `f3c09ff4d` passed |
+| 013 | closed 2026-12-17 | `plans/implementation/harness-usability-and-provider-resilience/013-pre-output-stream-error-retry.md` | `plans/closure/harness-usability-and-provider-resilience/013-status.md` | Implementation `f3c09ff4d`; canonical pre-output stream error transient retry; clean WP B attempt 4 passed |
 
 ## Source verification
 
@@ -323,3 +323,8 @@ Row 012 registered active 2026-12-16 against repository baseline `592a86081` and
 attempt 2 receipt; row 009 updated to record the WP B delegated-child approval failure pending M012.
 Row 013 registered active 2026-12-17 against repository baseline `f6efc7fbd` and the preserved WP B
 attempt 3 receipt; row 009 updated to record the attempt 3 pre-output provider stream error pending M013.
+Rows 012 and 013 verified closed 2026-12-17 against implementation commits `f6efc7fbd` and
+`f3c09ff4d`, the closure records under `plans/closure/harness-usability-and-provider-resilience/`,
+and the clean WP B attempt 4 receipt under
+`/Users/davidbowman/projects/screenshots/workorder2/receipts/009-live-acceptance/wp-b-subagent/`;
+row 009 updated active with WP A, WP B and WP D passed and WP C pending.

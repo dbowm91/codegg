@@ -1,8 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 013 — Pre-output canonical stream error retry
 
-Status: active
+Status: closed
 
-Closure record: pending — `plans/closure/harness-usability-and-provider-resilience/013-status.md` (to be written after clean WP B evidence)
+Closure record: `plans/closure/harness-usability-and-provider-resilience/013-status.md`
 
 Repository baseline: `work/workorder2-20261215` at `f6efc7fbd`
 

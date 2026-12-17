@@ -1,8 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 012 — Delegated child approval inheritance and fail-closed human channel
 
-Status: active
+Status: closed
 
-Closure record: pending — `plans/closure/harness-usability-and-provider-resilience/012-status.md` (to be written after clean WP B evidence)
+Closure record: `plans/closure/harness-usability-and-provider-resilience/012-status.md`
 
 Repository baseline: `work/workorder2-20261215` at `592a86081`
 
