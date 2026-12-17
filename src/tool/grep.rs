@@ -68,7 +68,7 @@ impl Tool for GrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search file contents using regular expressions. Results are bounded pages of rendered lines (including context): `offset` is zero-based, `limit` defaults to 200 and is capped at 1000, and each response is capped at 16 KiB. Use `next_offset` to continue. `read` sees ignored files; discovery skips them unless include_ignored:true. Note: `.codegg/test-runs/*` may be gitignored — use include_ignored:true or read directly. Hits render `path:line:text`, context renders `path:line- text` (grep-style, not diff deletions)."
+        "Search file contents using regular expressions. Results are bounded pages of rendered lines (including context): `offset` is zero-based, `limit` defaults to 200 and is capped at 1000, and each response is capped at 16 KiB. Use `next_offset` to continue. `read` sees ignored files; discovery skips them unless include_ignored:true. `.git` and `.codegg` internals and binary files are always skipped, even with include_ignored:true. Hits render `path:line:text`, context renders `path:line- text` (grep-style, not diff deletions)."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -195,12 +195,29 @@ impl Tool for GrepTool {
             validate_path(search_path, &allowed_root)?
         };
 
+        let filter_root = canonical_search.clone();
         let walk = WalkBuilder::new(&canonical_search)
             .hidden(false)
             .git_ignore(!include_ignored)
             .git_exclude(!include_ignored)
             .ignore(!include_ignored)
             .follow_links(false)
+            .filter_entry(move |entry| {
+                let path = entry.path();
+                if path == filter_root.as_path() {
+                    return true;
+                }
+                let Ok(relative) = path.strip_prefix(&filter_root) else {
+                    return true;
+                };
+                !relative.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::Normal(name)
+                            if name == ".git" || name == ".codegg"
+                    )
+                })
+            })
             .build();
 
         let canonical_search = canonical_search.clone();
@@ -289,6 +306,7 @@ impl Tool for GrepTool {
         }
 
         let files_skipped = metrics.files_skipped.load(Ordering::Relaxed);
+        let binary_skipped = metrics.binary_skipped.load(Ordering::Relaxed);
         tracing::debug!(
             worker_count = metrics.worker_count,
             blocking_tasks = metrics.blocking_tasks_created.load(Ordering::Relaxed),
@@ -326,6 +344,9 @@ impl Tool for GrepTool {
             result.push_str(&format!(
                 "\n\n[{files_skipped} file(s) skipped: unreadable]"
             ));
+        }
+        if binary_skipped > 0 {
+            result.push_str(&format!("\n\n[{binary_skipped} binary file(s) skipped]"));
         }
         Ok(result)
     }
@@ -409,12 +430,29 @@ fn utf8_prefix(value: &str, max_bytes: usize) -> &str {
 /// Best-effort count of files hidden by gitignore.
 fn count_ignored_files(canonical_search: &std::path::Path, unrestricted: bool) -> usize {
     fn count_with(canonical_search: &std::path::Path, unrestricted: bool, ignored: bool) -> usize {
+        let filter_root = canonical_search.to_path_buf();
         let walk = WalkBuilder::new(canonical_search)
             .hidden(false)
             .git_ignore(!ignored)
             .git_exclude(!ignored)
             .ignore(!ignored)
             .follow_links(false)
+            .filter_entry(move |entry| {
+                let path = entry.path();
+                if path == filter_root.as_path() {
+                    return true;
+                }
+                let Ok(relative) = path.strip_prefix(&filter_root) else {
+                    return true;
+                };
+                !relative.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::Normal(name)
+                            if name == ".git" || name == ".codegg"
+                    )
+                })
+            })
             .build();
         let mut count = 0usize;
         for entry in walk.take(MAX_WALK_ENTRIES) {
@@ -556,6 +594,7 @@ struct SearchMetrics {
     max_active_workers: AtomicUsize,
     context_reads: AtomicUsize,
     files_skipped: AtomicUsize,
+    binary_skipped: AtomicUsize,
 }
 
 impl SearchMetrics {
@@ -567,6 +606,7 @@ impl SearchMetrics {
             max_active_workers: AtomicUsize::new(0),
             context_reads: AtomicUsize::new(0),
             files_skipped: AtomicUsize::new(0),
+            binary_skipped: AtomicUsize::new(0),
         }
     }
 
@@ -697,6 +737,19 @@ fn search_batch(
     Ok(results)
 }
 
+/// A NUL byte in the leading bytes means the file is binary, not text.
+fn is_binary_file(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0u8; 8192];
+    let Ok(read) = file.read(&mut buffer) else {
+        return false;
+    };
+    buffer[..read].contains(&0)
+}
+
 fn search_file(
     path: &Path,
     matcher: &RegexMatcher,
@@ -704,6 +757,10 @@ fn search_file(
     control: Arc<SearchControl>,
     metrics: &SearchMetrics,
 ) -> Option<FileSearchResult> {
+    if is_binary_file(path) {
+        metrics.binary_skipped.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
     let mut searcher = Searcher::new();
     let mut sink = GrepSink::new(Arc::clone(&control));
     if let Err(error) = searcher.search_path(matcher, path, &mut sink) {
@@ -1065,6 +1122,46 @@ mod tests {
         assert!(output.contains("line excerpt clipped"), "{output}");
         assert!(output.contains("truncated: true"), "{output}");
         assert!(!output.contains("next_offset="), "{output}");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn grep_skips_codegg_git_and_binary_files() {
+        let directory = tempdir().unwrap();
+        fs::create_dir_all(directory.path().join("src")).unwrap();
+        fs::create_dir_all(directory.path().join(".codegg")).unwrap();
+        fs::create_dir_all(directory.path().join(".git")).unwrap();
+        fs::write(
+            directory.path().join("src/main.rs"),
+            "needle
+",
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join(".codegg/artifact.json"),
+            "needle
+",
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join(".git/index"),
+            "needle
+",
+        )
+        .unwrap();
+        let mut binary = b"needle\0binary".to_vec();
+        binary.extend_from_slice(b"\n");
+        fs::write(directory.path().join("blob.bin"), binary).unwrap();
+
+        let tool = GrepTool::new().with_allowed_root(directory.path().to_path_buf());
+        let output = tool
+            .execute(json!({"pattern": "needle", "include_ignored": true}))
+            .await
+            .expect("grep runs");
+        assert!(output.contains("src/main.rs"), "{output}");
+        assert!(!output.contains(".codegg"), "{output}");
+        assert!(!output.contains(".git"), "{output}");
+        assert!(!output.contains("blob.bin"), "{output}");
+        assert!(output.contains("binary file(s) skipped"), "{output}");
     }
 
     #[test]

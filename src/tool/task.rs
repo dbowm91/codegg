@@ -479,6 +479,51 @@ pub enum AgentOrchestrationOwner {
     Run { run_id: AgentRunId },
 }
 
+fn resolve_allowed_path_entry(
+    workspace_root: Option<&std::path::Path>,
+    entry: &str,
+) -> Result<String, String> {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() || trimmed == "." {
+        return Err(
+            "allowed_paths entries must name a directory (use an absolute path or a workspace-relative path, not '.' or '')"
+                .to_string(),
+        );
+    }
+    let path = std::path::Path::new(trimmed);
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let Some(root) = workspace_root else {
+            return Err("relative allowed_paths require a task workspace root".to_string());
+        };
+        root.join(path)
+    };
+    let normalized = normalize_lexical_path(&candidate);
+    if let Some(root) = workspace_root {
+        let root_normalized = normalize_lexical_path(root);
+        if !normalized.starts_with(&root_normalized) {
+            return Err("child allowed_paths exceed the workspace root".to_string());
+        }
+    }
+    Ok(normalized.to_string_lossy().into_owned())
+}
+
+fn normalize_lexical_path(path: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut normalized = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 fn next_durable_depth(parent_depth: Option<u32>, max_depth: u32) -> Result<u32, String> {
     let depth = parent_depth.map_or(1, |depth| depth.saturating_add(1));
     if depth > max_depth {
@@ -1709,6 +1754,18 @@ impl TaskTool {
     pub fn with_parent_allowed_paths(mut self, paths: Vec<String>) -> Self {
         self.parent_allowed_paths = paths;
         self
+    }
+
+    fn resolve_child_path(&self, entry: &str) -> Result<String, ToolError> {
+        resolve_allowed_path_entry(self.workspace_root.as_deref(), entry)
+            .map_err(ToolError::Execution)
+    }
+
+    fn resolve_allowed_paths(&self, requested: Vec<String>) -> Result<Vec<String>, ToolError> {
+        requested
+            .iter()
+            .map(|entry| self.resolve_child_path(entry))
+            .collect()
     }
 
     pub fn with_workspace_root(mut self, root: Option<std::path::PathBuf>) -> Self {
@@ -3494,7 +3551,7 @@ impl TaskTool {
                 self.denied_tools.clone()
             };
 
-            let allowed_paths: Vec<String> = input["allowed_paths"]
+            let raw_allowed_paths: Vec<String> = input["allowed_paths"]
                 .as_array()
                 .map(|a| {
                     a.iter()
@@ -3502,14 +3559,15 @@ impl TaskTool {
                         .collect()
                 })
                 .unwrap_or_default();
-
+            let allowed_paths = self.resolve_allowed_paths(raw_allowed_paths)?;
             let allowed_paths = if self.parent_allowed_paths.is_empty() {
                 allowed_paths
             } else if allowed_paths.is_empty() {
                 self.parent_allowed_paths.clone()
             } else {
+                let parent_scope = self.resolve_allowed_paths(self.parent_allowed_paths.clone())?;
                 if allowed_paths.iter().any(|requested| {
-                    !self.parent_allowed_paths.iter().any(|parent| {
+                    !parent_scope.iter().any(|parent| {
                         requested == parent || requested.starts_with(&format!("{parent}/"))
                     })
                 }) {
@@ -3835,20 +3893,17 @@ impl TaskTool {
                         Vec::new(),
                     )
                     .await;
+                let _ = (task_id, &submitted);
                 if let Some((durable_task_id, durable_run_id)) = durable_ids {
                     return Ok(format!(
-                        "Task queued\nTask: {}\nRun: {}\nStatus: queued\nPlacement rationale: {}\nCompatibility task: #{}\nScheduler job: {}",
+                        "Task queued\nTask: {}\nRun: {}\nStatus: queued\nPlacement rationale: {}",
                         durable_task_id,
                         durable_run_id,
                         placement_rationale(&placement),
-                        task_id,
-                        submitted.job_id
                     ));
                 }
                 return Ok(format!(
-                    "Task #{} queued as scheduler job {}\nPlacement rationale: {}",
-                    task_id,
-                    submitted.job_id,
+                    "Task queued\nPlacement rationale: {}",
                     placement_rationale(&placement)
                 ));
             }
@@ -5596,6 +5651,18 @@ mod tests {
             snapshot.contains("PROBE_OK"),
             "the timeout snapshot carries the recorded result, got: {snapshot}"
         );
+    }
+
+    #[test]
+    fn relative_allowed_paths_resolve_against_workspace_root() {
+        let root = std::path::Path::new("/tmp/task-workspace");
+        assert_eq!(
+            resolve_allowed_path_entry(Some(root), "src").expect("relative path resolves"),
+            "/tmp/task-workspace/src"
+        );
+        assert!(resolve_allowed_path_entry(Some(root), ".").is_err());
+        assert!(resolve_allowed_path_entry(Some(root), "../outside").is_err());
+        assert!(resolve_allowed_path_entry(None, "src").is_err());
     }
 
     #[test]

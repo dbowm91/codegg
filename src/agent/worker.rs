@@ -1837,7 +1837,7 @@ async fn execute_agent_task(
     agents: Arc<Vec<Agent>>,
     provider_registry: Arc<ProviderRegistry>,
     config: Arc<Config>,
-    _session_store: Arc<SessionStore>,
+    session_store: Arc<SessionStore>,
     pool: Option<SqlitePool>,
     subagent_pool: Arc<SubAgentPool>,
     child_cancel_tx: tokio::sync::watch::Sender<bool>,
@@ -1899,6 +1899,15 @@ async fn execute_agent_task(
         crate::agent::AgentRuntimeKind::Research | crate::agent::AgentRuntimeKind::SecurityReview
     ) {
         let mut cancellation_rx = child_cancel_rx.clone();
+        let specialized_authority = crate::agent::specialized_runtime::SpecializedChildAuthority {
+            workspace_id: request.workspace_id.clone(),
+            workspace_locks: request.workspace_locks.clone(),
+            parent_sandbox_profile: request.parent_sandbox_profile,
+            parent_approval_mode: request.parent_approval_mode,
+            process_admission: request.process_admission.clone(),
+            writer_fence: request.writer_fence.clone(),
+            execution_audit: request.execution_audit.clone(),
+        };
         let preparation = crate::agent::specialized_runtime::prepare_delegated(
             profile.runtime_kind.clone(),
             scheduler_admitted,
@@ -1907,6 +1916,7 @@ async fn execute_agent_task(
             request.workspace_root.as_deref(),
             Some(&subagent_pool),
             &profile.resolved_model,
+            &specialized_authority,
             specialized_cancellation.clone(),
         );
         tokio::pin!(preparation);
@@ -2340,6 +2350,19 @@ async fn execute_agent_task(
         .as_ref()
         .map(|parent_id| format!("{}-sub-{}", parent_id, request.task_id))
         .unwrap_or_else(|| format!("subagent-{}", request.task_id));
+    if let Some(parent_id) = request.parent_id.as_deref() {
+        if let Err(error) = session_store
+            .ensure_delegated_child(parent_id, &subagent_session_id)
+            .await
+        {
+            tracing::warn!(
+                parent_id,
+                child_session_id = %subagent_session_id,
+                error = %error,
+                "delegated child session row was not established; tool session events may not persist"
+            );
+        }
+    }
     let subagent_session_id_for_context = subagent_session_id.clone();
     let workspace_root = request
         .workspace_root

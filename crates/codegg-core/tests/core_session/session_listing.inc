@@ -35,6 +35,35 @@ async fn create_action(sessions: &SessionStore, project: &str, title: &str) -> S
         .expect("create action session")
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn ensure_delegated_child_converges_under_its_parent() {
+    let sessions = SessionStore::new(pool().await);
+    let parent = sessions
+        .create_with_origin(
+            session_input("/tmp/s016-parent", "Parent"),
+            SessionOrigin::Explicit,
+        )
+        .await
+        .expect("create parent session");
+    let child_id = format!("{}-sub-7", parent.id);
+    let first = sessions
+        .ensure_delegated_child(&parent.id, &child_id)
+        .await
+        .expect("child row is created");
+    let second = sessions
+        .ensure_delegated_child(&parent.id, &child_id)
+        .await
+        .expect("child row converges");
+    assert_eq!(first.id, child_id);
+    assert_eq!(second.id, child_id);
+    assert_eq!(second.parent_id.as_deref(), Some(parent.id.as_str()));
+    assert_eq!(second.project_id, parent.project_id);
+    assert!(sessions
+        .ensure_delegated_child("missing-parent", "missing-child")
+        .await
+        .is_err());
+}
+
 async fn assert_still_hidden(sessions: &SessionStore, project: &str, id: &str) {
     let listed = sessions.list(project, 50).await.expect("list project");
     assert!(

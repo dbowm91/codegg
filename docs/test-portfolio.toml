@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19548
+ceiling = 19558
 banked_on = "2026-12-17"
-banked_at = "f6efc7fbdd7ab59c14b6d5b4bef6085998678ea0"
-reason = "M013 adds focused wire stream-error and provider-turn pre-output retry tests"
+banked_at = "b2a08b80acc2a6839ae8ce22cd04231790af4b69"
+reason = "M014-M018 add focused tests for research child authority, report extraction/fallback, relative allowed paths, delegated child session events, sandbox helper diagnostic, grep filtering, and tool usability"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

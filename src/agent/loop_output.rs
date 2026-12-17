@@ -54,7 +54,7 @@ pub(super) fn redact_local_paths(
         (local_paths.0.as_deref(), "<workspace>"),
         (local_paths.1.as_deref(), "<home>"),
     ] {
-        if let Some(path) = path.filter(|path| !path.is_empty()) {
+        if let Some(path) = path.filter(|path| is_redactable_local_path(path)) {
             if let Cow::Owned(replaced) = replace_path_prefixes(&result, path, replacement) {
                 result = Cow::Owned(replaced);
             }
@@ -69,6 +69,12 @@ pub(super) fn redact_local_paths(
 
     result.into_owned()
 }
+fn is_redactable_local_path(path: &str) -> bool {
+    let path = path.trim();
+    let path = std::path::Path::new(path);
+    path.is_absolute() && path.components().count() >= 2
+}
+
 fn replace_path_prefixes<'a>(input: &'a str, path: &str, replacement: &str) -> Cow<'a, str> {
     let mut output = String::with_capacity(input.len());
     let mut copied_until = 0;
@@ -149,6 +155,13 @@ mod tests {
     fn local_path_redaction_ignores_empty_paths() {
         let paths = (Some(String::new()), Some(String::new()));
         assert_eq!(redact_local_paths("plain text", &paths), "plain text");
+    }
+
+    #[test]
+    fn local_path_redaction_ignores_degenerate_relative_paths() {
+        let paths = (Some(".".to_string()), Some("/".to_string()));
+        let input = "The answer. Another sentence; fetch / etc.";
+        assert_eq!(redact_local_paths(input, &paths), input);
     }
 
     #[test]

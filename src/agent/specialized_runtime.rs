@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::agent::definition::AgentRuntimeKind;
 use crate::agent::r#loop::AgentLoopTerminalOutput;
@@ -23,7 +22,19 @@ use crate::security::runtime::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub const MAX_CHILD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Parent authority a host-coordinated specialist child inherits; every field
+/// defaults to the fail-closed value.
+#[derive(Debug, Clone, Default)]
+pub struct SpecializedChildAuthority {
+    pub workspace_id: Option<codegg_core::workspace::WorkspaceId>,
+    pub workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
+    pub parent_sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
+    pub parent_approval_mode: Option<codegg_core::approval::ApprovalMode>,
+    pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
+    pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
+    pub execution_audit: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
+}
+
 pub const MAX_CHILD_TOOL_CALLS: usize = 24;
 
 #[derive(Debug, Clone)]
@@ -131,6 +142,7 @@ pub async fn prepare_delegated(
     workspace: Option<&std::path::Path>,
     pool: Option<&Arc<SubAgentPool>>,
     parent_model: &str,
+    authority: &SpecializedChildAuthority,
     cancellation: CancellationToken,
 ) -> Result<Option<PreparedSpecializedRuntime>, SpecializedRuntimeStageError> {
     if !matches!(
@@ -195,6 +207,7 @@ pub async fn prepare_delegated(
                 session_id,
                 workspace,
                 parent_model,
+                authority,
                 cancellation,
             )
             .await
@@ -217,6 +230,7 @@ pub async fn coordinate_research(
     session_id: &str,
     workspace: &std::path::Path,
     parent_model: &str,
+    authority: &SpecializedChildAuthority,
 ) -> Result<ResearchEvidenceLedger, AppError> {
     coordinate_research_cancellable(
         plan,
@@ -224,6 +238,7 @@ pub async fn coordinate_research(
         session_id,
         workspace,
         parent_model,
+        authority,
         CancellationToken::new(),
     )
     .await
@@ -235,6 +250,7 @@ async fn coordinate_research_cancellable(
     session_id: &str,
     workspace: &std::path::Path,
     parent_model: &str,
+    authority: &SpecializedChildAuthority,
     cancellation: CancellationToken,
 ) -> Result<ResearchEvidenceLedger, AppError> {
     if cancellation.is_cancelled() {
@@ -249,21 +265,8 @@ async fn coordinate_research_cancellable(
         });
     };
 
-    // Evidence children are independent read-only gathers over disjoint
-    // scopes, so they are fanned out concurrently instead of run one after the
-    // other. Running them sequentially made coordination cost the *sum* of the
-    // children: with `MAX_CHILD_TASKS` children each allowed the full
-    // `MAX_CHILD_TIMEOUT`, a turn could sit silent for three times that before
-    // the agent loop even started, which read as "research is broken" rather
-    // than "research is working". Fanned out, coordination costs the *slowest*
-    // child instead, and all children are visible at once because the worker
-    // publishes `SubagentStarted`/`SubagentProgress` for each.
-    //
-    // Each child keeps its own `MAX_CHILD_TIMEOUT` budget and still contributes
-    // exactly one report, so a hung or failing child degrades to a failed
-    // report instead of stalling the others. Results come back in plan order,
-    // so ledger aggregation stays deterministic and identical to the previous
-    // sequential behavior.
+    // Fan out independent read-only children concurrently; each is bounded by
+    // its tool budget and the parent cancellation token, not a shared deadline.
     let pool = Arc::clone(pool);
     let children: Vec<_> = plan
         .tasks
@@ -274,6 +277,7 @@ async fn coordinate_research_cancellable(
             let session_id = session_id.to_string();
             let workspace = workspace.to_path_buf();
             let parent_model = parent_model.to_string();
+            let authority = authority.clone();
             let cancellation = cancellation.child_token();
             let child = async move {
                 run_research_child(
@@ -282,6 +286,7 @@ async fn coordinate_research_cancellable(
                     &session_id,
                     &workspace,
                     &parent_model,
+                    &authority,
                     cancellation,
                 )
                 .await
@@ -303,9 +308,10 @@ async fn coordinate_research_cancellable(
 ///
 /// This is the seam that keeps coordination cost at the *slowest* child rather
 /// than the sum of all of them. It deliberately does not sequence the jobs and
-/// does not apply a shared deadline: each child owns its own timeout, so a hung
-/// child degrades to a failed report instead of stalling its siblings, and the
-/// returned vector stays dense and ordered for deterministic aggregation.
+/// does not apply a shared deadline: each child owns its own tool budget and
+/// cancellation, so a failing child degrades to a failed report instead of
+/// stalling its siblings, and the returned vector stays dense and ordered for
+/// deterministic aggregation.
 async fn fan_out_children<T, F, Fut>(jobs: Vec<F>) -> Vec<T>
 where
     F: FnOnce() -> Fut,
@@ -314,36 +320,15 @@ where
     futures_util::future::join_all(jobs.into_iter().map(|job| job())).await
 }
 
-/// Dispatch one bounded evidence child and convert any outcome — success,
-/// malformed report, dispatch error, or timeout — into exactly one report so
-/// the caller can fan out siblings without one child stalling the others.
-async fn run_research_child(
-    pool: &SubAgentPool,
+fn research_child_request(
     task: &runtime::ResearchTask,
+    task_id: u64,
     session_id: &str,
     workspace: &std::path::Path,
     parent_model: &str,
-    cancellation: CancellationToken,
-) -> ResearchEvidenceReport {
-    let task_id = pool
-        .task_store()
-        .lock()
-        .await
-        .create_task(
-            format!("research evidence: {}", task.id),
-            child_prompt(task),
-            "general".into(),
-            Some(session_id.into()),
-            vec![
-                "apply_patch".into(),
-                "write_file".into(),
-                "edit".into(),
-                "task".into(),
-            ],
-            vec![workspace.to_string_lossy().into_owned()],
-        )
-        .await;
-    let request = SubAgentRequest {
+    authority: &SpecializedChildAuthority,
+) -> SubAgentRequest {
+    SubAgentRequest {
         task_id,
         child_instance_id: String::new(),
         originating_turn_id: None,
@@ -366,42 +351,72 @@ async fn run_research_child(
         parent_model: Some(parent_model.into()),
         workspace_root: Some(workspace.to_path_buf()),
         default_working_directory: None,
-        workspace_id: None,
-        workspace_locks: None,
-        // Research children inherit the parent WorkspaceWrite
-        // ceiling by default; read-only evidence work narrows further
-        // in the worker.
-        parent_sandbox_profile: None,
-        parent_approval_mode: None,
+        workspace_id: authority.workspace_id.clone(),
+        workspace_locks: authority.workspace_locks.clone(),
+        // Research children inherit the parent ceiling and narrow further in
+        // the worker.
+        parent_sandbox_profile: authority.parent_sandbox_profile,
+        parent_approval_mode: authority.parent_approval_mode,
         sandbox_profile: None,
-        process_admission: None,
-        writer_fence: None,
-        // This path binds no actor, so the child's write
-        // stays unattributed.
-        execution_audit: None,
-    };
-    let child_cancellation = cancellation;
-    let result = tokio::time::timeout(
-        MAX_CHILD_TIMEOUT,
-        pool.spawner()
-            .send_and_wait_cancellable(request, child_cancellation.clone()),
-    )
-    .await;
-    if result.is_err() {
-        child_cancellation.cancel();
+        process_admission: authority.process_admission.clone(),
+        writer_fence: authority.writer_fence.clone(),
+        execution_audit: authority.execution_audit.clone(),
     }
-    match result {
-        Ok(Ok(SubAgentResult {
+}
+
+/// Dispatch one bounded evidence child and convert any outcome — success,
+/// malformed report, or dispatch error — into exactly one report so the
+/// caller can fan out siblings without one child stalling the others.
+async fn run_research_child(
+    pool: &SubAgentPool,
+    task: &runtime::ResearchTask,
+    session_id: &str,
+    workspace: &std::path::Path,
+    parent_model: &str,
+    authority: &SpecializedChildAuthority,
+    cancellation: CancellationToken,
+) -> ResearchEvidenceReport {
+    let task_id = pool
+        .task_store()
+        .lock()
+        .await
+        .create_task(
+            format!("research evidence: {}", task.id),
+            child_prompt(task),
+            "general".into(),
+            Some(session_id.into()),
+            vec![
+                "apply_patch".into(),
+                "write_file".into(),
+                "edit".into(),
+                "task".into(),
+            ],
+            vec![workspace.to_string_lossy().into_owned()],
+        )
+        .await;
+    let request = research_child_request(
+        task,
+        task_id,
+        session_id,
+        workspace,
+        parent_model,
+        authority,
+    );
+    match pool
+        .spawner()
+        .send_and_wait_cancellable(request, cancellation)
+        .await
+    {
+        Ok(SubAgentResult {
             success: true,
             result,
             ..
-        })) => match parse_evidence_report(&result, &task.id) {
+        }) => match parse_evidence_report(&result, &task.id) {
             Ok(report) => report,
             Err(error) => failed_report(&task.id, error),
         },
-        Ok(Ok(SubAgentResult { result, .. })) => failed_report(&task.id, result),
-        Ok(Err(error)) => failed_report(&task.id, error),
-        Err(_) => failed_report(&task.id, "child timeout".into()),
+        Ok(SubAgentResult { result, .. }) => failed_report(&task.id, result),
+        Err(error) => failed_report(&task.id, error),
     }
 }
 
@@ -422,6 +437,98 @@ fn parse_evidence_report(text: &str, task_id: &str) -> Result<ResearchEvidenceRe
         return Err("child task_id does not match planned task".into());
     }
     Ok(report)
+}
+
+/// Extract the research report JSON object from a model answer.
+///
+/// Generic OpenAI-compatible providers may ignore the requested
+/// `response_format`, so the model can wrap the object in Markdown or
+/// surround it with prose. A direct object is tried first, then a fenced
+/// block, then the first balanced object.
+pub fn extract_research_report_json(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return Some(trimmed);
+    }
+    let mut search = trimmed;
+    while let Some(fence) = search.find("```") {
+        let after = &search[fence + 3..];
+        let body_start = after.find('\n').map(|index| index + 1).unwrap_or(0);
+        let body = &after[body_start..];
+        let Some(end) = body.find("```") else {
+            break;
+        };
+        let candidate = body[..end].trim();
+        if candidate.starts_with('{') {
+            return Some(candidate);
+        }
+        search = &body[end + 3..];
+    }
+    let start = trimmed.find('{')?;
+    let rest = &trimmed[start..];
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, character) in rest.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&rest[..index + character.len_utf8()]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Preserve a research answer that did not arrive as structured JSON.
+///
+/// The host keeps the model's plain-text answer as the unresolved question and
+/// records the ledger's sources and evidence beside it, so a provider that
+/// ignored the schema does not discard the whole research turn.
+fn fallback_research_report(
+    plan: &BoundedResearchPlan,
+    ledger: &ResearchEvidenceLedger,
+    public_text: &str,
+) -> ResearchReport {
+    let mut limitations: Vec<String> = ledger.limitations.iter().take(16).cloned().collect();
+    limitations.push(
+        "model returned unstructured text; the host preserved the answer and recorded the coverage gap"
+            .into(),
+    );
+    ResearchReport {
+        question: runtime::bounded_text(&plan.request.question),
+        claims: Vec::new(),
+        sources: ledger
+            .sources
+            .iter()
+            .take(runtime::MAX_SOURCES)
+            .cloned()
+            .collect(),
+        evidence: ledger
+            .evidence
+            .iter()
+            .take(runtime::MAX_EVIDENCE)
+            .cloned()
+            .collect(),
+        conflicts: Vec::new(),
+        unresolved_questions: vec![runtime::bounded_text(public_text.trim())],
+        limitations,
+    }
 }
 
 fn failed_report(task_id: &str, error: String) -> ResearchEvidenceReport {
@@ -603,12 +710,19 @@ pub fn finalize(
                      preserving the answer and recording the coverage gap"
                 );
             }
-            let report: ResearchReport = serde_json::from_str(terminal.public_text.trim())
-                .map_err(|error| {
-                    AppError::Other(anyhow::anyhow!(
-                        "research report validation failed: malformed JSON: {error}"
-                    ))
-                })?;
+            let structured = extract_research_report_json(&terminal.public_text)
+                .and_then(|candidate| serde_json::from_str::<ResearchReport>(candidate).ok());
+            let structured_report = structured.is_some();
+            let report = match structured {
+                Some(report) => report,
+                None => {
+                    tracing::warn!(
+                        target: "specialized_runtime",
+                        "research answered without structured JSON; preserving the answer"
+                    );
+                    fallback_research_report(plan, ledger, &terminal.public_text)
+                }
+            };
             runtime::validate_report(&report).map_err(|errors| {
                 AppError::Other(anyhow::anyhow!(
                     "research report validation failed: {}",
@@ -631,12 +745,20 @@ pub fn finalize(
                     "research report serialization failed: {error}"
                 ))
             })?;
-            let summary = format!(
-                "Host-validated research report: {} claims, {} sources, {} evidence records.",
-                report.claims.len(),
-                report.sources.len(),
-                report.evidence.len()
-            );
+            let summary = if structured_report {
+                format!(
+                    "Host-validated research report: {} claims, {} sources, {} evidence records.",
+                    report.claims.len(),
+                    report.sources.len(),
+                    report.evidence.len()
+                )
+            } else {
+                format!(
+                    "Host-preserved research answer (unstructured model text): {} sources, {} evidence records.",
+                    report.sources.len(),
+                    report.evidence.len()
+                )
+            };
             Ok(FinalizedSpecializedRuntime {
                 result,
                 report: Some(SubAgentReport {
@@ -649,7 +771,11 @@ pub fn finalize(
                 }),
                 validation: vec![codegg_core::run_result::ValidationEvidence {
                     kind: "research_report".into(),
-                    status: codegg_core::run_result::ValidationStatus::Passed,
+                    status: if structured_report {
+                        codegg_core::run_result::ValidationStatus::Passed
+                    } else {
+                        codegg_core::run_result::ValidationStatus::Failed
+                    },
                     summary,
                 }],
                 artifacts: vec![codegg_core::run_result::AgentRunArtifact {
@@ -666,6 +792,7 @@ pub fn finalize(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     fn security_prepared() -> PreparedSpecializedRuntime {
         PreparedSpecializedRuntime::Security {
@@ -730,6 +857,7 @@ mod tests {
             None,
             None,
             "model",
+            &SpecializedChildAuthority::default(),
             CancellationToken::new(),
         )
         .await
@@ -747,6 +875,7 @@ mod tests {
             None,
             None,
             "model",
+            &SpecializedChildAuthority::default(),
             CancellationToken::new(),
         )
         .await
@@ -786,6 +915,7 @@ mod tests {
             Some(workspace.path()),
             None,
             "model",
+            &SpecializedChildAuthority::default(),
             cancellation,
         )
         .await
@@ -828,6 +958,94 @@ mod tests {
             "conflicts": [], "unresolved_questions": [], "limitations": []
         });
         assert!(finalize(&prepared, &terminal(&report.to_string())).is_err());
+    }
+
+    #[test]
+    fn research_child_request_inherits_parent_authority() {
+        let workspace = std::path::Path::new("/tmp/research-workspace");
+        let task = runtime::ResearchTask {
+            id: "source-scout-1".into(),
+            role: runtime::ChildRole::SourceScout,
+            objective: "objective".into(),
+            scope: "scope".into(),
+        };
+        let authority = SpecializedChildAuthority {
+            workspace_id: Some(codegg_core::workspace::WorkspaceId::new_unchecked(
+                "ws-research",
+            )),
+            parent_sandbox_profile: Some(codegg_core::approval::SandboxProfile::ReadOnly),
+            parent_approval_mode: Some(codegg_core::approval::ApprovalMode::Yolo),
+            ..Default::default()
+        };
+        let request =
+            research_child_request(&task, 7, "parent-session", workspace, "model", &authority);
+        assert_eq!(
+            request.workspace_id.as_ref().map(|id| id.as_str()),
+            Some("ws-research")
+        );
+        assert_eq!(
+            request.parent_sandbox_profile,
+            Some(codegg_core::approval::SandboxProfile::ReadOnly)
+        );
+        assert_eq!(
+            request.parent_approval_mode,
+            Some(codegg_core::approval::ApprovalMode::Yolo)
+        );
+        assert_eq!(
+            request.allowed_paths,
+            vec!["/tmp/research-workspace".to_string()]
+        );
+    }
+
+    #[test]
+    fn research_finalize_extracts_fenced_json() {
+        let prepared = PreparedSpecializedRuntime::Research {
+            plan: runtime::build_plan(runtime::RuntimeResearchRequest {
+                question: "What is Tokio?".into(),
+                scope: None,
+            }),
+            ledger: ResearchEvidenceLedger::default(),
+        };
+        let report = serde_json::json!({
+            "question": "What is Tokio?", "claims": [], "sources": [],
+            "evidence": [], "conflicts": [], "unresolved_questions": [],
+            "limitations": []
+        });
+        let answer = format!("Here is the report:\n\n```json\n{report}\n```\n");
+        let finalized =
+            finalize(&prepared, &terminal(&answer)).expect("fenced report is extracted");
+        assert!(finalized.result.contains("What is Tokio?"));
+        assert_eq!(
+            finalized.validation[0].status,
+            codegg_core::run_result::ValidationStatus::Passed
+        );
+    }
+
+    #[test]
+    fn research_finalize_preserves_markdown_answer() {
+        let prepared = PreparedSpecializedRuntime::Research {
+            plan: runtime::build_plan(runtime::RuntimeResearchRequest {
+                question: "What is Tokio?".into(),
+                scope: None,
+            }),
+            ledger: ResearchEvidenceLedger::default(),
+        };
+        let answer = "## Question\nWhat is Tokio?\n\nTokio is an async runtime.";
+        let finalized = finalize(&prepared, &terminal(answer)).expect("answer is preserved");
+        let report: ResearchReport =
+            serde_json::from_str(&finalized.result).expect("fallback report is json");
+        assert!(report
+            .unresolved_questions
+            .iter()
+            .any(|question| question.contains("Tokio is an async runtime")));
+        assert!(report
+            .limitations
+            .iter()
+            .any(|limitation| limitation.contains("unstructured text")));
+        assert_eq!(
+            finalized.validation[0].status,
+            codegg_core::run_result::ValidationStatus::Failed
+        );
     }
 
     // --- research child fan-out ------------------------------------------------
@@ -893,9 +1111,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_hung_child_does_not_stall_or_hide_its_siblings() {
-        // Mirrors the per-child `MAX_CHILD_TIMEOUT` contract: one child that
-        // outlives its own budget degrades to a failed report, while the
-        // siblings still return and still occupy their ordered slots.
+        // Mirrors the per-child failure contract: one child that outlives
+        // its own budget degrades to a failed report, while the siblings
+        // still return and still occupy their ordered slots.
         let budget = Duration::from_millis(200);
         let jobs: Vec<_> = [
             (0u8, Duration::from_millis(10)),

@@ -1138,7 +1138,23 @@ impl JobExecutor for SubagentJobExecutor {
         // `ToolProgramExecutor::job_tool_context`, which documents the same
         // daemon-has-no-session-root hazard.
         let mut workspace_root = match allowed_paths.first() {
-            Some(path) => std::path::PathBuf::from(path),
+            Some(path) => {
+                let candidate = std::path::PathBuf::from(path);
+                if candidate.is_absolute() {
+                    candidate
+                } else if ctx.workspace_root.is_absolute() {
+                    ctx.workspace_root.join(candidate)
+                } else {
+                    return failure_completion(
+                        started,
+                        ExecutorStatus::Failed,
+                        format!(
+                            "delegated run {} has a relative allowed_paths entry and no absolute scheduler root",
+                            ctx.job.job_id
+                        ),
+                    );
+                }
+            }
             None => ctx.workspace_root.clone(),
         };
         // Fail closed on an unresolved root. Substituting the process cwd

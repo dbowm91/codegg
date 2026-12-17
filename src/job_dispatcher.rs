@@ -102,7 +102,7 @@ impl JobDispatcher for SubAgentJobDispatcher {
             parent_model: model,
             workspace_root,
             default_working_directory: None,
-            workspace_id: None,
+            workspace_id: Some(job.workspace_id.clone()),
             workspace_locks: None,
             // Durable-job fallback inherits the default ceiling.
             parent_sandbox_profile: None,

@@ -719,6 +719,24 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn replace_preserves_supplied_todo_ids() {
+        let state = Arc::new(Mutex::new(TodoState::new()));
+        let tool = TodoWriteTool::new(Arc::clone(&state), TaskStatePolicy::explicit_todo());
+        tool.execute(json!({
+            "action": "replace",
+            "todos": [
+                {"id": "keep-a", "content": "first", "status": "pending"},
+                {"id": "keep-b", "content": "second", "status": "in_progress"}
+            ]
+        }))
+        .await
+        .expect("valid todo replace");
+        let state = state.lock().await;
+        let ids: Vec<String> = state.items.iter().map(|item| item.id.clone()).collect();
+        assert_eq!(ids, vec!["keep-a".to_string(), "keep-b".to_string()]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn linked_plan_ref_is_proven_and_round_trips_with_harness_digest() {
         let (_base, pool, binding) = corpus_fixture().await;
         std::fs::create_dir_all(&binding.root).expect("corpus root");

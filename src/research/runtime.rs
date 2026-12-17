@@ -290,9 +290,60 @@ pub fn report_schema() -> serde_json::Value {
         "type": "object", "additionalProperties": false,
         "required": ["question", "claims", "sources", "evidence", "conflicts", "unresolved_questions", "limitations"],
         "properties": {
-            "question": {"type": "string"}, "claims": {"type": "array"},
-            "sources": {"type": "array"}, "evidence": {"type": "array"}, "conflicts": {"type": "array"},
-            "unresolved_questions": {"type": "array"}, "limitations": {"type": "array"}
+            "question": {"type": "string"},
+            "claims": {
+                "type": "array",
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["id", "text", "confidence", "evidence_ids"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "text": {"type": "string"},
+                        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                        "evidence_ids": {"type": "array", "items": {"type": "string"}}
+                    }
+                }
+            },
+            "sources": {
+                "type": "array",
+                "items": {
+                    "type": "object", "additionalProperties": true,
+                    "required": ["id", "run_id", "uri"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "run_id": {"type": "string"},
+                        "uri": {"type": "string"}
+                    }
+                }
+            },
+            "evidence": {
+                "type": "array",
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["id", "source_id", "claim_fragment", "relation", "excerpt", "confidence"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "source_id": {"type": "string"},
+                        "claim_fragment": {"type": "string"},
+                        "relation": {"type": "string", "enum": ["supports", "contradicts", "uncertain"]},
+                        "excerpt": {"type": "string"},
+                        "confidence": {"type": "string", "enum": ["low", "medium", "high"]}
+                    }
+                }
+            },
+            "conflicts": {
+                "type": "array",
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["claim_ids", "explanation"],
+                    "properties": {
+                        "claim_ids": {"type": "array", "items": {"type": "string"}},
+                        "explanation": {"type": "string"}
+                    }
+                }
+            },
+            "unresolved_questions": {"type": "array", "items": {"type": "string"}},
+            "limitations": {"type": "array", "items": {"type": "string"}}
         }
     })
 }

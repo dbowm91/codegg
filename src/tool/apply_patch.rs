@@ -69,7 +69,7 @@ impl Tool for ApplyPatchTool {
     }
 
     fn description(&self) -> &str {
-        "Create, update, delete, or move a workspace file with unified-diff hunks (mode=update takes bare @@ hunks, no wrapper). See tool_search for the file-op chooser."
+        "Create, update, delete, or move a workspace file with unified-diff hunks (mode=update takes line-numbered @@ -<start>[,<count>] +<start>[,<count>] @@ hunk headers with no wrapper; e.g. \"@@ -1,3 +1,3 @@\"). See tool_search for the file-op chooser."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -82,7 +82,7 @@ impl Tool for ApplyPatchTool {
                 },
                 "patch": {
                     "type": "string",
-                    "description": "File contents for mode=create or mode=overwrite; unified diff with @@ -<start>[,<count>] +<start>[,<count>] @@ hunk headers for mode=update (e.g. \"@@ -1,3 +1,3 @@\"); bare hunks only, no \"*** Begin Patch ***\" wrapper; empty string for mode=delete; \"rename from <old>\" plus \"rename to <new>\" (or \"--- a/<old>\" plus \"+++ b/<new>\") for mode=move"
+                    "description": "File contents for mode=create or mode=overwrite; unified diff with line-numbered @@ -<start>[,<count>] +<start>[,<count>] @@ hunk headers for mode=update (e.g. \"@@ -1,3 +1,3 @@\"); no \"*** Begin Patch ***\" wrapper; empty string for mode=delete; \"rename from <old>\" plus \"rename to <new>\" (or \"--- a/<old>\" plus \"+++ b/<new>\") for mode=move"
                 },
                 "mode": {
                     "type": "string",

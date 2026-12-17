@@ -1247,6 +1247,58 @@ impl SessionStore {
         self.fork_as(id, &child_id).await
     }
 
+    pub async fn ensure_delegated_child(
+        &self,
+        parent_id: &str,
+        child_id: &str,
+    ) -> Result<Session, StorageError> {
+        if let Some(existing) = self.get(child_id).await? {
+            if existing.parent_id.as_deref() != Some(parent_id) {
+                return Err(StorageError::Conflict(format!(
+                    "session {child_id} already exists and is not a child of {parent_id}"
+                )));
+            }
+            return Ok(existing);
+        }
+        let parent = self
+            .get(parent_id)
+            .await?
+            .ok_or_else(|| StorageError::NotFound(format!("session {parent_id}")))?;
+        let input = CreateSession {
+            project_id: parent.project_id.clone(),
+            directory: parent.directory.clone(),
+            title: Some(format!("{} (subagent)", parent.title)),
+            parent_id: Some(parent_id.to_string()),
+            workspace_id: parent.workspace_id.clone(),
+            agent: None,
+            model: None,
+            tags: Some(parent.tags.clone()),
+            provider_connection_id: None,
+            provider_connection_revision: None,
+            model_catalog_revision: None,
+            selected_model_id: None,
+        };
+        match self
+            .create_with_id_and_origin(child_id, input, SessionOrigin::Explicit)
+            .await
+        {
+            Ok(session) => Ok(session),
+            Err(StorageError::Conflict(_)) => {
+                let existing = self.get(child_id).await?.ok_or_else(|| {
+                    StorageError::Conflict(format!("session {child_id} disappeared while created"))
+                })?;
+                if existing.parent_id.as_deref() == Some(parent_id) {
+                    Ok(existing)
+                } else {
+                    Err(StorageError::Conflict(format!(
+                        "session {child_id} already exists and is not a child of {parent_id}"
+                    )))
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Fork a session under a caller-chosen child id, converging if that
     /// child already exists.
     ///

@@ -946,12 +946,24 @@ impl TurnRuntime for DefaultTurnRuntime {
         let specialized_prepared = if let Some(bundle) = security_bundle.clone() {
             Some(crate::agent::specialized_runtime::PreparedSpecializedRuntime::Security { bundle })
         } else if let Some(plan) = research_plan.clone() {
+            let research_authority = crate::agent::specialized_runtime::SpecializedChildAuthority {
+                workspace_id: workspace_service_lease
+                    .as_ref()
+                    .map(|lease| lease.workspace_id().clone()),
+                workspace_locks: workspace_service_lease.as_ref().map(|lease| lease.locks()),
+                parent_sandbox_profile: sandbox_profile,
+                parent_approval_mode: approval_mode,
+                process_admission: process_admission.clone(),
+                writer_fence: None,
+                execution_audit: None,
+            };
             let ledger = crate::agent::specialized_runtime::coordinate_research(
                 &plan,
                 subagent_pool.as_ref(),
                 &session_id,
                 &execution.workspace_root,
                 &model,
+                &research_authority,
             )
             .await?;
             Some(
