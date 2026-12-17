@@ -770,9 +770,8 @@ pub fn push_event(
             }
         }
         CanonicalEventType::Error => {
-            return Err(ProviderError::api(
-                "provider_stream",
-                "provider stream reported an error",
+            return Err(ProviderError::Stream(
+                "provider stream reported an error".to_string(),
             ));
         }
         _ => {}
@@ -2285,6 +2284,27 @@ mod tests {
                 assert_eq!(usage.total_tokens, 5);
             }
         }
+    }
+
+    #[test]
+    fn canonical_provider_error_event_is_a_retryable_stream_failure() {
+        let vector = eggpool_wire::stream_conformance_vectors()
+            .into_iter()
+            .find(|vector| vector.name == "chat_provider_error")
+            .expect("upstream provider error conformance vector");
+        let mut decoder = SharedStreamDecoder::new(vector.adapter);
+        let error = decoder
+            .push(vector.bytes)
+            .expect_err("provider error event fails the stream");
+        assert!(
+            matches!(&error, ProviderError::Stream(message) if message == "provider stream reported an error"),
+            "unexpected error variant: {error:?}"
+        );
+        assert!(
+            error.is_retryable(),
+            "stream interruption must be transient"
+        );
+        assert_eq!(error.error_class(), "stream_interrupted");
     }
 
     #[test]

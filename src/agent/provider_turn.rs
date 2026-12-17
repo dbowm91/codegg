@@ -2411,6 +2411,31 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn pre_output_stream_error_is_retried_within_attempt_bound() {
+        let provider = TimedProvider::new(vec![
+            failure_script(ProviderError::Stream(
+                "provider stream reported an error".into(),
+            )),
+            success_script("recovered after stream error"),
+        ]);
+        let calls = provider.calls.clone();
+        let config = config_with_timeout(
+            "provider-turn-timed",
+            ProviderTimeout::Phases(timed_phases(1000, 1000, 1000, 2)),
+        );
+        let (mut agent_loop, _workspace) = loop_with_config(Box::new(provider), config);
+        let mut request = token_request();
+        let events =
+            ProviderTurnAdapter::receive_with_retry_context(&mut agent_loop, &mut request, None)
+                .await
+                .expect("pre-output stream error is retried on the same provider");
+        assert!(events.iter().any(
+            |event| matches!(event, ChatEvent::TextDelta(delta) if delta.as_str() == "recovered after stream error")
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn visible_output_failure_is_not_retried() {
         let provider = TimedProvider::new(vec![
             TimedScript {

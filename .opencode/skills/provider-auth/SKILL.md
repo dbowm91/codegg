@@ -28,7 +28,7 @@ to violate.
 | Daemon OAuth flows | `src/auth/oauth.rs`, `src/core/daemon_providers.rs`, `src/core/eggpool.rs` | `OAuthFlowService` (start/status/cancel/cancel_pending_for_provider/revoke_credentials), loopback listener `127.0.0.1:0` exact callback path, `ProviderOAuthBegin`/`Status`/`Cancel`, `create_oauth_connection`, deletion cancel+revoke |
 | Auth CLI | `src/auth/cli.rs`, `src/auth/mod.rs` | `codegg auth set-key/status/logout`; the clap `AuthSubcommand` enum lives in `crates/codegg-cli/src/main.rs`, the handlers are `AuthCli` (`status`/`set_key`/`logout`); `src/auth` re-exports providers types |
 | Crypto | `crates/codegg-providers/src/crypto.rs`, `codegg_config::encryption` | AES-256-GCM + Argon2id; master key via `get_master_key()` (`CODEGG_MASTER_KEY`) |
-| Resilience | `circuit.rs`, `fallback.rs`, `cache.rs`, `discovery.rs`, `provider_profile.rs` | `CircuitBreaker`, `FallbackProvider`, response cache, SQLite discovery cache, profile-driven models endpoint. **No shipped model catalog** — `models.rs`/`catalog.rs` were removed; see `architecture/provider.md` "Model discovery authority" |
+| Resilience | `circuit.rs`, `fallback.rs`, `cache.rs`, `discovery.rs`, `provider_profile.rs` | `CircuitBreaker`, `FallbackProvider`, response cache, SQLite discovery cache, profile-driven models endpoint. **No shipped model catalog**; see `architecture/provider.md` "Model discovery authority" |
 | Streaming | `wire.rs`, `responses_api.rs`, `text_tool_parser.rs` | Shared `eggpool-wire` kernel bridge (canonical request encode + stream decode), Responses API adapter, bounded textual tool-call repair |
 | Media encoding | `crates/codegg-providers/src/media_bounds.rs`, `wire.rs`, `bedrock.rs`, `google.rs` | Family media bounds and validation, canonical request mapping, provider-family media codecs |
 | Connection qualification | `crates/codegg-providers/src/qualification.rs`, `src/core/provider_qualification.rs`, `src/agent/provider_qualification.rs` | `CatalogOutcome` (transport/catalog axis) vs `CredentialVerification` (credential axis); `SetupProbeStrategy::credential_evidence()`; revision-scoped inference-feedback writer |
@@ -46,9 +46,8 @@ to violate.
    env-var auto-registration for the others** — resolution is per-provider
    and independent. The trailing
    `if registry.list().is_empty() { register_builtin(registry) }`
-   is a redundant safety net that only fires when config-based registration
-   produced zero results; do not treat it as the mechanism that supplies the
-   other providers, and do not "fix" registration by registering ad hoc.
+   is only a zero-result safety net; never treat it as the registration
+   mechanism or register ad hoc.
    `register_builtin_with_config_for_turn` is the **turn** entry point: same
    pass, plus the connection pin and a typed error for an unresolvable
    credential (rule 4a). `register_builtin_with_config_connections` is the
@@ -61,8 +60,6 @@ to violate.
    `register_builtins_with_store(registry, config, store, pins)`, which every
    other entry point shares — add a built-in through the three helpers, never
    a fourth path, so a new provider inherits the pin automatically.
-   Exact totals are `builtin_registration_order()` / the catalog, not this
-   contract.
 2. **`ExternalCommand` auth is unsupported.** Never add it as a production
    credential source.
 3. **Never log secrets.** `codegg auth status` never prints stored secrets;
@@ -97,12 +94,9 @@ to violate.
 4c. **Every persisted catalog is wire-qualified.** Provision discovers through
    `Provider::models()` (already filtered by `qualify_models`); refresh and
    rotate discover through the provider-neutral `CompatibleProbe` and must
-   apply `qualify_routable_models` themselves. An unqualified catalog
-   advertises models that fail closed at `wire_unresolved` before any request
-   is built, and alphabetical order puts the worst offenders first — on OpenCode
-   Go, `cat-jam-free` sorts first with no reviewed mapping, so the very first
-   row a user lands on could never work. Scope the filter to providers
-   `shared_provider_id` adapts; leave every other upstream untouched. Digest
+   apply `qualify_routable_models` themselves. An unqualified model fails
+   closed at `wire_unresolved` before any request is built. Scope the filter
+   to providers `shared_provider_id` adapts; leave every other upstream untouched. Digest
    the *stored* rows so "catalog changed" means what a user can select changed.
 4b. **Setup catalog owns onboarding metadata.** New built-in providers need
    a `setup_catalog` definition (explicit connectable disposition) plus a
@@ -198,9 +192,8 @@ to violate.
    `Provider::models()` call proves only that the catalog is usable — several
    built-ins return local/static arrays with no network I/O, generic
    compatible discovery falls back rather than proving auth, and some
-   provider `/models` endpoints are publicly readable (the real OpenCode Go
-   gateway answers `200` to `GET /models` with *no* `Authorization` header at
-   all). `CredentialVerification::from_probe` is the only place a **catalog
+   provider `/models` endpoints are publicly readable (OpenCode Go's gateway
+   answers `200` with no `Authorization` header). `CredentialVerification::from_probe` is the only place a **catalog
    probe** may derive a verdict, and every strategy now lands on `Unverified`
    from it.
    **Only a real completion produces `Verified`.** `CompatibleCredentialProbe`
@@ -277,6 +270,12 @@ to violate.
     per-part limits are min(P002 cap, family cap). Video remains a `video/*` document.
     Unsupported kinds return typed errors, never silent drops. The matrix and limits
     live in `architecture/provider.md` under *Provider media encoding*.
+14. **A pre-output canonical stream `error` is transient.** `wire.rs::push_event`
+    maps `CanonicalEventType::Error` to `ProviderError::Stream`
+    (`stream_interrupted`), retried within the attempt bound only before visible
+    output; after output the attempt is superseded, never replayed. Framing/decode,
+    malformed arguments, invalid tool-call state and post-terminal errors stay
+    permanent `provider_stream` API errors.
 
 ## Model addressing and the registration key
 
@@ -325,11 +324,9 @@ codegg providers          # against real config, not a static list
 codegg models -p openai
 ```
 
-The root package's integration tests are **families** — one cargo executable
-per subject area, under `tests/<family>/`. `cargo test --test <member>` names
-no target and selects zero tests. The OpenCode Go trajectory is in the
-`agent_loop` family: `cargo test --test agent_loop --
-opencode_go_connection_trajectory`.
+Integration tests are **families** under `tests/<family>/`; `--test <member>`
+selects zero tests. The OpenCode Go trajectory lives in the `agent_loop`
+family: `cargo test --test agent_loop -- opencode_go_connection_trajectory`.
 
 The cross-layer trajectory redirects the OpenCode Go **origin** onto a loopback
 capture server so a real inference request can be observed, behind the
@@ -351,4 +348,4 @@ endpoint override to make a test pass.
 
 ## Source verification
 
-Verified 2026-12-16: setup-catalog OAuth entries/flow fields (`crates/codegg-providers/src/{setup_catalog,oauth,chatgpt,auth_types}.rs`), daemon flows (`src/auth/oauth.rs`, `src/core/{daemon_providers,eggpool}.rs`), protocol DTOs/policy (`crates/codegg-protocol/src/provider.rs`, `crates/codegg-core/src/authorization/policy.rs`), connection/rotation/import contracts (`src/core/eggpool.rs`, `crates/codegg-core/src/{provider_connections.rs,session/qualified_model.rs}`, `src/core/{session_selection,daemon_turns}.rs`, `crates/codegg-providers/src/provider_core.rs`); live interactive OAuth sign-in not exercised.
+Verified 2026-12-16: setup-catalog OAuth entries/flow fields (`crates/codegg-providers/src/{setup_catalog,oauth,chatgpt,auth_types}.rs`), daemon flows (`src/auth/oauth.rs`, `src/core/{daemon_providers,eggpool}.rs`), protocol DTOs/policy (`crates/codegg-protocol/src/provider.rs`, `crates/codegg-core/src/authorization/policy.rs`), connection/rotation/import contracts (`src/core/eggpool.rs`, `crates/codegg-core/src/{provider_connections.rs,session/qualified_model.rs}`, `src/core/{session_selection,daemon_turns}.rs`, `crates/codegg-providers/src/provider_core.rs`); live interactive OAuth sign-in not exercised. Verified 2026-12-17 for canonical stream-error retry against `wire.rs::push_event` and `provider_turn.rs::stream_with_retry_inner`.

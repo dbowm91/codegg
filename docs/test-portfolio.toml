@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19546
-banked_on = "2026-12-16"
-banked_at = "592a860815a3a27af7daf0996b705eb0fed0b85f"
-reason = "M012 delegated child approval inheritance and fail-closed human channel: six focused regression tests for worker mode clamp, child human-channel denial/YOLO allow, task payload capture/continuation, and JobPayload serde compatibility"
+ceiling = 19548
+banked_on = "2026-12-17"
+banked_at = "f6efc7fbdd7ab59c14b6d5b4bef6085998678ea0"
+reason = "M013 adds focused wire stream-error and provider-turn pre-output retry tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

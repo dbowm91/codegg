@@ -1408,6 +1408,14 @@ compatibility surface (`true` only for Transient):
 - Conditional: `CircuitOpen` (only a half-open probe admission or
   credential refresh may retry; the turn loop never retries it blindly).
 
+Canonical upstream stream `error` events (`CanonicalEventType::Error`) map to
+transient `ProviderError::Stream` (`error_class` `stream_interrupted`) in
+`wire.rs::push_event`, so `stream_with_retry_inner` retries an attempt that
+fails before visible output within the configured attempt bound; after visible
+output the attempt is superseded without replay. Stream framing/decoding
+failures, malformed tool arguments, invalid tool-call state, and errors after
+terminal completion stay permanent `Api("provider_stream", ...)`.
+
 `Transport { kind }` carries only the secret-safe eggfetch category
 (never URLs/keys). `RateLimited { retry_after }` preserves a bounded
 `Retry-After` hint (clamped to `MAX_RETRY_AFTER_HINT = 60s`); adapters
@@ -2666,6 +2674,13 @@ OpenAI Chat and Responses audio use the `input_audio` member with base64 `data` 
 - [model-adapters.md](model-adapters.md) — resolved model adapter and wire policy
 
 ## Source verification
+
+Verified 2026-12-17 for canonical stream-error retry against
+`crates/codegg-providers/src/wire.rs::{push_event,SharedStreamDecoder}` and
+`src/agent/provider_turn.rs::stream_with_retry_inner`; `ProviderError::{retry_disposition,error_class}`
+in `crates/codegg-providers/src/error.rs`. Focused wire and provider-turn tests
+passed (`canonical_provider_error_event_is_a_retryable_stream_failure`,
+`pre_output_stream_error_is_retried_within_attempt_bound`).
 
 Verified 2026-12-16 for provider inference inactivity bounds and retry policy
 against `ProviderTimeout`, `ProviderTimeoutPhases` and
