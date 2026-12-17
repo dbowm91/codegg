@@ -1,6 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 027 — Text inspection noise and config preflight YAML result
 
-Status: implemented
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/027-status.md`
 Repository baseline: `fb9b29a60`
 Source roadmap: `plans/subsystems/harness-usability-and-provider-resilience-roadmap.md#7-milestones`
 Long-term requirements: `plans/000-long-term-specification.md#26-reliability-and-recovery`

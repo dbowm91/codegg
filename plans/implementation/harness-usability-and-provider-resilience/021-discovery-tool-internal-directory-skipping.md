@@ -1,6 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 021 — Discovery tool internal-directory skipping
 
-Status: implemented
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/021-status.md`
 Repository baseline: `faf52b3c6`
 
 Source roadmap: `plans/subsystems/harness-usability-and-provider-resilience-roadmap.md#7-milestones`

@@ -1,6 +1,8 @@
 # Harness Usability and Provider Resilience Milestone 022 — Tool Program compile-error classification
 
-Status: implemented
+Status: closed
+
+Closure record: `plans/closure/harness-usability-and-provider-resilience/022-status.md`
 Repository baseline: `faf52b3c6`
 
 Source roadmap: `plans/subsystems/harness-usability-and-provider-resilience-roadmap.md#7-milestones`
