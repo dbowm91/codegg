@@ -118,6 +118,21 @@ module docs, or S007's prompt-target refusals added in `cac168cd7` (`select the 
 again`; `does not match the selected project and workspace`), which name project and workspace
 as distinct identities. No rendering surface calls the project "workspace".
 
+**Factual correction (2026-12-17, workorder 3 Goal 1 audit at `4155db565`).** The residual claim
+above was measured against a non-exhaustive inventory. Production TUI string literals still
+called the logical project "workspace" at sites the inventory did not cover — for example
+`app/prompt_turn.rs` (`select the workspace again`), `app/project_session.rs`,
+`app/state/execution_context.rs`, `commands/agents.rs`, `commands/agent_editor.rs`,
+`commands/file_tree.rs`, `commands/project_init.rs`, `commands/editor.rs`, `command.rs`
+(`Browse workspace files`), `runtime/command_dispatch.rs`, `components/editor.rs`,
+`components/dialogs/session.rs`, `components/dialogs/task_schedule.rs` and
+`state/work_orders.rs`. A `rust_test_scan.production_view` scan at `4155db565` measures 170
+`workspace` literals in 99 path+symbol groups across `crates/codegg-tui/src` (test-only module
+files excluded). Corrective plan S008 WP-B rewrites the project-meaning literals, records the
+retained technical literals in `docs/project-vocabulary.toml`, and adds
+`scripts/check_project_vocabulary.py` so the claim is machine-checked rather than
+re-inventoried by hand. The historical claim above is preserved unchanged.
+
 ### 4.2 Resolver test matrix (`crates/codegg-core/src/project_agent_trust.rs`)
 
 | Test | Property pinned |
@@ -254,3 +269,8 @@ a separate milestone (see the roadmap addendum §12). The roadmap row, registry 
 `f93114ac2`, `f7b2d398f`, `064fab742`, `32e28b46d`, the external receipts under
 `/Users/davidbowman/projects/screenshots/noactivesession/receipts/trust2-20261211T034627/`,
 and the `s002-final-verification` logs. Re-derive symbols and counts before relying on them.
+
+2026-12-17 — workorder 3 Goal 1 audit at `4155db565` re-measured the §4.1 residual paragraph
+(170 `workspace` production literals in 99 path+symbol groups before S008 WP-B); the dated factual
+correction above records the result. Re-derive with `python3 scripts/check_project_vocabulary.py --report`
+after S008 WP-B lands.
