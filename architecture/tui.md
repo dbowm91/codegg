@@ -6245,24 +6245,27 @@ link/focus/size/cursor state, output shows the newest bounded lines,
 and keyboard bytes reach the process only under explicit focus
 (`i` focuses, `Esc` unfocuses, `Esc` again closes with detach).
 
-### DialogType (`crates/codegg-tui/src/components/component.rs:22`)
+### DialogType (`crates/codegg-tui/src/components/component.rs::DialogType`)
 
 ```rust
 pub enum DialogType {
-    Share, Model, Agent, Session, Help, Tree, Files, Theme,
-    Permission, PanelManager, Mcp, Question, Diff, Import, Template,
-    Connect, ConnectionSelection, Keybind,
-    Context, Cost, Usage, Stats, Goto, Plan, Review, Confirm,
-    ResearchBrowser, SecurityReview, SourcePreview, ShellShow, Terminal,
-    TaskList, GoalShow, MemoryResults,
-    DoctorReport, Logs, Plugin, RunDetail, JobDetail, Collaborators, ProjectChat,
-    Team, Control, TeamTokenSecret, ProjectPicker, TaskSchedule, TaskView,
-    TriggerSecret, WorkspaceDashboard, PolicySelector, Queue, None,
+    Share, Model, Agent, Session, Help, Tree, Files,
+    Theme, Permission, PanelManager, Mcp, Question, Diff, Import,
+    Template, Connect, ConnectionSelection, Keybind, Context, Cost, Usage,
+    Stats, Goto, Plan, Review, Confirm, ProjectAgentTrust, ResearchBrowser,
+    SecurityReview, SourcePreview, ShellShow, Terminal, TaskList, GoalShow, MemoryResults,
+    DoctorReport, Logs, Plugin, RunDetail, TestRunHistory, JobDetail, Collaborators,
+    ProjectChat, Team, Control, TeamTokenSecret, ProjectPicker, WorktreePicker, TaskSchedule,
+    TaskView, TriggerSecret, WorkspaceDashboard, PolicySelector, Queue, StatusLine, Snippets,
+    SessionPanelSections, Agents, None,
 }
 ```
 
-53 variants, matching `Dialog` 1:1 through the exhaustive compatibility
-conversions.
+The mapping table in `crates/codegg-tui/src/dialog_map.rs` derives both
+`Dialog` conversions and the optional dock target from one row per variant.
+`Dialog::Help(HelpRoute)` is the intentionally non-bijective case: converting
+its request to the bare `DialogType::Help` drops the route, and a bare identity
+opens the non-copying `HelpRoute::Command` box.
 
 `TaskSchedule` is the WorkOrder scheduling sheet
 (`components/dialogs/task_schedule.rs`): seeded buffers for
@@ -9315,13 +9318,13 @@ The same handoff applies to command-opened views. `/toast` opens Notifications i
   window is in Normal mode — the guard that stops a live event from clobbering
   a half-typed message. Flipping the mode first would silently drop a draft the
   user wrote and never sent.
-- **The box→panel map is one `match` arm in `App::dock_target`.** Thirty-one
-  boxes each map to their panel; everything else returns `None` and the
-  gesture warns rather than silently navigating. A dockable box with no panel
-  counterpart is a bug, not a silent no-op. `DialogType::Control` exists
-  separately from `DialogType::Team` for exactly this reason — both are
-  `InfoDialog`, but they are different panels, so they cannot share an
-  identity.
+- **The box→panel map is one table in `crates/codegg-tui/src/dialog_map.rs`.**
+  `DialogType::dock_target` reads the same rows as both `Dialog` conversions;
+  everything else returns `None` and the gesture warns rather than silently
+  navigating. A dockable box with no panel counterpart is a bug, not a silent
+  no-op. `DialogType::Control` exists separately from `DialogType::Team` for
+  exactly this reason — both are `InfoDialog`, but they are different panels,
+  so they cannot share an identity.
 - **The docking gesture is intercepted once, for every box.**
   `App::handle_dialog_key` resolves `Shift+←/→/↑/↓` before handing a key to
   the mounted modal, gated on `Component::docks_as_viewer()`. A viewer box
@@ -10531,3 +10534,13 @@ Verified 2026-12-16 for shared runtime-preference revisions against
 `crates/codegg-tui/src/commands/work_orders.rs::{apply_task_model_prefetched,apply_sheet_prefetched,apply_task_model_pref_saved}`,
 `crates/codegg-tui/src/app/commands.rs::TuiCommand::TaskModelPrefSaved`, and
 `crates/codegg-tui/src/runtime/command_dispatch.rs`.
+
+Verified 2026-12-18 for the dialog identity map against
+`crates/codegg-tui/src/dialog_map.rs` (`dialog_map!`, `DialogType::dock_target`,
+both `From` conversions), `crates/codegg-tui/src/app/types.rs::Dialog::is_open`,
+`crates/codegg-tui/src/components/component.rs::DialogType`,
+`crates/codegg-tui/src/components/dialogs/help.rs::HelpRoute`,
+`crates/codegg-tui/src/components/dialogs/info.rs::InfoDialog::dialog_type_for_info_type`,
+`crates/codegg-tui/src/app/mod.rs::App::dock_target`,
+`crates/codegg-tui/src/commands/panels.rs::control_and_team_mount_their_own_docking_panels`,
+and `crates/codegg-tui/src/components/component/focus.rs::active_dialog_type_follows_the_stack_for_distinct_panel_identities`.

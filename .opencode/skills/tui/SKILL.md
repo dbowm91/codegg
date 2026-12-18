@@ -191,8 +191,9 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **Every surface the composer can target needs a name.** The badge reads `[NOR|INS] [agent] [LLM]`;
   mode is `App::composer_input_mode`, never raw `ui_state.input_mode`; destination is
   `App::composer_destination_title`.
-- **`L` docks a box into a panel.** It is one of the four `Direction*` actions, associated in one
-  `match` arm in `App::dock_target`; with no box open the same key is a pane move.
+- **`L` docks a box through one mapping table.** `DialogType::dock_target` reads
+  `crates/codegg-tui/src/dialog_map.rs`; `App::dock_target` delegates to it. With no box open,
+  the same key is a pane move.
 - **A box and its panel may open in different modes and the caller decides.**
   `HelpDialog::new_with_mode`: `/help` passes Insert, the docked panel passes Normal.
 - **A panel refuses focus only when it has nothing at all to show.** Chat unbound leaves the
@@ -646,4 +647,4 @@ Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <
 
 ## Source verification
 
-Checked 2026-12-15: `architecture/tui.md`, `architecture/authorization.md`; `crates/codegg-tui/src/commands/workspace_dashboard.rs::resolve_composer_target`; `crates/codegg-tui/src/commands/work_orders.rs::capture_route`; `crates/codegg-tui/src/commands/{run_rerun.rs,shell.rs,sessions.rs,goals.rs,agents.rs}`; `scripts/check_no_session_named_refusals.py`.
+Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/commands/panels.rs::control_and_team_mount_their_own_docking_panels`.

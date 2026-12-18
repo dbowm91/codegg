@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19651
+ceiling = 19658
 banked_on = "2026-12-18"
-banked_at = "92e50d8c32e5ecc59c82f44973188f17db590cc0"
-reason = "M005 adds 8 TUI projection-adoption and interactive-terminal outcome tests required by the plan; no existing test is retired"
+banked_at = "4175d8fbe667f7cdba6216c57ae6a6201fa37e7b"
+reason = "M006 central dialog mapping adds exhaustive conversion, HelpRoute, agents, Control/Team docking, Queue non-docking, registered-panel, focus-stack and App docking tests; the incomplete round-trip test was retired."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

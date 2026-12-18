@@ -729,7 +729,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 19651 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,072 · `src/` 5,698 · `crates/` 9,881, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 19658 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,072 · `src/` 5,698 · `crates/` 9,888, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 307 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 141 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 141 |
 | CI guard scripts | 121 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
@@ -2021,3 +2021,14 @@ the same `codegg-tui` package). *Test functions* measured **19651** (`tests/`
 `docs/test-portfolio.toml` moved with it. `codegg-core` modules remained 65,
 integration test files 307, guard scripts 141/121, and storage layout version
 105 as printed by `python3 scripts/measure_overview_counts.py`.
+
+**2026-12-18 (maintainability M006).** Centralized dialog conversion and dock
+mapping in `crates/codegg-tui/src/dialog_map.rs` and replaced the incomplete
+round-trip test with six table-driven mapping tests, plus one focus-stack test
+and one App docking test. *Test functions* measured **19658** (`tests/` 4,072 ·
+`src/` 5,698 · `crates/` 9,888) with
+`python3 scripts/measure_test_portfolio.py`; the banked ceiling in
+`docs/test-portfolio.toml` moved with it. Every other row was re-measured with
+`python3 scripts/measure_overview_counts.py` and matched: `codegg-core`
+modules 65, integration test files 307, guard scripts 141/121, and storage
+layout version 105.

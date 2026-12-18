@@ -961,9 +961,9 @@ impl Component for QueueDialog {
     }
     /// A plain viewer box: no composer, no filter buffer, no mode of its own.
     ///
-    /// `App::dock_target` has no queue arm, so the panel docking gesture is
-    /// refused for this box either way; declaring the capability keeps the
-    /// claim honest rather than accidental.
+    /// The dialog map gives Queue no dock target, so the panel docking
+    /// gesture is refused for this box either way; declaring the capability
+    /// keeps the claim honest rather than accidental.
     fn docks_as_viewer(&self) -> bool {
         true
     }
@@ -1077,7 +1077,7 @@ impl Component for QueueDialog {
             // to do something *other* than move is the kind of pairing people
             // misfire. `panels::direction_of` only claims bare `H`/`J`/`K`/`L`,
             // and the whole docking-steal branch is additionally dead for this
-            // box because `App::dock_target` has no `DialogType::Queue` arm —
+            // box because the dialog map gives `DialogType::Queue` no target —
             // asserted by the host-first test rather than assumed here.
             //
             // A `delivering` selection is refused **locally**, which is the one

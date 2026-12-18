@@ -93,8 +93,8 @@ pub enum Dialog {
     /// `policy_selector.rs`.
     PolicySelector,
     /// The session's waiting prompts. FocusManager-owned; see
-    /// `components/dialogs/queue.rs`. `dock_target` has no queue arm, so this
-    /// box is a modal and never docks.
+    /// `components/dialogs/queue.rs`. The dialog map gives this identity no
+    /// dock target, so the box is a modal and never docks.
     Queue,
     /// `/statusline`: the footer's element picker, FocusManager-owned; see `components/dialogs/status_line.rs`.
     StatusLine,

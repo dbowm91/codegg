@@ -407,4 +407,18 @@ mod tests {
             .is_some());
         assert_eq!(focus.top().unwrap().focused_index(), 2);
     }
+
+    #[test]
+    fn active_dialog_type_follows_the_stack_for_distinct_panel_identities() {
+        let mut focus = FocusManager::new();
+        focus.push(stub(DialogType::Control));
+        focus.push(stub(DialogType::Team));
+        focus.push(stub(DialogType::Queue));
+
+        assert_eq!(focus.active_dialog_type(), DialogType::Queue);
+        focus.pop();
+        assert_eq!(focus.active_dialog_type(), DialogType::Team);
+        focus.pop();
+        assert_eq!(focus.active_dialog_type(), DialogType::Control);
+    }
 }

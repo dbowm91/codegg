@@ -1534,4 +1534,27 @@ mod tests {
             "a later Logs open uses its default view after the one-shot: {next_body:?}"
         );
     }
+
+    #[test]
+    fn control_and_team_mount_their_own_docking_panels() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Control,
+            vec!["active turn controller".to_string()],
+        );
+        assert_eq!(app.dock_target(), Some(SidePanelId::Control));
+
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Team,
+            vec!["project team members".to_string()],
+        );
+        assert_eq!(app.dock_target(), Some(SidePanelId::Team));
+
+        app.open_info_dialog(
+            crate::components::dialogs::info::InfoType::Context,
+            vec!["context window".to_string()],
+        );
+        assert_eq!(app.dock_target(), Some(SidePanelId::Context));
+    }
 }

@@ -14,6 +14,7 @@ pub mod composer_geometry;
 pub mod composer_text;
 #[cfg(all(test, unix))]
 mod daemon_socket_integration_tests;
+pub(crate) mod dialog_map;
 pub mod file_diff;
 pub mod file_icons;
 pub mod helix_selection;

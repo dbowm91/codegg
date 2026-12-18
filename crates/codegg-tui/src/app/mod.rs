@@ -10319,23 +10319,12 @@ impl App {
             && self.editor_state.buffer_focused(self.ui_state.input_mode)
     }
 
-    /// The side panel that can hold the currently open box, if any.
-    ///
-    /// The single place a box is associated with a panel, and the reason the
-    /// `L` key generalises for free: `/chat` → Chat today, `/help` → a Help
-    /// panel later is one arm here plus one `SidePanel` impl, with no change
-    /// to the close/show/focus logic in `commands::panels::dock_open_box`.
-    ///
-    /// `DialogType::None` (no box open) is deliberately *not* dockable. There
-    /// is nothing to move, and silently selecting a panel would turn a stray
-    /// `L` in the transcript into an invisible navigation the user cannot
-    /// predict.
     /// Dock a box that arrived for the panel the walk selected.
     ///
-    /// The walk starts an asynchronous fill and keeps the column selected with
-    /// an inline loading state, so the box must land *in* that panel rather
-    /// than over it: a modal would take the keyboard and the next `Shift+J/K`
-    /// would go to it instead of moving panels.
+    /// The walk starts an asynchronous fill and keeps the column selected
+    /// with an inline loading state, so the box must land *in* that panel
+    /// rather than over it: a modal would take the keyboard and the next
+    /// `Shift+J/K` would go to it instead of moving panels.
     pub(crate) fn dock_waiting_panel(&mut self) {
         let Some(waiting) = self.dock_on_open else {
             return;
@@ -10350,56 +10339,21 @@ impl App {
         }
     }
 
+    /// The side panel that can hold the currently open box, if any.
+    ///
+    /// The single place a box is associated with a panel is the mapping
+    /// table in `dialog_map`, which `DialogType::dock_target` reads. That is
+    /// the reason the `L` key generalises for free: `/chat` → Chat today,
+    /// `/help` → a Help panel later is one table row plus one `SidePanel`
+    /// impl, with no change to the close/show/focus logic in
+    /// `commands::panels::dock_open_box`.
+    ///
+    /// `DialogType::None` (no box open) is deliberately *not* dockable. There
+    /// is nothing to move, and silently selecting a panel would turn a stray
+    /// `L` in the transcript into an invisible navigation the user cannot
+    /// predict.
     pub fn dock_target(&self) -> Option<crate::panels::SidePanelId> {
-        use crate::components::component::DialogType;
-        use crate::panels::SidePanelId as P;
-        match self.focus_manager.active_dialog_type() {
-            DialogType::ProjectChat => Some(P::Chat),
-            DialogType::Terminal => Some(P::Terminal),
-            DialogType::Help => Some(P::Help),
-            DialogType::Tree => Some(P::Tree),
-            DialogType::Files => Some(P::Files),
-            // The agents box **is** the agents panel: docking moves the same
-            // widget, so the cursor and any pending question travel with it.
-            DialogType::Agents => Some(P::Agents),
-            DialogType::Session => Some(P::Sessions),
-            DialogType::TaskList => Some(P::Tasks),
-            DialogType::Plan => Some(P::Plan),
-            DialogType::GoalShow => Some(P::Goal),
-            DialogType::Collaborators => Some(P::Collaborators),
-            DialogType::MemoryResults => Some(P::Memory),
-            DialogType::ResearchBrowser => Some(P::Research),
-            DialogType::Logs => Some(P::Logs),
-            DialogType::Context => Some(P::Context),
-            DialogType::Cost => Some(P::Cost),
-            DialogType::Usage => Some(P::Usage),
-            DialogType::Stats => Some(P::Stats),
-            DialogType::DoctorReport => Some(P::Doctor),
-            DialogType::ShellShow => Some(P::ShellShow),
-            DialogType::SecurityReview => Some(P::Security),
-            DialogType::Model => Some(P::Models),
-            DialogType::Agent => Some(P::Agents),
-            DialogType::Mcp => Some(P::Mcp),
-            DialogType::Keybind => Some(P::Keybinds),
-            DialogType::Theme => Some(P::Themes),
-            DialogType::Plugin => Some(P::Plugins),
-            DialogType::Team => Some(P::Team),
-            DialogType::Control => Some(P::Control),
-            DialogType::TaskView => Some(P::TaskView),
-            DialogType::Diff => Some(P::Diff),
-            DialogType::Review => Some(P::Review),
-            // Deliberately absent: boxes with no panel counterpart. The
-            // gesture must say so rather than silently selecting a pane the
-            // user did not ask for. Everything here is a *modal* box — the
-            // session sidebar has no box because it is always present.
-            //
-            // `WorkspaceDashboard` is here because its box cannot exist: the
-            // Workspace view is `Route::Workspace` and `open_workspace_dashboard`
-            // pushes no dialog. It was mapped to a panel that could therefore
-            // never hold content, and the panel was removed rather than the
-            // mapping left to rot.
-            _ => None,
-        }
+        self.focus_manager.active_dialog_type().dock_target()
     }
 
     /// The contextual key line rendered directly above the composer.
