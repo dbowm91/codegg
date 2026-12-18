@@ -5,7 +5,8 @@ Common utility functions shared across CodeGG.
 ## Purpose
 
 Provides clipboard access, fuzzy string matching, text truncation,
-internal metrics, LLM pricing data, and string interning.
+internal metrics, LLM pricing data, string interning, and deterministic
+canonical JSON rendering.
 
 ## Where It Lives
 
@@ -16,6 +17,7 @@ internal metrics, LLM pricing data, and string interning.
 - `src/util/metrics.rs` — counters, gauges, histograms
 - `src/util/pricing.rs` — LLM API cost calculation
 - `src/util/interner.rs` — thread-safe string interning
+- `src/util/canonical_json.rs` — crate-private deterministic JSON walker
 
 ## How It Works
 
@@ -79,6 +81,15 @@ Formula: `input_cost = non_cached × rate + cached × rate × discount`,
 deduplication. `tool_interner()` returns a global `LazyLock<StringInterner>`
 used for interning tool names and identifiers in `src/util/interner.rs:41`.
 
+### Canonical JSON (`canonical_json.rs`)
+
+`canonicalize_json(value, key_encoding)` renders JSON with object keys sorted
+by borrowed string order, array order preserved, and leaf values rendered
+through `serde_json::Value`'s `Display`. `KeyEncoding::Bare` matches the
+context-hash canonical form; `KeyEncoding::Quoted` wraps keys in quotes for the
+injective permission doom-loop key. The walker is crate-private and keeps both
+recorded byte outputs unchanged.
+
 ## Key Types & APIs
 
 | Type | File:Line | Purpose |
@@ -100,6 +111,8 @@ used for interning tool names and identifiers in `src/util/interner.rs:41`.
 | `PricingService` | `pricing.rs:20` | Cost calculation service |
 | `StringInterner` | `interner.rs:6` | Concurrent string dedup |
 | `tool_interner()` | `interner.rs:41` | Global tool-name interner |
+| `canonicalize_json()` | `canonical_json.rs` | Crate-private canonical JSON rendering with explicit key encoding |
+| `KeyEncoding` | `canonical_json.rs` | Bare or quoted object-key rendering mode |
 
 ## Configuration Surface
 
@@ -152,3 +165,10 @@ on the construct it names (`truncate.rs:32`/`:46`, `metrics.rs:115`/`:120`/
 with `default-features = false` (text clipboard only, no image-data stack),
 with `strsim` supplying the Levenshtein distance behind `fuzzy_match`. No
 correction was required.
+
+Verified 2026-12-18 against `src/util/` (8 modules: `canonical_json.rs`,
+`clipboard.rs`, `fuzzy.rs`, `interner.rs`, `metrics.rs`, `mod.rs`, `pricing.rs`,
+`truncate.rs`): added the crate-private shared canonical JSON walker consumed by
+`src/context/mod.rs` and `src/permission/mod.rs`; its bare and quoted encodings
+preserve the recorded outputs and the permission key remains injective on
+separator keys.

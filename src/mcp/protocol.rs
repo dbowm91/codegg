@@ -2,6 +2,7 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::error::McpError;
@@ -16,6 +17,13 @@ pub const LEGACY_PROTOCOL_VERSION: &str = "2024-11-05";
 pub const SERVER_DISCOVER_METHOD: &str = "server/discover";
 pub const CLIENT_NAME: &str = "codegg";
 pub const CLIENT_VERSION: &str = "0.1.0";
+
+#[derive(Debug, Serialize)]
+pub(crate) struct JsonRpcNotification {
+    pub(crate) jsonrpc: String,
+    pub(crate) method: String,
+    pub(crate) params: Value,
+}
 
 pub const MAX_MCP_DESCRIPTION_BYTES: usize = 16 * 1024;
 pub const MAX_MCP_SCHEMA_BYTES: usize = 256 * 1024;
@@ -771,5 +779,18 @@ mod tests {
         let result = json!({"tools": [{"name": "large", "_meta": oversized}]});
         let tools = parse_tools(&result, "fixture").expect("valid tool list");
         assert!(tools[0].metadata.is_none());
+    }
+
+    #[test]
+    fn json_rpc_notification_serializes_with_exact_wire_fields() {
+        let notification = JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "notifications/initialized".to_string(),
+            params: json!({"cursor": "next"}),
+        };
+        assert_eq!(
+            serde_json::to_string(&notification).expect("serialize notification"),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{"cursor":"next"}}"#
+        );
     }
 }

@@ -13,8 +13,8 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 144010
-max_comment_words = 1288009
+max_comment_lines = 144023
+max_comment_words = 1288118
 max_ratio = 0.1245
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
@@ -696,7 +696,7 @@ max_ratio = 0.1245
 "src/mcp/cli.rs" = { max_comment_lines = 34, max_ratio = 0.0866 }
 "src/mcp/mod.rs" = { max_comment_lines = 80, max_ratio = 0.0726 }
 "src/permission/approval.rs" = { max_comment_lines = 150, max_ratio = 0.1647 }
-"src/permission/mod.rs" = { max_comment_lines = 419, max_ratio = 0.1147 }
+"src/permission/mod.rs" = { max_comment_lines = 416, max_ratio = 0.1141 }
 "src/permission/reviewer.rs" = { max_comment_lines = 175, max_ratio = 0.1205 }
 "src/plan_corpus_repository_binding.rs" = { max_comment_lines = 31, max_ratio = 0.0326 }
 "src/plugin/install.rs" = { max_comment_lines = 122, max_ratio = 0.1408 }
@@ -728,10 +728,10 @@ max_ratio = 0.1245
 "src/research/types.rs" = { max_comment_lines = 43, max_ratio = 0.0797 }
 "src/research/verify.rs" = { max_comment_lines = 20, max_ratio = 0.0524 }
 "src/scheduler/admission.rs" = { max_comment_lines = 162, max_ratio = 0.2077 }
-"src/scheduler/ci_watch.rs" = { max_comment_lines = 262, max_ratio = 0.1409 }
+"src/scheduler/ci_watch.rs" = { max_comment_lines = 262, max_ratio = 0.1407 }
 "src/scheduler/ci_watch_idle.rs" = { max_comment_lines = 69, max_ratio = 0.4894 }
 "src/scheduler/config.rs" = { max_comment_lines = 44, max_ratio = 0.1322 }
-"src/scheduler/eggwork.rs" = { max_comment_lines = 354, max_ratio = 0.0986 }
+"src/scheduler/eggwork.rs" = { max_comment_lines = 354, max_ratio = 0.0985 }
 "src/scheduler/eggwork_limits.rs" = { max_comment_lines = 109, max_ratio = 0.2121 }
 "src/scheduler/eggwork_telemetry.rs" = { max_comment_lines = 180, max_ratio = 0.3198 }
 "src/scheduler/events.rs" = { max_comment_lines = 36, max_ratio = 0.5455 }

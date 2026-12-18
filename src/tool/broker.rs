@@ -1124,7 +1124,7 @@ impl ToolBroker {
                             let base = contract.retry_policy.base_delay_ms;
                             let cap = contract.retry_policy.max_delay_ms.max(1);
                             let shift = (attempt_index.min(5)) as u32;
-                            let exp = base.saturating_mul(1 << shift).min(cap);
+                            let exp = codegg_core::backoff::capped_exponential(base, shift, cap);
                             let delay = std::time::Duration::from_millis(exp);
                             if let Some(token) = ctx.cancellation.clone() {
                                 tokio::select! {

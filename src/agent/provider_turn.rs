@@ -634,9 +634,11 @@ async fn ledger_settle_attempt(
 /// Bounded exponential (`BASE * 2^n`, capped at [`MAX_RETRY_DELAY`]).
 fn backoff_cap(failed_attempt_index: usize) -> Duration {
     let shift = failed_attempt_index.min(5) as u32;
-    BASE_RETRY_DELAY
-        .saturating_mul(1 << shift)
-        .min(MAX_RETRY_DELAY)
+    Duration::from_millis(codegg_core::backoff::capped_exponential(
+        BASE_RETRY_DELAY.as_millis() as u64,
+        shift,
+        MAX_RETRY_DELAY.as_millis() as u64,
+    ))
 }
 
 /// Full jitter: uniform random in `[0, cap]`.

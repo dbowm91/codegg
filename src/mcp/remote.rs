@@ -14,6 +14,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::McpError;
+use crate::mcp::protocol::JsonRpcNotification;
 use crate::mcp::{
     protocol, McpPrompt, McpPromptMessage, McpPromptResult, McpResource, McpResourceContent,
     McpTool, McpToolCallResult, PromptArgument, MAX_MCP_RESPONSE_BYTES, MAX_RESOURCE_ENTRIES,
@@ -472,13 +473,6 @@ fn resolved_addresses_for_snapshot(ips: &[IpAddr], port: u16) -> Vec<SocketAddr>
         .copied()
         .map(|ip| SocketAddr::new(ip, port))
         .collect()
-}
-
-#[derive(Debug, Serialize)]
-struct JsonRpcNotification {
-    jsonrpc: String,
-    method: String,
-    params: serde_json::Value,
 }
 
 impl RemoteClient {

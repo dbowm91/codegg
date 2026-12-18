@@ -1450,8 +1450,11 @@ impl CiWatchService {
     async fn advance_schedule(&self, record: &mut CiWatchRecord) -> Result<(), CiWatchError> {
         let now = chrono::Utc::now().timestamp_millis();
         let shift = record.attempt_count.min(10);
-        let backoff_secs = (self.config.backoff_base_secs.saturating_mul(1 << shift))
-            .min(self.config.backoff_max_secs);
+        let backoff_secs = codegg_core::backoff::capped_exponential(
+            self.config.backoff_base_secs.max(0) as u64,
+            shift,
+            self.config.backoff_max_secs.max(0) as u64,
+        ) as i64;
         // Deterministic jitter 0..5s from (watch_id, attempt): no RNG in the
         // scheduling path, reproducible under fixtures.
         let mut hasher = Sha256::new();

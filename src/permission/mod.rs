@@ -3024,32 +3024,13 @@ impl DoomLoopDetector {
         use std::hash::{Hash, Hasher};
         let mut hasher = DefaultHasher::new();
         tool_name.hash(&mut hasher);
-        // Sort JSON object keys for deterministic hashing
-        let canonical = Self::canonicalize_json(arguments);
+        // Deterministic hashing; quoted keys keep the doom-loop key injective.
+        let canonical = crate::util::canonical_json::canonicalize_json(
+            arguments,
+            crate::util::canonical_json::KeyEncoding::Quoted,
+        );
         canonical.hash(&mut hasher);
         format!("{}:{:x}", tool_name, hasher.finish())
-    }
-
-    /// Injective canonical form (quoted keys) for a doom-loop key; deliberately
-    /// not the shared context helper, which cannot tell a key containing the
-    /// entry separators from two entries.
-    fn canonicalize_json(value: &serde_json::Value) -> String {
-        match value {
-            serde_json::Value::Object(map) => {
-                let mut sorted: Vec<_> = map.iter().collect();
-                sorted.sort_by_key(|(k, _)| (*k).clone());
-                let parts: Vec<String> = sorted
-                    .iter()
-                    .map(|(k, v)| format!("\"{}\":{}", k, Self::canonicalize_json(v)))
-                    .collect();
-                format!("{{{}}}", parts.join(","))
-            }
-            serde_json::Value::Array(arr) => {
-                let items: Vec<String> = arr.iter().map(Self::canonicalize_json).collect();
-                format!("[{}]", items.join(","))
-            }
-            other => other.to_string(),
-        }
     }
 }
 
@@ -4337,5 +4318,13 @@ mod tests {
         });
         let decoded: PersistentDecision = serde_json::from_value(legacy).unwrap();
         assert_eq!(decoded.scope, None);
+    }
+
+    #[test]
+    fn doom_loop_keys_distinguish_separator_ambiguity() {
+        let mut detector = DoomLoopDetector::new(10, 2);
+        detector.record_tool_call("bash", &serde_json::json!({"x": 1, "y": 2}));
+        detector.record_tool_call("bash", &serde_json::json!({"x:1,y": 2}));
+        assert!(!detector.is_doom_loop());
     }
 }

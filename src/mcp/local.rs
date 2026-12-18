@@ -9,6 +9,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify};
 
 use crate::error::McpError;
+use crate::mcp::protocol::JsonRpcNotification;
 use crate::mcp::{
     protocol, McpPrompt, McpPromptMessage, McpPromptResult, McpResource, McpResourceContent,
     McpTool, McpToolCallResult, PromptArgument, MAX_MCP_RESPONSE_BYTES, MAX_RESOURCE_ENTRIES,
@@ -85,13 +86,6 @@ where
                 .map_err(|_| McpError::Connection("MCP response line is not valid UTF-8".into()));
         }
     }
-}
-
-#[derive(Debug, Serialize)]
-struct JsonRpcNotification {
-    jsonrpc: String,
-    method: String,
-    params: serde_json::Value,
 }
 
 type PendingSenders =

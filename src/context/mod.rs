@@ -64,22 +64,10 @@ pub use volatile_tail::{
 /// determinism boundary. The permission module's doom-loop key keeps a
 /// deliberately different, injective form (quoted keys); see the test below.
 pub(crate) fn canonicalize_json(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut sorted: Vec<_> = map.iter().collect();
-            sorted.sort_by_key(|(k, _)| (*k).clone());
-            let mut parts = Vec::new();
-            for (k, v) in sorted {
-                parts.push(format!("{}:{}", k, canonicalize_json(v)));
-            }
-            format!("{{{}}}", parts.join(","))
-        }
-        serde_json::Value::Array(arr) => {
-            let inner: Vec<_> = arr.iter().map(canonicalize_json).collect();
-            format!("[{}]", inner.join(","))
-        }
-        other => other.to_string(),
-    }
+    crate::util::canonical_json::canonicalize_json(
+        value,
+        crate::util::canonical_json::KeyEncoding::Bare,
+    )
 }
 
 #[cfg(test)]

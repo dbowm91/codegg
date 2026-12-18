@@ -1137,7 +1137,6 @@ impl EggworkExecutor {
         let budget = self.config.remote_retry;
         let started = Instant::now();
         let mut waits = 0u32;
-        let mut backoff = budget.initial_backoff_ms;
         loop {
             match preflight(client, node).await {
                 Ok(policy) => return Ok(policy),
@@ -1150,6 +1149,11 @@ impl EggworkExecutor {
                         return Err(outcome);
                     }
                     let remaining = budget.deadline_ms.saturating_sub(elapsed);
+                    let backoff = codegg_core::backoff::capped_exponential(
+                        budget.initial_backoff_ms,
+                        waits,
+                        budget.max_backoff_ms,
+                    );
                     let wait = backoff.min(budget.max_backoff_ms).min(remaining);
                     if wait == 0 {
                         return Err(outcome);
@@ -1160,7 +1164,6 @@ impl EggworkExecutor {
                     }
                     waits += 1;
                     tokio::time::sleep(Duration::from_millis(wait)).await;
-                    backoff = backoff.saturating_mul(2).min(budget.max_backoff_ms);
                 }
             }
         }

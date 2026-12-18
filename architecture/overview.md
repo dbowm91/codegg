@@ -712,7 +712,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Distinct production tool names | 82 | `impl Tool for …` `name()` across `src/` (the whole tree — a production `Tool` impl may live with the subsystem that owns the tool's behaviour, e.g. `src/python_script/tool.rs`), **plus** the 16 eggsact validator names at their `EggsactTool::new()` call sites in `src/tool/deterministic.rs` — that family's `impl Tool for EggsactTool` returns `self.codegg_name`, so a literal-name scan cannot see it. 72 production `impl Tool for` blocks, of which 6 resolve their name at runtime; excludes the 10 test-only mock impls under `#[cfg(test)]`: 3 in `program_manifest.rs`, plus `catalog.rs`, `tool_search.rs`, `disabled.rs`, `broker.rs`, `src/scheduler/tool_program_executor.rs`, `src/agent/tool_batch.rs` and `src/agent/turn_runtime.rs`. The 16th eggsact name (`probe`) is a `#[cfg(test)]`-only constructor the script's regex still counts; true production is 81 (66 literal + 15 eggsact). The runtime-named families that only *substitute* for an already-counted tool add no new name: `DisabledTool` carries the name of the tool it replaces (`lsp`, `lsp_read`, `security`) and `UnrootedTool` forwards its inner tool's name |
 | Tool source files | 85 | `src/tool/**.rs` (incl. `bash/`; excl. the `bash/tests/` fixture, which is test support, not tool source) |
 | LSP server definitions | 42 | `crates/egglsp/src/server.rs::server_definitions()` |
-| `codegg-core` modules | 63 | `crates/codegg-core/src/lib.rs` (`pub mod`) |
+| `codegg-core` modules | 64 | `crates/codegg-core/src/lib.rs` (`pub mod`) |
 | `AppEvent` variants | 61 | `crates/codegg-core/src/bus/events.rs` |
 | `CoreRequest` variants | 303 (274 struct + 29 unit) | `crates/codegg-protocol/src/core.rs` |
 | `CoreResponse` variants | 204 (203 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
@@ -731,8 +731,8 @@ globs `scripts/check[-_]*` and prints **134**.
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
 | Test functions | 19537 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,064 · `src/` 5,637 · `crates/` 9,836, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 307 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
-| Guard scripts (all) | 140 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 140 |
-| CI guard scripts | 120 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+| Guard scripts (all) | 141 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 141 |
+| CI guard scripts | 121 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
 
 ### Count reconciliation — model display and favorites (2026-12-16)
 
@@ -1981,3 +1981,10 @@ and `python3 scripts/measure_test_portfolio.py`: the protocol variants, authoriz
 operations, storage table/layout version and test-function rows moved as recorded in
 the model display and favorites reconciliation section above, and every other row
 matched measurement.
+
+**2026-12-18 (maintainability M002).** Added `crates/codegg-core/src/backoff.rs`
+(`pub mod backoff` in `crates/codegg-core/src/lib.rs`), moving *`codegg-core`
+modules* from 63 to **64** as printed by `python3 scripts/measure_overview_counts.py`.
+The same measurement showed the S008 literal guard already present in the tree:
+*Guard scripts (all)* 140 → **141** and *CI guard scripts* 120 → **121**. No guard,
+test-file, tool, theme, agent, or storage schema was added by this change.
