@@ -1,8 +1,7 @@
 //! The delegated run's **live transcript follow**.
 //!
-//! The tab used to be a boundary read: it showed whatever the session
-//! projection carried when it opened, and it never changed again. This
-//! module makes it a follow, without turning it into a poll.
+//! The tab follows the run's transcript through bounded reads rather than
+//! polling: it updates on a hint, a tab boundary, or a terminal run.
 //!
 //! # What drives a read
 //!
@@ -33,7 +32,7 @@
 //!   the tab's lifetime: when the store still holds rows beyond the page
 //!   that was last read, the tab yields and schedules the next bounded
 //!   pass through the command channel, so a long transcript is walked over
-//!   several passes instead of stopping at the fourth page.
+//!   several passes rather than stopping at one page.
 //! - A fair share across open tabs ([`MAX_TRANSCRIPT_FETCHES_PER_PASS`]).
 //!   Only the **focused** tab reads eagerly; a background tab remembers
 //!   that it is dirty and reads when it is focused, so a hidden tab has no
@@ -608,8 +607,8 @@ pub(crate) fn apply_page(app: &mut App, completion: TranscriptPageCompletion) {
         }
         if unsupported {
             // The daemon does not serve the typed page read. Fall back to
-            // the session snapshot the tab used to read, so an older peer
-            // still shows whatever it can vouch for.
+            // the session snapshot so an older peer still shows whatever it
+            // can vouch for.
             app.refresh_delegated_transcript();
         }
         return;
@@ -1601,7 +1600,7 @@ mod tests {
     /// The rows are in the store before the tab opens, so the assertion is
     /// about the whole path rather than about a fake. The run is still
     /// *running*: the tab shows its recorded rows while the child has not
-    /// finished, which is the claim the milestone makes.
+    /// finished.
     #[tokio::test]
     async fn the_tab_reads_a_real_daemons_real_store_and_paints_the_recorded_row() {
         use codegg::core::runtime_deps::CoreRuntimeDeps;
@@ -1718,8 +1717,8 @@ mod tests {
     /// the production TUI path.
     ///
     /// The rows are committed before the tab opens, so the daemon holds
-    /// every one of them when the first read is issued — the shape that
-    /// used to stop at the fourth page with the tab behind the store.
+    /// every one of them when the first read is issued; a bounded pass must
+    /// not leave the tab behind the store.
     #[tokio::test]
     async fn the_tab_catches_up_a_real_daemons_long_transcript() {
         use codegg::core::runtime_deps::CoreRuntimeDeps;

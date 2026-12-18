@@ -1407,9 +1407,9 @@ pub(crate) fn open_chat_window(app: &mut App, project_id: &str) {
 pub(crate) fn refresh_chat_panel(app: &mut App) {
     use crate::components::dialogs::chat::ChatDialog;
     // The side panel reads `ChatState` live at render time, so it needs no
-    // push — but only once it is bound to the project whose events just
-    // landed. Without this the panel kept showing a projection for a project
-    // the daemon was no longer updating, which read as "it doesn't refresh".
+    // push — but the binding must track the project whose events just landed,
+    // or the panel renders a stale projection for a project the daemon is no
+    // longer updating.
     crate::commands::panels::sync_chat_panel_project(app);
 
     if !app.focus_manager.has_component::<ChatDialog>() {

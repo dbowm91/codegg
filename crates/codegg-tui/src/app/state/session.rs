@@ -262,7 +262,6 @@ pub struct GitSidebarState {
     pub conflicted_paths: Vec<String>,
 }
 
-#[allow(dead_code)]
 impl GitSidebarState {
     /// Bump the generation counter for a new refresh attempt. Returns
     /// the new generation value to embed in the spawned task.

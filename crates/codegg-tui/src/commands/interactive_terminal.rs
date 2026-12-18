@@ -27,7 +27,9 @@ use crate::app::TerminalResumeRequest;
 use crate::app::{App, TuiCommand};
 use crate::async_cmd::spawn_registered_tui_task;
 use crate::components::hint_line::HintLine;
-use crate::interactive_terminal::{TerminalInputError, TerminalKey, TerminalKeyAction};
+use crate::interactive_terminal::{
+    TerminalInputError, TerminalKey, TerminalKeyAction, TerminalResizeError,
+};
 use crate::task_lifecycle::TuiTaskKind;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg::protocol::interactive_process::{
@@ -1062,6 +1064,27 @@ pub(crate) fn queue_terminal_input(app: &mut App, handle: String, bytes: Vec<u8>
     send_terminal_input(app, handle, bytes);
 }
 
+/// Put queued input back after a refused or stale flush.
+///
+/// Requeueing is best effort: a dead or detached terminal cannot accept the
+/// bytes, so that refusal is expected stale state rather than a new toast.
+/// An unexpected overflow is recorded through tracing instead of being
+/// reported as a successful queue write.
+fn requeue_terminal_input(app: &mut App, handle: &str, bytes: &[u8]) {
+    match app.interactive_terminals.queue_input(handle, bytes) {
+        Ok(()) => {}
+        Err(TerminalInputError::NotLive(_)) | Err(TerminalInputError::UnknownHandle) => {
+            tracing::debug!(
+                handle,
+                "terminal input dropped: terminal no longer accepts input"
+            );
+        }
+        Err(error @ TerminalInputError::TooLarge { .. }) => {
+            tracing::warn!(handle, %error, "terminal input could not be requeued");
+        }
+    }
+}
+
 /// Drain coalesced pending input into one bounded input operation.
 ///
 /// Also drains any pending resize queued by a docked panel. Sharing the drain
@@ -1084,13 +1107,17 @@ pub(crate) fn flush_terminal_input(app: &mut App, handle: String) {
     // nothing in flight to release it, so every later keystroke parks behind a
     // flag nobody will ever clear: one visible toast, then permanent silence.
     let Some(core_client) = terminal_core_client(app, TerminalOperation::Input) else {
-        // Put the bytes back. They still want to be typed at.
-        let _ = app.interactive_terminals.queue_input(&handle, &pending);
+        // The refusal was reported by `terminal_core_client`. Requeue the
+        // bytes for the next flush; a terminal that stopped accepting input is
+        // recorded as a stale drop inside the helper instead of as success.
+        requeue_terminal_input(app, &handle, &pending);
         return;
     };
     let Some(attachment_id) = app.interactive_terminals.begin_input(&handle) else {
-        // Lost the race between the check and the claim. Put the bytes back.
-        let _ = app.interactive_terminals.queue_input(&handle, &pending);
+        // The view lost its attachment or went non-live after the bytes were
+        // queued. Requeue while it still accepts input; otherwise the helper
+        // records the drop rather than claiming the write succeeded.
+        requeue_terminal_input(app, &handle, &pending);
         return;
     };
     let request_id = app.dialog_state.terminal_request.begin();
@@ -1186,6 +1213,27 @@ pub(crate) fn start_terminal_resize(app: &mut App, handle: String, cols: u16, ro
     flush_terminal_resize(app, &handle);
 }
 
+/// Put a drained resize back after a refused flush.
+///
+/// A non-live or removed terminal is expected stale state; an invalid size is
+/// recorded so the resize is never silently treated as queued.
+fn requeue_terminal_resize(app: &mut App, handle: &str, cols: u16, rows: u16) {
+    match app.interactive_terminals.queue_resize(handle, cols, rows) {
+        Ok(()) => {}
+        Err(TerminalResizeError::NotLive(_)) | Err(TerminalResizeError::UnknownHandle) => {
+            tracing::debug!(
+                handle,
+                cols,
+                rows,
+                "terminal resize dropped: terminal no longer accepts resize"
+            );
+        }
+        Err(error @ TerminalResizeError::InvalidSize { .. }) => {
+            tracing::warn!(handle, %error, "terminal resize could not be requeued");
+        }
+    }
+}
+
 /// Issue one resize for an already-resolved attachment and size.
 fn send_terminal_resize(
     app: &mut App,
@@ -1197,8 +1245,10 @@ fn send_terminal_resize(
     let Some(core_client) = terminal_core_client(app, TerminalOperation::Resize) else {
         // The caller already drained this size out of the coalescing queue. Put
         // it back rather than losing the user's geometry: the next tick, or the
-        // next explicit resize request, then delivers it unchanged.
-        let _ = app.interactive_terminals.queue_resize(&handle, cols, rows);
+        // next explicit resize request, then delivers it unchanged. A refusal
+        // because the terminal stopped accepting resize is recorded as a stale
+        // drop by the helper rather than reported as queued.
+        requeue_terminal_resize(app, &handle, cols, rows);
         return;
     };
     let request_id = app.dialog_state.terminal_request.begin();
@@ -1527,8 +1577,14 @@ pub(crate) fn handle_terminal_show(app: &mut App, handle: String) {
     // requiring a second `i` before the first character reached the PTY is
     // what made the box feel broken: keys typed in that gap went nowhere at
     // all, neither draft nor process. Focus is best-effort — a terminal that
-    // cannot take keystrokes yet (still attaching) still opens for reading.
-    let _ = app.interactive_terminals.focus(&shown);
+    // cannot take keystrokes yet (still attaching) or has exited still opens
+    // for reading, and the refused focus is recorded rather than toasted.
+    if !app.interactive_terminals.focus(&shown) {
+        tracing::debug!(
+            handle = %shown,
+            "terminal opened for reading: focus refused until a live attachment exists"
+        );
+    }
     refresh_terminal_dialog(app, &shown);
     app.ui_state.dialog = crate::Dialog::Terminal;
 }
@@ -4399,6 +4455,109 @@ mod tests {
             String::from_utf8_lossy(&still_queued),
             "ls -la\n",
             "the refused keystrokes must stay queued rather than being dropped"
+        );
+    }
+
+    #[test]
+    fn a_refused_resize_flush_keeps_the_geometry_queued() {
+        let mut app = socket_daemon_app_without_client();
+        let request_id = app.dialog_state.terminal_request.begin();
+        apply_terminal_attach_finished(
+            &mut app,
+            request_id,
+            "h-test".to_string(),
+            Some("a-1".to_string()),
+            Some(test_chunk("$ ")),
+            None,
+            None,
+        );
+
+        start_terminal_resize(&mut app, "h-test".to_string(), 120, 40);
+
+        assert_eq!(
+            app.interactive_terminals.take_pending_resize("h-test"),
+            Some((120, 40)),
+            "a refused resize flush must requeue the drained geometry"
+        );
+        assert!(
+            toast_messages(&app)
+                .iter()
+                .any(|t| t.contains("terminal resize dropped")),
+            "the refusal must still be reported"
+        );
+        assert_eq!(
+            app.task_registry.active_count(),
+            0,
+            "a refused resize must not register a background request"
+        );
+        assert!(!app.dialog_state.terminal_request.is_loading());
+    }
+
+    #[test]
+    fn a_refused_flush_on_a_detached_terminal_drops_bytes_without_claiming_the_slot() {
+        let mut app = socket_daemon_app_without_client();
+        let request_id = app.dialog_state.terminal_request.begin();
+        apply_terminal_attach_finished(
+            &mut app,
+            request_id,
+            "h-test".to_string(),
+            Some("a-1".to_string()),
+            Some(test_chunk("$ ")),
+            None,
+            None,
+        );
+        app.interactive_terminals
+            .queue_input("h-test", b"ls\n")
+            .expect("bytes queue while the attachment is live");
+        app.interactive_terminals.apply_detached("h-test");
+
+        flush_terminal_input(&mut app, "h-test".to_string());
+
+        assert!(
+            !app.interactive_terminals.input_in_flight("h-test"),
+            "a refused flush must not leave the input slot claimed"
+        );
+        assert!(
+            app.interactive_terminals
+                .take_pending_input("h-test")
+                .is_none(),
+            "a detached terminal cannot requeue the drained bytes"
+        );
+        assert!(
+            toast_messages(&app)
+                .iter()
+                .any(|t| t.contains("terminal input dropped")),
+            "the refusal must still be reported"
+        );
+        assert_eq!(app.task_registry.active_count(), 0);
+    }
+
+    #[test]
+    fn a_refused_focus_leaves_the_terminal_open_for_reading() {
+        let mut app = test_app();
+        assert!(app.interactive_terminals.apply_created(
+            "h-read".to_string(),
+            "ws-1".to_string(),
+            "sh".to_string(),
+            80,
+            24,
+        ));
+
+        handle_terminal_show(&mut app, "h-read".to_string());
+
+        assert_eq!(app.ui_state.dialog, crate::Dialog::Terminal);
+        assert_eq!(
+            app.dialog_state.terminal_detail_handle.as_deref(),
+            Some("h-read")
+        );
+        assert_eq!(app.interactive_terminals.active_handle(), Some("h-read"));
+        assert!(
+            !app.interactive_terminals.is_focused("h-read"),
+            "an attaching terminal cannot take keystrokes yet"
+        );
+        assert!(
+            toast_messages(&app).is_empty(),
+            "best-effort focus refusal opens for reading without a new toast"
         );
     }
 

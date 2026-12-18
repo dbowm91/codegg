@@ -746,6 +746,44 @@ def cfg_test_module_spans(
     return spans
 
 
+def _leading_inner_attributes(scan: SourceScan) -> list[str]:
+    """Inner attributes (`#![...]`) at the top of a module file.
+
+    A separately compiled module file declared under `#[cfg(test)] mod`
+    carries no module wrapper of its own, so its whole-file gate is the
+    inner attribute `#![cfg(test)]`.
+    """
+    mask = scan.mask()
+    attributes: list[str] = []
+    index = 0
+    limit = len(mask)
+    while True:
+        while index < limit and mask[index].isspace():
+            index += 1
+        if not mask.startswith("#![", index):
+            return attributes
+        start = index + 3
+        depth = 1
+        cursor = start
+        while cursor < limit and depth > 0:
+            if mask[cursor] == "[":
+                depth += 1
+            elif mask[cursor] == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+            cursor += 1
+        if depth != 0:
+            return attributes
+        attributes.append(mask[start:cursor])
+        index = cursor + 1
+
+
+def _file_is_test_only(scan: SourceScan, is_gate: GatePredicate | None) -> bool:
+    predicate = is_gate or is_cfg_test_attribute
+    return any(predicate(inner) for inner in _leading_inner_attributes(scan))
+
+
 def production_view(
     text: str, scan: SourceScan | None = None, *, is_gate: GatePredicate | None = None
 ) -> str:
@@ -762,6 +800,10 @@ def production_view(
     unbalanced brace cannot run the removal to end-of-file and drop
     production code.
     """
+    if scan is None:
+        scan = scan_source(text)
+    if _file_is_test_only(scan, is_gate):
+        return ""
     spans = cfg_test_module_spans(text, scan, is_gate=is_gate)
     if not spans:
         return text
@@ -787,6 +829,10 @@ def production_mask(
     offset or line number computed on it is the original's, while the
     module's contents can no longer match a production rule.
     """
+    if scan is None:
+        scan = scan_source(text)
+    if _file_is_test_only(scan, is_gate):
+        return "".join("\n" if char == "\n" else " " for char in text)
     spans = cfg_test_module_spans(text, scan, is_gate=is_gate)
     if not spans:
         return text
@@ -1652,6 +1698,29 @@ pub fn production() -> u8 { 1 }
     check(
         "a file without a test module has an empty test view",
         "production" not in test_view("pub fn production() -> u8 { 1 }\n"),
+    )
+
+    # A separately compiled module file declared under `#[cfg(test)] mod`
+    # has no module wrapper of its own: its whole-file gate is the inner
+    # attribute `#![cfg(test)]`.
+    file_test = "#![cfg(test)]\nuse super::*;\nfn helper() -> u8 { 1 }\n"
+    check(
+        "a file-level cfg(test) is test-only in the production view",
+        production_view(file_test) == "",
+        f"got {production_view(file_test)!r}",
+    )
+    file_masked = production_mask(file_test)
+    check(
+        "a file-level cfg(test) mask keeps length and newline count",
+        len(file_masked) == len(file_test)
+        and newline_count(file_masked) == newline_count(file_test)
+        and "helper" not in file_masked,
+        f"got {file_masked!r}",
+    )
+    compound_file = "#![cfg(any(test, unix))]\nfn helper() -> u8 { 1 }\n"
+    check(
+        "a compound file-level gate is not test-only by default",
+        "helper" in production_view(compound_file),
     )
 
     # The shared comment stripper: comments blanked, literals kept, offsets

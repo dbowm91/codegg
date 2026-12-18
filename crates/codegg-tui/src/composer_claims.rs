@@ -120,8 +120,7 @@ impl ComposerVerb {
 /// The distinction is load-bearing for the guard: a **reserved** claim is
 /// still consumed, so it must not be allowed to reach an app-level action
 /// either. The status is what lets the guard tell "claimed and not yet live"
-/// apart from "not claimed", and it is what a later milestone flips when its
-/// verb lands.
+/// apart from "not claimed".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClaimStatus {
     /// The verb is implemented and runs when the claim is live.
@@ -405,23 +404,15 @@ impl ComposerClaim {
 /// Closed by construction: every letter here has exactly one owner, and a
 /// letter that is not here is owned by the app's binding map.
 ///
-/// The three letters that used to belong to app-level actions — `x`
-/// (stop/resume the turn), `d` (open diff) and `i` (focus prompt) — are here
-/// because ADR-0042 gave them to the composer. The app-level capabilities
-/// moved to chords that are not letters; the capabilities themselves remain.
-/// `space` is **not** here: help keeps it, and the Helix copy gesture is the
-/// second step of that chord rather than a composer letter. `g` is not here
-/// either, so `GoToTop` keeps it. `h` and `l` are not here: the existing
-/// actions already move the composer caret, which is exactly Helix `h` and
-/// `l`.
-///
-/// That last sentence is a **premise about the app's binding maps**, and a
-/// premise is only as good as the check on it. `h` and `l` were bound in the
-/// vim map and in no other, and `vim_mode` defaults to false — so in the
-/// default configuration the composer drew a caret that no letter could
-/// move. The letters are now bound in both maps, and
+/// `x` (stop/resume the turn), `d` (open diff) and `i` (focus prompt)
+/// are composer claims under ADR-0042; the app-level capabilities they
+/// replaced live on chords that are not letters. `space` is **not** here:
+/// help keeps it, and the Helix copy gesture is the second step of that
+/// chord. `g` is not here either, so `GoToTop` keeps it. `h` and `l` are
+/// not here: the existing actions already move the composer caret, matching
+/// Helix `h` and `l`, and they are bound in both maps.
 /// `scripts/check_tui_composer_key_authority.py` rule G9 fails if the two
-/// maps ever disagree about a caret motion again.
+/// maps ever disagree about a caret motion.
 ///
 /// `j` and `k` are the one conditional pair. They are claimed only while the
 /// composer's **content spans more than one row** — the wrapped row count
@@ -437,21 +428,17 @@ impl ComposerClaim {
 /// fallthrough rule, and it is why a reserved `d` cannot quietly become
 /// `OpenDiff` — but the verb itself is pending.
 ///
-/// The live set grew as the verbs landed: the motion verbs `w`, `b`, `e`, `j`
-/// and `k` joined `i`; the selection verbs `v`, `x`, `d` and `p` followed; and
-/// `u`, `U`, `a` and `o` closed the table, so every claim is live. The status
-/// column stays because the distinction is what lets the guard tell "claimed
-/// and not yet live" apart from "not claimed" — and the next verb added will
-/// use it again.
+/// Every claim in the table is live. The status column remains because the
+/// distinction lets the guard tell "claimed and not yet live" apart from
+/// "not claimed", so a future reserved verb cannot silently claim a key.
 pub const COMPOSER_CLAIMS: &[ComposerClaim] = &[
     ComposerClaim {
         key: 'a',
         verb: ComposerVerb::InsertAfter,
         // **Live**, and the reason the vim map's bare `a` is gone.
         //
-        // ADR-0042 part 4 lists `a` among the letters the composer owns, but
-        // its conflict table does not mention it — a gap in an accepted ADR,
-        // recorded in the roadmap rather than papered over by editing it.
+        // ADR-0042 part 4 lists `a` among the letters the composer owns,
+        // though its conflict table does not mention it.
         status: ClaimStatus::Live,
         encodings: ClaimEncodings::Bare,
         condition: ClaimCondition::Always,

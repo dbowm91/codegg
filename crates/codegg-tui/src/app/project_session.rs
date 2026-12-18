@@ -9,7 +9,7 @@ use crate::app::state::ProjectTabId;
 use crate::app::types::SessionStatus;
 use codegg::protocol::projection::controller::ControllerApplyOutcome;
 use codegg::protocol::projection::event::ProjectionEnvelope;
-use codegg::protocol::projection::replay::ProjectionSubscriptionId;
+use codegg::protocol::projection::replay::{ProjectionStreamId, ProjectionSubscriptionId};
 use std::path::PathBuf;
 
 impl App {
@@ -333,7 +333,7 @@ impl App {
     pub fn apply_projection_envelope_on_stream(
         &mut self,
         subscription_id: &ProjectionSubscriptionId,
-        stream_id: &codegg_protocol::projection::replay::ProjectionStreamId,
+        stream_id: &ProjectionStreamId,
         tab_id: &str,
         envelope: ProjectionEnvelope,
     ) -> ControllerApplyOutcome {
@@ -343,6 +343,60 @@ impl App {
             tab_id,
             envelope,
         )
+    }
+
+    /// Apply a projection envelope received over the remote attach transport
+    /// and record its disposition.
+    ///
+    /// `Applied`, `Duplicate`, and `Reconciled` are normal reducer outcomes
+    /// already reflected in the controller's cursor and tab summary.
+    /// `ResyncRequested` is counted by the controller and the server-driven
+    /// `ProjectionResync` message owns rebuild on this transport.
+    /// `ScopeMismatch` and `Error` mean the envelope was rejected; they are
+    /// logged through the existing diagnostic channel rather than reported as
+    /// applied.
+    pub fn apply_remote_projection_envelope(
+        &mut self,
+        subscription_id: &ProjectionSubscriptionId,
+        stream_id: Option<&ProjectionStreamId>,
+        tab_id: &str,
+        envelope: ProjectionEnvelope,
+    ) -> ControllerApplyOutcome {
+        let outcome = match stream_id {
+            Some(stream_id) => self.apply_projection_envelope_on_stream(
+                subscription_id,
+                stream_id,
+                tab_id,
+                envelope,
+            ),
+            None => self.apply_projection_envelope(subscription_id, tab_id, envelope),
+        };
+        match &outcome {
+            ControllerApplyOutcome::Applied { .. }
+            | ControllerApplyOutcome::Duplicate { .. }
+            | ControllerApplyOutcome::Reconciled { .. } => {}
+            ControllerApplyOutcome::ResyncRequested { reason, .. } => {
+                tracing::warn!(
+                    ?subscription_id,
+                    ?reason,
+                    "remote projection envelope requested resync"
+                );
+            }
+            ControllerApplyOutcome::ScopeMismatch { .. } => {
+                tracing::warn!(
+                    ?subscription_id,
+                    "remote projection envelope rejected by session scope"
+                );
+            }
+            ControllerApplyOutcome::Error(error) => {
+                tracing::warn!(
+                    ?subscription_id,
+                    ?error,
+                    "remote projection envelope rejected by the reducer"
+                );
+            }
+        }
+        outcome
     }
 
     /// Enter raw compatibility mode. Called when the daemon does not

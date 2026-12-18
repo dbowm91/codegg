@@ -159,6 +159,11 @@ owner = "standalone_compat"
 reason = "SubAgentPool wiring for --standalone, --stdio, daemon bootstrap, deprecated --core-transport inproc; `edit` spawns $VISUAL/$EDITOR on the resolved config path, an interactive user-controlled terminal session like the TUI open_external_editor site"
 
 [[site]]
+path = "crates/codegg-cli/src/commands/edit.rs"
+owner = "standalone_compat"
+reason = "`edit` spawns $VISUAL/$EDITOR on the resolved config path, an interactive user-controlled terminal session like the TUI open_external_editor site"
+
+[[site]]
 path = "src/core/daemon.rs"
 owner = "standalone_compat"
 reason = "Production daemon bootstraps scheduler, submission service, and recovery here; structured chat actions submit canonical jobs through JobSubmissionService"

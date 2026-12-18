@@ -118,11 +118,10 @@ pub struct PanelManagerDialog {
     placement: PanelPlacement,
     /// Whether `placement` is expanded right now.
     ///
-    /// A copy for the same reason `placement` is one. The manager used to
-    /// answer "the edge I am describing is collapsed" by *force-expanding it*,
-    /// which meant a column the user had deliberately put away came back the
-    /// moment they reached for `Shift+S`. Naming the state is the honest fix;
-    /// changing the frame to match a strip is not.
+    /// A copy for the same reason `placement` is one: the command layer owns
+    /// the truth and this is the box's echo of it. A collapsed column stays
+    /// collapsed when the manager opens; the manager must not force-expand an
+    /// edge the user deliberately put away.
     placement_visible: bool,
 }
 

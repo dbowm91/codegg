@@ -2817,6 +2817,17 @@ mod tests {
     }
 
     #[test]
+    fn resize_after_exit_is_rejected() {
+        let mut controller = live_attached();
+        controller.apply_terminated("h", Some(0), None);
+        assert_eq!(
+            controller.queue_resize("h", 100, 30),
+            Err(TerminalResizeError::NotLive("exited"))
+        );
+        assert!(controller.take_pending_resize("h").is_none());
+    }
+
+    #[test]
     fn scrollback_is_bounded_and_gap_replaces_with_notice() {
         let mut controller = live_attached();
         let big = "x".repeat(TERMINAL_VIEW_BYTES + 1024);

@@ -4212,15 +4212,19 @@ impl App {
                     .active_tab_id()
                     .unwrap_or(DEFAULT_PROJECTION_TAB)
                     .to_string();
-                if let Some(stream_id) = stream_id {
-                    let _ = self.apply_projection_envelope_on_stream(
-                        &subscription_id,
-                        &stream_id,
-                        &tab_id,
-                        envelope,
-                    );
-                } else {
-                    let _ = self.apply_projection_envelope(&subscription_id, &tab_id, envelope);
+                let outcome = self.apply_remote_projection_envelope(
+                    &subscription_id,
+                    stream_id.as_ref(),
+                    &tab_id,
+                    envelope,
+                );
+                match &outcome {
+                    codegg::protocol::projection::controller::ControllerApplyOutcome::Applied { .. }
+                    | codegg::protocol::projection::controller::ControllerApplyOutcome::Duplicate { .. }
+                    | codegg::protocol::projection::controller::ControllerApplyOutcome::Reconciled { .. } => {}
+                    _ => {
+                        debug_log!("handle_remote_event: projection outcome={:?}", outcome);
+                    }
                 }
             }
             Ok(RemoteTuiMessage::ProjectionResync {
@@ -17375,6 +17379,70 @@ mod projection_adoption_tests {
         .expect("serializable");
         app.handle_remote_event(json);
         assert_eq!(app.projection_client.subscription_count(), 1);
+    }
+
+    #[test]
+    fn remote_projection_event_reports_rejection_without_claiming_success() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let outcome = app.apply_remote_projection_envelope(
+            &ProjectionSubscriptionId::new("missing"),
+            None,
+            "default",
+            fixture_envelope("s1", 1),
+        );
+        assert!(
+            matches!(
+                outcome,
+                codegg::protocol::projection::controller::ControllerApplyOutcome::Error(_)
+            ),
+            "an unknown subscription must stay a rejection, got {outcome:?}"
+        );
+        assert!(app.projection_client.controller().snapshots().is_empty());
+        assert_eq!(app.projection_client.resync_request_count(), 0);
+    }
+
+    #[test]
+    fn remote_projection_event_reports_resync_request() {
+        let mut app = App::new_for_testing("/tmp".into());
+        let subscription_id = ProjectionSubscriptionId::new("remote-resync");
+        let stream_id =
+            codegg::protocol::projection::replay::ProjectionStreamId::new("remote-stream")
+                .expect("valid stream id");
+        let descriptor = codegg::protocol::projection::replay::ProjectionStreamDescriptor {
+            stream_id: stream_id.clone(),
+            kind: codegg::protocol::projection::replay::ProjectionStreamKind::Session,
+            project_id: "p1".into(),
+            workspace_id: Some("w1".into()),
+            session_id: Some("s1".into()),
+            projection_version: 1,
+            retention_floor_seq: 0,
+            high_water_seq: 0,
+            latest_checkpoint_seq: None,
+        };
+        let snapshot = codegg::protocol::projection::snapshot::SessionProjectionSnapshot::empty(
+            "s1", "p1", "w1",
+        );
+        app.projection_client.controller_mut().install_subscription(
+            subscription_id.clone(),
+            descriptor,
+            snapshot,
+        );
+        let mut envelope = fixture_envelope("s1", 1);
+        envelope.protocol_version = 2;
+        let outcome = app.apply_remote_projection_envelope(
+            &subscription_id,
+            Some(&stream_id),
+            "default",
+            envelope,
+        );
+        assert!(
+            matches!(
+                outcome,
+                codegg::protocol::projection::controller::ControllerApplyOutcome::ResyncRequested { .. }
+            ),
+            "a protocol mismatch must request resync, got {outcome:?}"
+        );
+        assert_eq!(app.projection_client.resync_request_count(), 1);
     }
 
     #[test]
