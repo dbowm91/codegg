@@ -224,7 +224,7 @@ All six proposed milestones are either implemented with closure evidence or expl
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| 1 | ready for handoff | plans/implementation/maintainability-quality-corrective/001-dead-code-stubs-and-comment-hygiene.md | — | WP-A caller/compatibility inventory gate |
+| 1 | closed 2026-12-18 | plans/implementation/maintainability-quality-corrective/001-dead-code-stubs-and-comment-hygiene.md | `plans/closure/maintainability-quality-corrective/001-status.md` | Closed at d84e958ff; public APIs retained |
 | 2 | ready for handoff | plans/implementation/maintainability-quality-corrective/002-shared-primitives-consolidation.md | — | Byte/schedule equivalence evidence; egglsp cannot depend on codegg-core (cycle) |
 | 3 | ready for handoff | plans/implementation/maintainability-quality-corrective/003-durable-notification-lease-state-core.md | — | Preserve durable state and concurrency semantics |
 | 4 | ready for handoff | plans/implementation/maintainability-quality-corrective/004-tui-list-painter-and-facade-consolidation.md | — | Revalidate the clean TUI baseline at implementation time |
@@ -236,3 +236,5 @@ All six proposed milestones are either implemented with closure evidence or expl
 2026-12-17 — checked the Goal 4 audits and audit notes against current source at HEAD cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; inspected the relevant notification, retry, canonicalization, dead-code, MCP, TUI painter, dialog mapping, CLI, and ignored-result symbols. Audit baselines were b2a08b80a; no Cargo, build, test, verify, or formatting command was run.
 
 2026-12-18 — reviewed M001–M006 and promoted the roadmap to active with every milestone ready for handoff at clean HEAD b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde: rechecked each plan's named symbols and paths, corrected M002's dependency scoping (`codegg-core` depends on `egglsp`, so `egglsp` cannot use the `codegg-core` helper without a cycle), fixed roadmap anchors and stale uncommitted-worktree notes, and confirmed no ADR is required because no authority, protocol, persistence, or user-visible contract changes. No Cargo, build, test, verify, or formatting command was run during review.
+
+2026-12-18 — M001 closed at implementation `d84e958ff` with `plans/closure/maintainability-quality-corrective/001-status.md`: removed verified dead stubs/wrappers and named history comments, retained public compatibility surfaces, passed focused tests and comment bank/guard; M002–M006 remain ready for handoff and no downstream plan was blocked on M001.
