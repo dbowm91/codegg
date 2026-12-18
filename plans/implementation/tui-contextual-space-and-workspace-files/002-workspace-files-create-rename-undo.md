@@ -1,6 +1,10 @@
 # TUI contextual space menu and workspace files Milestone 002 — Workspace files create, rename, undo and redo
 
-Status: ready for handoff
+Status: closed
+
+Closure record:
+
+- `plans/closure/tui-contextual-space-and-workspace-files/002-status.md`
 
 Repository baseline: `a44582b7e` (branch `feat/auto-20261217-8ab62ae2`)
 
