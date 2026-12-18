@@ -17,11 +17,17 @@ Long-term references:
 Related ADRs:
 
 - `plans/adrs/ADR-0072-remote-workspace-target-identity-and-node-execution-boundary.md`
-  (**proposed**) — target identity, the node's authority boundary, the wire, tool
+  (accepted 2026-11-28) — target identity, the node's authority boundary, the wire, tool
   classification
 - `plans/adrs/ADR-0073-ssh-transport-trust-and-host-configuration-surface.md`
-  (**proposed**) — the `ssh` launcher, trust store, configuration surface, credentials,
-  cancellation
+  (accepted 2026-11-28) — the `ssh` launcher, trust store, configuration surface,
+  credentials, cancellation
+- `plans/adrs/ADR-0104-ssh-password-fallback-and-credential-storage.md` (**proposed**)
+  — optional encrypted SSH password fallback, partial supersession of ADR-0073 D5/D6/D7
+- `plans/adrs/ADR-0105-durable-ssh-host-lifecycle-and-restoration.md` (**proposed**)
+  — durable host identity, auto-connect supervisor, tombstoned delete/re-add restoration
+- `plans/subsystems/repos-panel-roadmap.md` — operator surfaces (`/ssh`, remote repos)
+  delivered by RP003 after R003/R005
 - `plans/adrs/ADR-0046-composable-linux-execution-isolation.md` and the sandbox line —
   consumed unchanged; this roadmap adds no backend
 
@@ -237,11 +243,11 @@ project produces release binaries, and nothing in v1 depends on it.
 
 | Edge | Kind | State |
 |---|---|---|
-| R001 needs ADR-0072 accepted | hard (decision) | **open** |
-| R002 needs ADR-0073 accepted | hard (decision) | **open** |
-| R003a needs ADR-0072 accepted | hard (decision) | **open** |
-| R003 needs R001, R002, R003a | hard (interface) | not started |
-| R005 needs R003 and R003a | hard (interface) | not started |
+| R001 needs ADR-0072 accepted | hard (decision) | **closed** |
+| R002 needs ADR-0073 accepted | hard (decision) | **closed** (R002 conditionally closed) |
+| R003a needs ADR-0072 accepted | hard (decision) | **closed** |
+| R003 needs R001, R002, R003a | hard (interface) | ready for handoff; R003 plan registered |
+| R005 needs R003 and R003a | hard (interface) | R005 plan registered; waiting on R003 |
 | R006, R007 need R005 | hard (interface) | not started |
 | R008 needs R005 **and** the remote-authorization ADR | hard (decision) | blocked |
 | R009 needs Phase 15 | hard (external) | future |
@@ -307,25 +313,35 @@ Class: **capability** (daemon-side; the operator surface lands with R005)
 
 Objective: a host and a remote directory can be registered durably, with the root the
 **host** canonicalized, under the existing authorization model, and a remote workspace row is
-refused by every tool until R005.
+refused by every tool until R005. The host lives under a daemon supervisor that auto-connects
+with bounded retry/backoff, supports the optional passwordless-first fallback from ADR-0104,
+and tombstones deletion so re-adding the same endpoint revives remote history (ADR-0105).
 
-Dependencies: R001, R002, R003a; ADR-0073 for the config surface.
+Dependencies: R001, R002, R003a; ADR-0073 for the config surface; ADR-0104 and ADR-0105
+accepted for password fallback and host lifecycle/restoration.
 
-Deliverable boundary: the host table and its migration, `RemoteHost*` and
+Deliverable boundary: the host table and its migration, host/credential store and askpass
+helper, host supervisor and connection client, `RemoteHost*` and
 `WorkspaceRegisterRemote` request surface, the trust verb, authorization descriptors, audit
-attribution, and a removal path that archives rather than deletes history. **No** TUI sheet
-and no `remote add` affordance: those ship with R005 so no user is invited to register a
-workspace that cannot execute.
+attribution, and a tombstoned removal path that stops the connection/removes the password but
+preserves remote projects, workspaces, sessions and pins. **No** TUI sheet and no `remote add`
+affordance: those ship in R005/RP003 so no user is invited to register a workspace that cannot
+execute. Directory browse RPCs and tool invocation belong to R005.
 
-User or operator value: durable host identity, a recorded fingerprint, and an auditable
-registration — reachable through the protocol first.
+User or operator value: durable host identity, a recorded fingerprint, an auditable
+registration, and a daemon that reconnects active hosts independently — reachable through the
+protocol first.
 
 Exit conditions: a registered remote workspace survives restart with its target and host
 intact; a local workspace is unchanged; two hosts with the same path are two workspaces; a
-tool call against the remote workspace is a typed refusal naming the milestone-level
-limitation.
+deleted host is tombstoned and revived by endpoint with its workspace history; auto-connect
+backoff/status and passwordless-first auth pass deterministic tests; a tool call against the
+remote workspace is a typed refusal naming the milestone-level limitation.
 
-Deferred work: the operator surface (R005); multi-principal access; per-host policy stores.
+Deferred work: the operator surface and R005 execution; multi-principal access; per-host
+policy stores; host hard-purge/GC.
+
+Plan: `plans/implementation/remote-workspace/R003-config-and-remote-registration.md`
 
 ### R003a — Node role and proxy
 
@@ -377,26 +393,32 @@ Deferred work: all of it. The design lives in
 Class: **capability**
 
 Objective: the first forwarded tool call executes on the host and returns a typed envelope;
-every tool name has exactly one remote class; a bound applies at the boundary; and the
-operator surface for adding a remote workspace ships here, so the first reachable surface is
-one that works.
+every tool name has exactly one remote class; a bound applies at the boundary; remote
+sessions execute through coordinator proxies; and the node exposes bounded directory-browse
+RPCs needed by the operator surface, which ships as repos-panel RP003 on top of this
+contract.
 
 Dependencies: R003, R003a.
 
-Deliverable boundary: `invoke`/`cancel` on both sides, execution-context propagation, the
-coordinator-side proxy registry, the bounded output and artifact strategy, the per-tool
-classification guard, and the "add remote" affordance.
+Deliverable boundary: `invoke`/`cancel` and bounded directory-browse RPCs on both sides,
+remote-session execution-context/subagent propagation, the coordinator-side proxy registry,
+the bounded output/artifact strategy, and the per-tool classification guard. The
+`/ssh`/`/repos` operator surfaces are delivered by the repos-panel roadmap RP003 on top of
+this contract.
 
 User or operator value: **the capability the owner asked for.** A remote directory that
-reads, edits, searches and shells like a local one, and a row in `/workspace` that says so.
+reads, edits, searches and shells like a local one, and a row in `/repos` that says so.
 
 Exit conditions: a forwarded `read` and a forwarded `bash` execute on the host with the
-local disk untouched; cancelling a forking command kills the group; a disconnect reattaches
-and drains the same invocation id; an unclassified tool fails the build.
+local disk untouched; a remote session/turn/subagent runs through proxy tools; cancelling a
+forking command kills the group; a disconnect reattaches and drains the same invocation id;
+an unclassified tool fails the build; a remote directory can be listed/created through the
+node RPC for registration.
 
-Deferred work: LSP and Git forwarding (R006); the badge and health layer (R007).
+Deferred work: LSP and Git forwarding including remote managed worktrees (R006); the badge
+and health layer (R007); live operator UI and LAN receipt (RP003).
 
-Plan: **not written** — see §12.
+Plan: `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md`
 
 ### R006 — LSP and Git on the target
 
@@ -584,15 +606,22 @@ that this line's contracts make possible.
 |---|---|---|---|---|
 | R001 target model and storage | **closed** | `plans/implementation/remote-workspace/R001-target-model-and-storage.md` | `plans/closure/remote-workspace/R001-status.md` | — |
 | R002 SSH connection manager | **conditionally closed** | `plans/implementation/remote-workspace/R002-ssh-connection-manager.md` | `plans/closure/remote-workspace/R002-status.md` | Live-host probe and on-host forked-survivor evidence not obtained; deterministic fake-`ssh` tests and both guards green |
-| R003 config and registration | not started | eligible for fresh planning after R001+R002+R003a | — | R001, R002, R003a |
+| R003 config and registration | **ready** | `plans/implementation/remote-workspace/R003-config-and-remote-registration.md` | — | R001, R002, R003a closed; ADR-0104/0105 acceptance |
 | R003a node role and proxy | **closed** — closure `plans/closure/remote-workspace/R003a-status.md` | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | — |
 | R004 install and bootstrap | **deferred** | — | — | No release binaries; `RELEASING.md` records a manual pipeline |
-| R005 tool wire and forwarding | not started | eligible for fresh planning after R003+R003a | — | R003, R003a |
+| R005 tool wire and forwarding | **ready** | `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md` | — | R003, R003a |
 | R006 LSP and Git on the target | not started | eligible for fresh planning after R005 | — | R005 |
 | R007 projection and health | not started | eligible for fresh planning after R005 | — | R005 |
 | R008 remote PTY | **blocked** | — | — | Remote-authorization ADR (owned elsewhere) |
 | R009 multi-target placement | future | — | — | Phase 15 |
 
 ADR-0072 and ADR-0073 were accepted on 2026-11-28. R001 is **closed**, R002 is
-**conditionally closed** on live-host evidence, and R003a is **closed**. R003 becomes eligible now
-that all three of its inputs have closure records, and R005 once R003 lands.
+**conditionally closed** on live-host evidence, and R003a is **closed**. R003 and R005 plans
+were registered as proposed on 2026-12-18 (workorder 5) and promoted after ADR-0103/0104/0105
+acceptance; R003 can start once its plan status is ready and ADR-0104/0105 are accepted.
+
+## Source verification
+
+2026-12-18: re-read §4–§12 against the repository baseline `d0690908a` and the workorder-5
+requirements; linked the new R003/R005 plans, ADR-0104/0105 and repos-panel RP003 surface.
+R001/R002/R003a closure states were verified from `plans/closure/remote-workspace/`.
