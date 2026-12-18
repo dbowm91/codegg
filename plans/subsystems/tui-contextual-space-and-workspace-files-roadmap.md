@@ -199,7 +199,7 @@ All four milestones are closed, their acceptance criteria are demonstrated with 
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 | active | `plans/implementation/tui-contextual-space-and-workspace-files/001-contextual-space-menu.md` | — | none (ADR-0100 accepted 2026-12-18) |
+| M001 | closed | `plans/implementation/tui-contextual-space-and-workspace-files/001-contextual-space-menu.md` | `plans/closure/tui-contextual-space-and-workspace-files/001-status.md` | none |
 | M002 | ready | `plans/implementation/tui-contextual-space-and-workspace-files/002-workspace-files-create-rename-undo.md` | — | none (ADR-0101 accepted 2026-12-18) |
 | M003 | ready | `plans/implementation/tui-contextual-space-and-workspace-files/003-workspace-files-copy-delete-space-submenus.md` | — | M002 hard; ADR-0101 accepted |
 | M004 | ready | `plans/implementation/tui-contextual-space-and-workspace-files/004-workspace-git-change-awareness.md` | — | M002, M003 hard; ADR-0102 accepted |
