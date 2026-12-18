@@ -46,6 +46,7 @@ pub mod daemon_turns;
 pub mod daemon_work_orders;
 pub mod daemon_workspace_dashboard;
 pub mod daemon_workspace_files;
+pub mod daemon_workspace_trash;
 pub mod eggpool;
 pub mod event_log;
 pub mod global_agent_authority;

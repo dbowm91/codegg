@@ -170,10 +170,21 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   both paths calling one routine parameterised by "draw chrome" (`FilesDialog`, `InfoDialog`).
 - **A hint names only keys a docked box receives.** The host answers `Esc`, `q`, the arrows and
   bare/shifted `H`/`J`/`K`/`L` first, so spell scrolling `j/k`.
-- **The files panel never mutates the local filesystem.** `n`/`d`/`r` submit
-  `WorkspaceFileMutation`, `u`/`Shift+U` send `WorkspaceFileUndo`/`WorkspaceFileRedo`,
-  and `Ctrl+r` refreshes; a missing core client warns instead of falling back. See
-  `architecture/tui.md` and `scripts/check_tui_files_no_local_fs.py`.
+- **The files panel never mutates the local filesystem.** `n`/`d`/`r`/`Shift+D`/`Shift+P`/`Delete`/`Shift+Delete`
+  submit `WorkspaceFileMutation` (rename, move, copy, duplicate, trash, permanent delete,
+  append-ignore targets), `u`/`Shift+U` send `WorkspaceFileUndo`/`WorkspaceFileRedo`, and
+  `Ctrl+r` refreshes; a missing core client warns instead of falling back. Clipboard copy
+  (`Shift+C`) is presentation only. See `architecture/tui.md`, ADR-0101 and
+  `scripts/check_tui_files_no_local_fs.py`.
+- **Delete confirmations travel in `DialogState::pending_workspace_file_delete`.**
+  `push_dialog` clears the pending payload before closing the space menu; a cancel answer
+  clears it, and `ConfirmResult(Some(true))` revalidates the live project/workspace/root and
+  selection before emitting the typed request. Duplicate, copy-name and paste set or read
+  `FileTreeState::paste_source`, which clears on root change or project reset.
+- **The files panel's space submenus live in `space_menu_dispatch.rs`.** `p` copies the full
+  or relative selected path; `g` appends `.gitignore`/`.git/info/exclude`. Only a menu open on
+  `FilesTree` or `SidePanel(Files)` owns the keys; disabled entries close and consume, and
+  `Esc` closes the whole menu.
 - **Key precedence in `App::on_key`:** hotkey recall → modals → timeline → command mode →
   completions → change review → side panel (Normal only) → Workspace → Editor → composer.
 - **`Shift+S` is the only chord of the panel manager; `/panels` is the other route.** `Ctrl+Alt+W`
@@ -648,7 +659,7 @@ executable form.
 | `check_tui_transport_authority.py` | Remote sends gated on `App::is_ws_attach_transport()`, never `AppMode` alone |
 | `check_tui_subagent_name_pool_isolation.py` | The TUI never resolves a subagent descriptor against the name pool |
 | `check_tui_files_keymap_drift.py` | The files-panel `HINT`, `architecture/tui.md` table and `docs/tui.md` table and status quote name one set of verbs |
-| `check_tui_files_no_local_fs.py` | The files-panel modules contain no local filesystem mutation call or `OpenOptions` handle |
+| `check_tui_files_no_local_fs.py` | The files-panel modules contain no local filesystem mutation call, `OpenOptions`/`File::options` handle or `DirBuilder` |
 
 ## Testing
 
@@ -668,4 +679,4 @@ Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <
 
 ## Source verification
 
-Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit,ComposerVerb::menu_label}`; `crates/codegg-tui/src/components/messages/layout.rs`; `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`; `crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::status_notices}`; `crates/codegg-tui/src/layout.rs::FrameClaims`; `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`; the listed `check_tui_*` guards' `verify.sh`/CI wiring; `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`; `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`; `crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`; `crates/codegg-tui/src/components/file_tree.rs::inline_edit_line`; `scripts/check_tui_files_keymap_drift.py`; `scripts/check_tui_files_no_local_fs.py`.
+Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit,ComposerVerb::menu_label}`; `crates/codegg-tui/src/components/messages/layout.rs`; `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`; `crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::status_notices}`; `crates/codegg-tui/src/layout.rs::FrameClaims`; `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`; the listed `check_tui_*` guards' `verify.sh`/CI wiring; `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`; `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`; `crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`; `crates/codegg-tui/src/components/file_tree.rs::inline_edit_line`; `scripts/check_tui_files_keymap_drift.py`; `scripts/check_tui_files_no_local_fs.py`; `crates/codegg-tui/src/app/state/file_tree.rs::{begin_pending_mutation,finish_pending_mutation,mark_paste_source,clear_paste_source}`; `crates/codegg-tui/src/commands/file_tree.rs::{confirm_trash_selected,confirm_permanent_delete_selected,apply_pending_delete_confirmation,copy_selected_full_path,copy_selected_relative_path,append_ignore_selected}`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{handle_files_space_menu_key,files_space_entries,files_submenu_entries}`; `crates/codegg-tui/src/app/state/dialog.rs::PendingWorkspaceFileDelete`; `docs/tui.md`; `scripts/check_tui_files_keymap_drift.py` fixture; `plans/adrs/ADR-0101-daemon-owned-workspace-file-mutations.md`.

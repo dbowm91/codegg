@@ -1060,7 +1060,7 @@ fn protocol_trust_state(
     }
 }
 
-fn resolve_git_common_dir(root: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_git_common_dir(root: &std::path::Path) -> Option<std::path::PathBuf> {
     const GIT_POINTER_MAX_BYTES: u64 = 8 * 1024;
     const COMMON_DIR_MAX_BYTES: u64 = 4 * 1024;
 

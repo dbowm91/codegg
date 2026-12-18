@@ -862,6 +862,21 @@ pub enum TuiMsg {
     FilesUndo,
     /// Files tree / `/files` box: redo the latest undone rename (`Shift+U`).
     FilesRedo,
+    /// Files tree / `/files` box: duplicate the selected row in its parent
+    /// (`Shift+D`); the daemon applies the free ` copy` suffix rule.
+    FilesDuplicate,
+    /// Files tree / `/files` box: copy the selected row's name to the
+    /// clipboard and mark the row as the paste source (`Shift+C`).
+    FilesCopyName,
+    /// Files tree / `/files` box: paste the marked source into the selected
+    /// directory (`Shift+P`); a no-op with no marked source.
+    FilesPaste,
+    /// Files tree / `/files` box: ask to confirm moving the selected row to
+    /// the system trash (`Delete`).
+    FilesTrashSelected,
+    /// Files tree / `/files` box: ask to confirm permanently deleting the
+    /// selected row (`Shift+Delete`).
+    FilesDeletePermanent,
     /// Files tree / `/files` box: type one character into the inline name field.
     FilesInlineChar {
         ch: char,

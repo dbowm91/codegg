@@ -917,6 +917,87 @@ rule = "A locally malformed inline file name (`.`/`..`, a separator or control c
 messages = ["message"]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "apply_pending_delete_confirmation"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "A confirmed delete whose selection or bound checkout moved since the dialog opened issues no request; the toast is the only report that nothing was deleted."
+messages = ["\"Delete cancelled: the selection or active checkout changed before confirmation\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "confirm_workspace_file_delete"
+constructor = "warning"
+count = 2
+disposition = "alert"
+rule = "A delete that cannot open because the active project or checkout binding is unresolved changes nothing on screen; the refusal reason is the whole outcome."
+messages = ["\"Cannot delete files: the selected project has no canonical checkout binding.\",", "&format!(\"Cannot delete files: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "copy_selected_full_path"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "When the clipboard is unavailable the full path is shown so the operator can copy it by hand; the operator may miss a transient status."
+messages = ["&format!(\"Clipboard unavailable; full path: {full}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "copy_selected_full_path"
+constructor = "success"
+count = 1
+disposition = "alert"
+rule = "Full-path copy feedback confirms which path reached the clipboard; the operator may miss a transient status."
+messages = ["&format!(\"Copied full path {full}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "copy_selected_name"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "When the clipboard is unavailable the copy-name key still marks the paste source and says the name was not copied; the operator may miss the transient status."
+messages = ["&clipboard_unavailable_message(&name, &path)"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "copy_selected_name"
+constructor = "success"
+count = 1
+disposition = "alert"
+rule = "Copy-name feedback reports the copied name and the marked paste source; the operator may miss a transient status."
+messages = ["&name_copied_message(&name, &path)"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "copy_selected_relative_path"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "When the clipboard is unavailable the relative path is shown so the operator can copy it by hand; the operator may miss a transient status."
+messages = ["&format!(\"Clipboard unavailable; relative path: {relative}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "copy_selected_relative_path"
+constructor = "success"
+count = 1
+disposition = "alert"
+rule = "Relative-path copy feedback confirms which path reached the clipboard; the operator may miss a transient status."
+messages = ["&format!(\"Copied relative path {relative}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "report_workspace_file_completion"
+constructor = "info"
+count = 3
+disposition = "alert"
+rule = "A completed trash move, permanent delete, or ignore append reports the outcome and undo availability that the refreshed listing alone does not show."
+messages = ["&format!(\"Permanently deleted {relative_path}\")", "&message"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/goals.rs"
 symbol = "apply_goal_operation_finished"
 constructor = "warning"

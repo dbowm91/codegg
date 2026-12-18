@@ -39,6 +39,7 @@ use std::sync::{
 
 use crate::app::state::AsyncUiRequestState;
 use crate::file_tree::{visible_rows, TreeListing, TreeNodeKind, TreeRow};
+use codegg_protocol::workspace_files::WorkspaceFileOperationDto;
 
 /// Page size used when the pane has not rendered yet and therefore has no
 /// measured viewport. A first keypress can arrive before the first frame on a
@@ -207,6 +208,13 @@ pub struct FileMutationFence {
     pub request_id: String,
     /// The workspace root the request was issued for.
     pub root: PathBuf,
+    /// The operation the request asked for; `None` for undo/redo.
+    ///
+    /// Carried with the fence so a completion reports what the *caller*
+    /// requested (for example a trash delete's undo availability) rather than
+    /// inferring it from the echoed journal operation, which names the same
+    /// operation for an undo or redo.
+    pub operation: Option<WorkspaceFileOperationDto>,
 }
 
 /// What a peek motion decided to do.
@@ -418,6 +426,13 @@ pub struct FileTreeState {
     pub undo_available: bool,
     /// Whether the daemon's last mutation result reported a redo entry.
     pub redo_available: bool,
+    /// The workspace-relative row marked by `Shift+C` for a later paste.
+    ///
+    /// Transient panel state: it survives scope navigation and repeated
+    /// pastes, and clears when the workspace root or project changes. It is
+    /// never persisted and grants no authority — the daemon still validates
+    /// every path in the paste request.
+    pub paste_source: Option<String>,
     /// Monotonic serial allocated to each workspace file mutation request.
     pub mutation_serial: u64,
     /// The one in-flight file mutation/undo/redo this tree is waiting on.
@@ -1153,7 +1168,12 @@ impl FileTreeState {
     ///
     /// Replaces any earlier in-flight fence: the newest request owns the
     /// completion, and an older answer is dropped by serial mismatch.
-    pub fn begin_pending_mutation(&mut self, root: PathBuf) -> (u64, String) {
+    /// `operation` is the mutation asked for, or `None` for undo/redo.
+    pub fn begin_pending_mutation(
+        &mut self,
+        root: PathBuf,
+        operation: Option<WorkspaceFileOperationDto>,
+    ) -> (u64, String) {
         self.mutation_serial = self.mutation_serial.wrapping_add(1);
         let serial = self.mutation_serial;
         let request_id = format!("workspace-file-{serial}");
@@ -1161,34 +1181,36 @@ impl FileTreeState {
             serial,
             request_id: request_id.clone(),
             root,
+            operation,
         });
         (serial, request_id)
     }
 
     /// Retire the pending mutation fence when the completion matches it.
     ///
-    /// Returns `false` for a stale completion or one issued for a workspace
+    /// Returns `None` for a stale completion or one issued for a workspace
     /// root the tree is no longer showing; the fence is consumed only on a
-    /// match that is also safe to apply.
+    /// match that is also safe to apply. On a match, returns the operation
+    /// the completed request asked for (`None` for undo/redo).
     pub fn finish_pending_mutation(
         &mut self,
         serial: u64,
         request_id: &str,
         root: &std::path::Path,
-    ) -> bool {
+    ) -> Option<Option<WorkspaceFileOperationDto>> {
         let matches = self.pending_mutation.as_ref().is_some_and(|pending| {
             pending.serial == serial
                 && pending.request_id == request_id
                 && pending.root.as_path() == root
         });
         if !matches {
-            return false;
+            return None;
         }
-        self.pending_mutation = None;
+        let pending = self.pending_mutation.take();
         if self.root.as_deref().is_some_and(|current| current != root) {
-            return false;
+            return None;
         }
-        true
+        Some(pending.and_then(|pending| pending.operation))
     }
 
     /// Mirror the daemon's reported undo/redo availability.
@@ -1202,6 +1224,17 @@ impl FileTreeState {
         self.undo_available = undo_available;
         self.redo_available = redo_available;
         self.bump();
+    }
+
+    /// Mark `path` as the row a later `Shift+P` pastes into the selected
+    /// directory. Presentation state only; cleared on workspace change.
+    pub fn mark_paste_source(&mut self, path: &str) {
+        self.paste_source = Some(path.to_string());
+    }
+
+    /// Forget the paste source (`Shift+P` then becomes a no-op again).
+    pub fn clear_paste_source(&mut self) {
+        self.paste_source = None;
     }
 
     /// Go up one level *within* the current scope.
@@ -1340,6 +1373,7 @@ impl FileTreeState {
             self.pending_mutation = None;
             self.undo_available = false;
             self.redo_available = false;
+            self.paste_source = None;
         }
         if self.root_history.is_empty() {
             self.root_history.push(String::new());
@@ -1384,6 +1418,7 @@ impl FileTreeState {
         self.pending_mutation = None;
         self.undo_available = false;
         self.redo_available = false;
+        self.paste_source = None;
         self.root_history.clear();
         self.listing_prefix.clear();
         self.status = FileTreeStatus::Idle;
@@ -1392,7 +1427,7 @@ impl FileTreeState {
 }
 
 /// The parent of a workspace-relative path.
-fn parent_path(path: &str) -> String {
+pub(crate) fn parent_path(path: &str) -> String {
     match path.rfind('/') {
         Some(index) => path[..index].to_string(),
         None => String::new(),
@@ -3253,5 +3288,95 @@ mod tests {
             TreeNodeKind::Directory,
             Some(vec![node("src/tui/editor.rs", 2, TreeNodeKind::File, None)]),
         )]
+    }
+
+    #[test]
+    fn paste_source_is_transient_and_cleared_by_workspace_change_or_project_reset() {
+        let root = temp();
+        let other = temp();
+        let mut state = state_with_listing(root.path(), worked_example_listing());
+
+        state.mark_paste_source("src/tui/editor.rs");
+        assert_eq!(state.paste_source.as_deref(), Some("src/tui/editor.rs"));
+        // Rebuilding the same root keeps the source so repeated pastes work.
+        let _ = state.begin_rebuild(root.path().to_path_buf());
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/tui/editor.rs"),
+            "a same-workspace rebuild never forgets the paste source"
+        );
+
+        // A different workspace root forgets the source.
+        let _ = state.begin_rebuild(other.path().to_path_buf());
+        assert!(
+            state.paste_source.is_none(),
+            "a workspace change clears the paste source"
+        );
+
+        state.mark_paste_source("src/tui/editor.rs");
+        state.clear_paste_source();
+        assert!(state.paste_source.is_none());
+
+        state.mark_paste_source("src/tui/editor.rs");
+        state.reset_for_project();
+        assert!(
+            state.paste_source.is_none(),
+            "a project reset clears the paste source"
+        );
+    }
+
+    #[test]
+    fn pending_mutation_fence_remembers_the_requested_operation_and_drops_stale_answers() {
+        let root = temp();
+        let other = temp();
+        let mut state = state_with_listing(root.path(), worked_example_listing());
+        let operation = WorkspaceFileOperationDto::Duplicate {
+            from: "src/tui/editor.rs".to_string(),
+        };
+        let (serial, request_id) =
+            state.begin_pending_mutation(root.path().to_path_buf(), Some(operation.clone()));
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            Some(Some(operation.clone())),
+            "the fence returns the mutation the request asked for"
+        );
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            None,
+            "the fence is consumed: a replayed completion is stale"
+        );
+
+        // Undo/redo carry no requested mutation and report Some(None).
+        let (serial, request_id) = state.begin_pending_mutation(root.path().to_path_buf(), None);
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            Some(None),
+            "undo/redo are distinguishable from a stale completion"
+        );
+
+        // A mismatched request id or serial leaves the fence pending for the real answer.
+        let (serial, request_id) =
+            state.begin_pending_mutation(root.path().to_path_buf(), Some(operation.clone()));
+        assert!(state
+            .finish_pending_mutation(serial, "workspace-file-999", root.path())
+            .is_none());
+        assert!(state
+            .finish_pending_mutation(serial + 1, &request_id, root.path())
+            .is_none());
+        assert_eq!(
+            state.finish_pending_mutation(serial, &request_id, root.path()),
+            Some(Some(operation.clone()))
+        );
+
+        // A root move after the request makes the completion stale.
+        let (serial, request_id) =
+            state.begin_pending_mutation(root.path().to_path_buf(), Some(operation));
+        let _ = state.begin_rebuild(other.path().to_path_buf());
+        assert!(
+            state
+                .finish_pending_mutation(serial, &request_id, root.path())
+                .is_none(),
+            "a completion for the old root is dropped after the tree moved"
+        );
     }
 }

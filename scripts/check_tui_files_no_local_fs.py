@@ -25,8 +25,9 @@ a doc comment naming `std::fs::rename` is not a call either.
 
 - **Rule 1 — a production local filesystem mutation call.** `std::fs` /
   `tokio::fs` calls that create, rename, remove, copy, link or write, plus
-  `File::create*` and `OpenOptions` (a builder that can open a writable
-  handle). Read-only calls such as `std::fs::symlink_metadata` are not
+  `File::create*` / `File::options`, `OpenOptions` (a builder that can open
+  a writable handle) and `DirBuilder` (a builder that can create a
+  directory). Read-only calls such as `std::fs::symlink_metadata` are not
   mutations and are allowed.
 - **Rule 2 — a scanned module is missing.** A guard that found nothing
   because it read a missing file reports success and means nothing.
@@ -74,11 +75,14 @@ FS_MUTATION_RE = re.compile(
     r"\b(?:fs|File)\s*::\s*"
     r"(?P<name>create_dir|create_dir_all|rename|remove_file|remove_dir|"
     r"remove_dir_all|copy|write|hard_link|soft_link|symlink|symlink_file|"
-    r"symlink_dir|create|create_new|set_permissions|set_times)\s*\("
+    r"symlink_dir|create|create_new|options|set_permissions|set_times)\s*\("
 )
 
 # An options builder that can open a writable local handle.
 OPEN_OPTIONS_RE = re.compile(r"\bOpenOptions\b")
+
+# A builder that can create a local directory.
+DIR_BUILDER_RE = re.compile(r"\bDirBuilder\b")
 
 
 class GuardError(Exception):
@@ -117,6 +121,16 @@ def text_findings(text: str, rel: str) -> list[str]:
                 f"{rel}:{line}: `OpenOptions` constructs a local file handle in a "
                 "files-panel module; every workspace file write belongs to the "
                 "daemon (ADR-0101)",
+            )
+        )
+    for match in DIR_BUILDER_RE.finditer(surface):
+        line = surface.count("\n", 0, match.start()) + 1
+        found.append(
+            (
+                match.start(),
+                f"{rel}:{line}: `DirBuilder` creates a local directory in a "
+                "files-panel module; every workspace directory mutation belongs "
+                "to the daemon (ADR-0101)",
             )
         )
     found.sort()
@@ -174,7 +188,9 @@ FORBIDDEN_SNIPPETS = (
     "pub fn f(a: &Path, b: &Path) { let _ = std::fs::copy(a, b); }",
     'pub fn f(p: &Path) { let _ = std::fs::write(p, b"x"); }',
     "pub fn f(p: &Path) { let _ = std::fs::File::create(p); }",
+    "pub fn f(p: &Path) { let _ = std::fs::File::options().write(true).open(p); }",
     "pub fn f(p: &Path) { let _ = std::fs::OpenOptions::new().write(true).create(true).open(p); }",
+    "pub fn f(p: &Path) { let _ = std::fs::DirBuilder::new().create(p); }",
     "pub async fn f(p: &Path) { let _ = tokio::fs::create_dir_all(p).await; }",
     "pub fn f(a: &Path, b: &Path) { let _ = std::os::unix::fs::symlink(a, b); }",
     "pub fn f(a: &Path, b: &Path) { let _ = std::fs::hard_link(a, b); }",

@@ -4338,6 +4338,11 @@ stack left the docked panel showing a frozen copy of the tree.
 | `r` | **rename** the selected row inline: the name field replaces the row by its icon |
 | `u` | **undo** the last daemon-journaled rename in this workspace |
 | `Shift+U` | **redo** the last undone rename in this workspace |
+| `Shift+D` | **duplicate** the selected row in its directory |
+| `Shift+C` | **copy name** to the clipboard and mark the selected row as the paste source |
+| `Shift+P` | **paste** the marked source into the selected directory |
+| `Delete` | **trash** the selected row: confirmed, recoverable, and undoable |
+| `Shift+Delete` | **delete permanently**: confirmed as not recoverable and never undoable |
 | `Ctrl+r` | **refresh**: re-walk the current root |
 | `Esc` | leave insert mode, **keeping the filter**; cancel an inline create or rename; in Normal mode, clear it |
 | `q` | close the **box** — in the side panel it does **nothing** |
@@ -4374,6 +4379,50 @@ journal is daemon-owned and in-memory: at most `MAX_WORKSPACE_FILE_UNDO_DEPTH`
 archived or the daemon restarts, and a successful mutation clears the redo branch.
 `scripts/check_tui_files_no_local_fs.py` proves the files-panel modules contain no
 local filesystem mutation call.
+
+**Duplicate, copy/paste, and delete are daemon mutations, never local calls.**
+`Shift+D` emits `WorkspaceFileOperationDto::Duplicate { from }`; `Shift+C` writes the
+selected row's basename to the system clipboard through the existing `arboard`
+path and records the selected workspace-relative path in
+`FileTreeState::paste_source` (presentation state only — a clipboard failure
+shows an informational toast and still marks the source). `Shift+P` resolves the
+target from the selection (a directory is itself, a file's parent, none means
+the current scope root) and emits `Copy { from, into_directory }`; with no
+marked source it is a no-op with no request, and a completed paste keeps the
+source so repeated pastes work. `Delete` and `Shift+Delete` open the shared
+`Dialog::Confirm` dialog through `push_dialog`: the pending payload
+(`DialogState::pending_workspace_file_delete`) names the kind, row, workspace
+and root, and `TuiMsg::ConfirmResult(Some(true))` re-validates the live
+selection and workspace before sending `MoveToTrash` or `DeletePermanent`.
+Cancel sends nothing; a changed selection or workspace cancels with a warning
+instead of acting on the new target. `Delete` is recoverable through the
+daemon journal (`u` / `Shift+U` restore/redo through the recorded trash
+identity while the daemon runs); `Shift+Delete` is confirmed as not
+recoverable and never enters undo/redo. Completions refresh the listing and
+select the returned workspace-relative path; completions report trash undo
+availability, permanent deletion and ignore-append targets, while undo/redo
+completions stay silent even when the journaled operation echoes
+`MoveToTrash`. `paste_source` lives only in memory and is cleared on a
+workspace-root change, project reset, or app restart. Duplicate and copy
+completions report through the refreshed selection; a refusal reports the
+daemon's own message and relative path, never an absolute path.
+
+**The files panel's space menu publishes its own nested submenus.** The tree
+pane and the docked Files panel share `files_space_entries`,
+`files_submenu_entries` and `handle_files_space_menu_key`: root `p` (`path`)
+opens `f` (copy full path) / `r` (copy relative path), and root `g` (`git`)
+opens `i` (add to `.gitignore`) / `e` (add to `.git/info/exclude`). Entries
+that need a selected non-root row are disabled rather than hidden; full-path
+copy also requires a bound workspace root (`files_bound_workspace_root`), so an
+unbound surface disables only `f` and keeps `r`. `p`/`g` push onto
+`SpaceMenuState::submenu_path` (title `space p` / `space g`); a leaf runs and
+closes the menu, a disabled entry closes it without acting, `Esc` closes it
+before any other Escape handling, and retargeting to another panel recomputes
+the root entries and clears the submenu path. `AppendIgnore` resolves the
+repository's `info/exclude` from the daemon's binding; the client never sends a
+gitdir path. Clipboard writes are presentation only; the full path is composed
+from the bound display root plus the relative path. Path and name copies report
+their result or clipboard unavailability through informational status toasts.
 
 `h` closes the **open** directory the cursor is on, at every depth and in every
 scope, and that check comes first. A scoped pane's top-level row used to slide
@@ -5560,10 +5609,15 @@ entries. On the composer the menu shows the live composer verbs, `y copy
 selection` when a selection exists, `? help` and the turn stop/start control;
 on the editor route it shows the configured `EditorKeymap` menu; on the file
 tree it shows the tree keys; a surface with no contextual actions paints
-`(no actions)`. The menu is toggled by bare `space` in a navigation surface
+`(no actions)`. The files tree and docked Files panel menu additionally
+publishes nested `p` (`path`: `f` full path / `r` relative path) and `g`
+(`git`: `i` add to `.gitignore` / `e` add to `.git/info/exclude`) submenus
+whose entries follow the selected row and bound-root availability. The menu is
+toggled by bare `space` in a navigation surface
 (`App::open_space_menu_on` / `App::close_space_menu`), closes on `Esc`, a
 modal, a route/tab/session switch or a blocked text field, and stays open
-while panel-selection chords retarget it to the newly selected panel.
+while panel-selection chords retarget it to the newly selected panel (a
+retarget clears the submenu path and recomputes the root entries).
 `App::reconcile_space_menu` is the single visibility authority and
 `render_space_menu_overlay` paints the shared
 `components::space_menu::render_space_menu` last, anchored lower right, so it
@@ -9591,6 +9645,17 @@ Checked 2026-12-18 the files-panel inline create, rename and undo/redo contract 
 `crates/codegg-protocol/src/workspace_files.rs::MAX_WORKSPACE_FILE_UNDO_DEPTH`,
 `src/core/daemon_workspace_files.rs::{CoreDaemon::handle_workspace_file_mutation,CoreDaemon::handle_workspace_file_undo,CoreDaemon::handle_workspace_file_redo}`,
 `scripts/check_tui_files_no_local_fs.py`, and `scripts/check_tui_files_keymap_drift.py`.
+
+Checked 2026-12-18 the files-panel duplicate, copy/paste, trash and permanent-delete
+keys and nested space submenus against
+`crates/codegg-tui/src/commands/file_tree.rs::{duplicate_selected,copy_selected_name,paste_into_selected,confirm_trash_selected,confirm_permanent_delete_selected,apply_pending_delete_confirmation,report_workspace_file_completion}`,
+`crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::files_space_entries,App::files_submenu_entries,App::files_space_menu_view,App::handle_files_space_menu_key}`,
+`crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,FileMutationFence}`,
+`crates/codegg-tui/src/app/state/dialog.rs::PendingWorkspaceFileDelete`,
+`crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`,
+`crates/codegg-tui/src/components/dialogs/confirm.rs::ConfirmDialog`,
+`crates/codegg-protocol/src/workspace_files.rs::WorkspaceFileOperationDto`,
+`src/core/daemon_workspace_files.rs`, and `src/core/daemon_workspace_trash.rs`.
 
 Checked 2026-12-18 the WP-C notification-surface contract against
 `crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`

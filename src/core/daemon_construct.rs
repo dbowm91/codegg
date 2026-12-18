@@ -986,6 +986,7 @@ impl CoreDaemon {
             ),
             documents: Arc::new(crate::document_service::DocumentService::new()),
             workspace_file_journal: parking_lot::Mutex::new(std::collections::HashMap::new()),
+            workspace_file_trash: super::daemon_workspace_trash::WorkspaceTrashAdapter::platform(),
             run_store: deps.run_store.clone(),
             directory_listing_permits: Arc::new(tokio::sync::Semaphore::new(1)),
             directory_listing_probe: Arc::new(super::daemon_documents::DirectoryListingProbe::new()),

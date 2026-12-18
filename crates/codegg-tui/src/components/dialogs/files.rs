@@ -53,7 +53,7 @@ use crate::file_tree::{TreeFilterField, TreeNodeKind, TreeRow};
 /// [`Component::keymap_hint`] hands the builder's rendering to the panel host.
 /// The panel chrome owns the word **back**, so `h` is **up** one level here.
 pub const HINT: &str =
-    "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · n new file · d new dir · r rename · u undo · ⇧U redo · ^r refresh · q/⇧Q close";
+    "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · n new file · d new dir · r rename · u undo · ⇧U redo · ⇧D duplicate · ⇧C copy name · ⇧P paste · Delete trash · ⇧Delete delete permanently · ^r refresh · q/⇧Q close";
 
 fn hint() -> HintLine {
     let mut hint = HintLine::new();
@@ -68,6 +68,11 @@ fn hint() -> HintLine {
         .push("r", "rename")
         .push("u", "undo")
         .push("⇧U", "redo")
+        .push("⇧D", "duplicate")
+        .push("⇧C", "copy name")
+        .push("⇧P", "paste")
+        .push("Delete", "trash")
+        .push("⇧Delete", "delete permanently")
         .push("^r", "refresh")
         .push("q/⇧Q", "close");
     hint
@@ -625,6 +630,25 @@ impl Component for FilesDialog {
             KeyCode::Char('U') if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 Some(TuiMsg::FilesRedo)
             }
+            // `Shift+D`/`Shift+C`/`Shift+P` ask the command layer to
+            // duplicate, copy the name and mark for paste, or paste; the
+            // daemon executes every filesystem effect.
+            KeyCode::Char('D') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(TuiMsg::FilesDuplicate)
+            }
+            KeyCode::Char('C') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(TuiMsg::FilesCopyName)
+            }
+            KeyCode::Char('P') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(TuiMsg::FilesPaste)
+            }
+            // `Delete` asks to move the selected row to the system trash;
+            // `Shift+Delete` asks to delete it permanently. Both are only
+            // intents until the shared confirmation is answered.
+            KeyCode::Delete if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(TuiMsg::FilesDeletePermanent)
+            }
+            KeyCode::Delete if key.modifiers.is_empty() => Some(TuiMsg::FilesTrashSelected),
             _ => None,
         }
     }
@@ -1656,6 +1680,52 @@ mod tests {
                 .dialog
                 .handle_key(KeyEvent::new(KeyCode::Char('U'), KeyModifiers::SHIFT)),
             Some(TuiMsg::FilesRedo)
+        );
+    }
+
+    #[test]
+    fn shift_d_c_p_delete_and_shift_delete_emit_the_copy_and_delete_intents() {
+        let root = temp();
+        write(root.path(), "alpha.rs");
+        let mut fixture = Fixture::new(root.path());
+        let shifted = |ch: char| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::SHIFT);
+
+        assert_eq!(
+            fixture.dialog.handle_key(shifted('D')),
+            Some(TuiMsg::FilesDuplicate),
+            "Shift+D asks the command layer to duplicate the selected row"
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(shifted('C')),
+            Some(TuiMsg::FilesCopyName),
+            "Shift+C copies the name and marks the paste source"
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(shifted('P')),
+            Some(TuiMsg::FilesPaste),
+            "Shift+P pastes into the selected directory"
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Delete)),
+            Some(TuiMsg::FilesTrashSelected),
+            "Delete opens the recoverable trash confirmation"
+        );
+        assert_eq!(
+            fixture
+                .dialog
+                .handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT)),
+            Some(TuiMsg::FilesDeletePermanent),
+            "Shift+Delete opens the unrecoverable permanent-delete confirmation"
+        );
+
+        // The insert filter still owns those keys as text, not chords.
+        fixture.dialog.panel_mode = TreePanelMode::Insert;
+        assert!(fixture.dialog.handle_key(shifted('D')).is_none());
+        assert!(fixture.dialog.handle_key(key(KeyCode::Delete)).is_none());
+        assert_eq!(
+            fixture.dialog.filter(),
+            "D",
+            "only the typed character is inserted; Delete stays inert"
         );
     }
 

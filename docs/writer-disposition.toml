@@ -528,6 +528,19 @@ kind = "module"
 note = "Daemon-owned files-panel mutations (CoreRequest::WorkspaceFileMutation, WorkspaceFileUndo, WorkspaceFileRedo; ADR-0101). Resolves the canonical workspace root from the durable binding, validates workspace-relative paths, takes the repository lock and re-checks the checkout reservation gate before the first filesystem effect. Refused mutations do not touch the filesystem or the undo journal."
 
 [[root]]
+id = "module.daemon_workspace_trash"
+path = "src/core/daemon_workspace_trash.rs"
+surface = "daemon"
+scope = "checkout-writer"
+disposition = "fenced-or-denied"
+mediation = "none"
+owner = "WorkspaceTrashAdapter"
+locator = "workspace-root + platform user trash root"
+lifetime = "request-scoped; the trash entry lives until the daemon restores it or the platform removes it"
+kind = "module"
+note = "Recoverable trash adapter for daemon-owned files-panel delete and restore (ADR-0101). It has no request entry point of its own: every call comes from src/core/daemon_workspace_files.rs after the CheckoutWriterSink::WorkspaceFileMutation gate, so no checkout mediation is claimed here. It moves the entry into the platform trash with a trashinfo identity, restores it in place, refuses cross-device moves without touching the source, and reports unsupported where no platform trash layout exists."
+
+[[root]]
 id = "module.daemon_project_init"
 path = "src/core/daemon_project_init.rs"
 surface = "daemon"

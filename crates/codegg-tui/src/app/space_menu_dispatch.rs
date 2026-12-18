@@ -423,7 +423,28 @@ impl App {
         entries
     }
 
-    fn files_tree_entries() -> Vec<SpaceMenuEntry> {
+    /// The selected files-panel row's workspace-relative path, when it is not
+    /// the root.
+    fn files_selected_path(&self) -> Option<String> {
+        self.file_tree_state
+            .selected_row()
+            .map(|row| row.path)
+            .filter(|path| !path.trim().is_empty())
+    }
+
+    /// Root entries for the files panel's contextual space menu.
+    ///
+    /// Shared by the `Ctrl+T` tree pane and the docked files side panel. The
+    /// selection-requiring verbs are disabled (never hidden) without a
+    /// selected non-root row; `Shift+P` is disabled until `Shift+C` marks a
+    /// source. `p` and `g` open the nested path and git submenus.
+    fn files_space_entries(&self) -> Vec<SpaceMenuEntry> {
+        let has_selection = self.files_selected_path().is_some();
+        let has_paste_source = self
+            .file_tree_state
+            .paste_source
+            .as_deref()
+            .is_some_and(|path| !path.trim().is_empty());
         vec![
             SpaceMenuEntry::new("j/k", "move"),
             SpaceMenuEntry::new("l", "peek"),
@@ -433,12 +454,123 @@ impl App {
             SpaceMenuEntry::new("d", "new dir"),
             SpaceMenuEntry::new("n", "new file"),
             SpaceMenuEntry::new("r", "rename"),
+            SpaceMenuEntry::new("Shift+D", "duplicate").with_available(has_selection),
+            SpaceMenuEntry::new("Shift+C", "copy name").with_available(has_selection),
+            SpaceMenuEntry::new("Shift+P", "paste").with_available(has_paste_source),
+            SpaceMenuEntry::new("Delete", "trash").with_available(has_selection),
+            SpaceMenuEntry::new("Shift+Delete", "delete permanently").with_available(has_selection),
             SpaceMenuEntry::new("u", "undo"),
             SpaceMenuEntry::new("Shift+U", "redo"),
             SpaceMenuEntry::new("Ctrl+r", "refresh"),
             SpaceMenuEntry::new("Ctrl+d/u", "page"),
+            SpaceMenuEntry::submenu("p", "path", "p").with_available(has_selection),
+            SpaceMenuEntry::submenu("g", "git", "g").with_available(has_selection),
             SpaceMenuEntry::new("Shift+Q", "back to editor"),
         ]
+    }
+
+    /// Entries for one nested files-panel submenu (`p` path, `g` git).
+    ///
+    /// Full-path copy needs both a selected row and a bound workspace root;
+    /// an unbound surface disables only `f` and keeps `r` available rather
+    /// than guessing a daemon path.
+    fn files_submenu_entries(&self, submenu: &str) -> Vec<SpaceMenuEntry> {
+        let has_selection = self.files_selected_path().is_some();
+        match submenu {
+            "p" => {
+                let has_root =
+                    crate::commands::file_tree::files_bound_workspace_root(self).is_some();
+                vec![
+                    SpaceMenuEntry::new("f", "copy full path")
+                        .with_available(has_selection && has_root),
+                    SpaceMenuEntry::new("r", "copy relative path").with_available(has_selection),
+                ]
+            }
+            "g" => vec![
+                SpaceMenuEntry::new("i", "add to .gitignore").with_available(has_selection),
+                SpaceMenuEntry::new("e", "add to .git/info/exclude").with_available(has_selection),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The view model for the files panel's open menu: the root entries or
+    /// the active nested submenu, titled by the submenu path.
+    fn files_space_menu_view(&self) -> SpaceMenuView {
+        let title = self.ui_state.space_menu.submenu_title();
+        let entries = match self.ui_state.space_menu.submenu_path.last() {
+            Some(submenu) => self.files_submenu_entries(submenu),
+            None => self.files_space_entries(),
+        };
+        SpaceMenuView::new(title, entries)
+    }
+
+    /// Consult the files panel's open space menu for one key.
+    ///
+    /// Returns `true` when the key was consumed: `Esc` closes the menu before
+    /// any other Escape handling (ADR-0100); a submenu opener (`p`/`g` at the
+    /// root) nests the menu and keeps it open; a disabled entry closes the
+    /// menu and is consumed; a leaf in a submenu runs and closes it. Any
+    /// other key returns `false` so the caller's
+    /// existing close-and-pass-through handling applies, which keeps the
+    /// panel's ordinary keys (`j`/`k`, `d`, `n`, `r`, `u`, `Shift+Q`, ...)
+    /// working while the menu is open.
+    pub(crate) fn handle_files_space_menu_key(&mut self, key: KeyEvent) -> bool {
+        let on_files = self.space_menu_is_open_on(SpaceMenuSource::FilesTree)
+            || self.space_menu_is_open_on(SpaceMenuSource::SidePanel(SidePanelId::Files));
+        if !on_files {
+            return false;
+        }
+        if key.code == KeyCode::Esc {
+            self.close_space_menu();
+            return true;
+        }
+        let Some(submenu) = self.ui_state.space_menu.submenu_path.last().cloned() else {
+            let entries = self.files_space_entries();
+            for entry in entries.iter().filter(|entry| entry.is_menu) {
+                if !menu_key_matches(key, &entry.key) {
+                    continue;
+                }
+                if !entry.available {
+                    self.close_space_menu();
+                    return true;
+                }
+                if let Some(target) = entry.submenu.clone() {
+                    self.ui_state.space_menu.submenu_path.push(target);
+                    let context = self.space_menu_context();
+                    self.ui_state.space_menu.context = context;
+                }
+                return true;
+            }
+            return false;
+        };
+        let entries = self.files_submenu_entries(&submenu);
+        let Some(entry) = entries
+            .iter()
+            .find(|entry| menu_key_matches(key, &entry.key))
+            .cloned()
+        else {
+            return false;
+        };
+        if !entry.available {
+            self.close_space_menu();
+            return true;
+        }
+        self.close_space_menu();
+        match (submenu.as_str(), entry.key.as_str()) {
+            ("p", "f") => crate::commands::file_tree::copy_selected_full_path(self),
+            ("p", "r") => crate::commands::file_tree::copy_selected_relative_path(self),
+            ("g", "i") => crate::commands::file_tree::append_ignore_selected(
+                self,
+                codegg_protocol::workspace_files::WorkspaceFileIgnoreTargetDto::GitIgnore,
+            ),
+            ("g", "e") => crate::commands::file_tree::append_ignore_selected(
+                self,
+                codegg_protocol::workspace_files::WorkspaceFileIgnoreTargetDto::GitInfoExclude,
+            ),
+            _ => {}
+        }
+        true
     }
 
     /// The view model for the open contextual space menu, if one is open.
@@ -477,7 +609,8 @@ impl App {
                 }
             }
             SpaceMenuSource::Composer => SpaceMenuView::new("space", self.composer_space_entries()),
-            SpaceMenuSource::FilesTree => SpaceMenuView::new("space", Self::files_tree_entries()),
+            SpaceMenuSource::FilesTree => self.files_space_menu_view(),
+            SpaceMenuSource::SidePanel(SidePanelId::Files) => self.files_space_menu_view(),
             SpaceMenuSource::SidePanel(_) => {
                 let title = self.ui_state.space_menu.submenu_title();
                 let input_mode = self.composer_input_mode();
@@ -617,6 +750,136 @@ mod tests {
     use crate::components::space_menu::{SPACE_MENU_CLOSE_HINT, SPACE_MENU_EMPTY_LABEL};
     use crate::input::HelpRoute;
     use crate::panels::{PanelPlacement, SidePanelId};
+    use codegg_protocol::workspace_files::{
+        WorkspaceFileIgnoreTargetDto, WorkspaceFileMutationOutcomeDto,
+        WorkspaceFileMutationResultDto, WorkspaceFileOperationDto,
+    };
+
+    fn file_node(path: &str, kind: crate::file_tree::TreeNodeKind) -> crate::file_tree::TreeNode {
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        crate::file_tree::TreeNode {
+            name,
+            path: path.to_string(),
+            depth: 1,
+            kind,
+            children: None,
+        }
+    }
+
+    /// An editor-route app with the files tree visible/focused and showing
+    /// `nodes`. When `bind_workspace` is true the active tab carries a typed
+    /// project/workspace binding and display root; otherwise the surface is
+    /// unbound, like a remote viewer with no local workspace root.
+    fn files_app(
+        root: &std::path::Path,
+        bind_workspace: bool,
+        nodes: Vec<crate::file_tree::TreeNode>,
+        selected: Option<&str>,
+    ) -> App {
+        let mut app = App::new_for_testing(root.display().to_string());
+        if bind_workspace {
+            let mut tab = crate::app::state::project_tabs::ProjectTabState::empty(
+                crate::app::state::project_tabs::ProjectTabId::new(),
+                "project".into(),
+            );
+            tab.project_id = Some("project-test".into());
+            tab.workspace_id = Some("workspace-test".into());
+            tab.workspace_root = Some(root.to_path_buf());
+            app.project_tabs.add_and_activate(tab);
+        }
+        app.ui_state.routes.navigate_to(Route::Editor);
+        app.ui_state.input_mode = InputMode::Normal;
+        app.file_tree_state.visible = true;
+        app.ui_state.tree_focused = true;
+        let listing = crate::file_tree::TreeListing {
+            nodes,
+            ..Default::default()
+        };
+        let (generation, request_id) = app.file_tree_state.begin_rebuild(root.to_path_buf());
+        assert!(app.file_tree_state.apply_listing(
+            generation,
+            request_id,
+            root.to_path_buf(),
+            listing
+        ));
+        app.file_tree_state.selected = selected.map(str::to_string);
+        app
+    }
+
+    fn latest_toast(app: &App) -> String {
+        app.messages_state
+            .toasts
+            .history()
+            .next()
+            .map(|record| record.message.clone())
+            .unwrap_or_default()
+    }
+
+    /// Recording daemon client: captures every workspace-file mutation and
+    /// answers Completed with a message keyed to the ignore target.
+    struct RecordingFileClient {
+        operations: std::sync::Mutex<Vec<WorkspaceFileOperationDto>>,
+    }
+
+    impl RecordingFileClient {
+        fn new() -> Self {
+            Self {
+                operations: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn operations(&self) -> Vec<WorkspaceFileOperationDto> {
+            self.operations.lock().expect("operations lock").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl codegg::core::CoreClient for RecordingFileClient {
+        async fn request(
+            &self,
+            request: codegg_protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+        ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+            use codegg::protocol::core::{CoreRequest, CoreResponse};
+            match request.payload {
+                CoreRequest::WorkspaceFileMutation { request } => {
+                    self.operations
+                        .lock()
+                        .expect("operations lock")
+                        .push(request.operation.clone());
+                    let message = match request.operation {
+                        WorkspaceFileOperationDto::AppendIgnore {
+                            target: WorkspaceFileIgnoreTargetDto::GitInfoExclude,
+                            ..
+                        } => "added to .git/info/exclude".to_string(),
+                        _ => "added to .gitignore".to_string(),
+                    };
+                    Ok(CoreResponse::WorkspaceFileMutationResult {
+                        result: WorkspaceFileMutationResultDto {
+                            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+                            operation: Some(request.operation),
+                            path: None,
+                            message: Some(message),
+                            undo_available: false,
+                            redo_available: false,
+                        },
+                    })
+                }
+                _ => Ok(CoreResponse::Error {
+                    code: "unsupported_in_test".to_string(),
+                    message: "recording file client".to_string(),
+                }),
+            }
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg_protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
 
     fn plain(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -1002,6 +1265,421 @@ mod tests {
         assert!(
             text.contains(SPACE_MENU_EMPTY_LABEL),
             "an empty surface must say so: {text}"
+        );
+        assert!(
+            text.contains(SPACE_MENU_CLOSE_HINT.trim()),
+            "the close hint stays visible: {text}"
+        );
+    }
+
+    #[test]
+    fn files_space_menu_lists_copy_delete_and_submenu_entries_and_tracks_paste_source() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = files_app(
+            root.path(),
+            true,
+            vec![
+                file_node("src", crate::file_tree::TreeNodeKind::Directory),
+                file_node("top.rs", crate::file_tree::TreeNodeKind::File),
+            ],
+            Some("top.rs"),
+        );
+        app.on_key(plain(KeyCode::Char(' ')));
+        assert!(app.space_menu_is_open_on(SpaceMenuSource::FilesTree));
+        let view = app.space_menu_view().expect("the files menu opens");
+        assert_eq!(view.path, "space");
+        for (key, label, available) in [
+            ("Shift+D", "duplicate", true),
+            ("Shift+C", "copy name", true),
+            ("Shift+P", "paste", false),
+            ("Delete", "trash", true),
+            ("Shift+Delete", "delete permanently", true),
+            ("p", "path", true),
+            ("g", "git", true),
+        ] {
+            let entry = view
+                .entries
+                .iter()
+                .find(|entry| entry.key == key)
+                .unwrap_or_else(|| panic!("missing menu entry {key}: {view:?}"));
+            assert_eq!(entry.label, label, "entry {key}");
+            assert_eq!(entry.available, available, "entry {key} availability");
+        }
+        let path_submenu = view
+            .entries
+            .iter()
+            .find(|entry| entry.key == "p")
+            .expect("p entry");
+        assert!(path_submenu.is_menu);
+        assert_eq!(path_submenu.submenu.as_deref(), Some("p"));
+        let git_submenu = view
+            .entries
+            .iter()
+            .find(|entry| entry.key == "g")
+            .expect("g entry");
+        assert!(git_submenu.is_menu);
+        assert_eq!(git_submenu.submenu.as_deref(), Some("g"));
+
+        // Marking a paste source makes Shift+P available without reopening.
+        app.file_tree_state.mark_paste_source("top.rs");
+        let refreshed = app.space_menu_view().expect("still open");
+        let paste = refreshed
+            .entries
+            .iter()
+            .find(|entry| entry.key == "Shift+P")
+            .expect("paste entry");
+        assert!(
+            paste.available,
+            "paste is available once a source is marked"
+        );
+    }
+
+    #[test]
+    fn files_space_menu_without_selection_disables_entries_and_closes_on_disabled_choice() {
+        let root = tempfile::tempdir().expect("tempdir");
+        // An empty listing is the only state with no selected row: the tree
+        // normalizes a non-empty listing's cursor onto its first row.
+        let mut app = files_app(root.path(), true, Vec::new(), None);
+        app.on_key(plain(KeyCode::Char(' ')));
+        let view = app.space_menu_view().expect("the files menu opens");
+        for key in [
+            "Shift+D",
+            "Shift+C",
+            "Shift+P",
+            "Delete",
+            "Shift+Delete",
+            "p",
+            "g",
+        ] {
+            let entry = view
+                .entries
+                .iter()
+                .find(|entry| entry.key == key)
+                .unwrap_or_else(|| panic!("missing menu entry {key}: {view:?}"));
+            assert!(
+                !entry.available,
+                "entry {key} is disabled without a selection"
+            );
+        }
+        assert!(
+            view.entries
+                .iter()
+                .any(|entry| entry.key == "j/k" && entry.available),
+            "navigation stays available without a selection: {view:?}"
+        );
+
+        // Choosing a disabled submenu closes the menu and is consumed.
+        app.on_key(plain(KeyCode::Char('p')));
+        assert!(app.space_menu_view().is_none());
+        assert_eq!(latest_toast(&app), "", "a disabled entry is not an action");
+    }
+
+    #[test]
+    fn path_submenu_copies_full_and_relative_paths_and_esc_closes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let full = format!(
+            "{}/src/lib.rs",
+            root.path().to_string_lossy().trim_end_matches('/')
+        );
+        let mut app = files_app(
+            root.path(),
+            true,
+            vec![
+                file_node("src", crate::file_tree::TreeNodeKind::Directory),
+                file_node("src/lib.rs", crate::file_tree::TreeNodeKind::File),
+            ],
+            Some("src/lib.rs"),
+        );
+        app.on_key(plain(KeyCode::Char(' ')));
+        assert!(app.space_menu_is_open_on(SpaceMenuSource::FilesTree));
+
+        app.on_key(plain(KeyCode::Char('p')));
+        let view = app.space_menu_view().expect("p opens the path submenu");
+        assert_eq!(view.path, "space p", "the submenu title carries its path");
+        assert!(
+            app.ui_state.space_menu.is_open(),
+            "opening a submenu keeps the menu open"
+        );
+        let keys: Vec<&str> = view
+            .entries
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect();
+        assert_eq!(keys, vec!["f", "r"]);
+        assert!(view.entries.iter().all(|entry| entry.available));
+
+        // Esc closes the menu before any other Escape handling.
+        app.on_key(plain(KeyCode::Esc));
+        assert!(app.space_menu_view().is_none());
+        assert!(matches!(app.ui_state.dialog, Dialog::None));
+
+        // Reopen, descend again, and take f (full path).
+        app.on_key(plain(KeyCode::Char(' ')));
+        app.on_key(plain(KeyCode::Char('p')));
+        app.on_key(plain(KeyCode::Char('f')));
+        assert!(app.space_menu_view().is_none(), "a leaf closes the menu");
+        let toast = latest_toast(&app);
+        assert!(
+            toast.contains(&full),
+            "the full path composes from the bound root: {toast:?}"
+        );
+
+        // Reopen and take r (relative path).
+        app.on_key(plain(KeyCode::Char(' ')));
+        app.on_key(plain(KeyCode::Char('p')));
+        app.on_key(plain(KeyCode::Char('r')));
+        assert!(app.space_menu_view().is_none());
+        let toast = latest_toast(&app);
+        assert!(
+            toast.contains("src/lib.rs"),
+            "the relative copy names the row path: {toast:?}"
+        );
+        assert!(
+            !toast.contains(root.path().to_str().expect("root")),
+            "relative copy never names the root: {toast:?}"
+        );
+    }
+
+    #[test]
+    fn unbound_surface_disables_full_path_copy_but_keeps_relative_path() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = files_app(
+            root.path(),
+            false,
+            vec![
+                file_node("src", crate::file_tree::TreeNodeKind::Directory),
+                file_node("src/lib.rs", crate::file_tree::TreeNodeKind::File),
+            ],
+            Some("src/lib.rs"),
+        );
+        app.on_key(plain(KeyCode::Char(' ')));
+        assert!(app.space_menu_view().is_some());
+        app.on_key(plain(KeyCode::Char('p')));
+        let view = app.space_menu_view().expect("p opens the path submenu");
+        let full = view
+            .entries
+            .iter()
+            .find(|entry| entry.key == "f")
+            .expect("full path entry");
+        assert!(
+            !full.available,
+            "an unbound surface cannot compose a full path"
+        );
+        let relative = view
+            .entries
+            .iter()
+            .find(|entry| entry.key == "r")
+            .expect("relative path entry");
+        assert!(relative.available, "relative path copy stays available");
+
+        // A disabled leaf closes the menu and does not copy or guess a root.
+        app.on_key(plain(KeyCode::Char('f')));
+        assert!(app.space_menu_view().is_none());
+        assert_eq!(latest_toast(&app), "");
+
+        // The relative leaf still runs.
+        app.on_key(plain(KeyCode::Char(' ')));
+        app.on_key(plain(KeyCode::Char('p')));
+        app.on_key(plain(KeyCode::Char('r')));
+        let toast = latest_toast(&app);
+        assert!(
+            toast.contains("src/lib.rs"),
+            "relative copy works unbound: {toast:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn git_submenu_dispatches_typed_ignore_requests_to_the_daemon() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = files_app(
+            root.path(),
+            true,
+            vec![file_node("build.log", crate::file_tree::TreeNodeKind::File)],
+            Some("build.log"),
+        );
+        let client = std::sync::Arc::new(RecordingFileClient::new());
+        app.set_core_client(client.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+
+        app.on_key(plain(KeyCode::Char(' ')));
+        app.on_key(plain(KeyCode::Char('g')));
+        let view = app.space_menu_view().expect("g opens the git submenu");
+        assert_eq!(view.path, "space g");
+        let keys: Vec<&str> = view
+            .entries
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect();
+        assert_eq!(keys, vec!["i", "e"]);
+
+        app.on_key(plain(KeyCode::Char('i')));
+        assert!(app.space_menu_view().is_none(), "the leaf closes the menu");
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the append-ignore request completes")
+            .expect("channel open");
+        match completion {
+            crate::app::TuiCommand::WorkspaceFileMutationFinished {
+                result: Some(result),
+                error,
+                ..
+            } => {
+                assert!(error.is_none());
+                assert_eq!(result.outcome, WorkspaceFileMutationOutcomeDto::Completed);
+                assert_eq!(result.message.as_deref(), Some("added to .gitignore"));
+            }
+            other => panic!("expected a workspace file completion, got {other:?}"),
+        }
+        assert_eq!(
+            client.operations(),
+            vec![WorkspaceFileOperationDto::AppendIgnore {
+                relative_path: "build.log".to_string(),
+                target: WorkspaceFileIgnoreTargetDto::GitIgnore
+            }]
+        );
+
+        app.on_key(plain(KeyCode::Char(' ')));
+        app.on_key(plain(KeyCode::Char('g')));
+        app.on_key(plain(KeyCode::Char('e')));
+        assert!(app.space_menu_view().is_none());
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the exclude request completes")
+            .expect("channel open");
+        match completion {
+            crate::app::TuiCommand::WorkspaceFileMutationFinished {
+                result: Some(result),
+                error,
+                ..
+            } => {
+                assert!(error.is_none());
+                assert_eq!(
+                    result.message.as_deref(),
+                    Some("added to .git/info/exclude")
+                );
+            }
+            other => panic!("expected a workspace file completion, got {other:?}"),
+        }
+        assert_eq!(
+            client.operations().last(),
+            Some(&WorkspaceFileOperationDto::AppendIgnore {
+                relative_path: "build.log".to_string(),
+                target: WorkspaceFileIgnoreTargetDto::GitInfoExclude
+            })
+        );
+    }
+
+    #[test]
+    fn docked_files_panel_space_menu_retargets_when_open_and_dispatches_submenus() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = files_app(
+            root.path(),
+            true,
+            vec![file_node("top.rs", crate::file_tree::TreeNodeKind::File)],
+            Some("top.rs"),
+        );
+        app.on_key(plain(KeyCode::Char(' ')));
+        assert!(app.space_menu_is_open_on(SpaceMenuSource::FilesTree));
+        app.on_key(plain(KeyCode::Char('p')));
+        assert_eq!(app.space_menu_view().expect("submenu").path, "space p");
+
+        // Dock and focus the files panel: the open menu retargets to it and
+        // recomputes its root entries, resetting the submenu path.
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Right);
+        app.panel_host.adopt(
+            SidePanelId::Files,
+            Box::new(crate::components::dialogs::files::FilesDialog::new(
+                std::sync::Arc::clone(&app.ui_state.theme),
+            )),
+        );
+        assert!(app.panel_host.focus(), "the docked panel takes focus");
+        assert_eq!(app.panel_host.active(), SidePanelId::Files);
+        app.sync_space_menu_after_key();
+        assert!(app.space_menu_is_open_on(SpaceMenuSource::SidePanel(SidePanelId::Files)));
+        let view = app
+            .space_menu_view()
+            .expect("the menu stays open on the docked panel");
+        assert_eq!(view.path, "space", "retargeting resets the submenu path");
+        assert!(view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "Shift+D" && entry.label == "duplicate"));
+        assert!(view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "p" && entry.label == "path" && entry.is_menu));
+
+        // The panel's own submenu leaf works there too.
+        app.on_key(plain(KeyCode::Char('p')));
+        assert_eq!(
+            app.space_menu_view()
+                .expect("submenu on the docked panel")
+                .path,
+            "space p"
+        );
+        app.on_key(plain(KeyCode::Char('r')));
+        assert!(app.space_menu_view().is_none());
+        let toast = latest_toast(&app);
+        assert!(
+            toast.contains("top.rs"),
+            "relative-path copy runs from the docked panel: {toast:?}"
+        );
+
+        // Esc closes the docked panel's menu before other Escape handling.
+        app.on_key(plain(KeyCode::Char(' ')));
+        assert!(app.space_menu_is_open_on(SpaceMenuSource::SidePanel(SidePanelId::Files)));
+        app.on_key(plain(KeyCode::Esc));
+        assert!(app.space_menu_view().is_none());
+        assert!(matches!(app.ui_state.dialog, Dialog::None));
+    }
+
+    #[test]
+    fn files_path_submenu_renders_its_title_and_entries() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = files_app(
+            root.path(),
+            true,
+            vec![file_node("top.rs", crate::file_tree::TreeNodeKind::File)],
+            Some("top.rs"),
+        );
+        app.on_key(plain(KeyCode::Char(' ')));
+        app.on_key(plain(KeyCode::Char('p')));
+        let view = app.space_menu_view().expect("path submenu");
+        let backend = ratatui::backend::TestBackend::new(80, 12);
+        let mut terminal = ratatui::Terminal::new(backend).expect("a terminal");
+        let mut painted = None;
+        terminal
+            .draw(|frame| {
+                painted = crate::components::space_menu::render_space_menu(
+                    frame,
+                    ratatui::layout::Rect::new(0, 0, 80, 12),
+                    &view,
+                    &app.ui_state.theme,
+                );
+            })
+            .expect("a frame");
+        assert!(painted.is_some(), "the submenu paints");
+        let buffer = terminal.backend().buffer().clone();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(
+            text.contains("space p"),
+            "the submenu title is painted: {text}"
+        );
+        assert!(
+            text.contains("copy full path"),
+            "the full-path leaf is painted: {text}"
+        );
+        assert!(
+            text.contains("copy relative path"),
+            "the relative-path leaf is painted: {text}"
         );
         assert!(
             text.contains(SPACE_MENU_CLOSE_HINT.trim()),

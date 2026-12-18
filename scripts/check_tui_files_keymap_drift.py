@@ -121,6 +121,11 @@ KNOWN_KEYS = frozenset(
         "r",
         "u",
         "shift+u",
+        "shift+d",
+        "shift+c",
+        "shift+p",
+        "delete",
+        "shift+delete",
         "ctrl+r",
         "q",
         "shift+q",
@@ -148,6 +153,10 @@ CANONICAL_SPELLINGS = {
     "^r": "ctrl+r",
     "⇧q": "shift+q",
     "⇧u": "shift+u",
+    "⇧d": "shift+d",
+    "⇧c": "shift+c",
+    "⇧p": "shift+p",
+    "⇧delete": "shift+delete",
 }
 
 # The separator the hint and the quoted status line use between verbs.
@@ -546,9 +555,10 @@ def build_model() -> Model:
 # ── The self-test ───────────────────────────────────────────────────────────
 
 CLEAN_HINT = (
-    "j/k move · ^d/^u page · l/→ peek · h/← up · enter open · i filter · "
-    "n new file · d new dir · r rename · u undo · ⇧U redo · ^r refresh · "
-    "q/⇧Q close"
+    "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · "
+    "n new file · d new dir · r rename · u undo · ⇧U redo · ⇧D duplicate · "
+    "⇧C copy name · ⇧P paste · Delete trash · ⇧Delete delete permanently · "
+    "^r refresh · q/⇧Q close"
 )
 
 CLEAN_ARCHITECTURE = """## Key Types & APIs
@@ -559,7 +569,7 @@ CLEAN_ARCHITECTURE = """## Key Types & APIs
 |---|---|
 | `j` / `k`, `↓` / `↑` | move the cursor |
 | `Ctrl+d` / `Ctrl+u` | page down / page up — two thirds of the box's viewport |
-| `Enter` | **the same motion as `l`**: a file is opened in the editor |
+| `Enter` | **toggle**: a directory opens when closed and closes when open; a file is opened in the editor |
 | `l` / `→` | **peek into** that directory: it opens in place |
 | `h` / `←` | **up one level** |
 | `i` | type a **filter** into the pane |
@@ -568,6 +578,11 @@ CLEAN_ARCHITECTURE = """## Key Types & APIs
 | `r` | **rename** the selected row inline |
 | `u` | **undo** the last rename |
 | `Shift+U` | **redo** the last undone rename |
+| `Shift+D` | **duplicate** the selected row in its directory |
+| `Shift+C` | **copy name** to the clipboard and mark the row as the paste source |
+| `Shift+P` | **paste** the marked source into the selected directory |
+| `Delete` | move the selected row to the system **trash** (confirmed, undoable) |
+| `Shift+Delete` | **delete permanently** (confirmed, not recoverable, never undoable) |
 | `Ctrl+r` | **refresh**: re-walk the current root |
 | `Esc` | leave insert mode, **keeping the filter** |
 | `q` | close the **box** — in the side panel it does **nothing** |
@@ -580,7 +595,7 @@ CLEAN_DOCS = """## Browsing files
 |---|---|
 | `j` / `k`, `↓` / `↑` | move the cursor |
 | `Ctrl+d` / `Ctrl+u` | page down / page up (two thirds of the pane) |
-| `Enter` | **the same as `l`**: a file is opened in the editor |
+| `Enter` | **toggle**: a directory opens when closed and closes when open; a file is opened in the editor |
 | `l` / `→` | **peek into** that directory: it opens in place |
 | `h` / `←` | go up one level |
 | `i` | type a filter into the pane |
@@ -589,6 +604,11 @@ CLEAN_DOCS = """## Browsing files
 | `r` | **rename** the selected row inline |
 | `u` | **undo** the last rename |
 | `Shift+U` | **redo** the last undone rename |
+| `Shift+D` | **duplicate** the selected row |
+| `Shift+C` | **copy name** to the clipboard and mark it for **paste** |
+| `Shift+P` | **paste** into the selected directory |
+| `Delete` | move to the system **trash** (confirmed, undoable) |
+| `Shift+Delete` | **delete permanently** (confirmed, cannot be undone) |
 | `Ctrl+r` | **refresh**: re-list the current directory |
 | `Esc` | leave the filter mode, keeping the filter |
 | `q` | close the **box** — in the docked panel it does **nothing** |

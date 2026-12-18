@@ -292,7 +292,11 @@ impl App {
                     if crate::commands::policy::apply_policy_confirm_result(self, true) {
                         return;
                     }
-                    if let Some((action, connection_id, expected_revision)) =
+                    if let Some(pending) = self.dialog_state.pending_workspace_file_delete.take() {
+                        crate::commands::file_tree::apply_pending_delete_confirmation(
+                            self, pending,
+                        );
+                    } else if let Some((action, connection_id, expected_revision)) =
                         self.dialog_state.pending_connection_lifecycle.take()
                     {
                         let _ = self.enqueue_tui_command(TuiCommand::ConnectionLifecycle {
@@ -359,6 +363,7 @@ impl App {
                     self.dialog_state.pending_bulk_archive_ids = None;
                     self.dialog_state.pending_shell_command = None;
                     self.dialog_state.pending_connection_lifecycle = None;
+                    self.dialog_state.pending_workspace_file_delete = None;
                     // Cancelling a mode-change dialog changes nothing.
                     let _ = self.dialog_state.pending_policy_confirm.take();
                 }
@@ -1078,6 +1083,21 @@ impl App {
             }
             TuiMsg::FilesRedo => {
                 crate::commands::file_tree::redo_file_change(self);
+            }
+            TuiMsg::FilesDuplicate => {
+                crate::commands::file_tree::duplicate_selected(self);
+            }
+            TuiMsg::FilesCopyName => {
+                crate::commands::file_tree::copy_selected_name(self);
+            }
+            TuiMsg::FilesPaste => {
+                crate::commands::file_tree::paste_into_selected(self);
+            }
+            TuiMsg::FilesTrashSelected => {
+                crate::commands::file_tree::confirm_trash_selected(self);
+            }
+            TuiMsg::FilesDeletePermanent => {
+                crate::commands::file_tree::confirm_permanent_delete_selected(self);
             }
             TuiMsg::FilesInlineChar { ch } => {
                 crate::commands::file_tree::inline_edit_push(self, ch);

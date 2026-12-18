@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19703
+ceiling = 19738
 banked_on = "2026-12-18"
-banked_at = "f59e18062a5b873741141d89c6a21d1b46c3b275"
-reason = "M002 daemon workspace file mutations, undo/redo, and files-panel inline edit tests"
+banked_at = "58219caecc91e01ad992125a0a3ab8b9aac20bf0"
+reason = "M003 daemon trash/copy/delete tests, TUI duplicate/copy/paste/delete confirmations, space submenus and guards"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

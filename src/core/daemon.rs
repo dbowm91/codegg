@@ -239,6 +239,8 @@ pub struct CoreDaemon {
             super::daemon_workspace_files::WorkspaceFileJournal,
         >,
     >,
+    /// Platform trash adapter for workspace file `MoveToTrash` (ADR-0101).
+    pub(crate) workspace_file_trash: super::daemon_workspace_trash::WorkspaceTrashAdapter,
     /// The daemon's process admission authority.
     ///
     /// The service answers whether an execution may start a process in its

@@ -32,11 +32,13 @@
 
 use std::path::PathBuf;
 
-use crate::app::state::file_tree::{InlineEditKind, PeekStep, PeekUp, TreePanelMode};
+use crate::app::state::dialog::{PendingWorkspaceFileDelete, WorkspaceFileDeleteKind};
+use crate::app::state::file_tree::{parent_path, InlineEditKind, PeekStep, PeekUp, TreePanelMode};
 use crate::app::App;
+use crate::file_tree::TreeNodeKind;
 use crate::task_lifecycle::TuiTaskKind;
 use codegg_protocol::workspace_files::{
-    WorkspaceFileMutationOutcomeDto, WorkspaceFileMutationRequestDto,
+    WorkspaceFileIgnoreTargetDto, WorkspaceFileMutationOutcomeDto, WorkspaceFileMutationRequestDto,
     WorkspaceFileMutationResultDto, WorkspaceFileOperationDto, WorkspaceFileRedoRequestDto,
     WorkspaceFileUndoRequestDto,
 };
@@ -596,6 +598,289 @@ pub fn redo_file_change(app: &mut App) {
     request_workspace_file_request(app, WorkspaceFileRequest::Redo);
 }
 
+/// The selected row's workspace-relative path, when it is not the root.
+pub(crate) fn selected_relative_path(app: &App) -> Option<String> {
+    app.file_tree_state
+        .selected_row()
+        .map(|row| row.path)
+        .filter(|path| !path.trim().is_empty())
+}
+
+/// The workspace root the active tab is bound to, when one is available.
+///
+/// This is the frontend's own bound display root for composing a full path;
+/// it is never sent to the daemon and never resolved against the process cwd.
+pub(crate) fn files_bound_workspace_root(app: &App) -> Option<PathBuf> {
+    let context = app.project_execution_context().ok()?;
+    if context.project_id.is_none() || context.workspace_id.is_none() {
+        return None;
+    }
+    if context.workspace_root.as_os_str().is_empty() {
+        return None;
+    }
+    Some(context.workspace_root)
+}
+
+/// Duplicate the selected row in its parent (`Shift+D`).
+///
+/// The daemon applies the free ` copy` suffix rule; the panel only names the
+/// source row and selects the produced path once the completion lands.
+pub fn duplicate_selected(app: &mut App) {
+    let Some(from) = selected_relative_path(app) else {
+        return;
+    };
+    request_workspace_file_request(
+        app,
+        WorkspaceFileRequest::Mutation(WorkspaceFileOperationDto::Duplicate { from }),
+    );
+}
+
+/// Copy the selected row's name to the clipboard and mark it for paste
+/// (`Shift+C`).
+///
+/// The clipboard is presentation only. Clipboard failure still marks the row
+/// as the paste source and says so with an informational toast naming it,
+/// rather than pretending the name was copied.
+pub fn copy_selected_name(app: &mut App) {
+    let Some(path) = selected_relative_path(app) else {
+        return;
+    };
+    let name = path.rsplit('/').next().unwrap_or(path.as_str()).to_string();
+    let copied = write_clipboard_text(&name);
+    app.file_tree_state.mark_paste_source(&path);
+    if copied {
+        app.messages_state
+            .toasts
+            .success(&name_copied_message(&name, &path));
+    } else {
+        app.messages_state
+            .toasts
+            .info(&clipboard_unavailable_message(&name, &path));
+    }
+}
+
+/// The status shown when `Shift+C` copied a row's name and marked it.
+fn name_copied_message(name: &str, path: &str) -> String {
+    format!("Copied name {name} and marked {path} for paste")
+}
+
+/// The informational status when the clipboard is unavailable. It names the
+/// row instead of pretending the name was copied; the paste marker still set.
+fn clipboard_unavailable_message(name: &str, path: &str) -> String {
+    format!("Clipboard unavailable; name {name} was not copied; {path} marked for paste")
+}
+
+/// Paste the marked source into the selected directory (`Shift+P`).
+///
+/// With no marked source the key is a no-op and issues no request. A selected
+/// directory is the target; a selected file's parent is; with no selection
+/// the current scope root is. The daemon decides the name: a paste into the
+/// source's own parent uses duplicate semantics with the ` copy` suffix, and
+/// a cross-directory collision refuses rather than overwriting. The marked
+/// source stays set so repeated pastes work, matching clipboard semantics.
+pub fn paste_into_selected(app: &mut App) {
+    let Some(from) = app
+        .file_tree_state
+        .paste_source
+        .clone()
+        .filter(|path| !path.trim().is_empty())
+    else {
+        return;
+    };
+    let into_directory = match app.file_tree_state.selected_row() {
+        Some(row) if row.kind == TreeNodeKind::Directory => row.path,
+        Some(row) => parent_path(&row.path),
+        None => app.file_tree_state.root_prefix().to_string(),
+    };
+    request_workspace_file_request(
+        app,
+        WorkspaceFileRequest::Mutation(WorkspaceFileOperationDto::Copy {
+            from,
+            into_directory,
+        }),
+    );
+}
+
+/// Write `text` to the system clipboard. Presentation only: this never
+/// touches the workspace or the daemon. Returns whether the write succeeded.
+fn write_clipboard_text(text: &str) -> bool {
+    #[cfg(feature = "arboard")]
+    {
+        if let Ok(mut clipboard) = arboard::Clipboard::new() {
+            return clipboard.set_text(text.to_owned()).is_ok();
+        }
+        false
+    }
+    #[cfg(not(feature = "arboard"))]
+    {
+        let _ = text;
+        false
+    }
+}
+
+/// Compose the display full path for `relative` under the bound workspace
+/// root: `<root>/<relative>`, never resolving anything on the filesystem.
+fn compose_full_path(root: &std::path::Path, relative: &str) -> String {
+    let root = root.to_string_lossy();
+    format!(
+        "{}/{}",
+        root.trim_end_matches('/'),
+        relative.trim_start_matches('/')
+    )
+}
+
+/// Copy the selected row's full display path to the clipboard (`space p f`).
+pub fn copy_selected_full_path(app: &mut App) {
+    let Some(relative) = selected_relative_path(app) else {
+        return;
+    };
+    let Some(root) = files_bound_workspace_root(app) else {
+        return;
+    };
+    let full = compose_full_path(&root, &relative);
+    if write_clipboard_text(&full) {
+        app.messages_state
+            .toasts
+            .success(&format!("Copied full path {full}"));
+    } else {
+        app.messages_state
+            .toasts
+            .info(&format!("Clipboard unavailable; full path: {full}"));
+    }
+}
+
+/// Copy the selected row's workspace-relative path to the clipboard
+/// (`space p r`).
+pub fn copy_selected_relative_path(app: &mut App) {
+    let Some(relative) = selected_relative_path(app) else {
+        return;
+    };
+    if write_clipboard_text(&relative) {
+        app.messages_state
+            .toasts
+            .success(&format!("Copied relative path {relative}"));
+    } else {
+        app.messages_state
+            .toasts
+            .info(&format!("Clipboard unavailable; relative path: {relative}"));
+    }
+}
+
+/// Ask the daemon to append the selected row to `.gitignore` or the
+/// repository's gitdir `info/exclude` (`space g i` / `space g e`).
+pub fn append_ignore_selected(app: &mut App, target: WorkspaceFileIgnoreTargetDto) {
+    let Some(relative_path) = selected_relative_path(app) else {
+        return;
+    };
+    request_workspace_file_request(
+        app,
+        WorkspaceFileRequest::Mutation(WorkspaceFileOperationDto::AppendIgnore {
+            relative_path,
+            target,
+        }),
+    );
+}
+
+/// Open the confirmation for a recoverable delete (`Delete`).
+pub fn confirm_trash_selected(app: &mut App) {
+    confirm_workspace_file_delete(app, WorkspaceFileDeleteKind::MoveToTrash);
+}
+
+/// Open the confirmation for a permanent delete (`Shift+Delete`).
+pub fn confirm_permanent_delete_selected(app: &mut App) {
+    confirm_workspace_file_delete(app, WorkspaceFileDeleteKind::DeletePermanent);
+}
+
+/// The title and message a delete confirmation shows.
+fn delete_confirmation_text(kind: WorkspaceFileDeleteKind, path: &str) -> (String, String) {
+    match kind {
+        WorkspaceFileDeleteKind::MoveToTrash => (
+            format!("Move {path} to the system trash?"),
+            "Recoverable: undo can restore it from the trash while the daemon is running."
+                .to_string(),
+        ),
+        WorkspaceFileDeleteKind::DeletePermanent => (
+            format!("Permanently delete {path}?"),
+            "This is not recoverable and cannot be undone.".to_string(),
+        ),
+    }
+}
+
+/// Open a delete confirmation and record the typed pending payload it answers.
+///
+/// The payload names the selection and workspace binding the dialog was
+/// opened for; `apply_pending_delete_confirmation` validates both again at
+/// confirmation time.
+fn confirm_workspace_file_delete(app: &mut App, kind: WorkspaceFileDeleteKind) {
+    let Some(path) = selected_relative_path(app) else {
+        return;
+    };
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot delete files: {error}"));
+            return;
+        }
+    };
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
+        app.messages_state.toasts.warning(
+            "Cannot delete files: the selected project has no canonical checkout binding.",
+        );
+        return;
+    };
+    let pending = PendingWorkspaceFileDelete {
+        kind,
+        path: path.clone(),
+        project_id,
+        workspace_id,
+        root: context.workspace_root,
+    };
+    let (title, message) = delete_confirmation_text(kind, &path);
+    app.push_dialog(
+        crate::app::Dialog::Confirm,
+        Box::new(crate::components::dialogs::confirm::ConfirmDialog::new(
+            title, message,
+        )),
+    );
+    // `push_dialog` clears any previous pending payload; record this one only
+    // when the confirmation is the dialog that actually opened.
+    app.dialog_state.pending_workspace_file_delete =
+        (app.ui_state.dialog == crate::app::Dialog::Confirm).then_some(pending);
+}
+
+/// Apply a confirmed files-panel delete.
+///
+/// The pending payload was captured when the dialog opened. If the selection
+/// or the workspace binding moved since then, nothing is sent and the user is
+/// told the action was cancelled; a stale confirmation never deletes the new
+/// selection.
+pub fn apply_pending_delete_confirmation(app: &mut App, pending: PendingWorkspaceFileDelete) {
+    let current = app.project_execution_context().ok();
+    let selection = selected_relative_path(app);
+    let still_same = current.as_ref().is_some_and(|context| {
+        context.project_id.as_deref() == Some(pending.project_id.as_str())
+            && context.workspace_id.as_deref() == Some(pending.workspace_id.as_str())
+            && context.workspace_root == pending.root
+    }) && selection.as_deref() == Some(pending.path.as_str());
+    if !still_same {
+        app.messages_state.toasts.warning(
+            "Delete cancelled: the selection or active checkout changed before confirmation",
+        );
+        return;
+    }
+    let operation = match pending.kind {
+        WorkspaceFileDeleteKind::MoveToTrash => WorkspaceFileOperationDto::MoveToTrash {
+            relative_path: pending.path,
+        },
+        WorkspaceFileDeleteKind::DeletePermanent => WorkspaceFileOperationDto::DeletePermanent {
+            relative_path: pending.path,
+        },
+    };
+    request_workspace_file_request(app, WorkspaceFileRequest::Mutation(operation));
+}
+
 /// What one daemon workspace-file request asks for.
 enum WorkspaceFileRequest {
     Mutation(WorkspaceFileOperationDto),
@@ -638,7 +923,13 @@ fn request_workspace_file_request(app: &mut App, request: WorkspaceFileRequest) 
         return;
     };
     let root = context.workspace_root.clone();
-    let (serial, request_id) = app.file_tree_state.begin_pending_mutation(root.clone());
+    let requested_operation = match &request {
+        WorkspaceFileRequest::Mutation(operation) => Some(operation.clone()),
+        WorkspaceFileRequest::Undo | WorkspaceFileRequest::Redo => None,
+    };
+    let (serial, request_id) = app
+        .file_tree_state
+        .begin_pending_mutation(root.clone(), requested_operation);
     let session_id = context.session_id.clone();
     let core_request = match request {
         WorkspaceFileRequest::Mutation(operation) => codegg::core::new_request(
@@ -730,12 +1021,12 @@ pub fn apply_workspace_file_mutation(
     result: Option<WorkspaceFileMutationResultDto>,
     error: Option<String>,
 ) {
-    if !app
-        .file_tree_state
-        .finish_pending_mutation(serial, &request_id, &root)
-    {
+    let Some(requested_operation) =
+        app.file_tree_state
+            .finish_pending_mutation(serial, &request_id, &root)
+    else {
         return;
-    }
+    };
     let Some(result) = result else {
         let message = error.unwrap_or_else(|| "the daemon returned no result".to_string());
         app.messages_state
@@ -751,6 +1042,7 @@ pub fn apply_workspace_file_mutation(
                 app.file_tree_state.set_pending_cursor(path);
             }
         }
+        report_workspace_file_completion(app, requested_operation.as_ref(), &result);
         rebuild(app);
         return;
     }
@@ -762,6 +1054,51 @@ pub fn apply_workspace_file_mutation(
         _ => detail,
     };
     app.messages_state.toasts.warning(&message);
+}
+
+/// Report a completed mutation's user-visible outcome.
+///
+/// Only outcomes the refreshed listing does not make self-evident carry a
+/// status: a trash delete reports undo availability, a permanent delete
+/// states what happened, and an ignore append names the target file the
+/// daemon updated. Duplicate, copy, create and rename select the resulting
+/// row in the refreshed listing and need no extra notice. Undo/redo carry no
+/// requested operation here and stay silent like the rename history they join.
+fn report_workspace_file_completion(
+    app: &mut App,
+    requested_operation: Option<&WorkspaceFileOperationDto>,
+    result: &WorkspaceFileMutationResultDto,
+) {
+    match requested_operation {
+        Some(WorkspaceFileOperationDto::MoveToTrash { relative_path }) => {
+            let message = if result.undo_available {
+                format!("Moved {relative_path} to the system trash; undo is available (u)")
+            } else {
+                format!("Moved {relative_path} to the system trash")
+            };
+            app.messages_state.toasts.info(&message);
+        }
+        Some(WorkspaceFileOperationDto::DeletePermanent { relative_path }) => {
+            app.messages_state
+                .toasts
+                .info(&format!("Permanently deleted {relative_path}"));
+        }
+        Some(WorkspaceFileOperationDto::AppendIgnore {
+            relative_path,
+            target,
+        }) => {
+            let target_path = match target {
+                WorkspaceFileIgnoreTargetDto::GitIgnore => ".gitignore",
+                WorkspaceFileIgnoreTargetDto::GitInfoExclude => ".git/info/exclude",
+            };
+            let message = result
+                .message
+                .clone()
+                .unwrap_or_else(|| format!("Updated {target_path} for {relative_path}"));
+            app.messages_state.toasts.info(&message);
+        }
+        _ => {}
+    }
 }
 
 /// Move the tree selection.
@@ -963,7 +1300,12 @@ pub fn set_focus(app: &mut App, focused: bool) {
 /// | `Enter` | toggle the directory the cursor is on — open it when closed, close it when open — and never move the cursor; on a file, open it |
 /// | `n` / `d` | open the inline name field for a new file / new directory under the selected directory (or its file's parent, or the scope) |
 /// | `r` | open the inline rename field for the selected row |
-/// | `u` / `Shift+U` | undo / redo the latest daemon-journaled rename |
+/// | `Shift+D` | duplicate the selected row in its parent (daemon ` copy` suffix rule) |
+/// | `Shift+C` | copy the selected row's name to the clipboard and mark it for paste |
+/// | `Shift+P` | paste the marked source into the selected directory; no-op without one |
+/// | `Delete` | confirm moving the selected row to the system trash (undoable) |
+/// | `Shift+Delete` | confirm permanent delete of the selected row (not recoverable, never undoable) |
+/// | `u` / `Shift+U` | undo / redo the latest daemon-journaled rename or trash delete |
 /// | `Ctrl+r` | re-list the scope |
 /// | `Ctrl+d` / `Ctrl+u` | page down / up |
 /// | `i` | the panel's filter (insert mode) |
@@ -1075,6 +1417,34 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
         }
         KeyCode::Char('r') if key.modifiers.is_empty() => {
             start_rename(app);
+            true
+        }
+        // `Shift+D` duplicates the selected row; the daemon applies the
+        // free ` copy` suffix rule and answers the produced path.
+        KeyCode::Char('D') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            duplicate_selected(app);
+            true
+        }
+        // `Shift+C` copies the selected row's name and marks it as the paste
+        // source; clipboard failure is reported without pretending it copied.
+        KeyCode::Char('C') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            copy_selected_name(app);
+            true
+        }
+        // `Shift+P` pastes the marked source into the selected directory and
+        // is a no-op with no marked source.
+        KeyCode::Char('P') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            paste_into_selected(app);
+            true
+        }
+        // `Delete` / `Shift+Delete` open the typed confirmation dialogs; only
+        // a confirmed dialog sends the daemon request.
+        KeyCode::Delete if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            confirm_permanent_delete_selected(app);
+            true
+        }
+        KeyCode::Delete if key.modifiers.is_empty() => {
+            confirm_trash_selected(app);
             true
         }
         // `u`/`Shift+U` undo and redo through the daemon's bounded journal.
@@ -3787,5 +4157,714 @@ mod tests {
         drain_completion(&mut app, &mut rx).await;
         assert_eq!(client.list_prefixes(), vec!["".to_string()]);
         assert_eq!(app.file_tree_state.selected.as_deref(), Some("alpha.rs"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_selected_emits_duplicate_and_selects_the_returned_copy() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["foo.txt"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("foo.txt", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        set_focus(&mut app, true);
+        app.file_tree_state.selected = Some("foo.txt".to_string());
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::Duplicate {
+                from: "foo.txt".to_string(),
+            }),
+            path: Some("foo copy.txt".to_string()),
+            message: None,
+            undo_available: false,
+            redo_available: false,
+        }));
+        assert!(handle_panel_key(&mut app, shifted(KeyCode::Char('D'))));
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["foo copy.txt", "foo.txt"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+
+        assert_eq!(
+            client.mutations(),
+            vec![WorkspaceFileOperationDto::Duplicate {
+                from: "foo.txt".to_string()
+            }]
+        );
+        assert_eq!(
+            app.file_tree_state.selected.as_deref(),
+            Some("foo copy.txt"),
+            "the produced copy path is selected after the refresh"
+        );
+        assert_eq!(
+            latest_toast(&app),
+            "",
+            "duplicate reports no toast; the refreshed selection shows the copy"
+        );
+    }
+
+    #[test]
+    fn duplicate_paste_and_delete_without_a_selection_are_no_ops() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, _rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &[]),
+        );
+        app.file_tree_state.visible = true;
+        set_focus(&mut app, true);
+        assert_eq!(app.file_tree_state.selected, None);
+
+        duplicate_selected(&mut app);
+        copy_selected_name(&mut app);
+        paste_into_selected(&mut app);
+        confirm_trash_selected(&mut app);
+        confirm_permanent_delete_selected(&mut app);
+        append_ignore_selected(&mut app, WorkspaceFileIgnoreTargetDto::GitIgnore);
+        copy_selected_full_path(&mut app);
+        copy_selected_relative_path(&mut app);
+
+        assert!(
+            client.recorded().is_empty(),
+            "no selection issues no request"
+        );
+        assert!(app.file_tree_state.paste_source.is_none());
+        assert!(matches!(app.ui_state.dialog, crate::app::Dialog::None));
+        assert_eq!(latest_toast(&app), "");
+    }
+
+    #[tokio::test]
+    async fn copy_name_marks_paste_source_and_paste_resolves_the_target_directory() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["dir/tool.rs"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![
+                node(
+                    "dir",
+                    1,
+                    TreeNodeKind::Directory,
+                    Some(vec![node("dir/tool.rs", 2, TreeNodeKind::File, None)]),
+                ),
+                node("top.rs", 1, TreeNodeKind::File, None),
+            ],
+        );
+        app.file_tree_state.visible = true;
+        set_focus(&mut app, true);
+        app.file_tree_state.selected = Some("dir".to_string());
+
+        assert!(handle_panel_key(&mut app, shifted(KeyCode::Char('C'))));
+        assert_eq!(
+            app.file_tree_state.paste_source.as_deref(),
+            Some("dir"),
+            "Shift+C marks the selected row as the paste source"
+        );
+        let copied = latest_toast(&app);
+        assert!(
+            copied.contains("dir") && copied.contains("paste"),
+            "the status names the marked row whether or not the clipboard was available: {copied:?}"
+        );
+        assert_eq!(
+            name_copied_message("dir", "dir"),
+            "Copied name dir and marked dir for paste"
+        );
+        assert_eq!(
+            clipboard_unavailable_message("dir", "dir"),
+            "Clipboard unavailable; name dir was not copied; dir marked for paste"
+        );
+        assert!(
+            client.recorded().is_empty(),
+            "copying a name is presentation-only and sends no daemon request"
+        );
+
+        // Paste with a selected directory targets that directory itself.
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::Copy {
+                from: "dir".to_string(),
+                into_directory: "dir".to_string(),
+            }),
+            path: Some("dir copy".to_string()),
+            message: None,
+            undo_available: false,
+            redo_available: false,
+        }));
+        assert!(handle_panel_key(&mut app, shifted(KeyCode::Char('P'))));
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["dir", "dir copy", "top.rs"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations(),
+            vec![WorkspaceFileOperationDto::Copy {
+                from: "dir".to_string(),
+                into_directory: "dir".to_string()
+            }],
+            "same-directory paste asks the daemon for copy semantics"
+        );
+        assert_eq!(
+            app.file_tree_state.paste_source.as_deref(),
+            Some("dir"),
+            "paste keeps the marked source so repeated pastes work"
+        );
+
+        // A selected file targets its parent directory (the scope root here).
+        app.file_tree_state.selected = Some("top.rs".to_string());
+        paste_into_selected(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations().last(),
+            Some(&WorkspaceFileOperationDto::Copy {
+                from: "dir".to_string(),
+                into_directory: String::new()
+            })
+        );
+
+        // No selection targets the current scope root.
+        app.file_tree_state.selected = None;
+        paste_into_selected(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations().last(),
+            Some(&WorkspaceFileOperationDto::Copy {
+                from: "dir".to_string(),
+                into_directory: String::new()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn paste_without_a_marked_source_is_a_quiet_no_op() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["top.rs"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        set_focus(&mut app, true);
+        app.file_tree_state.selected = Some("top.rs".to_string());
+
+        assert!(handle_panel_key(&mut app, shifted(KeyCode::Char('P'))));
+        assert!(
+            client.recorded().is_empty(),
+            "no marked source sends no request"
+        );
+        assert!(rx.try_recv().is_err(), "no completion was scheduled");
+        assert_eq!(latest_toast(&app), "", "a no-op needs no status");
+    }
+
+    #[tokio::test]
+    async fn delete_confirmations_require_confirmation_and_validate_selection_and_workspace() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let other = tempfile::tempdir().expect("other");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["top.rs", "other.rs"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![
+                node("top.rs", 1, TreeNodeKind::File, None),
+                node("other.rs", 1, TreeNodeKind::File, None),
+            ],
+        );
+        app.file_tree_state.visible = true;
+        set_focus(&mut app, true);
+        app.file_tree_state.selected = Some("top.rs".to_string());
+
+        // Opening the confirmation sends nothing until the dialog is answered.
+        assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
+        assert!(matches!(app.ui_state.dialog, crate::app::Dialog::Confirm));
+        let pending = app
+            .dialog_state
+            .pending_workspace_file_delete
+            .clone()
+            .expect("the delete confirmation carries a typed pending payload");
+        assert_eq!(pending.kind, WorkspaceFileDeleteKind::MoveToTrash);
+        assert_eq!(pending.path, "top.rs");
+        assert_eq!(pending.project_id, "project-test");
+        assert_eq!(pending.workspace_id, "workspace-test");
+        assert_eq!(pending.root, root.path().to_path_buf());
+        assert_eq!(
+            delete_confirmation_text(WorkspaceFileDeleteKind::MoveToTrash, "top.rs"),
+            (
+                "Move top.rs to the system trash?".to_string(),
+                "Recoverable: undo can restore it from the trash while the daemon is running."
+                    .to_string()
+            )
+        );
+        assert!(
+            client.recorded().is_empty(),
+            "opening the dialog sends no request"
+        );
+
+        // Cancel closes the dialog, drops the payload and sends nothing.
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(false)));
+        assert!(matches!(app.ui_state.dialog, crate::app::Dialog::None));
+        assert!(app.dialog_state.pending_workspace_file_delete.is_none());
+        assert!(client.recorded().is_empty(), "cancel sends no request");
+
+        // Confirm after the selection moved cancels rather than deleting the new row.
+        assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
+        assert!(app.dialog_state.pending_workspace_file_delete.is_some());
+        app.file_tree_state.selected = Some("other.rs".to_string());
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(true)));
+        assert!(
+            client.recorded().is_empty(),
+            "a stale confirmation never targets the new selection"
+        );
+        let stale = latest_toast(&app);
+        assert!(stale.contains("Delete cancelled"), "got {stale:?}");
+        assert!(app.dialog_state.pending_workspace_file_delete.is_none());
+
+        // Confirm after the workspace binding moved cancels too.
+        app.file_tree_state.selected = Some("top.rs".to_string());
+        assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
+        let mut other_tab = ProjectTabState::empty(ProjectTabId::new(), "other".into());
+        other_tab.project_id = Some("project-test".into());
+        other_tab.workspace_id = Some("workspace-test".into());
+        other_tab.workspace_root = Some(other.path().to_path_buf());
+        app.project_tabs.add_and_activate(other_tab);
+        app.file_tree_state.selected = Some("top.rs".to_string());
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(true)));
+        assert!(
+            client.recorded().is_empty(),
+            "a confirmation never crosses a workspace change"
+        );
+        let moved = latest_toast(&app);
+        assert!(moved.contains("Delete cancelled"), "got {moved:?}");
+
+        // Restore the original workspace and confirm: MoveToTrash goes to the daemon.
+        let mut original_tab = ProjectTabState::empty(ProjectTabId::new(), "project".into());
+        original_tab.project_id = Some("project-test".into());
+        original_tab.workspace_id = Some("workspace-test".into());
+        original_tab.workspace_root = Some(root.path().to_path_buf());
+        app.project_tabs.add_and_activate(original_tab);
+        app.file_tree_state.selected = Some("top.rs".to_string());
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "top.rs".to_string(),
+            }),
+            path: Some("top.rs".to_string()),
+            message: None,
+            undo_available: true,
+            redo_available: false,
+        }));
+        assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
+        assert!(matches!(app.ui_state.dialog, crate::app::Dialog::Confirm));
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(true)));
+        drain_mutation_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations(),
+            vec![WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "top.rs".to_string()
+            }]
+        );
+        assert!(
+            app.file_tree_state.undo_available,
+            "the daemon's undo availability is mirrored"
+        );
+        assert_eq!(
+            latest_toast(&app),
+            "Moved top.rs to the system trash; undo is available (u)"
+        );
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["other.rs"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+
+        // Permanent delete has its own unrecoverable wording and sends DeletePermanent.
+        assert!(handle_panel_key(&mut app, shifted(KeyCode::Delete)));
+        let pending = app
+            .dialog_state
+            .pending_workspace_file_delete
+            .clone()
+            .expect("pending permanent delete");
+        assert_eq!(pending.kind, WorkspaceFileDeleteKind::DeletePermanent);
+        assert_eq!(
+            delete_confirmation_text(WorkspaceFileDeleteKind::DeletePermanent, "other.rs"),
+            (
+                "Permanently delete other.rs?".to_string(),
+                "This is not recoverable and cannot be undone.".to_string()
+            )
+        );
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::DeletePermanent {
+                relative_path: "other.rs".to_string(),
+            }),
+            path: Some("other.rs".to_string()),
+            message: None,
+            undo_available: false,
+            redo_available: false,
+        }));
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(true)));
+        drain_mutation_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations().last(),
+            Some(&WorkspaceFileOperationDto::DeletePermanent {
+                relative_path: "other.rs".to_string()
+            })
+        );
+        assert_eq!(latest_toast(&app), "Permanently deleted other.rs");
+        assert!(!app.file_tree_state.undo_available);
+        client.set_listing(FakeListingClient::ready_listing("workspace-test", &[]));
+        drain_completion(&mut app, &mut rx).await;
+    }
+
+    #[tokio::test]
+    async fn undo_completion_stays_silent_while_refusals_report_the_daemon_message() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["top.rs"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+
+        // An undo completion echoes the journaled MoveToTrash operation.
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "top.rs".to_string(),
+            }),
+            path: Some("top.rs".to_string()),
+            message: None,
+            undo_available: false,
+            redo_available: true,
+        }));
+        undo_file_change(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            latest_toast(&app),
+            "",
+            "undo itself stays silent even when the journaled operation was a trash move"
+        );
+        assert!(app.file_tree_state.redo_available);
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["top.rs"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+
+        // A refused redo reports the daemon's message with the relative path only.
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Refused,
+            operation: Some(WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "top.rs".to_string(),
+            }),
+            path: Some("top.rs".to_string()),
+            message: Some("cannot undo: the original path already exists".to_string()),
+            undo_available: false,
+            redo_available: true,
+        }));
+        redo_file_change(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        let toast = latest_toast(&app);
+        assert!(toast.contains("cannot undo"), "got {toast:?}");
+        assert!(
+            toast.contains("top.rs"),
+            "the refusal names the relative path: {toast:?}"
+        );
+        assert!(
+            !toast.contains(root.path().to_str().expect("root")),
+            "no absolute daemon path appears: {toast:?}"
+        );
+        assert_eq!(
+            client.list_prefixes().len(),
+            1,
+            "a refusal leaves the listing in place"
+        );
+    }
+
+    #[tokio::test]
+    async fn append_ignore_completion_reports_the_daemon_message_or_target_fallback() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["build.log"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("build.log", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        app.file_tree_state.selected = Some("build.log".to_string());
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::AppendIgnore {
+                relative_path: "build.log".to_string(),
+                target: WorkspaceFileIgnoreTargetDto::GitIgnore,
+            }),
+            path: None,
+            message: Some("added to .gitignore".to_string()),
+            undo_available: false,
+            redo_available: false,
+        }));
+        append_ignore_selected(&mut app, WorkspaceFileIgnoreTargetDto::GitIgnore);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        assert_eq!(latest_toast(&app), "added to .gitignore");
+        assert_eq!(
+            client.mutations(),
+            vec![WorkspaceFileOperationDto::AppendIgnore {
+                relative_path: "build.log".to_string(),
+                target: WorkspaceFileIgnoreTargetDto::GitIgnore
+            }]
+        );
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["build.log"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::AppendIgnore {
+                relative_path: "build.log".to_string(),
+                target: WorkspaceFileIgnoreTargetDto::GitInfoExclude,
+            }),
+            path: None,
+            message: None,
+            undo_available: false,
+            redo_available: false,
+        }));
+        append_ignore_selected(&mut app, WorkspaceFileIgnoreTargetDto::GitInfoExclude);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            latest_toast(&app),
+            "Updated .git/info/exclude for build.log"
+        );
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["build.log"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations().last(),
+            Some(&WorkspaceFileOperationDto::AppendIgnore {
+                relative_path: "build.log".to_string(),
+                target: WorkspaceFileIgnoreTargetDto::GitInfoExclude
+            })
+        );
+    }
+
+    #[test]
+    fn path_copy_composes_from_the_bound_root_and_never_guesses_when_unbound() {
+        assert_eq!(
+            compose_full_path(std::path::Path::new("/workspace/project/"), "src/lib.rs"),
+            "/workspace/project/src/lib.rs"
+        );
+        assert_eq!(
+            compose_full_path(std::path::Path::new("/workspace/project"), "/src/lib.rs"),
+            "/workspace/project/src/lib.rs"
+        );
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_tree(
+            root.path(),
+            vec![node("src/lib.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.selected = Some("src/lib.rs".to_string());
+        assert_eq!(
+            files_bound_workspace_root(&app),
+            Some(root.path().to_path_buf())
+        );
+        let full = format!(
+            "{}/src/lib.rs",
+            root.path().to_string_lossy().trim_end_matches('/')
+        );
+        copy_selected_full_path(&mut app);
+        let toast = latest_toast(&app);
+        assert!(
+            toast.contains(&full),
+            "the status names the composed full path: {toast:?}"
+        );
+        copy_selected_relative_path(&mut app);
+        let toast = latest_toast(&app);
+        assert!(
+            toast.contains("src/lib.rs"),
+            "the status names the workspace-relative path: {toast:?}"
+        );
+        assert!(
+            !toast.contains(root.path().to_str().expect("root")),
+            "the relative copy never exposes the absolute root: {toast:?}"
+        );
+
+        // An unbound app (no project/workspace binding) has no bound root.
+        let unbound = App::new_for_testing("/tmp".into());
+        assert!(files_bound_workspace_root(&unbound).is_none());
+    }
+
+    #[test]
+    fn delete_confirmation_dialogs_paint_the_recoverable_and_unrecoverable_wording() {
+        use crate::components::component::Component;
+        let theme = std::sync::Arc::new(crate::theme::Theme::dark());
+        for (kind, expected_title, expected_message) in [
+            (
+                WorkspaceFileDeleteKind::MoveToTrash,
+                "Move top.rs to the system trash?",
+                "Recoverable: undo can restore it from the trash while the daemon is running.",
+            ),
+            (
+                WorkspaceFileDeleteKind::DeletePermanent,
+                "Permanently delete top.rs?",
+                "This is not recoverable and cannot be undone.",
+            ),
+        ] {
+            let (title, message) = delete_confirmation_text(kind, "top.rs");
+            assert_eq!(title, expected_title);
+            assert_eq!(message, expected_message);
+            let mut dialog =
+                crate::components::dialogs::confirm::ConfirmDialog::new(title, message);
+            let screen = ratatui::layout::Rect::new(0, 0, 120, 30);
+            let rect =
+                crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+            let placed = ratatui::layout::Rect::new(0, 0, rect.width, rect.height);
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(
+                placed.width,
+                placed.height,
+            ))
+            .expect("terminal");
+            terminal
+                .draw(|frame| Component::render(&mut dialog, frame, placed, &theme))
+                .expect("draw");
+            let buffer = terminal.backend().buffer().clone();
+            let mut drawn = String::new();
+            for y in 0..placed.height {
+                for x in 0..placed.width {
+                    drawn.push_str(buffer[(x, y)].symbol());
+                }
+                drawn.push('\n');
+            }
+            assert!(
+                drawn.contains(expected_title),
+                "the dialog paints its title: {drawn}"
+            );
+            // The dialog's fixed width clips a long message; the full wording
+            // was pinned through `delete_confirmation_text` above.
+            let painted_prefix: String = expected_message.chars().take(45).collect();
+            assert!(
+                drawn.contains(&painted_prefix),
+                "the dialog paints its message: {drawn}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn files_panel_messages_route_into_the_shared_copy_and_delete_commands() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["top.rs"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        app.file_tree_state.selected = Some("top.rs".to_string());
+
+        app.process_msg(crate::app::TuiMsg::FilesCopyName);
+        assert_eq!(app.file_tree_state.paste_source.as_deref(), Some("top.rs"));
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::Duplicate {
+                from: "top.rs".to_string(),
+            }),
+            path: Some("top copy.rs".to_string()),
+            message: None,
+            undo_available: false,
+            redo_available: false,
+        }));
+        app.process_msg(crate::app::TuiMsg::FilesDuplicate);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["top copy.rs", "top.rs"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations(),
+            vec![WorkspaceFileOperationDto::Duplicate {
+                from: "top.rs".to_string()
+            }]
+        );
+
+        app.process_msg(crate::app::TuiMsg::FilesTrashSelected);
+        assert!(matches!(app.ui_state.dialog, crate::app::Dialog::Confirm));
+        assert_eq!(
+            app.dialog_state
+                .pending_workspace_file_delete
+                .as_ref()
+                .map(|pending| pending.kind),
+            Some(WorkspaceFileDeleteKind::MoveToTrash)
+        );
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(false)));
+        assert!(app.dialog_state.pending_workspace_file_delete.is_none());
+        assert_eq!(
+            client.mutations().len(),
+            1,
+            "cancelling the trash confirmation sends no request"
+        );
+
+        app.process_msg(crate::app::TuiMsg::FilesDeletePermanent);
+        assert_eq!(
+            app.dialog_state
+                .pending_workspace_file_delete
+                .as_ref()
+                .map(|pending| pending.kind),
+            Some(WorkspaceFileDeleteKind::DeletePermanent)
+        );
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(false)));
+        assert!(matches!(app.ui_state.dialog, crate::app::Dialog::None));
+        assert!(app.dialog_state.pending_workspace_file_delete.is_none());
+
+        // Paste still resolves from the marked source and targets the scope root.
+        app.file_tree_state.selected = None;
+        app.process_msg(crate::app::TuiMsg::FilesPaste);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["top copy.rs", "top.rs"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations().last(),
+            Some(&WorkspaceFileOperationDto::Copy {
+                from: "top.rs".to_string(),
+                into_directory: String::new()
+            })
+        );
     }
 }

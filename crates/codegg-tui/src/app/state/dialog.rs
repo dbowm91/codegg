@@ -57,6 +57,9 @@ pub struct DialogState {
     pub pending_bulk_archive_ids: Option<Vec<String>>,
     pub pending_shell_command: Option<(String, bool, std::path::PathBuf)>,
     pub pending_connection_lifecycle: Option<(crate::app::ConnectionLifecycleAction, String, u64)>,
+    /// Pending files-panel delete confirmation (ADR-0101). Typed so a
+    /// confirmation only acts on the selection and workspace it opened for.
+    pub pending_workspace_file_delete: Option<PendingWorkspaceFileDelete>,
     /// Confirmed-but-not-yet-applied approval/sandbox change
     /// awaiting explicit confirmation dialog(s). Bound to the preference
     /// revision the user saw (CAS); cancelling clears it and changes
@@ -203,6 +206,36 @@ pub struct DialogState {
     pub project_agent_trust_workspace_id: Option<String>,
     pub project_agent_trust_state: Option<codegg::protocol::core::ProjectAgentTrustState>,
     pub project_agent_trust_read_deferred: bool,
+}
+
+/// Which destructive files-panel operation a confirmation dialog asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceFileDeleteKind {
+    /// Move the row to the system trash; recoverable and undoable.
+    MoveToTrash,
+    /// Remove the row permanently; not recoverable and never undoable.
+    DeletePermanent,
+}
+
+/// The selection and workspace a files-panel delete confirmation was opened
+/// for, captured when the dialog opened.
+///
+/// `TuiMsg::ConfirmResult` compares the live selection and execution context
+/// against these fields, so a confirmation whose selection or workspace moved
+/// cannot delete the new target. The dialog is closed without a request when
+/// they differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingWorkspaceFileDelete {
+    /// Which confirmed operation the dialog asks for.
+    pub kind: WorkspaceFileDeleteKind,
+    /// Workspace-relative path the confirmation names.
+    pub path: String,
+    /// Daemon project binding captured when the dialog opened.
+    pub project_id: String,
+    /// Daemon workspace binding captured when the dialog opened.
+    pub workspace_id: String,
+    /// The workspace root the tree was bound to when the dialog opened.
+    pub root: std::path::PathBuf,
 }
 
 /// An approval the user has not answered yet, held so a later request cannot

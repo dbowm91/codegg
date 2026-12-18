@@ -4267,6 +4267,14 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         if app.file_tree_state.inline_edit.is_some() {
             return handle_file_tree_key(app, key);
         }
+        // The files menu's own submenu keys and leaves run before the generic
+        // close/pass-through logic; any other key returns `false` and keeps
+        // the existing close-then-tree behaviour.
+        if app.space_menu_is_open_on(crate::app::state::space_menu::SpaceMenuSource::FilesTree)
+            && app.handle_files_space_menu_key(key)
+        {
+            return true;
+        }
         if app.space_menu_is_open_on(crate::app::state::space_menu::SpaceMenuSource::FilesTree) {
             if crate::app::space_menu_dispatch::is_bare_space(key)
                 && app.file_tree_state.panel_mode

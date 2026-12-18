@@ -477,6 +477,11 @@ The editor tab survives a restart. Closing the TUI and starting it again in the 
 | `r` | **rename** the selected file or folder inline: the name field replaces the row |
 | `u` | **undo** the last rename in this workspace |
 | `Shift+U` | **redo** the last undone rename in this workspace |
+| `Shift+D` | **duplicate** the selected row in its directory |
+| `Shift+C` | **copy name** to the clipboard and mark the row as the paste source |
+| `Shift+P` | **paste** the marked source into the selected directory |
+| `Delete` | move the selected row to the system **trash** (confirmed, undoable) |
+| `Shift+Delete` | **delete permanently** (confirmed, not recoverable, never undoable) |
 | `Ctrl+r` | **refresh**: re-list the current directory |
 | `Esc` | leave the filter mode, keeping the filter; cancel an inline create or rename; in Normal mode, clear the filter |
 | `q` | close the **box**, in the docked panel it does **nothing** |
@@ -489,6 +494,10 @@ The filter is **panel-local**: `i` opens it, the rows narrow as you type, and `E
 **Creating and renaming stay inside the daemon's authority.** `n`, `d` and `r` open a one-name field by the file or folder icon: a new file or directory sits as the first child row of the selected directory, and a rename replaces the selected row's name in place. Type the name (a space is text), `Enter` applies it, and `Esc` or an empty `Enter` cancels without changing anything — an empty rename never deletes the row. A name that is `.` or `..`, contains `/` or `\`, or contains a control character warns and leaves the field open to correct; the daemon still validates every name and path. On success the listing refreshes and selects what was created or renamed; a refusal or a daemon that does not support file changes shows the daemon's message and leaves your files alone. Nothing is written on the TUI host.
 
 `u` undoes and `Shift+U` redoes a rename through the daemon's history. The history lives **in memory on the daemon**: it holds up to 32 operations per project workspace, redoing is cleared by a new change, and it is forgotten when the daemon restarts or the workspace is archived. A rename that cannot be reversed safely (for example because a file now exists at the destination) is refused with its message and the rest of the history is kept. The keys always ask the daemon: whether undo or redo is available is the daemon's answer, never inferred by the TUI. `Ctrl+r` refreshes the listing now that `r` renames.
+
+`Shift+D` duplicates the selected row in its directory; the daemon chooses the name with the free ` copy` suffix rule (`foo.txt` → `foo copy.txt`, directories and dotfiles follow the same rule, collisions advance ` copy 2`, ` copy 3`, and so on). `Shift+C` copies the selected row's name to the clipboard and marks it as the paste source, and `Shift+P` pastes that source into the selected directory (a selected file's parent, or the current scope root when nothing is selected). Pasting into the source's own directory behaves like duplicate; pasting into another directory keeps the original name and refuses rather than overwriting an existing entry. With no marked source `Shift+P` does nothing. A clipboard failure is reported honestly and still marks the row; the marker is cleared when the workspace changes or the app restarts, and repeated pastes keep it.
+
+`Delete` asks before moving the selected row to the system trash, and confirms that undo can restore it while the daemon is running (`u` / `Shift+U` undo and redo the trash move; a restore refuses when the original path is occupied or the trashed entry is gone). `Shift+Delete` asks before deleting permanently, with a confirmation that says it is **not recoverable and cannot be undone**; permanent deletion never enters undo/redo. Cancelling either dialog changes nothing, and a confirmation whose selection or active checkout changed while the dialog was open is cancelled instead of acting on something else. On a platform without a supported trash adapter the daemon refuses recoverable delete and never falls back to permanent deletion. Duplicate, copy, trash and permanent delete all run in the daemon; the TUI writes no files.
 
 **Where you are, three ways.** The title is a breadcrumb (`workspace › src › tui`) and every row is drawn one level further in for each component of that trail, with a `├─` / `└─` guide to the directory it belongs to. The indent is drawn **relative to the scope**, not to the workspace, so a deep scope does not flatten into a wall of guides.
 
@@ -878,9 +887,17 @@ turn stop/start control and a latched failure — are always visible in the
 footer.
 
 A key that opens a menu of its own shows that menu instead, titled with the
-level you are in (`Space`, `Space q`). The editor's menu is yours to extend:
-see [Configuring the editor](#configuring-the-editor). The other panels' menus
-come from their own keymaps and are not configured in `editor.toml`.
+level you are in (`Space`, `Space q`). The files panel's menu has two nested
+submenus: `p` (`path`) opens `f` (copy the selected row's full path) and `r`
+(copy its workspace-relative path), while `g` (`git`) opens `i` (add the row
+to `.gitignore`) and `e` (add it to the repository's `.git/info/exclude`).
+The actions require a selected row and are dimmed otherwise; the full-path
+copy is also dimmed when no workspace root is bound, while the relative copy
+stays available. Choosing an action runs it and closes the menu, choosing a
+dimmed entry only closes the menu, and `Esc` closes it. The editor's menu is
+yours to extend: see [Configuring the editor](#configuring-the-editor). The
+other panels' menus come from their own keymaps and are not configured in
+`editor.toml`.
 
 `space q a` asks a model for an insertion at the cursor. Its prompt opens as a
 **full-width band directly under the cursor's line**: the code below it moves
@@ -1331,6 +1348,8 @@ composer hint row against `crates/codegg-tui/src/components/space_menu.rs::rende
 and `crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route`.
 
 Checked 2026-12-18 the files-panel keys, inline create/rename and undo/redo limits against `crates/codegg-tui/src/components/dialogs/files.rs::HINT`, `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`, `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`, `crates/codegg-protocol/src/workspace_files.rs::MAX_WORKSPACE_FILE_UNDO_DEPTH`, and `src/core/daemon_workspace_files.rs::{WorkspaceFileJournal,CoreDaemon::handle_workspace_file_undo,CoreDaemon::handle_workspace_file_redo}`.
+
+Checked 2026-12-18 the files-panel duplicate, copy/paste, trash/permanent-delete keys and the `p`/`g` space submenus against `crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`, `crates/codegg-tui/src/commands/file_tree.rs::{duplicate_selected,copy_selected_name,paste_into_selected,confirm_trash_selected,confirm_permanent_delete_selected,apply_pending_delete_confirmation,report_workspace_file_completion}`, `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::files_space_entries,App::files_submenu_entries,App::handle_files_space_menu_key}`, `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,FileMutationFence}`, `src/core/daemon_workspace_files.rs`, `src/core/daemon_workspace_trash.rs::WorkspaceTrashAdapter`, and `plans/adrs/ADR-0101-daemon-owned-workspace-file-mutations.md`.
 
 Checked 2026-12-18 the cross-session notification wording and the `notifications.cross_session` default against `crates/codegg-tui/src/app/mod.rs::{apply_config_notifications,apply_core_event}`, `crates/codegg-config/src/schema.rs::NotificationConfig`, and `src/core/attention.rs`.
 

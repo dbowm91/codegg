@@ -1262,6 +1262,7 @@ impl App {
                 pending_bulk_archive_ids: None,
                 pending_shell_command: None,
                 pending_connection_lifecycle: None,
+                pending_workspace_file_delete: None,
                 pending_policy_confirm: None,
                 shell_detail_id: None,
                 import_request: crate::app::state::AsyncUiRequestState::new(),
@@ -1884,6 +1885,7 @@ impl App {
                 pending_bulk_archive_ids: None,
                 pending_shell_command: None,
                 pending_connection_lifecycle: None,
+                pending_workspace_file_delete: None,
                 pending_policy_confirm: None,
                 shell_detail_id: None,
                 import_request: crate::app::state::AsyncUiRequestState::new(),
@@ -4621,6 +4623,15 @@ impl App {
         // surface; panel-navigation chords stay live while it is open so the
         // menu can follow the selected panel (ADR-0100).
         if panel_active {
+            // The docked files panel's open menu claims its submenu keys and
+            // leaves before the generic close/pass-through logic below; any
+            // other key returns `false` and follows the existing path.
+            if self.space_menu_is_open_on(SpaceMenuSource::SidePanel(
+                crate::panels::SidePanelId::Files,
+            )) && self.handle_files_space_menu_key(key)
+            {
+                return;
+            }
             let panel_id = self.panel_host.active();
             let claims_text = self.panel_claims_space_text();
             let source = SpaceMenuSource::SidePanel(panel_id);
@@ -6971,6 +6982,11 @@ impl App {
         dialog: Dialog,
         component: Box<dyn crate::components::component::Component>,
     ) {
+        // A pushed modal supersedes any files-panel delete confirmation that
+        // was waiting: a later `ConfirmResult` must not answer a dialog that
+        // is no longer on screen. The delete opener restores its payload
+        // after this call returns, only when its dialog is the active one.
+        self.dialog_state.pending_workspace_file_delete = None;
         self.close_space_menu();
         let dialog_type = crate::components::component::DialogType::from(dialog.clone());
         if self.focus_manager.push(component) {

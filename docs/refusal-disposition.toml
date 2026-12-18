@@ -660,6 +660,14 @@ disposition = "data-state"
 rule = "File mutation is unavailable because the selected project has no canonical checkout binding; this reports missing target state."
 
 [[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "confirm_workspace_file_delete"
+subject = "project"
+messages = ["Cannot delete files: the selected project has no canonical checkout binding."]
+disposition = "data-state"
+rule = "The active project has no canonical checkout binding to resolve the selected row against; this reports missing binding state, not a missing-session prerequisite."
+
+[[site]]
 path = "crates/codegg-tui/src/commands/project_init.rs"
 symbol = "start_project_init_draft"
 subject = "project"
