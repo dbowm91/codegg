@@ -1,6 +1,6 @@
 # Maintainability and Quality Milestone 006 — Dialog Type Single-Source Map
 
-Status: ready for handoff
+Status: closed 2026-12-18 — closure plans/closure/maintainability-quality-corrective/006-status.md
 
 Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
@@ -188,3 +188,5 @@ The review baseline is clean at `b8cb8e4d6`; revalidate the TUI baseline at impl
 2026-12-17 — inspected Dialog and DialogType definitions/conversions, App::dock_target, info-dialog identity, focus and panel test locations, and the current TUI worktree status. No Cargo, build, test, verify, or formatting command was run.
 
 2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked `Dialog` (`app/types.rs`), `DialogType` and both `From` impls (`components/component.rs`), and `App::dock_target` (`app/mod.rs`), confirming the non-bijective `Agent`/`Agents`, payload-bearing `Help` (`HelpRoute`), `Control`/`Team`, and non-docking `Queue` distinctions. Frontend-local refactor only; no ADR required.
+
+2026-12-18 — closed at implementation `b5f42b060` with `plans/closure/maintainability-quality-corrective/006-status.md`: added `crates/codegg-tui/src/dialog_map.rs` (59-row `dialog_map!` generating both `From` conversions, `DialogType::dock_target`, and test `ALL`), removed the hand-written conversions and incomplete 54-case test from `components/component.rs`, and delegated `App::dock_target`; preserved HelpRoute construction/lossy projection, AgentsInfo/Agent identity split, distinct Control/Team panels, and non-docking Queue; added 6 mapping, 1 focus-stack, and 1 panel-mount test (retired 1; 19,658 total); updated `architecture/tui.md`, `.opencode/skills/tui/SKILL.md`, `architecture/overview.md`, and banked comment/test-portfolio budgets; `tui_render` 126, focused tests, TUI lib 3,952 pass/3 known baseline failures/1 ignored, `scripts/verify.sh quick`, fmt, boundaries and guards pass; scoped/full/hosted/push skipped per local rule; no ADR or wire/storage/config change.
