@@ -34,7 +34,7 @@ pub use schema::{
     AuthConfig, Config, DiscoveryConfig, DiscoveryMode, DiscoveryRootConfig, EggworkConfig,
     EggworkIsolationPolicy, EggworkNetworkPolicy, EggworkNodeProfile, ModelProfileConfig,
     ModelRouteConfig, ModelRouterConfig, OrchestrationConfig, OrchestrationTier, ProviderTimeout,
-    ProviderTimeoutPhases, ReasoningCapabilityRecord, ReasoningCapabilityStatus,
+    ProviderTimeoutPhases, ReasoningCapabilityRecord, ReasoningCapabilityStatus, ReposConfig,
     ResolvedProviderTimeout, SchedulerConfig, SchedulerFairnessConfig, SchedulerQueueConfig,
     SchedulerQuotaConfig, SchedulerResourceConfig, SchedulerRolloutConfig, ScratchConfig,
     ScratchRetentionSettings, SymlinkPolicy, ToolAdvisorConfig, ToolAdvisorRemoteConfig,

@@ -535,7 +535,7 @@ fn scan_untracked_lines(workspace_root: &Path, relative: &str) -> UntrackedLineS
 /// repo's own git tooling reads through. Every collection is capped here at
 /// the daemon boundary, so a repository with ten thousand changed files
 /// still answers with a bounded response.
-async fn git_read_facts(
+pub(crate) async fn git_read_facts(
     root: &Path,
     operation: GitReadOperationDto,
     max_rows: usize,

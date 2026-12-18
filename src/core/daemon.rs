@@ -35,6 +35,13 @@ pub struct CoreDaemon {
     /// rather than folding it onto a known level.
     pub reasoning_capabilities: crate::protocol::core::ReasoningCapabilitiesDto,
     pub event_log: Arc<super::event_log::EventLog>,
+    /// Live, memory-only activity projection for the repositories panel
+    /// (ADR-0103 D6); reset on restart.
+    pub repos_activity: Arc<super::repos_activity::ReposActivityRegistry>,
+    /// Monotonic generation stamped on repositories-panel snapshots.
+    pub repos_panel_generation: std::sync::atomic::AtomicU64,
+    /// Resolved `/repos` defaults from configuration (ADR-0103 D7).
+    pub repos_config: codegg_config::ReposConfig,
     /// The daemon-owned summary of each session's own tool contracts.
     pub session_tool_contracts: Arc<super::session_tool_contracts::SessionToolContractStore>,
     /// Digest-keyed per-project diagnostics tracking.
@@ -1777,7 +1784,10 @@ impl CoreDaemon {
         let direct: Option<&str> = match request {
             CoreRequest::ProjectGet { project_id }
             | CoreRequest::ProjectArchive { project_id }
-            | CoreRequest::ProjectRestore { project_id } => Some(project_id),
+            | CoreRequest::ProjectRestore { project_id }
+            | CoreRequest::ReposProjectRemove { project_id }
+            | CoreRequest::ReposNewSessionOptions { project_id }
+            | CoreRequest::ReposNewSessionStart { project_id, .. } => Some(project_id),
             CoreRequest::ProjectDelete { request } => Some(&request.project_id),
             CoreRequest::ProjectUpdate { request } => Some(&request.project_id),
             CoreRequest::DocumentOpen { project_id, .. }
@@ -4168,6 +4178,7 @@ impl CoreDaemon {
             // A compaction request acts on the session the
             // caller named, so its project resolves through the session.
             | CoreRequest::SessionCompact { session_id }
+            | CoreRequest::ReposPinToggle { session_id }
             | CoreRequest::SessionRename { session_id, .. }
             | CoreRequest::SessionExport { session_id }
             | CoreRequest::TurnSubmit { session_id, .. }
@@ -4925,6 +4936,9 @@ impl CoreDaemon {
             | CoreRequest::ProjectGet { project_id }
             | CoreRequest::ProjectArchive { project_id }
             | CoreRequest::ProjectRestore { project_id }
+            | CoreRequest::ReposProjectRemove { project_id }
+            | CoreRequest::ReposNewSessionOptions { project_id }
+            | CoreRequest::ReposNewSessionStart { project_id, .. }
             | CoreRequest::ProjectInitDraftGet { project_id, .. }
             | CoreRequest::ProjectInitPublish { project_id, .. } => {
                 codegg_core::identity::ProjectId::parse(project_id).ok()

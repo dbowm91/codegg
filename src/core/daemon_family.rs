@@ -291,6 +291,13 @@ impl DaemonRequestFamily {
             CoreRequest::ProjectRegister { .. } => Self::Projects,
             CoreRequest::ProjectUpdate { .. } => Self::Projects,
             CoreRequest::ProjectRestore { .. } => Self::Projects,
+            CoreRequest::ReposPanelQuery
+            | CoreRequest::ReposPinToggle { .. }
+            | CoreRequest::ReposProjectRemove { .. }
+            | CoreRequest::ReposDirectoryList { .. }
+            | CoreRequest::ReposDirectoryCreate { .. }
+            | CoreRequest::ReposNewSessionOptions { .. }
+            | CoreRequest::ReposNewSessionStart { .. } => Self::Projects,
             CoreRequest::SnapshotDaemon => Self::Projects,
             CoreRequest::SnapshotWorkspace { .. } => Self::Projects,
             CoreRequest::WorkspaceArchive { .. } => Self::Projects,

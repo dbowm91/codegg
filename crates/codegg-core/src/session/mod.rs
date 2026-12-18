@@ -58,8 +58,10 @@ pub use skill_promotion::{
 };
 pub use state::TuiSessionState;
 pub use store::{
-    escape_sql_like, generate_slug, ConfirmExistingEvent, EventStore, MessageStore, PartStore,
-    PermissionStore, SessionStore, TodoStore, UsageStore,
+    allocate_fork_title, escape_sql_like, generate_slug, normalize_archive_cause,
+    ConfirmExistingEvent, EventStore, MessageStore, PartStore, PermissionStore, SessionPinRecord,
+    SessionPinState, SessionStore, TodoStore, UsageStore, ARCHIVE_CAUSE_PROJECT_REMOVAL,
+    ARCHIVE_CAUSE_USER,
 };
 pub use user_prompt_queue::{
     UserPromptQueueDeliveryClaim, UserPromptQueueDeliveryResolution, UserPromptQueueEntryRecord,

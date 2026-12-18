@@ -191,6 +191,7 @@ pub const STRATEGY_TABLE: &[StrategyEntry] = &[
     scalar("panel_placement"),
     scalar("panel_layout"),
     scalar("session_panel"),
+    scalar("repos"),
     scalar("browser"),
     scalar("hooks"),
     scalar("notifications"),

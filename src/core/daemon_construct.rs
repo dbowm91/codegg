@@ -273,6 +273,8 @@ impl CoreDaemon {
             Some(ref p) => super::event_log::EventLog::new_with_pool(capacity, p.clone()),
             None => super::event_log::EventLog::new(capacity),
         };
+        let repos_activity = Arc::new(super::repos_activity::ReposActivityRegistry::new());
+        event_log.install_repos_activity(Arc::clone(&repos_activity));
 
         // Install the projection replay publication seam when a SQLite pool
         // is available. The seam owns the replay store/service and routes
@@ -997,6 +999,9 @@ impl CoreDaemon {
             deps,
             reasoning_capabilities: crate::protocol::core::ReasoningCapabilitiesDto::current(),
             event_log,
+            repos_activity,
+            repos_panel_generation: std::sync::atomic::AtomicU64::new(0),
+            repos_config: config.repos.clone().unwrap_or_default(),
             session_tool_contracts: Arc::new(
                 super::session_tool_contracts::SessionToolContractStore::new(),
             ),

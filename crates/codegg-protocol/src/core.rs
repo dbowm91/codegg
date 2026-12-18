@@ -1885,6 +1885,22 @@ pub enum CoreResponse {
     ManagedWorktreeArchived {
         worktree: ManagedWorktreeDto,
     },
+    /// Bounded repositories-panel projection (ADR-0103).
+    ReposPanelSnapshot {
+        snapshot: crate::dto::ReposPanelSnapshotDto,
+    },
+    /// Bounded local directory listing for the repository picker.
+    ReposDirectoryList {
+        listing: crate::dto::ReposDirectoryListDto,
+    },
+    /// One directory created by the repository picker.
+    ReposDirectoryCreated {
+        entry: crate::dto::ReposDirectoryEntryDto,
+    },
+    /// Daemon-resolved new-session options for one repository.
+    ReposNewSessionOptions {
+        options: crate::dto::ReposNewSessionOptionsDto,
+    },
     /// Bounded project catalog list.
     ProjectList {
         projects: Vec<ProjectSummaryDto>,
@@ -3645,6 +3661,56 @@ pub enum CoreRequest {
     /// to see their previously-held snapshot.
     WorkspaceConfigReload {
         workspace_id: String,
+    },
+    /// Bounded repositories-panel projection: pinned sessions, active
+    /// repositories and their sessions, and live activity (ADR-0103).
+    ReposPanelQuery,
+    /// Pin or unpin one session in the ordered stack. Returns the fresh
+    /// panel snapshot.
+    ReposPinToggle {
+        session_id: String,
+    },
+    /// Remove one repository from the panel. Archives the project and its
+    /// active sessions without deleting files, workspaces or worktrees.
+    /// Returns the fresh panel snapshot.
+    ReposProjectRemove {
+        project_id: String,
+    },
+    /// Bounded daemon-mediated local directory listing rooted at the
+    /// daemon user's home when `path` is absent.
+    ReposDirectoryList {
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Create one directory under an explicit parent for the repository
+    /// picker. `name` must be a single path component.
+    ReposDirectoryCreate {
+        parent: String,
+        name: String,
+    },
+    /// Daemon-resolved new-session option lists for one repository
+    /// (ADR-0103 D7).
+    ReposNewSessionOptions {
+        project_id: String,
+    },
+    /// Start a session from the new-session box's resolved repository /
+    /// worktree / branch selection (ADR-0103 D7).
+    ReposNewSessionStart {
+        project_id: String,
+        /// `local`, `new`, or `existing`.
+        worktree_kind: String,
+        #[serde(default)]
+        worktree_id: Option<String>,
+        /// Base branch for `new`; absent falls back to the repository default.
+        #[serde(default)]
+        base_branch: Option<String>,
+        /// Target branch for `new`; absent or blank asks the daemon to
+        /// generate one.
+        #[serde(default)]
+        target_branch: Option<String>,
+        /// Optional caller idempotency key for the new-worktree launch.
+        #[serde(default)]
+        idempotency_key: Option<String>,
     },
     /// List durable logical projects.
     ProjectList {

@@ -20,14 +20,7 @@ impl CoreDaemon {
         deleted_session_count: usize,
     ) {
         for session_id in deleted_session_ids {
-            crate::bus::PermissionRegistry::cancel_session(session_id);
-            crate::bus::QuestionRegistry::cancel_session(session_id);
-            if let Some(runtime) = self.sessions.get(session_id) {
-                if let Some(active_turn) = runtime.active_turn.read().await.as_ref() {
-                    let _ = active_turn.cancel_tx.send(true);
-                }
-                self.sessions.remove(session_id);
-            }
+            self.cancel_and_evict_session_runtime(session_id).await;
         }
         self.event_log
             .publish(
@@ -52,12 +45,7 @@ impl CoreDaemon {
         event: CoreEvent,
     ) {
         for session_id in rebound_session_ids {
-            if let Some(runtime) = self.sessions.get(session_id) {
-                if let Some(active_turn) = runtime.active_turn.read().await.as_ref() {
-                    let _ = active_turn.cancel_tx.send(true);
-                }
-                self.sessions.remove(session_id);
-            }
+            self.cancel_and_evict_session_runtime(session_id).await;
         }
         self.event_log
             .publish(Some(project_id.to_string()), None, event)
@@ -74,6 +62,16 @@ impl CoreDaemon {
     ) -> Result<CoreResponse, AppError> {
         let _ = trusted_client_id;
         match request {
+            repos @ (CoreRequest::ReposPanelQuery
+            | CoreRequest::ReposPinToggle { .. }
+            | CoreRequest::ReposProjectRemove { .. }
+            | CoreRequest::ReposDirectoryList { .. }
+            | CoreRequest::ReposDirectoryCreate { .. }
+            | CoreRequest::ReposNewSessionOptions { .. }
+            | CoreRequest::ReposNewSessionStart { .. }) => {
+                self.handle_repos_request(repos, request_id, &authority, &authz_decision)
+                    .await
+            }
             CoreRequest::WorktreeList { project_dir } => {
                 let git_root = std::path::PathBuf::from(&project_dir);
                 let Some(root) = crate::worktree::find_git_root(&git_root) else {
@@ -386,6 +384,24 @@ impl CoreDaemon {
                     .await
                 {
                     Ok(record) => {
+                        // Re-registering a removed repository restores it and only
+                        // the sessions the panel removal archived (ADR-0103 D3).
+                        let record = if record.is_archived() {
+                            match catalog
+                                .restore_project_for_panel(&record.project_id, &request.source)
+                                .await
+                            {
+                                Ok(restored) => restored.project,
+                                Err(error) => {
+                                    return Ok(Self::project_catalog_error(
+                                        "project registration restore failed",
+                                        &error,
+                                    ))
+                                }
+                            }
+                        } else {
+                            record
+                        };
                         let project =
                             codegg_core::protocol_conversions::project_catalog_record_to_dto(
                                 &record,

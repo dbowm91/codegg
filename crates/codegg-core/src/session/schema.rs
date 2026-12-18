@@ -341,6 +341,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 105 {
         migrate_and_record(pool, 105).await?;
     }
+    if current_version < 106 {
+        migrate_and_record(pool, 106).await?;
+    }
 
     Ok(())
 }
@@ -461,6 +464,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             103 => migrate_v103(&mut tx).await?,
             104 => migrate_v104(&mut tx).await?,
             105 => migrate_v105(&mut tx).await?,
+            106 => migrate_v106(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -803,6 +807,37 @@ async fn migrate_v105(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
             .await
             .map_err(|error| StorageError::Migration(error.to_string()))?;
     }
+    Ok(())
+}
+
+/// Repositories-panel organization (ADR-0103): session archive cause and the
+/// ordered pin stack. Legacy archived sessions default to the `user` cause so a
+/// project-removal restore can never unarchive them by accident.
+async fn migrate_v106(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    add_column_ignore_duplicate(
+        tx,
+        "ALTER TABLE session ADD COLUMN archive_cause TEXT NOT NULL DEFAULT 'user'".to_string(),
+    )
+    .await?;
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS session_pin (
+            session_id TEXT PRIMARY KEY,
+            pin_order INTEGER NOT NULL,
+            pinned_at INTEGER NOT NULL,
+            FOREIGN KEY (session_id) REFERENCES session(id) ON DELETE CASCADE
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_session_pin_order ON session_pin(pin_order)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
     Ok(())
 }
 

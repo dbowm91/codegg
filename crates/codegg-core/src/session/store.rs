@@ -62,6 +62,81 @@ fn listed_session(alias: &str) -> String {
     )
 }
 
+/// Archive causes persisted on the session row (ADR-0103 D3/D4).
+///
+/// `user` is the default for legacy rows and ordinary user archives;
+/// `project_removal` identifies sessions hidden by removing a repository
+/// from the repos panel, which a later repository re-add restores.
+pub const ARCHIVE_CAUSE_USER: &str = "user";
+pub const ARCHIVE_CAUSE_PROJECT_REMOVAL: &str = "project_removal";
+
+pub fn normalize_archive_cause(cause: &str) -> &'static str {
+    if cause == ARCHIVE_CAUSE_PROJECT_REMOVAL {
+        ARCHIVE_CAUSE_PROJECT_REMOVAL
+    } else {
+        ARCHIVE_CAUSE_USER
+    }
+}
+
+/// One ordered pin row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPinRecord {
+    pub session_id: String,
+    pub pin_order: i64,
+    pub pinned_at: i64,
+}
+
+/// Result of toggling one session pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionPinState {
+    pub pinned: bool,
+    pub pin_order: Option<i64>,
+}
+
+/// Choose the first unused incrementing fork title for a project.
+///
+/// The candidate is `<trimmed parent title> <n>` starting at `n = 1`, skipping
+/// any title already used by a non-deleted session in the same project
+/// (archived sessions included, ADR-0103 D5).
+pub fn allocate_fork_title(parent_title: &str, existing_titles: &[String]) -> String {
+    let base = parent_title.trim();
+    let base = if base.is_empty() { "Session" } else { base };
+    let mut n: u64 = 1;
+    loop {
+        let candidate = format!("{base} {n}");
+        if !existing_titles.iter().any(|title| title == &candidate) {
+            return candidate;
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+/// Remove one pin and compact the later pins inside an open transaction.
+async fn remove_pin_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    session_id: &str,
+) -> Result<(), StorageError> {
+    let current: Option<i64> =
+        sqlx::query_scalar("SELECT pin_order FROM session_pin WHERE session_id = ?")
+            .bind(session_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    if let Some(order) = current {
+        sqlx::query("DELETE FROM session_pin WHERE session_id = ?")
+            .bind(session_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+        sqlx::query("UPDATE session_pin SET pin_order = pin_order - 1 WHERE pin_order > ?")
+            .bind(order)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
 pub fn generate_slug(title: &Option<String>) -> String {
     title
         .as_ref()
@@ -1108,6 +1183,7 @@ impl SessionStore {
 
     pub async fn soft_delete(&self, id: &str) -> Result<Session, StorageError> {
         let now = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
 
         let result = sqlx::query_as::<_, SessionRow>(
             "UPDATE session SET time_deleted = ?, time_updated = ? WHERE id = ? RETURNING *",
@@ -1115,9 +1191,14 @@ impl SessionStore {
         .bind(now)
         .bind(now)
         .bind(id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(db_error)?;
+
+        // ADR-0103 D4: deleting a session permanently removes its pin and
+        // compacts the later pins so the stack stays dense.
+        remove_pin_in_tx(&mut tx, id).await?;
+        tx.commit().await.map_err(db_error)?;
 
         Ok(result.into())
     }
@@ -1325,12 +1406,28 @@ impl SessionStore {
             .ok_or_else(|| StorageError::NotFound(format!("session {id}")))?;
 
         let child_id = child_id.to_string();
-        let slug = generate_slug(&Some(format!("{} (fork)", parent.title)));
-        let title = format!("{} (fork)", parent.title);
         let version = "1".to_string();
         let now = Utc::now().timestamp_millis();
 
         let mut tx = self.pool.begin().await.map_err(db_error)?;
+
+        // Acquire the write lock before allocating a title so two concurrent
+        // forks against the same project serialize and pick distinct names.
+        sqlx::query("UPDATE session SET time_updated = time_updated WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+
+        let existing_titles: Vec<String> = sqlx::query_scalar(
+            "SELECT title FROM session WHERE project_id = ? AND time_deleted IS NULL",
+        )
+        .bind(&parent.project_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_error)?;
+        let title = allocate_fork_title(&parent.title, &existing_titles);
+        let slug = generate_slug(&Some(title.clone()));
 
         sqlx::query(
             r#"
@@ -1549,12 +1646,21 @@ impl SessionStore {
     }
 
     pub async fn archive(&self, id: &str) -> Result<Session, StorageError> {
+        self.archive_with_cause(id, ARCHIVE_CAUSE_USER).await
+    }
+
+    /// Archive one session, recording why. A user archive and a
+    /// project-removal archive are distinct so a later repository restore
+    /// unarchives only the rows the removal hid.
+    pub async fn archive_with_cause(&self, id: &str, cause: &str) -> Result<Session, StorageError> {
         let now = Utc::now().timestamp_millis();
+        let cause = normalize_archive_cause(cause);
 
         let result = sqlx::query_as::<_, SessionRow>(
-            "UPDATE session SET time_archived = ?, time_updated = ? WHERE id = ? RETURNING *",
+            "UPDATE session SET time_archived = ?, archive_cause = ?, time_updated = ? WHERE id = ? RETURNING *",
         )
         .bind(now)
+        .bind(cause)
         .bind(now)
         .bind(id)
         .fetch_one(&self.pool)
@@ -1568,7 +1674,7 @@ impl SessionStore {
         let now = Utc::now().timestamp_millis();
 
         let result = sqlx::query_as::<_, SessionRow>(
-            "UPDATE session SET time_archived = NULL, time_updated = ? WHERE id = ? RETURNING *",
+            "UPDATE session SET time_archived = NULL, archive_cause = 'user', time_updated = ? WHERE id = ? RETURNING *",
         )
         .bind(now)
         .bind(id)
@@ -1577,6 +1683,93 @@ impl SessionStore {
         .map_err(db_error)?;
 
         Ok(result.into())
+    }
+
+    /// Read the archive cause recorded for one session. Legacy rows default to
+    /// `user`.
+    pub async fn archive_cause(&self, id: &str) -> Result<Option<String>, StorageError> {
+        sqlx::query_scalar("SELECT archive_cause FROM session WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(db_error)
+    }
+
+    /// Pin or unpin one session as a stack operation. Appending assigns the
+    /// next dense order; unpinning compacts later pins only. The transaction
+    /// serializes concurrent pin toggles.
+    pub async fn toggle_pin(&self, id: &str) -> Result<SessionPinState, StorageError> {
+        let mut tx = self.pool.begin().await.map_err(db_error)?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM session WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        if exists.is_none() {
+            return Err(StorageError::NotFound(format!("session {id}")));
+        }
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT pin_order FROM session_pin WHERE session_id = ?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db_error)?;
+        let state = if let Some(order) = current {
+            sqlx::query("DELETE FROM session_pin WHERE session_id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            sqlx::query("UPDATE session_pin SET pin_order = pin_order - 1 WHERE pin_order > ?")
+                .bind(order)
+                .execute(&mut *tx)
+                .await
+                .map_err(db_error)?;
+            SessionPinState {
+                pinned: false,
+                pin_order: None,
+            }
+        } else {
+            let next: i64 =
+                sqlx::query_scalar("SELECT COALESCE(MAX(pin_order), -1) + 1 FROM session_pin")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+            sqlx::query(
+                "INSERT INTO session_pin (session_id, pin_order, pinned_at) VALUES (?, ?, ?)",
+            )
+            .bind(id)
+            .bind(next)
+            .bind(Utc::now().timestamp_millis())
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+            SessionPinState {
+                pinned: true,
+                pin_order: Some(next),
+            }
+        };
+        tx.commit().await.map_err(db_error)?;
+        Ok(state)
+    }
+
+    /// All pin rows in stack order (including pins whose session is archived).
+    pub async fn list_pins(&self) -> Result<Vec<SessionPinRecord>, StorageError> {
+        sqlx::query_as::<_, (String, i64, i64)>(
+            "SELECT session_id, pin_order, pinned_at FROM session_pin ORDER BY pin_order ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|(session_id, pin_order, pinned_at)| SessionPinRecord {
+                    session_id,
+                    pin_order,
+                    pinned_at,
+                })
+                .collect()
+        })
     }
 
     pub async fn set_share_url(&self, id: &str, url: &str) -> Result<Session, StorageError> {

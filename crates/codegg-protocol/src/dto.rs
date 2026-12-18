@@ -426,6 +426,218 @@ pub struct ProjectDetailsDto {
     pub health: Option<ProjectHealthRecordDto>,
 }
 
+// ── Repositories panel (ADR-0103) ─────────────────────────────────────────
+
+/// Number of pinned rows that carry a quick-switch label.
+pub const REPOS_PIN_LABEL_COUNT: usize = 24;
+
+/// Quick-switch labels for the first 24 visible pins, in stack order:
+/// `1..9`, `0`, then `-`, `=`, and the shifted-QWERTY symbol row.
+pub const REPOS_PIN_LABELS: [&str; REPOS_PIN_LABEL_COUNT] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", "!", "@", "#", "$", "%", "^", "&",
+    "*", "(", ")", "_", "+",
+];
+
+/// The label for one zero-based visible pin ordinal, or `None` beyond slot 24.
+pub fn repos_pin_label(ordinal: usize) -> Option<&'static str> {
+    REPOS_PIN_LABELS.get(ordinal).copied()
+}
+
+/// Whether a panel row belongs to a local or remote repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RepoKindDto {
+    #[default]
+    Local,
+    Remote,
+}
+
+/// Live, non-persisted activity indicator for one session row (ADR-0103 D6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionActivityStateDto {
+    /// No recorded outcome for the current runtime, or an active turn with no
+    /// subagent completion: rendered grey.
+    #[default]
+    Open,
+    /// Latest turn completed successfully: rendered green.
+    Completed,
+    /// Latest turn failed: rendered red.
+    Error,
+    /// A turn is active and at least one subagent finished during that turn:
+    /// rendered blue.
+    Partial,
+}
+
+/// One session row's live activity. Never persisted; a daemon restart resets
+/// every session to open/grey.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SessionActivityDto {
+    pub state: SessionActivityStateDto,
+    /// True while the session has an active turn (drives the spinner).
+    pub active_turn: bool,
+    /// Currently running subagent tasks for this session.
+    #[serde(default)]
+    pub active_subagents: u32,
+}
+
+/// One session row under a repository or in the pinned section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelSessionRowDto {
+    pub session_id: String,
+    pub title: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// The checkout directory recorded on the session (display only; the TUI
+    /// never touches the filesystem).
+    pub directory: String,
+    pub updated_at: i64,
+    pub pinned: bool,
+    /// Zero-based position among all pins (not only visible ones).
+    #[serde(default)]
+    pub pin_order: Option<u32>,
+    /// Quick-switch label when this row is among the first 24 visible pins.
+    #[serde(default)]
+    pub pin_label: Option<String>,
+    #[serde(default)]
+    pub activity: SessionActivityDto,
+}
+
+/// One visible pinned row in stack order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedSessionRowDto {
+    /// Zero-based position among visible pinned rows; drives the label.
+    pub ordinal: u32,
+    /// The quick-switch label for the first 24 visible pins; `None` beyond.
+    #[serde(default)]
+    pub label: Option<String>,
+    pub session: PanelSessionRowDto,
+}
+
+/// One repository group ("repo" in the panel wording) with its sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoGroupDto {
+    pub project_id: String,
+    /// Repository display name: the basename of its containing folder.
+    pub label: String,
+    /// Canonical root of the repository's primary local checkout.
+    pub root: String,
+    #[serde(default)]
+    pub root_workspace_id: Option<String>,
+    pub kind: RepoKindDto,
+    #[serde(default)]
+    pub remote_host_id: Option<String>,
+    /// Sessions for this repository, newest-updated first.
+    #[serde(default)]
+    pub sessions: Vec<PanelSessionRowDto>,
+}
+
+/// One active remote host group with its remote repositories. Empty until a
+/// remote host has registered repositories (RP003).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHostGroupDto {
+    pub host_id: String,
+    pub label: String,
+    /// connection status token (`connected`, `error`, `disconnected`).
+    pub status: String,
+    #[serde(default)]
+    pub status_detail: Option<String>,
+    #[serde(default)]
+    pub repos: Vec<RepoGroupDto>,
+}
+
+/// Bounded repositories-panel snapshot (ADR-0103 D1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ReposPanelSnapshotDto {
+    /// Monotonic daemon revision for this snapshot; older replies are stale.
+    pub generation: u64,
+    #[serde(default)]
+    pub pinned: Vec<PinnedSessionRowDto>,
+    #[serde(default)]
+    pub repositories: Vec<RepoGroupDto>,
+    #[serde(default)]
+    pub remote_hosts: Vec<RemoteHostGroupDto>,
+}
+
+/// One directory entry returned by the daemon-mediated local directory picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposDirectoryEntryDto {
+    pub name: String,
+    /// Absolute path of the entry.
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// One bounded directory listing for the local repository picker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposDirectoryListDto {
+    /// Canonical absolute directory listed.
+    pub path: String,
+    /// Parent directory, absent only at a filesystem root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<ReposDirectoryEntryDto>,
+    /// True when the entry cap omitted additional entries.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// One selectable worktree option in the new-session box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoWorktreeOptionDto {
+    /// `local`, `new`, or `existing`.
+    pub kind: String,
+    #[serde(default)]
+    pub worktree_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    pub label: String,
+    /// Checked-out branch for `local`/`existing` (read-only display).
+    #[serde(default)]
+    pub current_branch: Option<String>,
+}
+
+/// One branch choice for the new-session box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBranchOptionDto {
+    pub name: String,
+    #[serde(default)]
+    pub is_current: bool,
+    /// True for the `New branch…` entry that opens an inline name field.
+    #[serde(default)]
+    pub is_new_branch: bool,
+}
+
+/// Daemon-resolved new-session options for one repository (ADR-0103 D7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReposNewSessionOptionsDto {
+    pub project_id: String,
+    pub repo_label: String,
+    pub root: String,
+    #[serde(default)]
+    pub root_workspace_id: Option<String>,
+    #[serde(default)]
+    pub worktrees: Vec<RepoWorktreeOptionDto>,
+    /// Base branches offered when `New worktree` is chosen; includes the
+    /// `New branch…` entry first.
+    #[serde(default)]
+    pub branches: Vec<RepoBranchOptionDto>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+    /// Default worktree selection resolved from configuration (`new` or
+    /// `local`).
+    #[serde(default)]
+    pub default_worktree_kind: String,
+    /// Human-readable limitation for a remote repository whose branch list is
+    /// not available until R006.
+    #[serde(default)]
+    pub limitation: Option<String>,
+}
+
 /// Local registration input. A workspace must already be registered; paths
 /// are intentionally absent so a locator cannot become project identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

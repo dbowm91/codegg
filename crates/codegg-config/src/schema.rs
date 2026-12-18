@@ -501,6 +501,9 @@ pub struct Config {
     pub theme: Option<ThemeConfig>,
     pub statusline: Option<StatusLineConfig>,
     pub session_panel: Option<SessionPanelConfig>,
+    /// Optional `/repos` panel defaults (ADR-0103 D7). Every field is
+    /// optional and invalid values fall back to the documented defaults.
+    pub repos: Option<ReposConfig>,
     pub search: Option<SearchConfig>,
     /// Per-domain tool backend selection (Phase 3 of the native tool
     /// crates plan). Each entry is a generic selector that the
@@ -5274,6 +5277,58 @@ pub struct SessionPanelConfig {
     pub sections: Option<Vec<String>>,
 }
 
+/// Optional `/repos` panel defaults (ADR-0103 D7).
+///
+/// Unknown or malformed values never fail config parsing; the accessor
+/// methods resolve the documented fallbacks instead.
+#[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct ReposConfig {
+    /// Default worktree choice in the new-session box: `new` (default) or
+    /// `local`. Any other value falls back to `new`.
+    pub new_session_worktree: Option<String>,
+    /// Preferred base branch for `New worktree` (default `main`). Absent or
+    /// blank falls back to `main`, then the repository default/current branch.
+    pub new_session_branch: Option<String>,
+    /// Optional repository selector (project id or repository label) that
+    /// pre-selects a repository in the new-session box.
+    pub default_repository: Option<String>,
+}
+
+impl ReposConfig {
+    /// Resolve the default new-session worktree kind: `new` unless the
+    /// configuration explicitly says `local`.
+    pub fn new_session_worktree_kind(&self) -> &'static str {
+        match self
+            .new_session_worktree
+            .as_deref()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("local") => "local",
+            _ => "new",
+        }
+    }
+
+    /// Resolve the configured base branch name, falling back to `main`.
+    pub fn new_session_branch_name(&self) -> String {
+        self.new_session_branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| "main".to_string())
+    }
+
+    /// Resolve the optional configured repository selector; blank is absent.
+    pub fn default_repository_selector(&self) -> Option<&str> {
+        self.default_repository
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeSourceConfig {
@@ -7143,6 +7198,34 @@ mod session_panel_config_tests {
                 "todos".to_string()
             ])
         );
+    }
+
+    #[test]
+    fn repos_config_defaults_and_fallbacks_are_stable() {
+        let absent: Config = serde_json::from_str(r#"{}"#).expect("empty config parses");
+        assert!(absent.repos.is_none());
+        let defaults = ReposConfig::default();
+        assert_eq!(defaults.new_session_worktree_kind(), "new");
+        assert_eq!(defaults.new_session_branch_name(), "main");
+        assert_eq!(defaults.default_repository_selector(), None);
+
+        let configured: Config = serde_json::from_str(
+            r#"{"repos":{"new_session_worktree":"local","new_session_branch":" develop ","default_repository":"my-repo"}}"#,
+        )
+        .expect("repos block parses");
+        let repos = configured.repos.expect("repos block present");
+        assert_eq!(repos.new_session_worktree_kind(), "local");
+        assert_eq!(repos.new_session_branch_name(), "develop");
+        assert_eq!(repos.default_repository_selector(), Some("my-repo"));
+
+        let invalid: Config = serde_json::from_str(
+            r#"{"repos":{"new_session_worktree":"sideways","new_session_branch":"   ","default_repository":"  "}}"#,
+        )
+        .expect("invalid values are accepted and fall back");
+        let repos = invalid.repos.expect("repos block present");
+        assert_eq!(repos.new_session_worktree_kind(), "new");
+        assert_eq!(repos.new_session_branch_name(), "main");
+        assert_eq!(repos.default_repository_selector(), None);
     }
 
     #[test]

@@ -504,6 +504,14 @@
     "sections": ["vitals", "session", "todos"]
   },
 
+  // Optional /repos panel new-session defaults. Every key is optional and an
+  // unrecognised value falls back safely (worktree -> "new", branch -> "main").
+  "repos": {
+    "new_session_worktree": "new",
+    "new_session_branch": "main",
+    "default_repository": "my-repo"
+  },
+
   // Cross-session attention notifications. While you are attached to one
   // session, an agent question, stop, failure or subagent stop in another
   // session renders a toast naming its class and origin project/session

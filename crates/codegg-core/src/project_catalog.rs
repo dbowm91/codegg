@@ -80,6 +80,22 @@ pub enum Locator {
     },
 }
 
+/// Outcome of removing one repository from the repos panel.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProjectPanelRemoveResult {
+    pub project: ProjectCatalogRecord,
+    /// Sessions newly archived by this removal (empty when already removed).
+    pub archived_session_ids: Vec<String>,
+}
+
+/// Outcome of restoring one repository to the repos panel.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProjectPanelRestoreResult {
+    pub project: ProjectCatalogRecord,
+    /// Sessions unarchived by this restore; user-archived sessions are absent.
+    pub restored_session_ids: Vec<String>,
+}
+
 /// Stored representation of a locator in the `project_locator` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogLocatorRecord {
@@ -983,6 +999,137 @@ impl ProjectCatalog {
             // Already active — return current state
         }
         self.get_project(project_id).await
+    }
+
+    /// Remove a repository from the repos panel (ADR-0103 D3).
+    ///
+    /// Archives the project row and archives every active session under it
+    /// with the `project_removal` cause. No session row, workspace, worktree or
+    /// file is deleted. Idempotent: removing an already-removed repository
+    /// archives nothing further and reports an empty id list.
+    pub async fn remove_project_for_panel(
+        &self,
+        project_id: &ProjectId,
+        source: &str,
+    ) -> Result<ProjectPanelRemoveResult, CatalogError> {
+        let source = bounded_text(source, MAX_REGISTRATION_SOURCE_LENGTH, "remove source")
+            .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+        let now = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await.map_err(catalog_db_error)?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM logical_project WHERE id = ?")
+            .bind(project_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        if exists.is_none() {
+            return Err(CatalogError::NotFound(format!("project {project_id}")));
+        }
+        sqlx::query(
+            r#"UPDATE logical_project
+               SET lifecycle = 'archived', archived_at = COALESCE(archived_at, ?),
+                   time_updated = ?, registration_source = ?
+               WHERE id = ?"#,
+        )
+        .bind(now)
+        .bind(now)
+        .bind(&source)
+        .bind(project_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        let active_sessions: Vec<String> = sqlx::query_scalar(
+            "SELECT s.id FROM session s \
+             JOIN session_project_binding b ON b.session_id = s.id \
+             WHERE b.project_id = ? AND b.status = 'resolved' \
+               AND s.time_deleted IS NULL AND s.time_archived IS NULL \
+             ORDER BY s.time_created ASC, s.id ASC",
+        )
+        .bind(project_id.as_str())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        for session_id in &active_sessions {
+            sqlx::query(
+                "UPDATE session SET time_archived = ?, archive_cause = ?, time_updated = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(crate::session::store::ARCHIVE_CAUSE_PROJECT_REMOVAL)
+            .bind(now)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        }
+        tx.commit().await.map_err(catalog_db_error)?;
+        let project = self.get_project(project_id).await?;
+        Ok(ProjectPanelRemoveResult {
+            project,
+            archived_session_ids: active_sessions,
+        })
+    }
+
+    /// Restore a repository removed from the repos panel (ADR-0103 D3).
+    ///
+    /// Reactivates the project and unarchives only sessions whose archive cause
+    /// is `project_removal`; user-archived sessions remain archived. Pins are
+    /// untouched. Idempotent.
+    pub async fn restore_project_for_panel(
+        &self,
+        project_id: &ProjectId,
+        source: &str,
+    ) -> Result<ProjectPanelRestoreResult, CatalogError> {
+        let source = bounded_text(source, MAX_REGISTRATION_SOURCE_LENGTH, "restore source")
+            .map_err(|e| CatalogError::InvalidValue(e.to_string()))?;
+        let now = Utc::now().timestamp_millis();
+        let mut tx = self.pool.begin().await.map_err(catalog_db_error)?;
+        let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM logical_project WHERE id = ?")
+            .bind(project_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        if exists.is_none() {
+            return Err(CatalogError::NotFound(format!("project {project_id}")));
+        }
+        sqlx::query(
+            r#"UPDATE logical_project
+               SET lifecycle = 'active', archived_at = NULL, time_updated = ?, registration_source = ?
+               WHERE id = ?"#,
+        )
+        .bind(now)
+        .bind(&source)
+        .bind(project_id.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        let restore_ids: Vec<String> = sqlx::query_scalar(
+            "SELECT s.id FROM session s \
+             JOIN session_project_binding b ON b.session_id = s.id \
+             WHERE b.project_id = ? AND b.status = 'resolved' \
+               AND s.time_deleted IS NULL AND s.time_archived IS NOT NULL \
+               AND s.archive_cause = ? \
+             ORDER BY s.time_created ASC, s.id ASC",
+        )
+        .bind(project_id.as_str())
+        .bind(crate::session::store::ARCHIVE_CAUSE_PROJECT_REMOVAL)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(catalog_db_error)?;
+        for session_id in &restore_ids {
+            sqlx::query(
+                "UPDATE session SET time_archived = NULL, archive_cause = 'user', time_updated = ? WHERE id = ?",
+            )
+            .bind(now)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(catalog_db_error)?;
+        }
+        tx.commit().await.map_err(catalog_db_error)?;
+        let project = self.get_project(project_id).await?;
+        Ok(ProjectPanelRestoreResult {
+            project,
+            restored_session_ids: restore_ids,
+        })
     }
 
     /// Permanently delete a project and all sessions canonically bound to it.

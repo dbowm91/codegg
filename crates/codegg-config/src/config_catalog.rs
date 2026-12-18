@@ -92,6 +92,7 @@ pub(crate) fn sentinel_config() -> Config {
         theme: Some(ThemeConfig::default()),
         statusline: Some(StatusLineConfig::default()),
         session_panel: Some(SessionPanelConfig::default()),
+        repos: Some(ReposConfig::default()),
         search: Some(SearchConfig::default()),
         tool_backends: Some(ToolBackendConfigSchema::default()),
         context: Some(ContextConfig::default()),

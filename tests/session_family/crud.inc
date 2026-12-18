@@ -409,7 +409,7 @@ async fn test_session_fork() {
 
     assert_eq!(fork.project_id, parent.project_id);
     assert_eq!(fork.directory, parent.directory);
-    assert_eq!(fork.title, "Parent (fork)");
+    assert_eq!(fork.title, "Parent 1");
     assert_eq!(fork.parent_id, Some(parent.id.clone()));
     assert_eq!(fork.workspace_id, parent.workspace_id);
 }

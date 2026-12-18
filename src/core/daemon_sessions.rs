@@ -331,105 +331,16 @@ impl CoreDaemon {
                         });
                     }
                 };
-                let store = crate::session::SessionStore::new(pool.clone());
-                match store
-                    .create_with_binding(
-                        crate::session::CreateSession {
-                            project_id: context.project_id.as_str().to_string(),
-                            directory,
-                            title,
-                            parent_id: None,
-                            workspace_id: Some(context.workspace_id.as_str().to_string()),
-                            agent: None,
-                            model: None,
-                            tags: None,
-                            provider_connection_id: None,
-                            provider_connection_revision: None,
-                            model_catalog_revision: None,
-                            selected_model_id: None,
-                        },
-                        &context.project_id,
-                        &context.workspace_id,
-                        "daemon_session_create",
-                        origin,
-                    )
-                    .await
-                {
-                    Ok(session) => {
-                        // New sessions carry no explicit selection;
-                        // reuse the principal's last valid preference
-                        // (exact connection/model, current revisions).
-                        // Invalid preferences leave the session unselected.
-                        let principal_id = authority.principal_id().as_str().to_owned();
-                        self.apply_model_preference_best_effort(session.id.as_str(), &principal_id)
-                            .await;
-                        let session = store
-                            .get(session.id.as_str())
-                            .await
-                            .ok()
-                            .flatten()
-                            .unwrap_or(session);
-                        let refresh = self
-                            .refresh_project_context(
-                                &context,
-                                Some(session.id.as_str()),
-                                crate::agent::asset_refresh::RefreshReason::SessionLifecycle,
-                            )
-                            .await;
-                        match refresh {
-                            Ok(report) => {
-                                if let Some(error) = Self::refresh_report_error(&report) {
-                                    Ok(CoreResponse::Error {
-                                        code: "session_asset_refresh_failed".to_string(),
-                                        message: error.to_string(),
-                                    })
-                                } else {
-                                    let created = Self::session_dto(session, Some(&context));
-                                    // Capture originating-principal
-                                    // attribution for the new session.
-                                    self.record_origin_with_decision(
-                                        &authority,
-                                        &authz_decision,
-                                        "session",
-                                        created.id.as_str(),
-                                    )
-                                    .await;
-                                    // Structural session-create event
-                                    // with the durable session id.
-                                    {
-                                        let provenance =
-                                            codegg_core::authorization::audit_provenance(
-                                                &authz_decision,
-                                            );
-                                        let mut chain =
-                                            codegg_core::audit_instrumentation::AuditChainContext::new(
-                                            );
-                                        chain.project = Some(context.project_id.clone());
-                                        chain.session_id = Some(created.id.clone());
-                                        let builder =
-                                            codegg_core::audit_instrumentation::session_create_event(
-                                                authority.principal(),
-                                                &provenance,
-                                                &chain,
-                                                created.id.as_str(),
-                                                "allow",
-                                            );
-                                        self.append_audit_event(builder).await;
-                                    }
-                                    Ok(CoreResponse::Session { session: created })
-                                }
-                            }
-                            Err(error) => Ok(CoreResponse::Error {
-                                code: "session_asset_refresh_failed".to_string(),
-                                message: error.to_string(),
-                            }),
-                        }
-                    }
-                    Err(e) => Ok(CoreResponse::Error {
-                        code: "session_create_failed".to_string(),
-                        message: e.to_string(),
-                    }),
-                }
+                self.create_session_in_context(
+                    &pool,
+                    &context,
+                    directory,
+                    title,
+                    origin,
+                    &authority,
+                    &authz_decision,
+                )
+                .await
             }
             CoreRequest::SessionLoad { session_id } | CoreRequest::SessionAttach { session_id } => {
                 let Some(pool) = self.pool.clone() else {
@@ -694,12 +605,6 @@ impl CoreDaemon {
                         message: "Core client missing database pool".to_string(),
                     });
                 };
-                let Some(service) = self.deps.session_launch_service.clone() else {
-                    return Ok(CoreResponse::Error {
-                        code: "session_launch_unavailable".to_string(),
-                        message: "daemon has no session launch service".to_string(),
-                    });
-                };
                 let project_id = match codegg_core::identity::ProjectId::parse(&project_id) {
                     Ok(project_id) => project_id,
                     Err(_) => {
@@ -709,75 +614,15 @@ impl CoreDaemon {
                         })
                     }
                 };
-                let storage = codegg_core::project_storage::ProjectStorage::new(pool.clone());
-                let resolved = match storage.project_repository(&project_id).await {
-                    Ok(Some(resolved)) => resolved,
-                    Ok(None) => {
-                        return Ok(CoreResponse::Error {
-                            code: "project_context_required".to_string(),
-                            message: "project has no resolved repository to launch from"
-                                .to_string(),
-                        })
-                    }
-                    Err(error) => {
-                        return Ok(CoreResponse::Error {
-                            code: "session_launch_failed".to_string(),
-                            message: error.to_string(),
-                        })
-                    }
-                };
-                let (source_workspace_id, repository_id, repository_root) = resolved;
-                let context = crate::core::session_launch::SessionLaunchContext {
-                    project_id: project_id.clone(),
-                    repository_id,
-                    repository_root,
-                    source_workspace_id,
-                };
-                let launch_intent = match intent {
-                    codegg_protocol::core::SessionLaunchIntentDto::New => {
-                        codegg_core::session_launch::SessionLaunchIntent::New
-                    }
-                    codegg_protocol::core::SessionLaunchIntentDto::Fork => {
-                        codegg_core::session_launch::SessionLaunchIntent::Fork
-                    }
-                };
-                let launch_placement = match placement {
-                    codegg_protocol::core::SessionLaunchPlacementDto::NewManagedCheckout {
-                        base_ref,
-                        target_branch,
-                    } => codegg_core::session_launch::SessionLaunchPlacement::NewManagedCheckout {
-                        base_ref,
-                        target_branch,
-                    },
-                    codegg_protocol::core::SessionLaunchPlacementDto::ExistingManagedWorktree {
-                        worktree_id,
-                    } => codegg_core::session_launch::SessionLaunchPlacement::ExistingManagedWorktree {
-                        worktree_id,
-                    },
-                };
-                let request = codegg_core::session_launch::SessionLaunchRequest {
-                    project_id: project_id.as_str().to_string(),
-                    intent: launch_intent,
-                    placement: launch_placement,
+                self.launch_session_in_project(
+                    &pool,
+                    project_id,
+                    intent,
                     parent_session_id,
+                    placement,
                     idempotency_key,
-                };
-                match service.launch(request, &context).await {
-                    Ok(outcome) => Ok(CoreResponse::SessionLaunch {
-                        launch_id: outcome.launch_id,
-                        session_id: outcome.session_id,
-                        workspace_id: outcome.workspace_id,
-                        worktree_id: outcome.worktree_id,
-                        branch: outcome.branch,
-                        checkout_path: outcome.checkout_path,
-                        stage: outcome.stage.as_str().to_string(),
-                        converged: outcome.converged,
-                    }),
-                    Err(error) => Ok(CoreResponse::Error {
-                        code: "session_launch_failed".to_string(),
-                        message: error.to_string(),
-                    }),
-                }
+                )
+                .await
             }
             CoreRequest::SessionDelete {
                 session_id,
@@ -797,6 +642,9 @@ impl CoreDaemon {
                 };
                 match result {
                     Ok(()) => {
+                        // The session left the visible panel: cancel any live
+                        // turn and resolve parked waiters before anything else.
+                        self.cancel_and_evict_session_runtime(&session_id).await;
                         // Keep scratch recoverable during the undo window, then
                         // wait for durable runs and jobs to release their leases.
                         spawn_deleted_session_scratch_reclaimer(
@@ -830,7 +678,12 @@ impl CoreDaemon {
                     store.archive(&session_id).await
                 };
                 match result {
-                    Ok(_) => Ok(CoreResponse::Ack),
+                    Ok(_) => {
+                        if !unarchive {
+                            self.cancel_and_evict_session_runtime(&session_id).await;
+                        }
+                        Ok(CoreResponse::Ack)
+                    }
                     Err(e) => Ok(CoreResponse::Error {
                         code: "session_archive_failed".to_string(),
                         message: e.to_string(),
@@ -1321,6 +1174,214 @@ impl CoreDaemon {
                     "model preference application failed; session left unselected"
                 );
             }
+        }
+    }
+
+    /// Cancel any live turn for one session, resolve parked permission and
+    /// question waiters, and evict its runtime. Shared by archive, delete,
+    /// repository removal and project lifecycle cleanup so a hidden session
+    /// never keeps running invisibly.
+    pub(crate) async fn cancel_and_evict_session_runtime(&self, session_id: &str) {
+        crate::bus::PermissionRegistry::cancel_session(session_id);
+        crate::bus::QuestionRegistry::cancel_session(session_id);
+        if let Some(runtime) = self.sessions.get(session_id) {
+            if let Some(active_turn) = runtime.active_turn.read().await.as_ref() {
+                let _ = active_turn.cancel_tx.send(true);
+            }
+            self.sessions.remove(session_id);
+        }
+    }
+
+    /// Create a session inside one already-resolved project context. Shared
+    /// by `SessionCreate` and the repositories panel's new-session start.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn create_session_in_context(
+        &self,
+        pool: &sqlx::SqlitePool,
+        context: &codegg_core::context::ProjectContext,
+        directory: String,
+        title: Option<String>,
+        origin: codegg_protocol::core::SessionOrigin,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        authz_decision: &codegg_core::authorization::AuthorizationDecision,
+    ) -> Result<CoreResponse, AppError> {
+        let store = crate::session::SessionStore::new(pool.clone());
+        match store
+            .create_with_binding(
+                crate::session::CreateSession {
+                    project_id: context.project_id.as_str().to_string(),
+                    directory,
+                    title,
+                    parent_id: None,
+                    workspace_id: Some(context.workspace_id.as_str().to_string()),
+                    agent: None,
+                    model: None,
+                    tags: None,
+                    provider_connection_id: None,
+                    provider_connection_revision: None,
+                    model_catalog_revision: None,
+                    selected_model_id: None,
+                },
+                &context.project_id,
+                &context.workspace_id,
+                "daemon_session_create",
+                origin,
+            )
+            .await
+        {
+            Ok(session) => {
+                // New sessions carry no explicit selection; reuse the
+                // principal's last valid preference. Invalid preferences
+                // leave the session unselected.
+                let principal_id = authority.principal_id().as_str().to_owned();
+                self.apply_model_preference_best_effort(session.id.as_str(), &principal_id)
+                    .await;
+                let session = store
+                    .get(session.id.as_str())
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(session);
+                let refresh = self
+                    .refresh_project_context(
+                        context,
+                        Some(session.id.as_str()),
+                        crate::agent::asset_refresh::RefreshReason::SessionLifecycle,
+                    )
+                    .await;
+                match refresh {
+                    Ok(report) => {
+                        if let Some(error) = Self::refresh_report_error(&report) {
+                            Ok(CoreResponse::Error {
+                                code: "session_asset_refresh_failed".to_string(),
+                                message: error.to_string(),
+                            })
+                        } else {
+                            let created = Self::session_dto(session, Some(context));
+                            self.record_origin_with_decision(
+                                authority,
+                                authz_decision,
+                                "session",
+                                created.id.as_str(),
+                            )
+                            .await;
+                            {
+                                let provenance =
+                                    codegg_core::authorization::audit_provenance(authz_decision);
+                                let mut chain =
+                                    codegg_core::audit_instrumentation::AuditChainContext::new();
+                                chain.project = Some(context.project_id.clone());
+                                chain.session_id = Some(created.id.clone());
+                                let builder =
+                                    codegg_core::audit_instrumentation::session_create_event(
+                                        authority.principal(),
+                                        &provenance,
+                                        &chain,
+                                        created.id.as_str(),
+                                        "allow",
+                                    );
+                                self.append_audit_event(builder).await;
+                            }
+                            Ok(CoreResponse::Session { session: created })
+                        }
+                    }
+                    Err(error) => Ok(CoreResponse::Error {
+                        code: "session_asset_refresh_failed".to_string(),
+                        message: error.to_string(),
+                    }),
+                }
+            }
+            Err(e) => Ok(CoreResponse::Error {
+                code: "session_create_failed".to_string(),
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    /// Launch a session into a managed checkout for one project. Shared by
+    /// `SessionLaunch` and the repositories panel's new-session start.
+    pub(crate) async fn launch_session_in_project(
+        &self,
+        pool: &sqlx::SqlitePool,
+        project_id: codegg_core::identity::ProjectId,
+        intent: codegg_protocol::core::SessionLaunchIntentDto,
+        parent_session_id: Option<String>,
+        placement: codegg_protocol::core::SessionLaunchPlacementDto,
+        idempotency_key: String,
+    ) -> Result<CoreResponse, AppError> {
+        let Some(service) = self.deps.session_launch_service.clone() else {
+            return Ok(CoreResponse::Error {
+                code: "session_launch_unavailable".to_string(),
+                message: "daemon has no session launch service".to_string(),
+            });
+        };
+        let storage = codegg_core::project_storage::ProjectStorage::new(pool.clone());
+        let resolved = match storage.project_repository(&project_id).await {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => {
+                return Ok(CoreResponse::Error {
+                    code: "project_context_required".to_string(),
+                    message: "project has no resolved repository to launch from".to_string(),
+                })
+            }
+            Err(error) => {
+                return Ok(CoreResponse::Error {
+                    code: "session_launch_failed".to_string(),
+                    message: error.to_string(),
+                })
+            }
+        };
+        let (source_workspace_id, repository_id, repository_root) = resolved;
+        let context = crate::core::session_launch::SessionLaunchContext {
+            project_id: project_id.clone(),
+            repository_id,
+            repository_root,
+            source_workspace_id,
+        };
+        let launch_intent = match intent {
+            codegg_protocol::core::SessionLaunchIntentDto::New => {
+                codegg_core::session_launch::SessionLaunchIntent::New
+            }
+            codegg_protocol::core::SessionLaunchIntentDto::Fork => {
+                codegg_core::session_launch::SessionLaunchIntent::Fork
+            }
+        };
+        let launch_placement = match placement {
+            codegg_protocol::core::SessionLaunchPlacementDto::NewManagedCheckout {
+                base_ref,
+                target_branch,
+            } => codegg_core::session_launch::SessionLaunchPlacement::NewManagedCheckout {
+                base_ref,
+                target_branch,
+            },
+            codegg_protocol::core::SessionLaunchPlacementDto::ExistingManagedWorktree {
+                worktree_id,
+            } => codegg_core::session_launch::SessionLaunchPlacement::ExistingManagedWorktree {
+                worktree_id,
+            },
+        };
+        let request = codegg_core::session_launch::SessionLaunchRequest {
+            project_id: project_id.as_str().to_string(),
+            intent: launch_intent,
+            placement: launch_placement,
+            parent_session_id,
+            idempotency_key,
+        };
+        match service.launch(request, &context).await {
+            Ok(outcome) => Ok(CoreResponse::SessionLaunch {
+                launch_id: outcome.launch_id,
+                session_id: outcome.session_id,
+                workspace_id: outcome.workspace_id,
+                worktree_id: outcome.worktree_id,
+                branch: outcome.branch,
+                checkout_path: outcome.checkout_path,
+                stage: outcome.stage.as_str().to_string(),
+                converged: outcome.converged,
+            }),
+            Err(error) => Ok(CoreResponse::Error {
+                code: "session_launch_failed".to_string(),
+                message: error.to_string(),
+            }),
         }
     }
 }

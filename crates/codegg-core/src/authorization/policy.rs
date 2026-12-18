@@ -798,6 +798,41 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::ProjectConfigure),
         ),
+        R::ReposPanelQuery => OperationDescriptor::new(
+            "repos_panel_query",
+            ScopeKind::Enumeration,
+            Some(Capability::ProjectRead),
+        ),
+        R::ReposPinToggle { .. } => OperationDescriptor::new(
+            "repos_pin_toggle",
+            ScopeKind::ViaSession,
+            Some(Capability::SessionCreate),
+        ),
+        R::ReposProjectRemove { .. } => OperationDescriptor::new(
+            "repos_project_remove",
+            ScopeKind::DirectProject,
+            Some(Capability::ProjectConfigure),
+        ),
+        R::ReposDirectoryList { .. } => OperationDescriptor::new(
+            "repos_directory_list",
+            ScopeKind::Opaque,
+            Some(Capability::FileRead),
+        ),
+        R::ReposDirectoryCreate { .. } => OperationDescriptor::new(
+            "repos_directory_create",
+            ScopeKind::Opaque,
+            Some(Capability::FileModify),
+        ),
+        R::ReposNewSessionOptions { .. } => OperationDescriptor::new(
+            "repos_new_session_options",
+            ScopeKind::DirectProject,
+            Some(Capability::ProjectRead),
+        ),
+        R::ReposNewSessionStart { .. } => OperationDescriptor::new(
+            "repos_new_session_start",
+            ScopeKind::DirectProject,
+            Some(Capability::SessionCreate),
+        ),
         R::ProjectDelete { .. } => OperationDescriptor::new(
             "project_delete",
             ScopeKind::DirectProject,
@@ -2139,6 +2174,29 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::ProjectRestore {
             project_id: String::new(),
+        },
+        R::ReposPanelQuery,
+        R::ReposPinToggle {
+            session_id: String::new(),
+        },
+        R::ReposProjectRemove {
+            project_id: String::new(),
+        },
+        R::ReposDirectoryList { path: None },
+        R::ReposDirectoryCreate {
+            parent: String::new(),
+            name: String::new(),
+        },
+        R::ReposNewSessionOptions {
+            project_id: String::new(),
+        },
+        R::ReposNewSessionStart {
+            project_id: String::new(),
+            worktree_kind: String::new(),
+            worktree_id: None,
+            base_branch: None,
+            target_branch: None,
+            idempotency_key: None,
         },
         R::ProjectUpdate {
             request: codegg_protocol::dto::ProjectUpdateRequestDto {

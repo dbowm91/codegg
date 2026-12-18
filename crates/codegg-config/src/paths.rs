@@ -591,6 +591,9 @@ pub fn merge_configs(configs: &[Config]) -> Config {
         if let Some(ref session_panel) = config.session_panel {
             merged.session_panel = Some(session_panel.clone());
         }
+        if let Some(ref repos) = config.repos {
+            merged.repos = Some(repos.clone());
+        }
 
         // Every remaining `Config` field is merged here. A field with no arm
         // below is silently discarded for every layer, so `scripts/

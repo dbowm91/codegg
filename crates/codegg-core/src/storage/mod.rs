@@ -69,8 +69,8 @@ use crate::error::StorageError;
 ///
 /// Adds **v94**, the daemon's durable skill-promotion record, keyed on
 /// the canonical `WorkspaceId`.
-/// Migration markers: v96–v100; snippets v101; project agent trust v102; session origin v103; retry payload v104; model favorites v105.
-pub const STORAGE_LAYOUT_VERSION: u32 = 105;
+/// Migration markers: v96–v100; snippets v101; project agent trust v102; session origin v103; retry payload v104; model favorites v105; session pin stack and archive cause v106.
+pub const STORAGE_LAYOUT_VERSION: u32 = 106;
 
 pub struct Database {
     pool: SqlitePool,

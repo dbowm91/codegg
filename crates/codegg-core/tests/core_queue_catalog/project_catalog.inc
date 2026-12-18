@@ -1249,3 +1249,199 @@ async fn concurrent_first_registration_for_one_workspace_coalesces() {
         .unwrap();
     assert_eq!(projects, 1);
 }
+
+async fn insert_panel_session_row(
+    pool: &SqlitePool,
+    project_id: &ProjectId,
+    session_project_id: &str,
+    workspace_id: &str,
+    title: &str,
+    archived: bool,
+) -> String {
+    let now = Utc::now().timestamp_millis();
+    let id = format!("session-{}", uuid::Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO session (id, project_id, workspace_id, slug, directory, title, version, time_created, time_updated, time_archived, archive_cause) VALUES (?, ?, ?, ?, '', ?, 'test', ?, ?, ?, 'user')",
+    )
+    .bind(&id)
+    .bind(session_project_id)
+    .bind(workspace_id)
+    .bind(title.to_lowercase())
+    .bind(title)
+    .bind(now)
+    .bind(now)
+    .bind(archived.then_some(now))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO session_project_binding (session_id, project_id, workspace_id, status, source, revision, time_created, time_updated) VALUES (?, ?, ?, 'resolved', 'test', 1, ?, ?)",
+    )
+    .bind(&id)
+    .bind(project_id.as_str())
+    .bind(workspace_id)
+    .bind(now)
+    .bind(now)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn panel_removal_archives_active_sessions_and_restore_keeps_user_archives() {
+    let p = pool().await;
+    let catalog = ProjectCatalog::new(p.clone());
+    let root = tempdir().unwrap();
+    let ws = workspace(root.path(), "panel-repo");
+    insert_workspace_row(&p, &ws).await;
+    register_workspace(&ProjectStorage::new(p.clone()), &ws).await;
+    let project = catalog
+        .register_local_project(
+            RegisterLocalProject {
+                display_name: "panel-repo".into(),
+                description: None,
+                tags: vec![],
+                primary_repository_id: None,
+            },
+            &ws.id,
+            "test",
+        )
+        .await
+        .unwrap();
+    let legacy_project_id = format!("legacy-{}", uuid::Uuid::new_v4());
+    let now = Utc::now().timestamp_millis();
+    sqlx::query("INSERT INTO project (id, worktree, name, time_created, time_updated, sandboxes) VALUES (?, '', 'legacy', ?, ?, '[]')")
+        .bind(&legacy_project_id)
+        .bind(now)
+        .bind(now)
+        .execute(&p)
+        .await
+        .unwrap();
+    let active_a = insert_panel_session_row(
+        &p,
+        &project.project_id,
+        &legacy_project_id,
+        ws.id.as_str(),
+        "Active A",
+        false,
+    )
+    .await;
+    let active_b = insert_panel_session_row(
+        &p,
+        &project.project_id,
+        &legacy_project_id,
+        ws.id.as_str(),
+        "Active B",
+        false,
+    )
+    .await;
+    let user_archived = insert_panel_session_row(
+        &p,
+        &project.project_id,
+        &legacy_project_id,
+        ws.id.as_str(),
+        "User Archived",
+        true,
+    )
+    .await;
+    sqlx::query("INSERT INTO session_pin (session_id, pin_order, pinned_at) VALUES (?, 0, 1)")
+        .bind(&active_a)
+        .execute(&p)
+        .await
+        .unwrap();
+
+    let removed = catalog
+        .remove_project_for_panel(&project.project_id, "test-remove")
+        .await
+        .unwrap();
+    assert!(removed.project.is_archived());
+    let mut archived = removed.archived_session_ids.clone();
+    archived.sort();
+    let mut expected = vec![active_a.clone(), active_b.clone()];
+    expected.sort();
+    assert_eq!(archived, expected);
+    let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM session WHERE project_id = ?")
+        .bind(&legacy_project_id)
+        .fetch_one(&p)
+        .await
+        .unwrap();
+    assert_eq!(row_count, 3, "removing a repo must not delete session rows");
+    let cause_a: Option<String> =
+        sqlx::query_scalar("SELECT archive_cause FROM session WHERE id = ?")
+            .bind(&active_a)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+    assert_eq!(cause_a.as_deref(), Some("project_removal"));
+    let archived_at: Option<i64> =
+        sqlx::query_scalar("SELECT time_archived FROM session WHERE id = ?")
+            .bind(&active_b)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+    assert!(archived_at.is_some());
+    let user_row: (Option<i64>, String) =
+        sqlx::query_as("SELECT time_archived, archive_cause FROM session WHERE id = ?")
+            .bind(&user_archived)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+    assert!(user_row.0.is_some());
+    assert_eq!(user_row.1, "user");
+    let pin_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM session_pin WHERE session_id = ?")
+            .bind(&active_a)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+    assert_eq!(pin_count, 1, "pins survive repository removal");
+
+    let restored = catalog
+        .restore_project_for_panel(&project.project_id, "test-restore")
+        .await
+        .unwrap();
+    assert!(!restored.project.is_archived());
+    let mut restored_ids = restored.restored_session_ids.clone();
+    restored_ids.sort();
+    assert_eq!(restored_ids, expected);
+    let active_state: Vec<(String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT s.id, s.time_archived, s.archive_cause FROM session s JOIN session_project_binding b ON b.session_id = s.id WHERE b.project_id = ? ORDER BY s.id ASC",
+    )
+    .bind(project.project_id.as_str())
+    .fetch_all(&p)
+    .await
+    .unwrap();
+    for (id, time_archived, cause) in &active_state {
+        if id == &user_archived {
+            assert!(time_archived.is_some(), "user archive must stay archived");
+            assert_eq!(cause, "user");
+        } else {
+            assert!(time_archived.is_none(), "removed session must be restored");
+            assert_eq!(cause, "user");
+        }
+    }
+    let pin_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM session_pin WHERE session_id = ?")
+            .bind(&active_a)
+            .fetch_one(&p)
+            .await
+            .unwrap();
+    assert_eq!(pin_after, 1);
+
+    let second_restore = catalog
+        .restore_project_for_panel(&project.project_id, "test-restore")
+        .await
+        .unwrap();
+    assert!(second_restore.restored_session_ids.is_empty());
+    let second_remove = catalog
+        .remove_project_for_panel(&project.project_id, "test-remove")
+        .await
+        .unwrap();
+    assert_eq!(second_remove.archived_session_ids.len(), 2);
+    let missing = catalog
+        .remove_project_for_panel(&ProjectId::new(), "test-remove")
+        .await
+        .expect_err("removing an unknown project must fail");
+    assert!(matches!(missing, CatalogError::NotFound(_)));
+}

@@ -106,6 +106,9 @@ pub struct EventLog {
     pool: Option<sqlx::SqlitePool>,
     projection_sink: Option<mpsc::Sender<PendingProjectionEnvelope>>,
     terminal_projection_seqs: Mutex<VecDeque<(u64, u64)>>,
+    /// Live repos-panel activity observer (ADR-0103 D6), installed by the
+    /// daemon so every published turn/subagent event updates it exactly once.
+    repos_activity: Option<Arc<super::repos_activity::ReposActivityRegistry>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -126,6 +129,7 @@ impl EventLog {
             pool: None,
             projection_sink: None,
             terminal_projection_seqs: Mutex::new(VecDeque::new()),
+            repos_activity: None,
         }
     }
 
@@ -139,7 +143,17 @@ impl EventLog {
             pool: Some(pool),
             projection_sink: None,
             terminal_projection_seqs: Mutex::new(VecDeque::new()),
+            repos_activity: None,
         }
+    }
+
+    /// Install the live repos-panel activity observer. Every event published
+    /// through this log updates it before reaching subscribers.
+    pub fn install_repos_activity(
+        &mut self,
+        activity: Arc<super::repos_activity::ReposActivityRegistry>,
+    ) {
+        self.repos_activity = Some(activity);
     }
 
     /// Install a projection replay sink. The sink receives every envelope
@@ -174,6 +188,10 @@ impl EventLog {
             turn_id: turn_id.clone(),
             payload,
         };
+
+        if let Some(activity) = &self.repos_activity {
+            activity.observe(&envelope.payload);
+        }
 
         {
             let mut ring = self.ring.lock().await;

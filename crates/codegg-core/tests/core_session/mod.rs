@@ -4,6 +4,8 @@ mod cached_models_composite_key;
 mod identity;
 #[path = "message_store_concurrency.inc"]
 mod message_store_concurrency;
+#[path = "repos_panel.inc"]
+mod repos_panel;
 #[path = "session_launch.inc"]
 mod session_launch;
 #[path = "session_listing.inc"]

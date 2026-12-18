@@ -115,6 +115,9 @@ pub mod presence_m001_leases;
 #[path = "project_activation.inc"]
 pub mod project_activation;
 
+#[path = "repos_panel.inc"]
+pub mod repos_panel;
+
 #[path = "projection_artifact_handles.inc"]
 pub mod projection_artifact_handles;
 
