@@ -1003,9 +1003,9 @@ pub fn apply_agent_selection(app: &mut App, selection: AgentSelection, name: &st
                 return;
             };
             if row.path.is_none() {
-                app.messages_state.toasts.warning(&format!(
-                    "`{name}` is a built-in and has no file to move — press `e` to write an override"
-                ));
+                app.messages_state
+                    .toasts
+                    .warning(&format!("`{name}` is a built-in and has no file to move"));
                 return;
             }
             let question = scope_question(&roots, ScopePurpose::Move, name, Some(row.scope));
@@ -1036,11 +1036,6 @@ pub fn apply_agent_selection(app: &mut App, selection: AgentSelection, name: &st
             let Some((scope, path)) = row.target() else {
                 return;
             };
-            app.messages_state.toasts.info(&format!(
-                "Removed the {} override for `{}` — the built-in is active again",
-                agent_scope_label(scope),
-                row.name
-            ));
             super::editor::delete_file_in(app, &path, scope);
         }
         AgentSelection::New | AgentSelection::Scope => unreachable!("handled above"),
@@ -1118,10 +1113,6 @@ fn disable_or_delete_agent(app: &mut App, row: &AgentRow, roots: &AgentRoots) {
             app.messages_state.toasts.warning(&reason);
             return;
         }
-        app.messages_state.toasts.info(&format!(
-            "Disabled the default `{}` with a global override — press `d` again to re-enable it",
-            row.name
-        ));
         super::editor::create_file_in(
             app,
             &agent_scope_path(&row.name, scope),
@@ -1137,26 +1128,13 @@ fn disable_or_delete_agent(app: &mut App, row: &AgentRow, roots: &AgentRoots) {
         ));
         return;
     };
-    if row.built_in {
-        app.messages_state.toasts.info(&format!(
-            "Removed the {} override for `{}` — the built-in is active again",
-            agent_scope_label(scope),
-            row.name
-        ));
-    } else {
-        app.messages_state.toasts.info(&format!(
-            "Deleted the {} agent `{}`",
-            agent_scope_label(scope),
-            row.name
-        ));
-    }
     super::editor::delete_file_in(app, &path, scope);
 }
 
 fn re_enable_agent(app: &mut App, row: &AgentRow) {
     let Some((scope, path)) = row.target() else {
         app.messages_state.toasts.warning(&format!(
-            "`{}` is disabled in configuration, not in a file — edit the config to re-enable it",
+            "`{}` is disabled in configuration, not in a file",
             row.name
         ));
         return;
@@ -1164,19 +1142,9 @@ fn re_enable_agent(app: &mut App, row: &AgentRow) {
     // Only a file the panel wrote for this purpose is deleted; one that also
     // carries a definition is opened so the user removes the flag themselves.
     if row.built_in && row.override_only_disable {
-        app.messages_state.toasts.info(&format!(
-            "Re-enabled `{}` — removed the {} disable override",
-            row.name,
-            agent_scope_label(scope)
-        ));
         super::editor::delete_file_in(app, &path, scope);
         return;
     }
-    app.messages_state.toasts.info(&format!(
-        "`{}` carries its own definition — remove `disable = true` from the {} file",
-        row.name,
-        agent_scope_label(scope)
-    ));
     super::editor::open_editor_in(app, &path, scope);
     hand_off_to_editor(app);
 }
@@ -1189,7 +1157,7 @@ fn re_enable_agent(app: &mut App, row: &AgentRow) {
 fn move_agent_file(app: &mut App, row: &AgentRow, roots: &AgentRoots, target: DocumentScope) {
     let Some((source_scope, source_path)) = row.target() else {
         app.messages_state.toasts.warning(&format!(
-            "`{}` is a built-in and has no file to move — override it with `e` instead",
+            "`{}` is a built-in and has no file to move",
             row.name
         ));
         return;
@@ -1200,11 +1168,6 @@ fn move_agent_file(app: &mut App, row: &AgentRow, roots: &AgentRoots, target: Do
     // scopes are one directory, so a create-then-delete move would delete
     // what it just wrote.
     if roots.same_directory(source_scope, target) {
-        app.messages_state.toasts.info(&format!(
-            "`{}` already lives at {} scope — nothing to move",
-            row.name,
-            agent_scope_label(target)
-        ));
         return;
     }
     let Some(absolute) = row.source_path.as_deref() else {

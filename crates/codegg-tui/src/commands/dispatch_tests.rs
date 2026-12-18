@@ -397,9 +397,14 @@ async fn one_representative_command_per_family_reaches_its_stated_state() {
     let open = dispatch(B::OpenDocument, None);
     assert!(open.queued.is_empty(), "an empty /open issues no open");
     assert!(
-        toast_lines(&open).contains("Usage: /open <project-relative path>"),
-        "the usage toast is the whole effect: {:?}",
+        open.toasts.is_empty(),
+        "the usage belongs in the persistent dialog, not a toast: {:?}",
         open.toasts
+    );
+    assert!(
+        displayed_text(&open).contains("Usage: /open <project-relative path>"),
+        "the usage dialog is the whole effect: {:?}",
+        open.info_lines
     );
 
     // Tasks: `/schedules` asks the scheduler for the low-level list.

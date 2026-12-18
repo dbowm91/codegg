@@ -46,6 +46,14 @@ fn toast_messages(app: &App) -> Vec<String> {
         .collect()
 }
 
+fn info_dialog_text(app: &App) -> String {
+    app.focus_manager
+        .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+            dialog.content_lines().join("\n")
+        })
+        .unwrap_or_default()
+}
+
 #[test]
 fn search_receives_the_argument_without_the_command_name() {
     let mut app = App::new_for_testing("/tmp".into());
@@ -198,10 +206,19 @@ fn loop_receives_the_interval_without_the_command_name() {
 fn review_change_without_an_id_reports_the_usage() {
     let mut app = App::new_for_testing("/tmp".into());
     dispatch_typed(&mut app, "/review-change");
-    let messages = toast_messages(&app);
+    assert_eq!(
+        app.ui_state.dialog,
+        crate::app::Dialog::Usage,
+        "an empty id opens the Usage dialog"
+    );
+    let usage = info_dialog_text(&app);
     assert!(
-        messages.iter().any(|m| m.contains("Usage: /review-change")),
-        "an empty id must be refused with the usage: {messages:?}"
+        usage.contains("Usage: /review-change"),
+        "an empty id must be refused with the usage: {usage:?}"
+    );
+    assert!(
+        toast_messages(&app).is_empty(),
+        "the usage belongs in the persistent dialog, not a toast"
     );
 }
 

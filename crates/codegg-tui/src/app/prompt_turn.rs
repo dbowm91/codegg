@@ -307,14 +307,14 @@ impl App {
         {
             self.messages_state
                 .toasts
-                .error("The prompt target changed before submission; select the project again");
+                .error("The prompt target changed before submission");
             return;
         }
         if workspace_active && self.active_tab_id().as_ref() != Some(&target_tab_id) {
             if !self.switch_active_tab(&target_tab_id) {
                 self.messages_state
                     .toasts
-                    .error("The prompt target changed before submission; select the project again");
+                    .error("The prompt target changed before submission");
                 return;
             }
         }

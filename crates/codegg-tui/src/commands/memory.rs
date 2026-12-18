@@ -82,7 +82,7 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: Stri
             if total == 0 {
                 return Some(TuiCommand::MemoryResult {
                     toast_message:
-                        "No memories yet. Use /memory-remember <text> to save something."
+                        "No memories yet. Use /memory remember <text> to save something."
                             .to_string(),
                     is_error: false,
                 });
@@ -132,9 +132,10 @@ pub(crate) fn start_memory_summary(app: &mut App, command_id: String, form: Stri
 
 pub(crate) fn start_memory_search(app: &mut App, query: String) {
     if query.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /memory search <query>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /memory search <query>".to_string()],
+        );
         return;
     }
 
@@ -226,9 +227,10 @@ pub(crate) fn start_memory_search(app: &mut App, query: String) {
 
 pub(crate) fn start_memory_remember(app: &mut App, text: String) {
     if text.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /memory-remember <text to remember>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /memory remember <text>".to_string()],
+        );
         return;
     }
 
@@ -287,9 +289,10 @@ pub(crate) fn start_memory_remember(app: &mut App, text: String) {
 
 pub(crate) fn start_memory_forget(app: &mut App, id: String) {
     if id.is_empty() {
-        app.messages_state
-            .toasts
-            .warning("Usage: /memory forget <id>");
+        app.show_short_or_info(
+            crate::components::dialogs::info::InfoType::Usage,
+            vec!["Usage: /memory forget <id>".to_string()],
+        );
         return;
     }
 

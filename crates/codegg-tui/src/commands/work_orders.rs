@@ -287,16 +287,14 @@ pub(crate) fn open_task_sheet_for_target(
         return;
     }
     let Some(project_id) = context.project_id.clone() else {
-        app.messages_state
-            .toasts
-            .error("Task mode needs a project; choose a project first");
+        app.messages_state.toasts.error("Task mode needs a project");
         return;
     };
     let request_id = app.dialog_state.task_sheet_request.begin();
     let Some(route) = capture_route_for_target(app, request_id, context, tab_id) else {
         app.messages_state
             .toasts
-            .error("Selected project is unavailable; choose a project before scheduling a task");
+            .error("Selected project is unavailable");
         let _ = app
             .dialog_state
             .task_sheet_request
@@ -677,12 +675,8 @@ fn confirm_task_schedule_captured(
     if let Some(model) = draft.model.clone() {
         let trimmed = model.trim();
         if !trimmed.is_empty() && !known.is_empty() && !known.iter().any(|m| m == trimmed) {
-            app.show_short_or_info(
-                crate::components::dialogs::info::InfoType::Usage,
-                vec![format!(
-                    "Task model '{trimmed}' is unavailable; using current model"
-                )],
-            );
+            let notice = format!("Task model '{trimmed}' is unavailable; using current model");
+            app.messages_state.toasts.warning(&notice);
             let current = app.agent_state.current_model.clone();
             draft.model = Some(current);
             draft.model_from_task_preference = false;
@@ -1443,9 +1437,9 @@ pub(crate) fn apply_trigger_created(
                     == Some(project_id.as_str())
             {
                 let short: String = work_order_id.chars().take(8).collect();
-                app.messages_state.toasts.warning(&format!(
-                    "Task {short}: trigger setup incomplete ({error}); press t in the Task view to retry"
-                ));
+                app.messages_state
+                    .toasts
+                    .warning(&format!("Task {short}: trigger setup incomplete ({error})"));
                 sync_task_view_dialog(app);
             } else {
                 refresh_task_view_if_open(app, &project_id);
@@ -1500,7 +1494,7 @@ pub(crate) fn apply_trigger_created(
                 .trigger_setup_error
                 .insert(work_order_id.clone(), error.clone());
             app.messages_state.toasts.warning(&format!(
-                "Trigger created but the one-time response was unusable ({error}); press T to rotate"
+                "Trigger created but the one-time response was unusable ({error})"
             ));
             sync_task_view_dialog(app);
             return;
@@ -2500,9 +2494,7 @@ pub(crate) fn open_task_view_for_target(
     command_id: &'static str,
 ) {
     let Some(project_id) = context.project_id.clone() else {
-        app.messages_state
-            .toasts
-            .error("Task view needs a project; choose a project first");
+        app.messages_state.toasts.error("Task view needs a project");
         return;
     };
     let target_valid = app
@@ -2545,7 +2537,7 @@ pub(crate) fn defer_task_view_action_if_needed(
     } else if !candidates.is_empty() {
         app.messages_state
             .toasts
-            .error("Task project has multiple open tabs; close one to continue");
+            .error("Task project has multiple open tabs");
         return true;
     } else if app.project_tabs.is_at_capacity() {
         report_task_tab_capacity(app);
@@ -3948,7 +3940,7 @@ pub(crate) fn apply_lane_reordered(
             && app.dialog_state.task_view.generation == generation
         {
             if error.contains("work_order_revision_conflict") {
-                app.messages_state.toasts.warning("Queue changed; retry");
+                app.messages_state.toasts.warning("Queue changed");
             } else {
                 app.messages_state.toasts.warning(&error);
             }
@@ -4272,7 +4264,7 @@ fn open_task_by_id(app: &mut App, work_order_id: &str) {
         None => {
             app.messages_state
                 .toasts
-                .error("Task project has multiple open tabs; close one to continue");
+                .error("Task project has multiple open tabs");
             return;
         }
     }
@@ -5326,11 +5318,16 @@ mod tests {
             .history
             .iter()
             .any(|entry| entry.text == "task prompt"));
-        assert!(app
-            .messages_state
-            .toasts
-            .iter()
-            .any(|toast| toast.message.contains("Task wo-creat created")));
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("task creation opens the persistent TaskList info dialog");
+        assert!(
+            report.contains("Task wo-creat created"),
+            "created task should be reported in the info dialog, got: {report}"
+        );
         // Best-effort Task-model persist was spawned (not the ordinary
         // session preference path).
         let saved = rx.recv().await.expect("task model persist completion");
@@ -5445,7 +5442,7 @@ mod tests {
             .messages_state
             .toasts
             .iter()
-            .any(|toast| toast.message.contains("Queue changed; retry")));
+            .any(|toast| toast.message.contains("Queue changed")));
         // Conflict triggers a canonical refresh, never speculative order.
         assert!(app.dialog_state.work_order_list_request.is_loading());
     }
@@ -5654,11 +5651,16 @@ mod tests {
             other => panic!("expected WorkOrderCreated, got {other:?}"),
         }
         assert_eq!(app.prompt_state.prompt.get_text(), "");
-        assert!(app
-            .messages_state
-            .toasts
-            .iter()
-            .any(|toast| toast.message.contains("Run now")));
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("task creation opens the persistent TaskList info dialog");
+        assert!(
+            report.contains("Run now"),
+            "schedule summary should be in the creation report, got: {report}"
+        );
     }
 }
 

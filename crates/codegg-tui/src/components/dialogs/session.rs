@@ -2488,4 +2488,33 @@ mod dialog_frame {
             "a body row still carries the verbs: {rows:#?}"
         );
     }
+
+    #[test]
+    fn the_armed_empty_cleanup_renders_its_count_and_confirming_key() {
+        let mut dialog = SessionDialog::new(Arc::new(Theme::default()));
+        let mk = |id: &str| Session {
+            id: id.to_string(),
+            title: id.to_string(),
+            directory: "/repo".to_string(),
+            ..Default::default()
+        };
+        dialog.load_sessions(vec![mk("active"), mk("empty-a"), mk("empty-b"), mk("used")]);
+        dialog.set_message_count("active", 0);
+        dialog.set_message_count("empty-a", 0);
+        dialog.set_message_count("empty-b", 0);
+        dialog.set_message_count("used", 4);
+        dialog.set_active_scope(None, Some("active".to_string()));
+        assert_eq!(
+            dialog.arm_empty_cleanup(),
+            Some(2),
+            "the active session and the used session are spared"
+        );
+
+        let rows = painted(&mut dialog, 100, 30);
+        let body = rows.join("\n");
+        assert!(
+            body.contains("delete 2 empty session(s)? C again confirms"),
+            "the armed cleanup must render the count it will delete and the confirming key: {body}"
+        );
+    }
 }

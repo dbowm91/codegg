@@ -1248,9 +1248,7 @@ pub(crate) fn dispatch_observe(app: &mut App, argument: &str) {
             }
         };
     let Some(project_id) = project_id.filter(|project_id| !project_id.is_empty()) else {
-        app.messages_state
-            .toasts
-            .error("No project is selected; choose a project first.");
+        app.messages_state.toasts.error("No project is selected.");
         return;
     };
     crate::commands::observe::start_observe(app, project_id, session_id);

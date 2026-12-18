@@ -578,11 +578,11 @@ mod tests {
         assert_eq!(app.prompt_state.prompt.get_text(), "do not retarget");
         assert!(app.messages_state.messages.messages.is_empty());
         assert!(
-            app.messages_state.toasts.history().any(|toast| {
-                toast.message
-                    == "The prompt target changed before submission; select the project again"
-            }),
-            "a stale prompt target asks the user to select the project again"
+            app.messages_state
+                .toasts
+                .history()
+                .any(|toast| { toast.message == "The prompt target changed before submission" }),
+            "a stale prompt target refuses until the target matches the live tab"
         );
     }
 

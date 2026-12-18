@@ -750,9 +750,6 @@ pub(crate) fn begin_shell_ask(app: &mut App, id: u64) {
     app.prompt_state.pending_shell_ask = Some(id);
     app.ui_state.command_mode = false;
     app.ui_state.input_mode = crate::input::InputMode::Insert;
-    app.messages_state.toasts.info(&format!(
-        "Ask a question about shell run {id} and press Enter; Esc cancels"
-    ));
 }
 
 pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
@@ -1030,9 +1027,9 @@ fn submit_shell_ask_standalone(app: &mut app::App, id: u64, text: String) {
                     .info("Redacted shell question sent; remote session acceptance is pending");
             }
             Err(error) => {
-                app.messages_state.toasts.error(&format!(
-                    "Shell question was not submitted; retry when the remote connection is ready: {error}"
-                ));
+                app.messages_state
+                    .toasts
+                    .error(&format!("Shell question was not submitted: {error}"));
             }
         }
         return;
@@ -1136,9 +1133,9 @@ fn stage_remote_shell_projection(app: &mut app::App, text: String) -> bool {
     }
     if app.prompt_state.prompt.get_text().is_empty() {
         app.prompt_state.prompt.set_text(text);
-        app.messages_state.toasts.info(
-            "Redacted shell evidence is in the composer; submit it to send it to the remote session",
-        );
+        app.messages_state
+            .toasts
+            .info("Redacted shell evidence is in the composer");
     } else {
         app.messages_state.toasts.warning(
             "Remote session cannot stage shell context separately; existing composer text was kept",
@@ -2241,5 +2238,29 @@ pub(crate) fn dispatch_shell_expand(app: &mut App, argument: &str) {
                 vec!["Usage: /shell expand <id|last> stdout|stderr [start..end]".to_string()],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod shell_ask_arm_tests {
+    use super::begin_shell_ask;
+    use crate::app::App;
+
+    #[test]
+    fn arming_a_shell_ask_moves_to_the_composer_without_a_toast() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.prompt_state.prompt.set_text("draft".to_string());
+
+        begin_shell_ask(&mut app, 7);
+
+        assert_eq!(app.prompt_state.pending_shell_ask, Some(7));
+        assert!(
+            app.prompt_state.prompt.get_text().is_empty(),
+            "the composer starts fresh for the shell question"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "the composer badge, placeholder, and hint carry the armed ask without a toast"
+        );
     }
 }

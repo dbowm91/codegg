@@ -3567,20 +3567,26 @@ impl App {
             .subagent_addressee
             .as_ref()
             .map(|addressee| addressee.label().to_string());
-        let destination_title: String = match addressee_badge.as_deref() {
-            Some(name) => format!("TO {name}"),
-            None => self.composer_destination_title().to_string(),
+        let shell_ask_badge = self.prompt_state.pending_shell_ask;
+        let destination_title: String = if let Some(id) = shell_ask_badge {
+            format!("ASK #{id}")
+        } else if let Some(name) = addressee_badge.as_deref() {
+            format!("TO {name}")
+        } else {
+            self.composer_destination_title().to_string()
         };
-        let destination_style =
-            if target == crate::panels::InputTarget::Chat || addressee_badge.is_some() {
-                Style::default()
-                    .fg(self.ui_state.theme.warning)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(self.ui_state.theme.primary)
-                    .add_modifier(Modifier::BOLD)
-            };
+        let destination_style = if target == crate::panels::InputTarget::Chat
+            || addressee_badge.is_some()
+            || shell_ask_badge.is_some()
+        {
+            Style::default()
+                .fg(self.ui_state.theme.warning)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+                .fg(self.ui_state.theme.primary)
+                .add_modifier(Modifier::BOLD)
+        };
         // The agent only runs a prompt; naming it while chat is armed would
         // imply a delivery that is not going to happen.
         let agent_badge = match target {
@@ -3743,7 +3749,9 @@ impl App {
         // it starts with a shell marker, and a frame that cloned the whole
         // buffer to ask that paid for the buffer on every frame.
         let prompt_text = self.prompt_state.prompt.text();
-        let placeholder = if let Some(name) = addressee_badge.as_deref() {
+        let placeholder = if let Some(id) = shell_ask_badge {
+            format!("Ask about shell run {id}… (Enter sends · Esc cancels)")
+        } else if let Some(name) = addressee_badge.as_deref() {
             format!("Reply to the agent about {name}…")
         } else if target == crate::panels::InputTarget::Chat {
             "Message the project chat…".to_string()

@@ -348,6 +348,10 @@ the feedback.
 
 A transient message floats at the top right of the frame, over any open panel column, and never covers the input box. It takes no row from the transcript or the composer, and it fades on its own.
 
+Short command output — usage, lists, reports and structured results — opens in a scrollable info dialog rather than a toast, so it stays readable after a box would have faded. Toasts carry only the missable events above.
+
+Prompt-state confirmations render where the state lives. While a shell-run question is armed, the composer names the run (`ASK #<id>`), says what the next submission asks, and the row above it names `Enter` and `Esc`; the first stop press arms a second-press hint above the composer, and the sessions list shows the armed cleanup count and its confirming key.
+
 An error is never only a toast. The same message is also in the transcript, in the panel that
 failed, or in an info dialog, because a toast is gone in a few seconds and a fault you cannot read
 is a fault you cannot report.
@@ -1290,6 +1294,15 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 - [Daemon](daemon.md)
 
 ## Source verification
+
+Checked 2026-12-18 the command-output and prompt-affordance notification wording against
+`crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`,
+`crates/codegg-tui/src/app/render.rs::render_prompt`,
+`crates/codegg-tui/src/app/mod.rs::composer_hint_text_bounded`,
+`crates/codegg-tui/src/commands/shell.rs::begin_shell_ask`,
+`crates/codegg-tui/src/components/dialogs/session.rs`, and the render tests
+`tui_main_buffer.inc::a_pending_shell_ask_arms_the_composer_badge_placeholder_and_hint` and
+`dialog_frame::the_armed_empty_cleanup_renders_its_count_and_confirming_key`.
 
 Checked 2026-12-17 the project-vocabulary copy updates: the `/files` description, the `space F` and `space D` unavailable-leaf rows, and the `[D` / `]D` diagnostics row against `crates/codegg-tui/src/command.rs::built_in_commands`, `crates/codegg-core/src/command_catalog.rs`, `crates/codegg-tui/src/editor.rs` (space-leaf refusal hints and key hints), and `crates/codegg-tui/src/commands/editor.rs` (`/open` usage and project-relative path diagnostics).
 

@@ -94,7 +94,7 @@ pub(crate) fn open_or_focus_project(
     // Check capacity
     if app.project_tabs.is_at_capacity() {
         app.messages_state.toasts.error(&format!(
-            "Project tab limit reached ({}). Close another tab to open this project.",
+            "Project tab limit reached ({}).",
             MAX_OPEN_PROJECT_TABS
         ));
         return;

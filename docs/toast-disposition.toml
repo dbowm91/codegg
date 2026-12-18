@@ -1,72 +1,44 @@
 # TUI notification surface -- toast disposition manifest.
 #
 # WHAT THIS FILE IS
-#   A contract manifest. Every toast-emitting call site in crates/codegg-tui/src
-#   appears here with what it is for: an alert the operator may have missed, a
-#   result presented where it belongs, an echo of the operator's own action, a
-#   duplicate of text the destination surface renders, one of several sites
-#   repeating a sentence, test code, or a site the audit has not triaged.
+#   A contract manifest for every toast-emitting call site in crates/codegg-tui/src.
+#   A live production site is an alert: an event the operator may have missed
+#   (operator rule 1). Unit-test code inside src carries test, and a deleted site
+#   stays as a removed tombstone (count 0 and the messages it emitted). The
+#   manifest is written only by scripts/check_toast_disposition.py --write
+#   --decisions FILE; reviewed decisions re-dispose an existing production site
+#   to alert or retire it to a removed tombstone.
 #
 # WHAT THIS FILE IS NOT
 #   It is not a permission and it enables nothing. No entry authorizes a toast:
-#   an entry states what a site IS, and the workstream that removes a class of
-#   toast records the removal here as a tombstone. A new emitting site fails
-#   scripts/check_toast_disposition.py until someone decides.
+#   a newly emitting production site fails the guard until reviewed.
 #
 # KEY
 #   path           repository-relative path under crates/codegg-tui/src
-#   symbol         the enclosing fn at the call site; never a line number,
-#                  because line numbers rotate on every unrelated edit
+#   symbol         the enclosing fn at the call site; never a line number
 #   constructor    the ToastManager constructor the site calls
-#   count          the calls this entry covers. Two different messages in one
-#                  symbol are two entries, so a count is never a silent lump.
-#   disposition    one of the vocabulary below
-#   rule           the operator rule this site satisfies, or the surface that
-#                  carries the information instead
-#   messages       the message expressions covered by the entry. Informational:
-#                  editing a message does not require editing this file, so a
-#                  copy change does not churn the manifest.
+#   count          calls this entry covers; a removed tombstone is count 0
+#   disposition    alert | test | removed
+#   rule           why the site is alert, or the surface that carries a removed
+#                  site's information instead
+#   messages       the source message expressions covered by the entry, refreshed
+#                  by the writer from the tree; for a removed tombstone, what went
 #
 # DISPOSITION VOCABULARY
 #   alert          announces an event the operator may miss (operator rule 1)
-#   result         the verb's output, presented where it belongs (rule 2)
-#   echo           reports the operator's own action (rule 4)
-#   duplicate      repeats text the destination surface renders (rule 3)
-#   repeated       one of several sites emitting the same sentence
 #   test           test code asserting the notification surface
-#   unclassified   not triaged; the rule field says why it could not be
 #   removed        deleted; count is 0 and messages record what went
 #
-#   A removed entry is a tombstone, not a site: the guard fails if a tombstone's
-#   calls come back, and fails on a non-tombstone entry whose calls are gone.
-#   That pair is why the file cannot rot in either direction.
+#   A live production site outside alert fails the guard; test code must carry
+#   test; a removed entry is a tombstone and the guard fails if its calls return.
+#   The writer refuses to resurrect or mutate a tombstone and accepts reviewed
+#   transitions for existing production sites only.
 #
 # CONSTRUCTORS
 #   The guard's own vocabulary is add, alert, error, info, success, warn and
 #   warning. allowed-constructors is what the tree may use. A manifest cannot
 #   widen the guard's vocabulary: a new constructor name is a guard edit, and a
 #   constructor outside allowed-constructors fails the guard at the site.
-#
-#   M006 measured whether the set could be narrowed to the alert class alone. It
-#   could not, and the measurement is the reason: after M002-M004 this manifest
-#   still carries 56 sites on info, 49 of them alert-class -- a refusal that
-#   explains why a key did nothing, or a neutral completion the operator may have
-#   navigated away from. Removing info would have forced those 49 onto warning,
-#   relabelling a notice as a fault and lengthening its life rather than routing
-#   it. The set therefore stays, and what each constructor may express is stated
-#   on the constructor itself in
-#   crates/codegg-tui/src/components/toast.rs. The echo rule is enforced by this
-#   manifest, not by the narrower set: every site is recorded with its class, so
-#   an echo is a review finding against a named entry rather than a constructor
-#   choice nobody wrote down.
-#
-# MEASUREMENT NOTE
-#   The 2026-11-29 audit reported 501 emitting sites. That figure was a
-#   single-line grep count: 641 of this tree's 1142 calls put .toasts and the
-#   level call on separate lines, which rustfmt does whenever the receiver is
-#   long. This manifest records the measured surface -- 1142 calls in 615
-#   path/symbol/constructor entries -- and every entry the audit did not reach
-#   is marked unclassified rather than given a plausible class.
 
 schema-version = 1
 allowed-constructors = ["add", "error", "info", "success", "warning"]
@@ -78,7 +50,7 @@ constructor = "error"
 count = 8
 disposition = "alert"
 rule = "A refused action that changes nothing on screen keeps its cause in retained /toast history, so the reason survives the surface that reported it."
-messages = ["&error", "\"Active project changed; preview cancelled without writing\"", "\"Active project unavailable; preview cancelled without writing\"", "\"Failed to copy URL\"", "\"Run store not available\"", "\"TUI command channel unavailable; job detail was not requested\"", "TUI command channel unavailable; run detail was not requested\"", "&format!(\"Jump: {text} (clipboard unavailable)\")"]
+messages = ["\"Active project changed; preview cancelled without writing\"", "\"Active project unavailable; preview cancelled without writing\"", "\"Failed to copy URL\"", "\"Run store not available\"", "\"TUI command channel unavailable; job detail was not requested\"", "\"TUI command channel unavailable; run detail was not requested\"", "&error", "&format!(\"Jump: {text} (clipboard unavailable)\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/input.rs"
@@ -87,7 +59,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "A refusal that changes nothing on screen: unsupported paging is actionable compatibility info, and a queue reorder/send-now the box cannot perform leaves the row exactly where it was. The sentence is the whole outcome, so it stays in retained /toast history."
-messages = ["\"This daemon does not support loading older chat history — restart or upgrade the daemon\",", "&crate::commands::queue::reorder_refusal_message(reason)", "&crate::commands::queue::send_now_refusal_message(\n    crate::components::dialogs::queue::QueueSendRefusal::NoActiveTurn,\n)", "&crate::commands::queue::send_now_refusal_message(reason)"]
+messages = ["\"This daemon does not support loading older chat history\"", "crate::commands::queue::reorder_refusal_message(reason)", "crate::commands::queue::send_now_refusal_message( crate::components::dialogs::queue::QueueSendRefusal::NoAc...", "crate::commands::queue::send_now_refusal_message(reason)"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -132,7 +104,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "The staged projection is restored but cannot be submitted; retain the explicit retry warning."
-messages = ["\"This shell promotion was already consumed or expired; review the composer before retrying\","]
+messages = ["\"This shell promotion was already consumed or expired\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -159,7 +131,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "The composer addressee clears asynchronously; alert that later input targets a normal turn."
-messages = ["\"That subagent finished, so your next prompt starts a normal turn again.\""]
+messages = ["\"That subagent finished; the addressee was cleared.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -174,9 +146,9 @@ messages = ["\"Chat has no project bound — not arming the composer\""]
 path = "crates/codegg-tui/src/app/mod.rs"
 symbol = "cancel"
 constructor = "info"
-count = 1
-disposition = "echo"
-rule = "Reports the operator's own cancellation of a pending shell question (rule 4)."
+count = 0
+disposition = "removed"
+rule = "Retired: the composer prompt affordance (pending shell-ask badge, placeholder, hint) clears when the ask is cancelled; no transient echo."
 messages = ["\"Shell question cancelled\""]
 
 [[site]]
@@ -213,7 +185,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "Enqueue failure prevents the requested UI action; retain the actionable cause in history."
-messages = ["\"Internal error: command channel unavailable\"", "\"Unable to queue TUI command; please retry\""]
+messages = ["\"Internal error: command channel unavailable\"", "\"Unable to queue TUI command\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -240,7 +212,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "The requested memory action cannot run without a store; retain the failure in history."
-messages = ["\"Memory store not available\""]
+messages = ["\"Core unavailable — check daemon status with /doctor\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -294,7 +266,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "The selected approval is queued behind an open request; retain the next-step explanation."
-messages = ["\"Queued approval moved to the front — answer the open request first.\""]
+messages = ["\"Queued approval moved to the front\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -303,7 +275,7 @@ constructor = "info"
 count = 1
 disposition = "alert"
 rule = "The requested tab is refused at capacity; retain the actionable close-tab instruction."
-messages = ["\"Subagent tab limit reached — close a tab with Shift+X to open another\""]
+messages = ["\"Subagent tab limit reached\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -312,7 +284,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "Theme persistence failure needs action even though the selected theme remains active."
-messages = ["&format!(\"Theme applied, but failed to save config: {error}\")"]
+messages = ["&format!( \"Theme applied, but failed to save config: {error}\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -321,7 +293,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "A shared refusal handler preserves the warning while avoiding duplicate toast call sites."
-messages = ["\"Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resum..."]
+messages = ["\"Observer mode is read-only — permission answers are disabled while observing.\","]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -366,7 +338,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Observer refusal closes the question dialog; retain the reason the answer was not submitted."
-messages = ["\"Observer mode is read-only — question answers are disabled while observing. Use /stop-observing to resume ..."]
+messages = ["\"Observer mode is read-only — question answers are disabled while observing.\","]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -381,9 +353,9 @@ messages = ["problem"]
 path = "crates/codegg-tui/src/app/modal.rs"
 symbol = "show_short_or_info"
 constructor = "info"
-count = 1
-disposition = "result"
-rule = "Rule 2: a verb's short output is presented where it belongs. The retained /toast history holds the same sentence after the box expires, so the box is not the only place it is seen."
+count = 0
+disposition = "removed"
+rule = "Retired: short command output now always opens the persistent InfoDialog via open_info_dialog; the toast branch was deleted."
 messages = ["&joined"]
 
 [[site]]
@@ -417,10 +389,10 @@ messages = ["&toast.message"]
 path = "crates/codegg-tui/src/app/plugin_ui.rs"
 symbol = "apply_plugin_ui_effect"
 constructor = "warning"
-count = 1
+count = 2
 disposition = "alert"
 rule = "Plugin-authored warnings may need action; retain them in /toast history."
-messages = ["&toast.message"]
+messages = ["&summary", "&toast.message"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/project_session.rs"
@@ -429,7 +401,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Reconnect interruption restores the prompt but requires explicit retry; keep the alert in retained history."
-messages = ["\"Session creation was interrupted; review the prompt and press Enter to retry\",", "\"Turn submission was interrupted; review the prompt and press Enter to retry\","]
+messages = ["\"Session creation was interrupted\"", "\"Turn submission was interrupted\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/prompt_turn.rs"
@@ -438,7 +410,7 @@ constructor = "error"
 count = 10
 disposition = "alert"
 rule = "Submission failures and refusals need actionable causes in retained /toast history."
-messages = ["\"Could not retain the pending prompt\"", "\"Human shell is disabled by configuration\"", "\"The daemon connection has no project route for this prompt\"", "\"The prompt target changed before submission; select the workspace again\"", "\"The prompt target changed before submission; select the workspace again\",", "\"The selected session does not match the selected project and workspace; prompt not sent\"", "&crate::commands::workspace_dashboard::ComposerRefusal::NoProject.to_string(),", "&error", "&refusal.to_string()"]
+messages = ["\"Could not retain the pending prompt\"", "\"Human shell is disabled by configuration\"", "\"The daemon connection has no project route for this prompt\"", "\"The prompt target changed before submission\"", "\"The selected session does not match the selected project; prompt not sent\"", "&crate::commands::workspace_dashboard::ComposerRefusal::NoProject.to_string(),", "&error", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/app/prompt_turn.rs"
@@ -456,7 +428,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "A management verb was refused - no project tab, no such agent, or a built-in with no file to move - and nothing changed on screen; the refusal stays in retained /toast history."
-messages = ["&format!(\"Agent actions need a project tab ({error})\")", "&format!(\"Agent `{name}` is no longer defined\")", "&format!( \"`{name}` is a built-in and has no file to move — press `e` to write an override\" )", "&format!(\"Agent `{name}` is no longer defined\")"]
+messages = ["&format!( \"Agent actions need a resolved project and checkout ({error})\" )", "&format!(\"Agent `{name}` is no longer defined\")", "&format!(\"`{name}` is a built-in and has no file to move\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
@@ -501,7 +473,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "The management panel cannot open without a bound project/workspace; the failure stays in retained /toast history for recovery."
-messages = ["&error", "&error"]
+messages = ["&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agents.rs"
@@ -510,7 +482,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "The direct refresh refusal remains in retained history for operator recovery."
-messages = ["\"Asset refresh requires a canonical project/workspace binding\"", "\"Cannot refresh assets without an attached session\""]
+messages = ["\"/reload requires a registered project and checkout\"", "&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/appearance.rs"
@@ -519,7 +491,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "The status line did not survive the write, so the footer the operator is looking at will not come back on the next launch; the theme precedent records the same class."
-messages = ["&format!(\"Status line applied, but failed to save config: {error}\")"]
+messages = ["&format!( \"Status line applied, but failed to save config: {error}\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/appearance.rs"
@@ -528,7 +500,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "The panel-section selection did not survive the write, so the next launch restores a different selection; the status-line precedent in this file records the same class."
-messages = ["&format!(\"Session panel sections applied, but failed to save config: {error}\")"]
+messages = ["&format!( \"Session panel sections applied, but failed to save config: {error}\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/change_review.rs"
@@ -555,7 +527,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Keep the actionable refusal/failure toast; its text remains in retained toast history. Both transports are recorded: an absent daemon and an absent command channel are different causes of the same refusal."
-messages = ["\"The daemon is unavailable, so the preview cannot be read\"", "\"The TUI command channel is unavailable, so the preview cannot be read\""]
+messages = ["\"The TUI command channel is unavailable, so the preview cannot be read\"", "\"The daemon is unavailable, so the preview cannot be read\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/change_review.rs"
@@ -564,7 +536,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Keep the actionable refusal/failure toast; its text remains in retained toast history."
-messages = ["\"The applied file changed on disk and this buffer still has unsaved edits — \\ save or reload before editing..."]
+messages = ["\"The applied file changed on disk and this buffer still has unsaved edits\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/chat.rs"
@@ -606,10 +578,10 @@ messages = ["\"Chat redact unavailable for this project\"", "&format!(\"Chat red
 path = "crates/codegg-tui/src/commands/chat.rs"
 symbol = "show_chat"
 constructor = "info"
-count = 2
-disposition = "repeated"
-rule = "Repeated-site rule: other command files own this message, so this site stays unchanged."
-messages = ["\"No active project — open a project tab first\""]
+count = 0
+disposition = "removed"
+rule = "Retired: chat refusals are recorded with tracing::info! instead of a transient toast."
+messages = ["\"No project selected; choose one in /projects\"", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/compaction.rs"
@@ -670,8 +642,8 @@ path = "crates/codegg-tui/src/commands/control.rs"
 symbol = "report_control_unavailable"
 constructor = "warning"
 count = 1
-disposition = "repeated"
-rule = "One shared helper now states the authorization refusal every /control verb repeated."
+disposition = "alert"
+rule = "Alert: reports that session control is unavailable for this session (not found or not authorized); condition only."
 messages = ["\"Session control is unavailable for this session (not found or not authorized)\""]
 
 [[site]]
@@ -843,7 +815,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Cannot delete document: daemon unavailable — check /doctor\"", "\"Cannot delete document: the active tab has no bound project/workspace.\"", "&format!( \"Cannot delete document: {error}. Select a project tab first.\" )", "&format!(\"Cannot delete document: {error}\")"]
+messages = ["\"Cannot delete document: daemon unavailable — check /doctor\"", "\"Cannot delete document: the selected project has no bound checkout.\"", "&format!(\"Cannot delete document: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/editor.rs"
@@ -852,7 +824,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Cannot open document: the file tab limit is reached - close a tab with Shift+X\","]
+messages = ["\"Cannot open document: the file tab limit is reached\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/editor.rs"
@@ -861,7 +833,7 @@ constructor = "warning"
 count = 5
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Cannot open document: TUI command channel unavailable\"", "\"Cannot open document: daemon unavailable — check /doctor\"", "\"Cannot open document: the active tab has no bound project/workspace. \\ Restore the workspace before openin...", "&format!( \"Cannot open document: {error}. Select a project tab first.\" )", "&format!(\"Cannot open document: {error}\")"]
+messages = ["\"Cannot open document: TUI command channel unavailable\"", "\"Cannot open document: daemon unavailable — check /doctor\"", "\"Cannot open document: the selected project has no bound checkout.\"", "&format!(\"Cannot open document: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/editor.rs"
@@ -870,7 +842,7 @@ constructor = "warning"
 count = 5
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Cannot create document: TUI command channel unavailable\"", "\"Cannot create document: daemon unavailable — check /doctor\"", "\"Cannot create document: the active tab has no bound project/workspace.\"", "&format!( \"Cannot create document: {error}. Select a project tab first.\" )", "&format!(\"Cannot create document: {error}\")"]
+messages = ["\"Cannot create document: TUI command channel unavailable\"", "\"Cannot create document: daemon unavailable — check /doctor\"", "\"Cannot create document: the selected project has no bound checkout.\"", "&format!(\"Cannot create document: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/editor.rs"
@@ -879,7 +851,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Cannot open document: TUI command channel unavailable\"", "\"Cannot open document: daemon unavailable — check /doctor\"", "\"Cannot open document: the attached session has no bound project/workspace.\"", "&format!(\"Cannot open document: {error}\")"]
+messages = ["\"Cannot open document: TUI command channel unavailable\"", "\"Cannot open document: daemon unavailable — check /doctor\"", "\"Cannot open document: the selected project has no bound checkout.\"", "&format!(\"Cannot open document: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/editor.rs"
@@ -897,7 +869,7 @@ constructor = "warning"
 count = 5
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Completion needs a session-bound workspace document — open a file first\"", "\"LSP request queue is full\"", "\"Line too long for completion at this position\"", "\"daemon unavailable\"", "&format!(\"invalid completion request: {error:?}\")"]
+messages = ["\"Completion needs an open project document\"", "\"LSP request queue is full\"", "\"Line too long for completion at this position\"", "\"daemon unavailable\"", "&format!(\"invalid completion request: {error:?}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/editor.rs"
@@ -906,7 +878,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"LSP is unavailable: select a session-bound workspace document first\""]
+messages = ["\"LSP is unavailable: no project document is open\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/file_tree.rs"
@@ -915,7 +887,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "The tree cannot request a daemon walk without canonical binding; the refusal stays in retained toast history."
-messages = ["\"Cannot list files: the active tab has no canonical project/workspace binding.\",", "&format!( \"Cannot list files: {error}. Select a project tab first.\" )"]
+messages = ["\"Cannot list files: the selected project has no canonical checkout binding.\"", "&format!(\"Cannot list files: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/goals.rs"
@@ -951,7 +923,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Terminal requires resync; use /terminal-resume to follow live output\"", "&notice"]
+messages = ["\"Terminal requires resync\"", "&notice"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -969,7 +941,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Terminal created but the TUI view is full; use /terminal-list\""]
+messages = ["\"Terminal created but the TUI view is full\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1005,7 +977,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Terminal requires resync; use /terminal-resume to follow live output\"", "&notice"]
+messages = ["\"Terminal requires resync\"", "&notice"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1023,7 +995,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"That terminal is gone — /terminal-list to see the rest\""]
+messages = ["\"That terminal is gone\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1032,7 +1004,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"No terminal selected; use /terminal-list then /terminal-focus <handle>\"", "&format!( \"Cannot focus {handle}: attach a live terminal first (/terminal-attach {handle})\" )"]
+messages = ["\"No terminal selected\"", "&format!( \"Cannot focus {handle}: no live terminal is attached\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1041,7 +1013,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"That terminal is gone — press i for a new shell\""]
+messages = ["\"That terminal is gone\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1050,7 +1022,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["&format!(\"Unknown terminal {handle}; use /terminal-list\")"]
+messages = ["&format!(\"Unknown terminal {handle}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1077,7 +1049,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"No terminal selected; use /terminal-list then /terminal-detach <handle>\""]
+messages = ["\"No terminal selected\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1104,7 +1076,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"No terminal selected; use /terminal-list then /terminal-attach <handle>\"", "&format!( \"Terminal {handle} has no attachment; use /terminal-attach {handle}\" )"]
+messages = ["\"No terminal selected\"", "&format!(\"Terminal {handle} has no attachment\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1113,7 +1085,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"No terminal selected; use /terminal-list then /terminal-terminate <handle>\"", "&format!( \"Terminal {handle} has no attachment; attach before terminating\" )"]
+messages = ["\"No terminal selected\"", "&format!(\"Terminal {handle} has no attachment\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
@@ -1129,8 +1101,8 @@ path = "crates/codegg-tui/src/commands/lsp.rs"
 symbol = "show_lsp_unavailable"
 constructor = "info"
 count = 1
-disposition = "repeated"
-rule = "All 23 unavailable branches call one helper, preserving when the same availability notice is emitted."
+disposition = "alert"
+rule = "Alert: reports that LSP is unavailable for the current request; condition only."
 messages = ["\"LSP not available\""]
 
 [[site]]
@@ -1173,27 +1145,27 @@ messages = ["\"Core unavailable — check daemon status with /doctor\""]
 path = "crates/codegg-tui/src/commands/memory.rs"
 symbol = "start_memory_forget"
 constructor = "warning"
-count = 1
-disposition = "repeated"
-rule = "Repeated usage wording also has sites outside this assignment; retain it in this bounded scope."
+count = 0
+disposition = "removed"
+rule = "Retired: usage now opens the persistent InfoDialog through show_short_or_info(InfoType::Usage, ...)."
 messages = ["\"Usage: /memory-forget <id>\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/memory.rs"
 symbol = "start_memory_remember"
 constructor = "warning"
-count = 1
-disposition = "repeated"
-rule = "Repeated usage wording also has sites outside this assignment; retain it in this bounded scope."
+count = 0
+disposition = "removed"
+rule = "Retired: usage now opens the persistent InfoDialog through show_short_or_info(InfoType::Usage, ...)."
 messages = ["\"Usage: /memory-remember <text to remember>\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/memory.rs"
 symbol = "start_memory_search"
 constructor = "warning"
-count = 1
-disposition = "repeated"
-rule = "Repeated usage wording also has sites outside this assignment; retain it in this bounded scope."
+count = 0
+disposition = "removed"
+rule = "Retired: usage now opens the persistent InfoDialog through show_short_or_info(InfoType::Usage, ...)."
 messages = ["\"Usage: /memory-search <query>\""]
 
 [[site]]
@@ -1237,8 +1209,8 @@ path = "crates/codegg-tui/src/commands/observe.rs"
 symbol = "report_observation_denied"
 constructor = "warning"
 count = 1
-disposition = "repeated"
-rule = "Repeated: one shared helper serves all owned call paths; the alert remains in retained history."
+disposition = "alert"
+rule = "Alert: reports an observation authorization refusal; condition only."
 messages = ["\"Session not found or not authorized for observation\""]
 
 [[site]]
@@ -1255,8 +1227,8 @@ path = "crates/codegg-tui/src/commands/panels.rs"
 symbol = "report_hotkey_save_failure"
 constructor = "error"
 count = 1
-disposition = "repeated"
-rule = "Repeated: one shared helper serves all owned call paths; the alert remains in retained history."
+disposition = "alert"
+rule = "Alert: the operator's panel hotkey change failed to persist to config."
 messages = ["&format!(\"Hotkey not saved: {error}\")"]
 
 [[site]]
@@ -1264,8 +1236,8 @@ path = "crates/codegg-tui/src/commands/panels.rs"
 symbol = "report_layout_save_failure"
 constructor = "error"
 count = 1
-disposition = "repeated"
-rule = "Repeated: one shared helper serves all owned call paths; the alert remains in retained history."
+disposition = "alert"
+rule = "Alert: the operator's panel layout change failed to persist to config."
 messages = ["&format!(\"Layout not saved: {error}\")"]
 
 [[site]]
@@ -1428,7 +1400,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Degraded effective state needs attention; retain the alert and its /policy pointer."
-messages = ["&format!( \"Runtime policy updated: {}. Effective state differs from the request — see /policy.\", line )"]
+messages = ["&format!( \"Runtime policy updated: {}. Effective state differs from the request.\", line )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/policy.rs"
@@ -1446,7 +1418,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Keep the direct refusal/usage warning; do not open an unsolicited dialog."
-messages = ["&format!( \"{} (usage: /approval [interactive|automatic|yolo])\", e )"]
+messages = ["&e"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/policy.rs"
@@ -1455,7 +1427,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Keep the explicit network-confirmation instruction; do not open an unsolicited dialog."
-messages = ["\"Restoring network access requires `/network unrestricted confirm`.\"", "\"Unknown network policy (usage: /network [offline|unrestricted confirm])\""]
+messages = ["\"Restoring network access requires confirmation.\"", "\"Unknown network policy\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/policy.rs"
@@ -1473,7 +1445,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Keep the direct refusal/usage warning; do not open an unsolicited dialog."
-messages = ["&format!( \"{} (usage: /sandbox [read-only|workspace-write|full-host])\", e )"]
+messages = ["&e"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/policy.rs"
@@ -1518,7 +1490,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "Missing project context remains in retained toast history so the operator can bind the workspace."
-messages = ["\"/init requires a registered project and workspace\"", "&error"]
+messages = ["\"/init requires a registered project and checkout\"", "&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/project_picker.rs"
@@ -1527,7 +1499,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "Tab-capacity failure remains in retained history with the close-tab action needed to proceed."
-messages = ["&format!( \"Project tab limit reached ({}). Close another tab to open this project.\", MAX_OPEN_PROJECT_TABS )"]
+messages = ["&format!( \"Project tab limit reached ({}).\", MAX_OPEN_PROJECT_TABS )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/project_picker.rs"
@@ -1624,8 +1596,8 @@ path = "crates/codegg-tui/src/commands/queue.rs"
 symbol = "report_queue_unavailable"
 constructor = "error"
 count = 1
-disposition = "repeated"
-rule = "Repeated: one shared helper serves all owned call paths; the alert remains in retained history."
+disposition = "alert"
+rule = "Alert: the prompt queue could not reach the daemon."
 messages = ["\"Prompt queue unavailable: no core connection\""]
 
 [[site]]
@@ -1678,8 +1650,8 @@ path = "crates/codegg-tui/src/commands/research.rs"
 symbol = "report_section_failure"
 constructor = "warning"
 count = 1
-disposition = "repeated"
-rule = "One shared helper now states the section-load failure both browser paths repeated."
+disposition = "alert"
+rule = "Alert: a research section failed to load."
 messages = ["message"]
 
 [[site]]
@@ -1725,7 +1697,7 @@ constructor = "error"
 count = 4
 disposition = "alert"
 rule = "Async test-run history load failures and stale-view cancellations remain in retained toast history so the cause survives dialog closure."
-messages = ["\"Test-run history workspace identity is unavailable; reopen /test history.\"", "&error", "&stale_error()"]
+messages = ["\"Test-run history workspace identity is unavailable.\"", "&error", "&stale_error()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/run_rerun.rs"
@@ -1761,7 +1733,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "The active-review refusal remains in retained history with the wait-or-cancel action."
-messages = ["\"Security review already running. Wait for it to finish or cancel it.\""]
+messages = ["\"Security review already running\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/security.rs"
@@ -1770,7 +1742,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "The unavailable-result refusal remains in retained history with the command to run."
-messages = ["\"No security review result available yet. Run /security-review first.\""]
+messages = ["\"No security review result available yet\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/security.rs"
@@ -1797,7 +1769,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "A deferred action that could not be queued did not happen; the user must know the command was dropped rather than assume it ran."
-messages = ["&format!( \"Deferred-action queue is full (maximum {MAX_DEFERRED_ACTIONS} actions)\" )"]
+messages = ["\"The attached session is not bound to the selected project and checkout\"", "&format!( \"Deferred-action queue is full (maximum {MAX_DEFERRED_ACTIONS} actions)\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/session_seam.rs"
@@ -1815,7 +1787,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "The project context moved between queueing and draining, so the action did not run; keep both causes."
-messages = ["\"Cannot open the goal panel because its project context changed\"", "\"Cannot open the control panel because its project context changed\""]
+messages = ["\"Cannot open the control panel because its project context changed\"", "\"Cannot open the goal panel because its project context changed\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/session_seam.rs"
@@ -1878,7 +1850,7 @@ constructor = "error"
 count = 3
 disposition = "alert"
 rule = "Missable failure; retain it as an alert in searchable toast history."
-messages = ["\"Could not switch sessions: daemon returned no canonical workspace root\"", "\"Could not switch sessions: daemon returned no session\"", "&format!(\"Could not switch sessions: {error}\")"]
+messages = ["\"Could not switch sessions: daemon returned no canonical checkout root\"", "\"Could not switch sessions: daemon returned no session\"", "&format!(\"Could not switch sessions: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
@@ -1968,16 +1940,16 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "Missable failure; retain it as an alert in searchable toast history."
-messages = ["\"Cannot switch sessions without an active project tab\""]
+messages = ["\"Could not retain the pending session switch\"", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "start_empty_cleanup"
 constructor = "warning"
-count = 1
-disposition = "result"
-rule = "two-step confirmation needs the persistent armed-state surface (M003 follow-up)"
-messages = ["&format!( \"Press C again to delete {count} empty session(s); the active session is kept\" )"]
+count = 0
+disposition = "removed"
+rule = "Retired: the sessions dialog renders its armed empty-cleanup confirmation in place as a persistent surface."
+messages = ["&format!(\"Press C again to delete {count} empty session(s); the active session is kept\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2001,10 +1973,10 @@ messages = ["\"Redacted shell output and question accepted for the session\""]
 path = "crates/codegg-tui/src/commands/shell.rs"
 symbol = "begin_shell_ask"
 constructor = "info"
-count = 1
-disposition = "alert"
-rule = "Alert: announces the modal ask input the operator may miss; a dialog would cover the prompt it asks them to type into."
-messages = ["&format!( \"Ask a question about shell run {id} and press Enter; Esc cancels\" )"]
+count = 0
+disposition = "removed"
+rule = "Retired: the composer prompt renders the ASK #{id} destination badge, ask placeholder, and hint that carry the ask affordance."
+messages = ["&format!(\"Ask a question about shell run {id} and press Enter; Esc cancels\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2040,7 +2012,7 @@ constructor = "warning"
 count = 3
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Observer sessions cannot submit shell output to a model\"", "\"Shell output cannot be submitted from a different session or workspace\""]
+messages = ["\"Observer mode cannot submit shell output to a model\"", "\"Shell output cannot be submitted from a different run or checkout\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2058,7 +2030,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Redacted shell evidence is an unsubmitted composer draft because no session owner is connected\",", "\"Shell output remains private because no session is bound; select a session before promoting it\",", "\"Shell output stayed private because the active session or workspace changed\","]
+messages = ["\"Redacted shell evidence is an unsubmitted composer draft because no connected owner is available\",", "\"Shell output stayed private because the active run or checkout changed\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2083,8 +2055,8 @@ path = "crates/codegg-tui/src/commands/shell.rs"
 symbol = "handle_shell_list"
 constructor = "warning"
 count = 1
-disposition = "result"
-rule = "Result: the shell list, including its empty state, now lives in the scrollable ShellShow dialog."
+disposition = "alert"
+rule = "Alert: the daemon shell command list could not be loaded."
 messages = ["\"The daemon's shell command list is unavailable\""]
 
 [[site]]
@@ -2121,7 +2093,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Observer sessions cannot stage shell output for model context\""]
+messages = ["\"Observer mode cannot stage shell output for model context\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2130,7 +2102,7 @@ constructor = "info"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Redacted shell evidence is in the composer; submit it to send it to the remote session\","]
+messages = ["\"Redacted shell evidence is in the composer\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2157,7 +2129,7 @@ constructor = "error"
 count = 3
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Cannot submit shell question without a session connection; evidence remains in the composer\"", "\"Cannot submit shell question: TUI command channel is unavailable\"", "&format!( \"Shell question was not submitted; retry when the remote connection is ready: {error}\" )"]
+messages = ["\"Cannot submit shell question: TUI command channel is unavailable\"", "\"Cannot submit shell question: no daemon connection and no remote channel; evidence remains in the composer\"", "&format!(\"Shell question was not submitted: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2175,7 +2147,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Select a session before asking about shell output; evidence remains in the composer\""]
+messages = ["\"Shell evidence remains in the composer until durable staging is available\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/shell.rs"
@@ -2193,7 +2165,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "Alert: this actionable failure or async completion remains in retained toast history."
-messages = ["\"Observer mode cannot promote shell output into model context\"", "\"Redacted shell evidence is an unsubmitted composer draft because no connected owner is available\",", "\"Shell output cannot be promoted because its run or workspace binding changed\","]
+messages = ["\"Observer mode cannot promote shell output into model context\"", "\"Redacted shell evidence is an unsubmitted composer draft because no connected owner is available\",", "\"Shell output cannot be promoted because its run or checkout binding changed\"", "\"Shell output cannot be promoted because its run or checkout binding changed\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/snippet.rs"
@@ -2238,7 +2210,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "A detached-run refusal remains in retained history because its target is no longer live."
-messages = ["\"Open a subagent tab first — there is no focused run.\"", "\"That subagent has finished or left the tree, so there is nothing running to \\ address.\","]
+messages = ["\"That subagent has finished or left the tree, so there is nothing running to \\ address.\",", "\"There is no focused run.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/subagent_steer.rs"
@@ -2328,7 +2300,7 @@ constructor = "info"
 count = 1
 disposition = "alert"
 rule = "Rule 1/2: this asynchronous alert may be missed; /toast keeps its persistent history."
-messages = ["&format!( \"Token {} minted while another project is active; credential withheld — reconcile with /team toke..."]
+messages = ["&format!( \"Token {} minted while another project is active; credential withheld\", token.token_id )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/team.rs"
@@ -2337,7 +2309,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "Rule 1/2: this asynchronous alert may be missed; /toast keeps its persistent history."
-messages = ["\"Token created but the one-time response was unusable; reconcile with /team tokens\",", "\"Token issuance requires LocalOwner (ordinary team principals fail closed)\",", "&error", "&format!( \"Token created but the one-time response was unusable ({error}); reconcile with /team tokens\" )"]
+messages = ["\"Token created but the one-time response was unusable\"", "\"Token issuance requires LocalOwner (ordinary team principals fail closed)\",", "&error", "&format!( \"Token created but the one-time response was unusable ({error})\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/team.rs"
@@ -2427,15 +2399,15 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "Missing turn id remains in retained history so the operator can retry once the turn is addressable."
-messages = ["\"Cannot stop the agent: no session is bound\"", "\"Cannot stop the agent: the codegg core is unavailable.\"", "\"Cannot stop the agent: this turn has not reported an id yet. Try again in a moment.\","]
+messages = ["\"Cannot stop the agent: the codegg core is unavailable.\"", "\"Cannot stop the agent: this turn has not reported an id yet.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/turn_control.rs"
 symbol = "toggle_stop_or_resume"
 constructor = "info"
-count = 1
-disposition = "result"
-rule = "two-step confirmation needs the persistent armed-state surface (M003 follow-up)"
+count = 0
+disposition = "removed"
+rule = "Retired: the stop confirmation renders in the persistent key-hint row between the two presses."
 messages = ["&format!(\"press {key_label} again to stop agent\")"]
 
 [[site]]
@@ -2445,7 +2417,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Queue changed; retry\"", "&error"]
+messages = ["\"Queue changed\"", "&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -2508,7 +2480,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["&format!( \"Task {short}: trigger setup incomplete ({error}); press t in the Task view to retry\" )", "&format!( \"Trigger created but the one-time response was unusable ({error}); press T to rotate\" )"]
+messages = ["&format!( \"Trigger created but the one-time response was unusable ({error})\" )", "&format!(\"Task {short}: trigger setup incomplete ({error})\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -2535,7 +2507,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"No active project tab; choose a project before scheduling a task\"", "\"TUI command channel unavailable; task was not scheduled\"", "\"Task mode needs an active project tab; choose a project first\"", "&error"]
+messages = ["\"Could not retain the pending task action\"", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -2544,7 +2516,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Task view needs an active project tab; choose a project first\"", "&error"]
+messages = ["\"Could not retain the pending Task view action\"", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -2553,7 +2525,7 @@ constructor = "error"
 count = 3
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"TUI command channel unavailable; trigger was not created\"", "\"Trigger setup needs an active project tab\""]
+messages = ["\"Selected project context is unavailable; trigger setup was not started\"", "\"TUI command channel unavailable; trigger was not created\"", "\"Trigger creation belongs to a different Task project\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
@@ -2562,7 +2534,7 @@ constructor = "info"
 count = 1
 disposition = "alert"
 rule = "Both chat entry paths share this retained refusal because selecting a project is required before chatting."
-messages = ["\"No project selected — select a project before chatting\""]
+messages = ["\"No project selected\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
@@ -2607,7 +2579,7 @@ constructor = "info"
 count = 2
 disposition = "alert"
 rule = "Pending permission stays visible in the inactive-tab summary and can be answered there."
-messages = ["\"Permission request in inactive project; switch to that tab to respond.\",", "\"Question pending in inactive project; switch to that tab to answer.\","]
+messages = ["\"Permission request in inactive project.\"", "\"Question pending in inactive project.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/runtime/app_events.rs"
@@ -2616,7 +2588,7 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "An unroutable approval needs reopening; retained toast history preserves the warning."
-messages = ["\"A question is waiting on a session that is not open in any tab.\"", "&format!( \"Approval request for {target} could not be routed to an open \\ tab; answering it requires reopen..."]
+messages = ["\"A question is waiting on a session that is not open in any tab.\"", "&format!( \"Approval request for {target} could not be routed to an open tab.\" )"]
 
 [[site]]
 path = "crates/codegg-tui/src/runtime/command_dispatch.rs"
@@ -2928,10 +2900,10 @@ messages = ["&message"]
 path = "crates/codegg-tui/src/app/mod.rs"
 symbol = "run_composer_claim"
 constructor = "info"
-count = 2
-disposition = "result"
-rule = "A composer verb reports in both branches: a silent no-op would teach the operator that the key is dead, and \"nothing to undo\" is a different fact from \"the edit was undone\"."
-messages = ["\"Undid the composer's last edit\"", "\"Nothing to undo in the composer\"", "\"Redid the composer's last edit\"", "\"Nothing to redo in the composer\""]
+count = 0
+disposition = "removed"
+rule = "Retired: composer undo/redo result and no-op echo; the composer buffer is the persistent result and a no-op stays silent."
+messages = ["\"Nothing to redo in the composer\"", "\"Nothing to undo in the composer\"", "\"Redid the composer's last edit\"", "\"Undid the composer's last edit\""]
 
 [[site]]
 path = "crates/codegg-tui/src/app/mod.rs"
@@ -3009,10 +2981,10 @@ messages = ["\"TTS disabled (daemon: stop sent)\"", "\"TTS disabled\"", "\"TTS e
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
 symbol = "apply_agent_selection"
 constructor = "info"
-count = 1
-disposition = "result"
-rule = "The restore verb outcome: the override file was removed and the built-in is active again."
-messages = ["&format!( \"Removed the {} override for `{}` — the built-in is active again\", agent_scope_label(scope), row...."]
+count = 0
+disposition = "removed"
+rule = "Retired: override restoration closes the editor and the reloaded agent rows are the persistent result."
+messages = ["&format!( \"Removed the {} override for `{}` — the built-in is active again\", agent_scope_label(scope), row.name )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
@@ -3039,16 +3011,16 @@ constructor = "warning"
 count = 2
 disposition = "alert"
 rule = "The agent was neither disabled nor deleted - the global root is unavailable, or the agent has no file at all - so nothing changed; the refusal stays in retained /toast history."
-messages = ["&reason", "&format!( \"`{}` has no agent file — it comes from configuration, so there is nothing to delete\", row.name )"]
+messages = ["&format!( \"`{}` has no agent file — it comes from configuration, so there is nothing to delete\", row.name )", "&reason"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
 symbol = "disable_or_delete_agent"
 constructor = "info"
-count = 3
-disposition = "result"
-rule = "The disable verb outcome: a default was disabled with a global override, an override was removed, or a custom agent file was deleted. The panel reloads its rows from the daemon, so the outcome is reported here."
-messages = ["&format!( \"Disabled the default `{}` with a global override — press `d` again to re-enable it\", row.name )", "&format!( \"Removed the {} override for `{}` — the built-in is active again\", agent_scope_label(scope), row....", "&format!( \"Deleted the {} agent `{}`\", agent_scope_label(scope), row.name )"]
+count = 0
+disposition = "removed"
+rule = "Retired: disable/delete results are visible in the reloaded agent rows; the action itself is the persisted state."
+messages = ["&format!( \"Deleted the {} agent `{}`\", agent_scope_label(scope), row.name )", "&format!( \"Disabled the default `{}` with a global override — press `d` again to re-enable it\", row.name )", "&format!( \"Removed the {} override for `{}` — the built-in is active again\", agent_scope_label(scope), row.name )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
@@ -3057,16 +3029,16 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "An agent disabled in configuration has no file to remove; the refusal names the config to edit and stays in retained /toast history."
-messages = ["&format!( \"`{}` is disabled in configuration, not in a file — edit the config to re-enable it\", row.name )"]
+messages = ["&format!( \"`{}` is disabled in configuration, not in a file\", row.name )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
 symbol = "re_enable_agent"
 constructor = "info"
-count = 2
-disposition = "result"
-rule = "The disable verb outcome on a disabled agent: the disable override was removed, or the file that carries its own definition was opened so the flag can be removed by hand."
-messages = ["&format!( \"Re-enabled `{}` — removed the {} disable override\", row.name, agent_scope_label(scope) )", "&format!( \"`{}` carries its own definition — remove `disable = true` from the {} file\", row.name, agent_sco..."]
+count = 0
+disposition = "removed"
+rule = "Retired: removing a disable override reloads the rows, and the file-open fallback opens the file; no separate result toast."
+messages = ["&format!( \"Re-enabled `{}` — removed the {} disable override\", row.name, agent_scope_label(scope) )", "&format!( \"`{}` carries its own definition — remove `disable = true` from the {} file\", row.name, agent_scope_label(scope) )"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
@@ -3075,15 +3047,15 @@ constructor = "warning"
 count = 3
 disposition = "alert"
 rule = "The move was refused - the agent has no file, its file cannot be read, or the source cannot be copied - so nothing was changed and the refusal stays in retained /toast history."
-messages = ["&format!( \"`{}` is a built-in and has no file to move — override it with `e` instead\", row.name )", "&format!( \"`{}` has no file this session can read\", row.name )", "&format!( \"Cannot move `{}`: {error}; nothing was changed\", row.name )"]
+messages = ["&format!( \"Cannot move `{}`: {error}; nothing was changed\", row.name )", "&format!( \"`{}` is a built-in and has no file to move\", row.name )", "&format!(\"`{}` has no file this session can read\", row.name)"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
 symbol = "move_agent_file"
 constructor = "info"
-count = 1
-disposition = "result"
-rule = "The scope-move verb outcome when the source and the target are the same directory: there is nothing to move."
+count = 0
+disposition = "removed"
+rule = "Retired: a same-directory move is a no-op and returns silently; the agent rows already show the location."
 messages = ["&format!( \"`{}` already lives at {} scope — nothing to move\", row.name, agent_scope_label(target) )"]
 
 [[site]]
@@ -3732,7 +3704,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "Writing a document can fail before it reaches the daemon; the actionable failure remains in retained /toast history."
-messages = ["&format!(\"Cannot write document: {error}\")", "&format!( \"Cannot write document: {error}. Select a project tab first.\" )", "\"Cannot write document: the active tab has no bound project/workspace.\"", "\"Cannot write document: daemon unavailable — check /doctor\""]
+messages = ["\"Cannot write document: daemon unavailable — check /doctor\"", "\"Cannot write document: the selected project has no bound checkout.\"", "&format!(\"Cannot write document: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/editor.rs"
@@ -3741,7 +3713,7 @@ constructor = "warning"
 count = 5
 disposition = "alert"
 rule = "Moving a document can fail before it reaches the daemon; the actionable failure remains in retained /toast history."
-messages = ["&format!(\"Cannot move document: {error}\")", "&format!(\"Cannot move document: {error}\")", "&format!( \"Cannot move document: {error}. Select a project tab first.\" )", "\"Cannot move document: the active tab has no bound project/workspace.\"", "\"Cannot move document: daemon unavailable — check /doctor\""]
+messages = ["\"Cannot move document: daemon unavailable — check /doctor\"", "\"Cannot move document: the selected project has no bound checkout.\"", "&format!(\"Cannot move document: {error}\")"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/goals.rs"
@@ -4236,7 +4208,7 @@ constructor = "error"
 count = 3
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Could not retain the pending observe action\"", "\"No project is selected; choose a project first.\"", "&refusal.to_string()"]
+messages = ["\"Could not retain the pending observe action\"", "\"No project is selected.\"", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/panels.rs"
@@ -4260,9 +4232,9 @@ messages = ["&format!( \"Panel moved to the {}; the {} is now {}\", next.label()
 path = "crates/codegg-tui/src/commands/panels.rs"
 symbol = "dock_open_box"
 constructor = "info"
-count = 1
-disposition = "result"
-rule = "The panel moving is visible; what the vacated edge shows now is not (it either restores its previous panel or collapses), so the swap reports both."
+count = 0
+disposition = "removed"
+rule = "Retired: the moved panel and the vacated edge are visible in the layout itself; describe_vacated was deleted with the toast."
 messages = ["&format!( \"{} moved to the {}; the {} is now {}\", id.label(), placement.label(), from.label(), describe_vacated(app, from) )"]
 
 [[site]]
@@ -4551,7 +4523,7 @@ constructor = "error"
 count = 3
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Could not retain the pending collaborator action\"", "\"No project is selected; choose a project first.\"", "&refusal.to_string()"]
+messages = ["\"Could not retain the pending collaborator action\"", "\"No project is selected.\"", "&refusal.to_string()"]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/project_picker.rs"
@@ -5262,7 +5234,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "A command that cannot run says why. The earlier Rule 4 removal treated a refusal as an echo of the operator's own press; a refusal names a precondition the operator cannot otherwise see, and it leaves no mark on screen, so it is a rule-1 alert with retained history."
-messages = ["\"Listing tasks requires a session bound to a workspace.\"", "\"Listing tasks requires an active session.\""]
+messages = ["\"Task listing requires an active checkout.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/tasks.rs"
@@ -5271,7 +5243,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "The same refusal class as start_list_tasks: both verbs stop on the same two preconditions and neither changes anything on screen, so the sentence is the whole outcome."
-messages = ["\"Scheduling a task requires a session bound to a workspace.\"", "\"Scheduling a task requires an active session.\""]
+messages = ["\"Scheduling a task requires an active checkout.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/tasks.rs"
@@ -5289,7 +5261,7 @@ constructor = "warning"
 count = 4
 disposition = "alert"
 rule = "A refused spawn changes nothing on screen, so the precondition it names is the whole outcome: prompt, daemon, session, workspace and command channel, each with retained history."
-messages = ["\"A subagent prompt cannot be empty.\"", "\"Could not start subagent work because the TUI command channel is unavailable.\"", "\"Spawning a subagent requires an active session.\"", "\"Spawning a subagent requires an active workspace.\"", "\"Spawning a subagent requires an available daemon.\""]
+messages = ["\"A subagent prompt cannot be empty.\"", "\"Could not start subagent work because the TUI command channel is unavailable.\",", "\"Spawning a subagent requires an active checkout.\"", "\"Spawning a subagent requires an available daemon.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/team.rs"
@@ -5415,7 +5387,7 @@ constructor = "warning"
 count = 3
 disposition = "alert"
 rule = "A retry refused because a turn is active, the failure changed, or no prompt was recorded leaves the failed turn in place; the reason remains in retained toast history."
-messages = ["\"A turn is already running; retry is unavailable until it finishes.\"", "\"The failed turn changed; run /retry again to retry the latest failure.\"", "\"This failed turn was recorded without a retryable prompt.\""]
+messages = ["\"A turn is already running; retry is unavailable until it finishes.\"", "\"The failed turn changed.\"", "\"This failed turn was recorded without a retryable prompt.\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/turn_control.rs"
@@ -5658,7 +5630,7 @@ constructor = "error"
 count = 3
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Task view has no captured project identity\"", "\"Task view has no captured workspace identity; refusing to materialize a tab\"", "\"Task workspace has multiple open tabs; close one to continue\""]
+messages = ["\"Task project has multiple open tabs\"", "\"Task view has no captured checkout identity; refusing to materialize a tab\"", "\"Task view has no captured project identity\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -5703,7 +5675,7 @@ constructor = "error"
 count = 2
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Task open belongs to a different project\"", "\"Task workspace has multiple open tabs; close one to continue\""]
+messages = ["\"Task open belongs to a different project\"", "\"Task project has multiple open tabs\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -5712,7 +5684,7 @@ constructor = "error"
 count = 3
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Selected project is unavailable; choose a project before scheduling a task\"", "\"TUI command channel unavailable; task was not scheduled\"", "\"Task mode needs a project; choose a project first\""]
+messages = ["\"Selected project is unavailable\"", "\"TUI command channel unavailable; task was not scheduled\"", "\"Task mode needs a project\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -5721,7 +5693,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"Task view needs a project; choose a project first\""]
+messages = ["\"Task view needs a project\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/work_orders.rs"
@@ -5787,6 +5759,15 @@ rule = "Alert: failure may need operator action; retained toast history and /log
 messages = ["\"Could not retain the pending Task view action\"", "&refusal.to_string()"]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "confirm_task_schedule_captured"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "Fallback from a vanished remembered Task model to the current model before creation; the substitution is missable."
+messages = ["&notice"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
 symbol = "apply_dashboard_loaded"
 constructor = "warning"
@@ -5838,7 +5819,7 @@ constructor = "error"
 count = 4
 disposition = "alert"
 rule = "Alert: failure may need operator action; retained toast history and /logs preserve its details."
-messages = ["\"No project is selected; choose a project first\"", "\"No project is selected; choose a project first.\"", "&error"]
+messages = ["\"No project is selected.\"", "&error"]
 
 [[site]]
 path = "crates/codegg-tui/src/runtime/command_dispatch.rs"

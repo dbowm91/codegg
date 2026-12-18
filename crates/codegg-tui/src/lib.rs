@@ -1543,16 +1543,21 @@ mod async_cmd_tests {
     }
 
     #[test]
-    fn apply_memory_result_shows_info_toast() {
+    fn apply_memory_result_opens_memory_dialog() {
         let mut app = make_test_app();
         apply_memory_result(&mut app, "operation succeeded".to_string(), false);
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(toasts.iter().any(|t| t.contains("operation succeeded")));
+        assert_eq!(
+            app.ui_state.dialog,
+            crate::Dialog::MemoryResults,
+            "memory output opens the persistent MemoryResults dialog"
+        );
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("memory output should be mounted in an InfoDialog");
+        assert!(report.contains("operation succeeded"), "got: {report}");
     }
 
     #[test]
@@ -1569,16 +1574,21 @@ mod async_cmd_tests {
     }
 
     #[test]
-    fn apply_doctor_result_shows_summary() {
+    fn apply_doctor_result_opens_report() {
         let mut app = make_test_app();
         apply_doctor_result(&mut app, "doctor: OK (mcp, provider)".to_string(), false);
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(toasts.iter().any(|t| t.contains("doctor: OK")));
+        assert_eq!(
+            app.ui_state.dialog,
+            crate::Dialog::DoctorReport,
+            "doctor output opens the persistent DoctorReport dialog"
+        );
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("doctor report should be mounted in an InfoDialog");
+        assert!(report.contains("doctor: OK"), "got: {report}");
     }
 
     #[test]

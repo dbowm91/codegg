@@ -78,7 +78,7 @@ pub fn arm_addressee_from_focused_tab(app: &mut App) -> bool {
     let Some(tab) = app.ui_state.subagents.active_tab().cloned() else {
         app.messages_state
             .toasts
-            .warning("Open a subagent tab first — there is no focused run.");
+            .warning("There is no focused run.");
         return false;
     };
     let Some(addressee) = SubagentAddressee::from_tab(&tab) else {

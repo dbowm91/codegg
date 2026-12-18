@@ -66,20 +66,58 @@ CONSTRUCTORS = ("add", "alert", "error", "info", "success", "warn", "warning")
 # entry records what it was and which surface now carries the information.
 DISPOSITIONS = {
     "alert": "announces an event the operator may have missed (rule 1)",
-    "result": "the verb's output, presented where it belongs (rule 2)",
-    "echo": "reports the operator's own action (rule 4)",
-    "duplicate": "repeats text the destination surface renders (rule 3)",
-    "repeated": "one of several sites emitting the same sentence",
     "test": "test code asserting the notification surface",
-    "unclassified": "not triaged; the entry says why it could not be",
     "removed": "deleted; count must be 0 and messages must record what went",
 }
 
 TOMBSTONE = "removed"
 TEST = "test"
+ALERT = "alert"
 
 ENTRY_KEYS = {"path", "symbol", "constructor", "count", "disposition", "rule", "messages"}
 HEADER_KEYS = {"schema-version", "allowed-constructors"}
+
+MANIFEST_PREAMBLE = """# TUI notification surface -- toast disposition manifest.
+#
+# WHAT THIS FILE IS
+#   A contract manifest for every toast-emitting call site in crates/codegg-tui/src.
+#   A live production site is an alert: an event the operator may have missed
+#   (operator rule 1). Unit-test code inside src carries test, and a deleted site
+#   stays as a removed tombstone (count 0 and the messages it emitted). The
+#   manifest is written only by scripts/check_toast_disposition.py --write
+#   --decisions FILE; reviewed decisions re-dispose an existing production site
+#   to alert or retire it to a removed tombstone.
+#
+# WHAT THIS FILE IS NOT
+#   It is not a permission and it enables nothing. No entry authorizes a toast:
+#   a newly emitting production site fails the guard until reviewed.
+#
+# KEY
+#   path           repository-relative path under crates/codegg-tui/src
+#   symbol         the enclosing fn at the call site; never a line number
+#   constructor    the ToastManager constructor the site calls
+#   count          calls this entry covers; a removed tombstone is count 0
+#   disposition    alert | test | removed
+#   rule           why the site is alert, or the surface that carries a removed
+#                  site's information instead
+#   messages       the source message expressions covered by the entry, refreshed
+#                  by the writer from the tree; for a removed tombstone, what went
+#
+# DISPOSITION VOCABULARY
+#   alert          announces an event the operator may miss (operator rule 1)
+#   test           test code asserting the notification surface
+#   removed        deleted; count is 0 and messages record what went
+#
+#   A live production site outside alert fails the guard; test code must carry
+#   test; a removed entry is a tombstone and the guard fails if its calls return.
+#   The writer refuses to resurrect or mutate a tombstone and accepts reviewed
+#   transitions for existing production sites only.
+#
+# CONSTRUCTORS
+#   The guard's own vocabulary is add, alert, error, info, success, warn and
+#   warning. allowed-constructors is what the tree may use. A manifest cannot
+#   widen the guard's vocabulary: a new constructor name is a guard edit, and a
+#   constructor outside allowed-constructors fails the guard at the site."""
 
 # .toasts may wrap before the dot: rustfmt puts the level call on its own line
 # whenever the receiver expression is long, so 641 of this tree's 1142 sites
@@ -414,6 +452,11 @@ def check(header: dict, entries: list[dict], sites: list[Site]) -> list[str]:
                 "production site recorded as 'test': {} -- test disposition is for "
                 "#[cfg(test)] code only".format(label)
             )
+        if not all_test and entry["disposition"] not in (ALERT, TEST):
+            failures.append(
+                "live production site recorded as {!r}: {} -- live production sites carry "
+                "'alert'".format(entry["disposition"], label)
+            )
 
     return failures
 
@@ -448,19 +491,31 @@ def _toml_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _manifest_preamble(path: Path) -> str:
-    raw = path.read_text(encoding="utf-8")
-    marker = "[[site]]"
-    index = raw.find(marker)
-    if index < 0:
-        raise ManifestError("{} has no [[site]] entries".format(path))
-    return raw[:index].rstrip("\n") + "\n"
+def _render_header(header: dict) -> str:
+    allowed = [name for name in CONSTRUCTORS if name in header["allowed-constructors"]]
+    return (
+        MANIFEST_PREAMBLE
+        + "\n\nschema-version = {}\nallowed-constructors = [{}]\n".format(
+            SCHEMA_VERSION, ", ".join(_toml_string(name) for name in allowed)
+        )
+    )
 
 
-def _load_decisions(path: Path | None) -> list[dict]:
-    """Load reviewed new-site decisions for --write."""
+def _validate_decision_common(item: dict, label: str) -> None:
+    if not isinstance(item["path"], str) or not item["path"].startswith(SOURCE_DIR_NAME + "/"):
+        raise ManifestError("{} path must be under {}/".format(label, SOURCE_DIR_NAME))
+    if not isinstance(item["symbol"], str) or not item["symbol"]:
+        raise ManifestError("{} symbol must be non-empty".format(label))
+    if item["constructor"] not in CONSTRUCTORS:
+        raise ManifestError("{} constructor is outside the vocabulary".format(label))
+    if not isinstance(item["rule"], str) or not item["rule"].strip():
+        raise ManifestError("{} rule must be non-empty".format(label))
+
+
+def _load_decisions(path: Path | None) -> tuple[list[dict], list[dict]]:
+    """Load reviewed new-site decisions and existing-site transitions for --write."""
     if path is None:
-        return []
+        return [], []
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -469,37 +524,77 @@ def _load_decisions(path: Path | None) -> list[dict]:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ManifestError("{} is not valid JSON: {}".format(path, exc)) from exc
-    if not isinstance(data, list):
-        raise ManifestError("{} must be a JSON list of new-site decisions".format(path))
-    decisions: list[dict] = []
-    required = {"path", "symbol", "constructor", "disposition", "rule"}
-    for index, item in enumerate(data):
+    if isinstance(data, list):
+        new_items, transition_items = data, []
+    elif isinstance(data, dict):
+        extra = set(data) - {"new", "transitions"}
+        if extra:
+            raise ManifestError("decisions has unknown key(s): {}".format(", ".join(sorted(extra))))
+        new_items = data.get("new", [])
+        transition_items = data.get("transitions", [])
+        if not isinstance(new_items, list) or not isinstance(transition_items, list):
+            raise ManifestError("decisions new and transitions must be lists")
+    else:
+        raise ManifestError("{} must be a JSON object with new and transitions lists".format(path))
+    new_required = {"path", "symbol", "constructor", "disposition", "rule"}
+    new_decisions: list[dict] = []
+    transitions: list[dict] = []
+    for index, item in enumerate(new_items):
         if not isinstance(item, dict):
-            raise ManifestError("decision[{}] must be an object".format(index))
+            raise ManifestError("new[{}] must be an object".format(index))
+        missing = new_required - set(item)
+        extra = set(item) - new_required
+        if missing or extra:
+            raise ManifestError(
+                "new[{}] keys mismatch (missing: {}; extra: {})".format(
+                    index, ", ".join(sorted(missing)), ", ".join(sorted(extra))
+                )
+            )
+        _validate_decision_common(item, "new[{}]".format(index))
+        if item["disposition"] != ALERT:
+            raise ManifestError(
+                "new[{}] disposition must be 'alert'; live production decisions use alert only".format(
+                    index
+                )
+            )
+        new_decisions.append(item)
+    for index, item in enumerate(transition_items):
+        if not isinstance(item, dict):
+            raise ManifestError("transitions[{}] must be an object".format(index))
+        required = set(new_required)
+        if "messages" in item:
+            required.add("messages")
         missing = required - set(item)
         extra = set(item) - required
         if missing or extra:
             raise ManifestError(
-                "decision[{}] keys mismatch (missing: {}; extra: {})".format(
+                "transitions[{}] keys mismatch (missing: {}; extra: {})".format(
                     index, ", ".join(sorted(missing)), ", ".join(sorted(extra))
                 )
             )
-        if not isinstance(item["path"], str) or not item["path"].startswith(SOURCE_DIR_NAME + "/"):
-            raise ManifestError("decision[{}] path must be under {}/".format(index, SOURCE_DIR_NAME))
-        if not isinstance(item["symbol"], str) or not item["symbol"]:
-            raise ManifestError("decision[{}] symbol must be non-empty".format(index))
-        if item["constructor"] not in CONSTRUCTORS:
-            raise ManifestError("decision[{}] constructor is outside the vocabulary".format(index))
-        if item["disposition"] not in DISPOSITIONS or item["disposition"] == TOMBSTONE:
+        _validate_decision_common(item, "transitions[{}]".format(index))
+        if item["disposition"] not in {ALERT, TOMBSTONE}:
             raise ManifestError(
-                "decision[{}] disposition must be a live disposition, not {!r}".format(
+                "transitions[{}] disposition must be 'alert' or 'removed', not {!r}".format(
                     index, item["disposition"]
                 )
             )
-        if not isinstance(item["rule"], str) or not item["rule"].strip():
-            raise ManifestError("decision[{}] rule must be non-empty".format(index))
-        decisions.append(item)
-    return decisions
+        if item["disposition"] == TOMBSTONE:
+            messages = item.get("messages")
+            if (
+                not isinstance(messages, list)
+                or not messages
+                or any(not isinstance(message, str) or not message for message in messages)
+            ):
+                raise ManifestError(
+                    "transitions[{}] retired site requires non-empty messages".format(index)
+                )
+        elif "messages" in item:
+            raise ManifestError(
+                "transitions[{}] alert transition does not take messages".format(index)
+            )
+        transitions.append(item)
+    return new_decisions, transitions
 
 
 def _insert_by_path(entries: list[dict], entry: dict) -> None:
@@ -517,9 +612,15 @@ def _insert_by_path(entries: list[dict], entry: dict) -> None:
 
 
 def sync_entries(
-    header: dict, entries: list[dict], sites: list[Site], decisions: list[dict]
+    header: dict,
+    entries: list[dict],
+    sites: list[Site],
+    decisions: list[dict],
+    transitions: list[dict] | None = None,
 ) -> tuple[list[dict], dict]:
     """Reconcile a manifest with observed sites without inventing dispositions."""
+    if transitions is None:
+        transitions = []
     observed: dict[tuple[str, str, str], list[Site]] = {}
     for site in sites:
         observed.setdefault(site.key, []).append(site)
@@ -541,10 +642,37 @@ def sync_entries(
             )
         decisions_by_key[key] = decision
 
+    transitions_by_key: dict[tuple[str, str, str], dict] = {}
+    for transition in transitions:
+        key = (transition["path"], transition["symbol"], transition["constructor"])
+        if key in transitions_by_key:
+            raise ManifestError("duplicate transition for {}:{} {}()".format(*key))
+        if key in decisions_by_key:
+            raise ManifestError(
+                "site {}:{} {}() has both a new decision and a transition".format(*key)
+            )
+        recorded_entry = recorded.get(key)
+        if recorded_entry is None:
+            raise ManifestError("transition names no recorded site: {}:{} {}()".format(*key))
+        if recorded_entry["disposition"] == TOMBSTONE:
+            raise ManifestError("refusing to mutate tombstoned site {}:{} {}()".format(*key))
+        if recorded_entry["disposition"] == TEST:
+            raise ManifestError("transition names test-only site {}:{} {}()".format(*key))
+        if transition["constructor"] not in header["allowed-constructors"]:
+            raise ManifestError(
+                "transition for {}:{} {}() uses a constructor not allowed by the manifest".format(
+                    *key
+                )
+            )
+        transitions_by_key[key] = transition
+
     kept: list[dict] = []
     dropped = 0
     updated = 0
+    redisposed = 0
+    retired = 0
     consumed_decisions: set[tuple[str, str, str]] = set()
+    consumed_transitions: set[tuple[str, str, str]] = set()
     for index, entry in enumerate(entries):
         key = _entry_key(entry, index)
         seen = observed.get(key)
@@ -555,8 +683,31 @@ def sync_entries(
                 )
             kept.append(dict(entry))
             continue
+        transition = transitions_by_key.get(key)
+        if transition is not None and transition["disposition"] == ALERT and not seen:
+            raise ManifestError(
+                "transition to alert for {}:{} {}() names a stale site; retire it as removed".format(
+                    *key
+                )
+            )
+        if transition is not None and transition["disposition"] == TOMBSTONE and seen:
+            raise ManifestError(
+                "transition to removed for {}:{} {}() names a live site; delete the toast call first".format(
+                    *key
+                )
+            )
         if not seen:
-            dropped += 1
+            if transition is not None:
+                replacement = dict(entry)
+                replacement["disposition"] = TOMBSTONE
+                replacement["count"] = 0
+                replacement["rule"] = transition["rule"]
+                replacement["messages"] = sorted(transition["messages"])
+                kept.append(replacement)
+                consumed_transitions.add(key)
+                retired += 1
+            else:
+                dropped += 1
             continue
         all_test = all(site.is_test for site in seen)
         if entry["disposition"] == TEST and not all_test:
@@ -572,9 +723,18 @@ def sync_entries(
                 )
             )
         replacement = dict(entry)
+        if transition is not None:
+            if entry["disposition"] != ALERT:
+                redisposed += 1
+            replacement["disposition"] = ALERT
+            replacement["rule"] = transition["rule"]
+            consumed_transitions.add(key)
         if replacement["count"] != len(seen):
             replacement["count"] = len(seen)
             updated += 1
+        observed_messages = sorted({site.message for site in seen})
+        if replacement.get("messages") != observed_messages:
+            replacement["messages"] = observed_messages
         kept.append(replacement)
 
     new_entries: list[dict] = []
@@ -629,6 +789,13 @@ def sync_entries(
                 ", ".join("{}:{} {}()".format(*key) for key in unused)
             )
         )
+    unused_transitions = sorted(set(transitions_by_key) - consumed_transitions)
+    if unused_transitions:
+        raise ManifestError(
+            "transition(s) name no reconciled site: {}".format(
+                ", ".join("{}:{} {}()".format(*key) for key in unused_transitions)
+            )
+        )
 
     for entry in sorted(
         new_entries, key=lambda item: (item["path"], item["symbol"], item["constructor"])
@@ -640,7 +807,13 @@ def sync_entries(
         raise ManifestError(
             "writer refuses to emit an invalid manifest: {}".format("; ".join(failures))
         )
-    return kept, {"updated": updated, "dropped": dropped, "added": len(new_entries)}
+    return kept, {
+        "updated": updated,
+        "dropped": dropped,
+        "added": len(new_entries),
+        "redisposed": redisposed,
+        "retired": retired,
+    }
 
 
 def _render_manifest(preamble: str, entries: list[dict]) -> str:
@@ -669,9 +842,9 @@ def write_manifest(
     """Rewrite the manifest as the sanctioned writer; never invent a disposition."""
     header, entries = load_manifest(manifest_path)
     sites = scan_tree(source_root)
-    decisions = _load_decisions(decisions_path)
-    synced, summary = sync_entries(header, entries, sites, decisions)
-    preamble = _manifest_preamble(manifest_path)
+    new_decisions, transitions = _load_decisions(decisions_path)
+    synced, summary = sync_entries(header, entries, sites, new_decisions, transitions)
+    preamble = _render_header(header)
     rendered = _render_manifest(preamble, synced)
     temporary = manifest_path.with_name(manifest_path.name + ".tmp")
     temporary.write_text(rendered, encoding="utf-8")
@@ -741,8 +914,8 @@ def _good_entries() -> list[dict]:
             "symbol": "tidy",
             "constructor": "info",
             "count": 1,
-            "disposition": "echo",
-            "rule": "operator rule 4",
+            "disposition": "alert",
+            "rule": "a neutral completion the operator may have missed",
         },
         {
             "path": path,
@@ -813,7 +986,13 @@ def _writer_self_test(tmp: Path) -> list[str]:
             failures.append("writer dropped a tombstone")
         if lookup[(path, "fresh", "error")]["disposition"] != "alert":
             failures.append("writer did not apply a reviewed new-site disposition")
-        if summary != {"updated": 1, "dropped": 1, "added": 1}:
+        if summary != {
+            "updated": 1,
+            "dropped": 1,
+            "added": 1,
+            "redisposed": 0,
+            "retired": 0,
+        }:
             failures.append("writer summary was {}".format(summary))
         if check(header, final, sites):
             failures.append("writer emitted an invalid manifest")
@@ -847,6 +1026,172 @@ def _writer_self_test(tmp: Path) -> list[str]:
     except ManifestError as exc:
         if "resurrect" not in str(exc):
             failures.append("writer resurrection error was unexpected: {}".format(exc))
+    transition_entries = [
+        {
+            "path": path,
+            "symbol": "redispose",
+            "constructor": "warning",
+            "count": 1,
+            "disposition": "repeated",
+            "rule": "old repeated rule",
+            "messages": ["old message expr"],
+        },
+        {
+            "path": path,
+            "symbol": "retire",
+            "constructor": "info",
+            "count": 1,
+            "disposition": "result",
+            "rule": "old result rule",
+            "messages": ["old retire message"],
+        },
+    ]
+    transition_sites = [
+        Site(path, 10, "redispose", "warning", '"the refusal"', False),
+    ]
+    transitions = [
+        {
+            "path": path,
+            "symbol": "redispose",
+            "constructor": "warning",
+            "disposition": "alert",
+            "rule": "a real refusal is an alert",
+        },
+        {
+            "path": path,
+            "symbol": "retire",
+            "constructor": "info",
+            "disposition": "removed",
+            "rule": "echo removed; the row shows the state",
+            "messages": ["old retire message"],
+        },
+    ]
+    try:
+        transition_final, transition_summary = sync_entries(
+            header, transition_entries, transition_sites, [], transitions
+        )
+        transition_lookup = {
+            _entry_key(item, index): item for index, item in enumerate(transition_final)
+        }
+        redisposed = transition_lookup.get((path, "redispose", "warning"), {})
+        retired_entry = transition_lookup.get((path, "retire", "info"), {})
+        if (
+            redisposed.get("disposition") != "alert"
+            or redisposed.get("rule") != "a real refusal is an alert"
+            or retired_entry.get("disposition") != "removed"
+            or retired_entry.get("count") != 0
+            or retired_entry.get("messages") != ["old retire message"]
+            or "row shows the state" not in retired_entry.get("rule", "")
+            or transition_summary.get("redisposed") != 1
+            or transition_summary.get("retired") != 1
+            or check(header, transition_final, transition_sites)
+        ):
+            failures.append(
+                "writer did not apply reviewed transitions or tombstone retirement"
+            )
+    except ManifestError as exc:
+        failures.append("writer rejected clean reviewed transitions: {}".format(exc))
+    negative_transitions = [
+        (
+            "mutate tombstone",
+            [
+                {
+                    "path": path,
+                    "symbol": "gone",
+                    "constructor": "info",
+                    "count": 0,
+                    "disposition": "removed",
+                    "rule": "deleted",
+                    "messages": ["gone"],
+                }
+            ],
+            [],
+            [
+                {
+                    "path": path,
+                    "symbol": "gone",
+                    "constructor": "info",
+                    "disposition": "alert",
+                    "rule": "cannot revive",
+                }
+            ],
+            "tombstoned",
+        ),
+        (
+            "retire live site",
+            transition_entries[:2],
+            transition_sites
+            + [Site(path, 11, "retire", "info", '"old retire message"', False)],
+            transitions[1:],
+            "names a live site",
+        ),
+        (
+            "alert stale site",
+            transition_entries[:1],
+            [],
+            transitions[:1],
+            "names a stale site",
+        ),
+    ]
+    for label, neg_entries, neg_sites, neg_transitions, needle in negative_transitions:
+        try:
+            sync_entries(header, neg_entries, neg_sites, [], neg_transitions)
+            failures.append("writer accepted invalid transition: {}".format(label))
+        except ManifestError as exc:
+            if needle not in str(exc):
+                failures.append(
+                    "writer {} transition error was unexpected: {}".format(label, exc)
+                )
+    decisions_probe = tmp / "toast-transition-decisions.json"
+    decisions_probe.write_text(
+        json.dumps(
+            {
+                "transitions": [
+                    {
+                        "path": path,
+                        "symbol": "retire",
+                        "constructor": "info",
+                        "disposition": "removed",
+                        "rule": "retired without messages",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        _load_decisions(decisions_probe)
+        failures.append("writer accepted a retired transition without messages")
+    except ManifestError as exc:
+        if "requires non-empty messages" not in str(exc):
+            failures.append(
+                "writer retired-without-messages error was unexpected: {}".format(exc)
+            )
+    decisions_probe.write_text(
+        json.dumps(
+            {
+                "new": [
+                    {
+                        "path": path,
+                        "symbol": "fresh",
+                        "constructor": "error",
+                        "disposition": "removed",
+                        "rule": "wrong new disposition",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        _load_decisions(decisions_probe)
+        failures.append("writer accepted a non-alert new-site decision")
+    except ManifestError as exc:
+        if "new[0] disposition must be 'alert'" not in str(exc):
+            failures.append(
+                "writer non-alert new-decision error was unexpected: {}".format(exc)
+            )
+
     if final:
         preamble = (
             "schema-version = 1\n"
@@ -1052,6 +1397,18 @@ def self_test() -> int:
             )
         )
 
+        for non_alert in ("echo", "result", "repeated", "duplicate", "unclassified"):
+            misclassified = [dict(e) for e in _good_entries()]
+            misclassified[0]["disposition"] = non_alert
+            cases.append(
+                (
+                    "live {} production disposition".format(non_alert),
+                    non_alert,
+                    run(FIXTURE_SOURCE, misclassified),
+                    "live production site recorded as {!r}".format(non_alert),
+                )
+            )
+
         writer_failures = _writer_self_test(tmp)
 
     failed = len(writer_failures)
@@ -1097,8 +1454,13 @@ def main(argv: list[str]) -> int:
             print("toast-disposition: {}".format(exc), file=sys.stderr)
             return 1
         print(
-            "toast-disposition written: {} updated, {} added, {} stale dropped".format(
-                summary["updated"], summary["added"], summary["dropped"]
+            "toast-disposition written: {} updated, {} added, {} stale dropped, "
+            "{} re-disposed, {} retired".format(
+                summary["updated"],
+                summary["added"],
+                summary["dropped"],
+                summary["redisposed"],
+                summary["retired"],
             )
         )
         return 0

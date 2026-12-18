@@ -778,7 +778,7 @@ pub(crate) fn apply_policy_updated(
     let line = compact_policy_line(&view);
     if view.is_degraded() {
         app.messages_state.toasts.warning(&format!(
-            "Runtime policy updated: {}. Effective state differs from the request — see /policy.",
+            "Runtime policy updated: {}. Effective state differs from the request.",
             line
         ));
     }
@@ -790,9 +790,7 @@ pub(crate) fn apply_policy_updated(
 
 fn policy_update_error_hint(code: &str, message: &str) -> String {
     if code == "preference_conflict" {
-        format!(
-            "Policy update rejected ({code}): {message}. Another frontend changed the policy; run /policy to reload and retry."
-        )
+        format!("Policy update rejected ({code}): {message}. Another frontend changed the policy.")
     } else {
         format!("Policy update failed ({}): {}", code, message)
     }
@@ -825,10 +823,7 @@ pub(crate) fn dispatch_approval(app: &mut App, argument: &str) {
     match codegg::policy_surface::parse_approval_mode(arg) {
         Ok(mode) => crate::commands::policy::request_policy_change(app, Some(mode), None),
         Err(e) => {
-            app.messages_state.toasts.warning(&format!(
-                "{} (usage: /approval [interactive|automatic|yolo])",
-                e
-            ));
+            app.messages_state.toasts.warning(&e);
         }
     }
 }
@@ -846,10 +841,7 @@ pub(crate) fn dispatch_sandbox(app: &mut App, argument: &str) {
     match codegg::policy_surface::parse_sandbox_profile(arg) {
         Ok(profile) => crate::commands::policy::request_policy_change(app, None, Some(profile)),
         Err(e) => {
-            app.messages_state.toasts.warning(&format!(
-                "{} (usage: /sandbox [read-only|workspace-write|full-host])",
-                e
-            ));
+            app.messages_state.toasts.warning(&e);
         }
     }
 }
@@ -885,7 +877,7 @@ pub(crate) fn dispatch_network(app: &mut App, argument: &str) {
             if active {
                 app.messages_state
                     .toasts
-                    .warning("Restoring network access requires `/network unrestricted confirm`.");
+                    .warning("Restoring network access requires confirmation.");
             } else {
                 crate::commands::policy::request_network_intent_change(
                     app,
@@ -893,9 +885,6 @@ pub(crate) fn dispatch_network(app: &mut App, argument: &str) {
                 );
             }
         }
-        _ => app
-            .messages_state
-            .toasts
-            .warning("Unknown network policy (usage: /network [offline|unrestricted confirm])"),
+        _ => app.messages_state.toasts.warning("Unknown network policy"),
     }
 }

@@ -17,14 +17,11 @@ impl App {
         use codegg::protocol::ui::UiEffect;
 
         // Capability gate: reject effects the client does not support.
-        // Retain a short Usage result so the rejected instruction is not lost.
+        // Retain a short warning so the rejected instruction is not lost.
         if !self.ui_state.plugin_ui_caps.supports_effect(&effect) {
             let summary = Self::degrade_effect_to_summary(&effect);
             if !summary.is_empty() {
-                self.show_short_or_info(
-                    crate::components::dialogs::info::InfoType::Usage,
-                    vec![summary],
-                );
+                self.messages_state.toasts.warning(&summary);
             }
             return PluginUiApplyResult::Unsupported(
                 "effect type not supported by client capabilities".to_string(),
@@ -59,14 +56,13 @@ impl App {
                 return PluginUiApplyResult::ToastRequested;
             }
             UiEffect::EmitChat { block } => {
-                // EmitChat is now rendered visibly in the TUI. Both
+                // EmitChat is rendered visibly in the TUI. Both
                 // ChatFormat::Plain and ChatFormat::Markdown are lowered to
                 // line-based text so they never execute embedded escape
-                // sequences or markdown links. Output is shown via the
-                // toast/info-dialog surface: short blocks toast, long
-                // blocks open the scrollable info dialog. This output is
-                // NOT added to the model-visible chat transcript — it is a
-                // user-facing display surface only.
+                // sequences or markdown links. Output opens the scrollable
+                // info dialog so it is never lost. This output is NOT added to
+                // the model-visible chat transcript — it is a user-facing
+                // display surface only.
                 let lines: Vec<String> = block.content.lines().map(|s| s.to_string()).collect();
                 if lines.is_empty() {
                     return PluginUiApplyResult::Ignored;

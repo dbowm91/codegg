@@ -103,21 +103,14 @@ impl App {
         }
     }
 
-    /// Show short text as a toast, or open a scrollable info dialog when the
-    /// content is multi-line. Use this for data-dependent command output
-    /// (lists, reports, structured results) to keep the toast column readable.
+    /// Show data-dependent command output (lists, reports, structured results)
+    /// in the scrollable info dialog rather than a transient toast.
     pub(crate) fn show_short_or_info(
         &mut self,
         info_type: crate::components::dialogs::info::InfoType,
         lines: Vec<String>,
     ) {
-        const MAX_TOAST_LINES: usize = 3;
-        if lines.len() <= MAX_TOAST_LINES {
-            let joined = lines.join("\n");
-            self.messages_state.toasts.info(&joined);
-        } else {
-            self.open_info_dialog(info_type, lines);
-        }
+        self.open_info_dialog(info_type, lines);
     }
 
     /// Open the Logs surface with the requested body view. A one-shot view

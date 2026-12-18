@@ -104,20 +104,14 @@ fn find_workspace_target_tab<'a>(app: &'a App, project_id: &str) -> Option<&'a P
 /// this read-only lookup never falls back to another tab, cwd, or hidden session.
 pub(crate) fn workspace_composer_context(app: &App) -> Result<ProjectExecutionContext, String> {
     if app.dialog_state.workspace_dashboard.is_none() {
-        return Err("Project view is not open; open /projects first".to_string());
+        return Err("Project view is not open".to_string());
     }
-    let selected = workspace_selected_project_id(app)
-        .ok_or_else(|| "No project selected; select a project first".to_string())?;
-    let tab = find_workspace_target_tab(app, &selected).ok_or_else(|| {
-        format!(
-            "Selected project '{selected}' has no resolved checkout binding; select a checkout before sending"
-        )
-    })?;
-    ProjectExecutionContext::from_tab(tab).map_err(|_| {
-        format!(
-            "Selected project '{selected}' has no resolved checkout root; select or restore its checkout before sending"
-        )
-    })
+    let selected =
+        workspace_selected_project_id(app).ok_or_else(|| "No project selected".to_string())?;
+    let tab = find_workspace_target_tab(app, &selected)
+        .ok_or_else(|| format!("Selected project '{selected}' has no resolved checkout binding"))?;
+    ProjectExecutionContext::from_tab(tab)
+        .map_err(|_| format!("Selected project '{selected}' has no resolved checkout root"))
 }
 
 /// Composer context: Workspace selection while active, else the active tab; never cwd.
@@ -160,10 +154,10 @@ pub(crate) enum ComposerRefusal {
 impl std::fmt::Display for ComposerRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoProject => f.write_str("No project selected; choose a project first."),
+            Self::NoProject => f.write_str("No project selected."),
             Self::TabCapacity => write!(
                 f,
-                "Project tab limit reached ({}). Close another tab to open this project.",
+                "Project tab limit reached ({}).",
                 crate::app::state::project_picker::MAX_OPEN_PROJECT_TABS
             ),
             Self::WorkspaceUnavailable => f.write_str(
@@ -594,9 +588,7 @@ pub(crate) fn resume_pending_composer_target(app: &mut App, request_id: u64) {
             if let Some(project_id) = context.project_id.filter(|id| !id.trim().is_empty()) {
                 crate::commands::chat::show_chat_for_project(app, &project_id);
             } else {
-                app.messages_state
-                    .toasts
-                    .error("No project is selected; choose a project first");
+                app.messages_state.toasts.error("No project is selected.");
             }
         }
         (
@@ -621,9 +613,7 @@ pub(crate) fn resume_pending_composer_target(app: &mut App, request_id: u64) {
             {
                 crate::commands::observe::start_observe(app, project_id, session_id);
             } else {
-                app.messages_state
-                    .toasts
-                    .error("No project is selected; choose a project first.");
+                app.messages_state.toasts.error("No project is selected.");
             }
         }
         (
@@ -670,10 +660,6 @@ pub(crate) fn resume_pending_composer_target(app: &mut App, request_id: u64) {
 /// Open the non-modal Workspace view, store the return tab, and issue one
 /// bounded refresh without activating, reloading, or cancelling anything.
 pub(crate) fn open_workspace_dashboard(app: &mut App) {
-    open_workspace_dashboard_inner(app, true);
-}
-
-fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
     // Finish against the old state before replacement drops its only pending
     // continuation record.
     cancel_pending_composer_target(app);
@@ -705,15 +691,6 @@ fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
     app.park_composer_at_normal();
     if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
         dashboard.view.input_focus = crate::app::state::workspace_view::WorkspaceInputFocus::Tree;
-    }
-    if announce {
-        app.show_short_or_info(
-            crate::components::dialogs::info::InfoType::Usage,
-            vec![
-                "Project view — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"
-                    .to_string(),
-            ],
-        );
     }
 }
 
@@ -1262,9 +1239,7 @@ pub(crate) fn clear_workspace_revoked(app: &mut App, project_id: &str) {
 }
 
 fn alert_no_workspace_project_selected(app: &mut App) {
-    app.messages_state
-        .toasts
-        .info("No project selected — select a project before chatting");
+    app.messages_state.toasts.info("No project selected");
 }
 
 /// Open a chat box for the selected Workspace project.
@@ -2774,7 +2749,7 @@ mod tests {
             )
         };
 
-        open_workspace_dashboard_inner(&mut app, false);
+        open_workspace_dashboard(&mut app);
         let new_view_id = app
             .dialog_state
             .workspace_dashboard

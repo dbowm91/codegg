@@ -218,9 +218,9 @@ impl App {
                 }
             }
             TuiMsg::ChatPagingUnsupported => {
-                self.messages_state.toasts.warning(
-                    "This daemon does not support loading older chat history — restart or upgrade the daemon",
-                );
+                self.messages_state
+                    .toasts
+                    .warning("This daemon does not support loading older chat history");
             }
             TuiMsg::ChatComposerSeed(seed) => {
                 self.arm_chat_composer(seed);

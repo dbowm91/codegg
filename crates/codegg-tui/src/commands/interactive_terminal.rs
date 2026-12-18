@@ -379,7 +379,7 @@ pub(crate) fn apply_terminal_create_finished(
         app.terminal_panel_spawn = false;
         app.messages_state
             .toasts
-            .warning("Terminal created but the TUI view is full; use /terminal list");
+            .warning("Terminal created but the TUI view is full");
         return;
     }
     // Creation mints the handle but no attachment: attach immediately so
@@ -668,7 +668,7 @@ pub(crate) fn apply_terminal_attach_finished(
         app.interactive_terminals.apply_resync(&handle, resync);
         app.messages_state
             .toasts
-            .warning("Terminal requires resync; use /terminal resume to follow live output");
+            .warning("Terminal requires resync");
     }
     if app.terminal_panel_spawn {
         // The side panel is the surface the user is already reading, so the
@@ -690,18 +690,16 @@ pub(crate) fn apply_terminal_attach_finished(
 /// active view). Follows live output after a resync notice.
 pub(crate) fn start_terminal_resume(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
-        app.messages_state
-            .toasts
-            .warning("No terminal selected; use /terminal list then /terminal attach <handle>");
+        app.messages_state.toasts.warning("No terminal selected");
         return;
     };
     let (Some(attachment_id), Some(from_seq)) = (
         app.interactive_terminals.attachment_id(&handle),
         app.interactive_terminals.resume_cursor(&handle),
     ) else {
-        app.messages_state.toasts.warning(&format!(
-            "Terminal {handle} has no attachment; use /terminal attach {handle}"
-        ));
+        app.messages_state
+            .toasts
+            .warning(&format!("Terminal {handle} has no attachment"));
         return;
     };
     let Some(core_client) = terminal_core_client(app, TerminalOperation::Resume) else {
@@ -831,7 +829,7 @@ pub(crate) fn apply_terminal_resume_finished(
         app.interactive_terminals.apply_resync(&handle, resync);
         app.messages_state
             .toasts
-            .warning("Terminal requires resync; use /terminal resume to follow live output");
+            .warning("Terminal requires resync");
     }
     // Both surfaces repaint on the chunk. The box needs the explicit refresh
     // because its content is a pushed dialog; the panel reads the controller on
@@ -1276,9 +1274,7 @@ fn send_terminal_resize(
 /// the process is unaffected and scrollback is retained.
 pub(crate) fn start_terminal_detach(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
-        app.messages_state
-            .toasts
-            .warning("No terminal selected; choose a terminal from /terminal list first");
+        app.messages_state.toasts.warning("No terminal selected");
         return;
     };
     let Some(attachment_id) = app.interactive_terminals.attachment_id(&handle) else {
@@ -1358,15 +1354,13 @@ pub(crate) fn start_terminal_detach(app: &mut App, handle: Option<String>) {
 /// escalation owned by the daemon engine.
 pub(crate) fn start_terminal_terminate(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
-        app.messages_state
-            .toasts
-            .warning("No terminal selected; choose a terminal from /terminal list first");
+        app.messages_state.toasts.warning("No terminal selected");
         return;
     };
     let Some(attachment_id) = app.interactive_terminals.attachment_id(&handle) else {
-        app.messages_state.toasts.warning(&format!(
-            "Terminal {handle} has no attachment; attach before terminating"
-        ));
+        app.messages_state
+            .toasts
+            .warning(&format!("Terminal {handle} has no attachment"));
         return;
     };
     let Some(core_client) = terminal_core_client(app, TerminalOperation::Terminate) else {
@@ -1521,7 +1515,7 @@ pub(crate) fn handle_terminal_show(app: &mut App, handle: String) {
     if app.interactive_terminals.view(&handle).is_none() {
         app.messages_state
             .toasts
-            .warning(&format!("Unknown terminal {handle}; use /terminal list"));
+            .warning(&format!("Unknown terminal {handle}"));
         return;
     }
     app.interactive_terminals.set_active(&handle);
@@ -1661,16 +1655,14 @@ pub(crate) fn refresh_terminal_dialog(app: &mut App, handle: &str) {
 /// Focus one terminal's keyboard from `/terminal focus [handle]`.
 pub(crate) fn focus_terminal(app: &mut App, handle: Option<String>) {
     let Some(handle) = handle.or_else(|| active_terminal_handle(app)) else {
-        app.messages_state
-            .toasts
-            .warning("No terminal selected; use /terminal list then /terminal focus <handle>");
+        app.messages_state.toasts.warning("No terminal selected");
         return;
     };
     if app.interactive_terminals.focus(&handle) {
         refresh_terminal_dialog(app, &handle);
     } else {
         app.messages_state.toasts.warning(&format!(
-            "Cannot focus {handle}: attach a live terminal first (/terminal attach {handle})"
+            "Cannot focus {handle}: no live terminal is attached"
         ));
     }
 }
@@ -1687,9 +1679,7 @@ pub(crate) fn focus_terminal(app: &mut App, handle: Option<String>) {
 pub(crate) fn focus_terminal_panel(app: &mut App, handle: &str) {
     if app.interactive_terminals.view(handle).is_none() {
         app.panel_host.forget_terminal(handle);
-        app.messages_state
-            .toasts
-            .warning("That terminal is gone — press i for a new shell");
+        app.messages_state.toasts.warning("That terminal is gone");
         return;
     }
     if app.interactive_terminals.focus(handle) {
@@ -2161,18 +2151,18 @@ pub(crate) fn map_key(key: crossterm::event::KeyEvent) -> TerminalKey {
     }
 }
 
-/// Translate daemon wire-error codes into actionable terminal UX hints.
+/// Translate daemon wire-error codes into the failure condition the user is shown.
 ///
-/// Unknown/foreign attachments share one code,
-/// so both read as "attach again"; gone handles read as restart/remove.
+/// Unknown/foreign attachments share one code; gone handles name removal or a
+/// daemon restart.
 fn terminal_error_hint(code: &str, message: &str) -> String {
     match code {
-        code if code.contains("attachment_gone") => format!(
-            "{code}: attachment unknown or owned by another client; re-attach ({message})"
-        ),
-        code if code.contains("handle_gone") => format!(
-            "{code}: terminal handle gone (removed or daemon restarted); use /terminal list ({message})"
-        ),
+        code if code.contains("attachment_gone") => {
+            format!("{code}: attachment unknown or owned by another client ({message})")
+        }
+        code if code.contains("handle_gone") => {
+            format!("{code}: terminal handle gone (removed or daemon restarted) ({message})")
+        }
         code if code.contains("not_running") => {
             format!("{code}: process already exited; input rejected ({message})")
         }
@@ -2236,9 +2226,7 @@ pub(crate) fn dispatch_terminal(app: &mut App, argument: &str) {
         // shell for a command the user actually asked for.
         Some(handle) if explicit => {
             if app.interactive_terminals.view(&handle).is_none() {
-                app.messages_state
-                    .toasts
-                    .warning("That terminal is gone — /terminal list to see the rest");
+                app.messages_state.toasts.warning("That terminal is gone");
             } else {
                 crate::commands::interactive_terminal::show_terminal(app, handle);
             }
@@ -2941,9 +2929,11 @@ mod tests {
     }
 
     #[test]
-    fn terminal_error_hints_are_actionable() {
-        assert!(terminal_error_hint("interactive_attachment_gone", "x").contains("re-attach"));
-        assert!(terminal_error_hint("interactive_handle_gone", "x").contains("/terminal list"));
+    fn terminal_error_hints_name_the_condition() {
+        assert!(
+            terminal_error_hint("interactive_attachment_gone", "x").contains("attachment unknown")
+        );
+        assert!(terminal_error_hint("interactive_handle_gone", "x").contains("handle gone"));
         assert!(terminal_error_hint("interactive_not_running", "x").contains("already exited"));
     }
 

@@ -1146,6 +1146,41 @@ fn the_stop_confirmation_is_visible_between_the_two_presses() {
         text.contains("again to stop agent"),
         "the armed state must say which press completes it. Rendered:\n{text}"
     );
+    assert!(
+        app.messages_state.toasts.is_empty(),
+        "the armed stop hint is rendered above the composer, not duplicated as a toast"
+    );
+}
+
+#[test]
+fn a_pending_shell_ask_arms_the_composer_badge_placeholder_and_hint() {
+    let mut app = test_app();
+    app.prompt_state.pending_shell_ask = Some(7);
+
+    let buffer = render_to_buffer(&mut app, 100, 30);
+    let text = buffer_text(&buffer);
+    let hint = hint_row_text(&app, &buffer);
+
+    assert!(
+        text.contains("ASK #7"),
+        "the composer must name the shell run the next submission answers. Rendered:\n{text}"
+    );
+    assert!(
+        text.contains("Ask about shell run 7"),
+        "the empty composer must say what the next submission asks. Rendered:\n{text}"
+    );
+    assert!(
+        hint.contains("Enter ask about shell run 7"),
+        "the row above the composer must state what Enter does: {hint:?}"
+    );
+    assert!(
+        hint.contains("Esc cancel"),
+        "the hint must name the cancel key: {hint:?}"
+    );
+    assert!(
+        app.messages_state.toasts.is_empty(),
+        "the composer affordance carries the armed ask without a toast"
+    );
 }
 
 #[test]

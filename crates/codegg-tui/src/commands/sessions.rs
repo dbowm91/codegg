@@ -534,11 +534,7 @@ pub(crate) fn start_empty_cleanup(app: &mut App) {
         start_bulk_delete(app, ids);
         return;
     }
-    if let Some(count) = app.dialog_state.session_dialog.arm_empty_cleanup() {
-        app.messages_state.toasts.warning(&format!(
-            "Press C again to delete {count} empty session(s); the active session is kept"
-        ));
-    }
+    let _ = app.dialog_state.session_dialog.arm_empty_cleanup();
     app.refresh_sessions_dialog_pending_rows();
 }
 
@@ -1840,7 +1836,7 @@ fn transcript_part(p: &codegg::session::message::PartInfo) -> crate::components:
 fn transcript_load_error_message(error: impl std::fmt::Display) -> String {
     let detail = error.to_string();
     if detail.to_ascii_lowercase().contains("unknown variant") {
-        "Unsupported transcript part: this client cannot read the saved part type. Update CodeGG and reopen this session.".to_string()
+        "Unsupported transcript part: this client cannot read the saved part type.".to_string()
     } else {
         format!("Failed to load messages: {detail}")
     }
@@ -2925,13 +2921,13 @@ mod tests {
         dispatch_load_completion(&mut app, &mut rx).await;
 
         assert_eq!(app.messages_state.messages.messages.len(), 1);
-        assert!(app
-            .messages_state
-            .toasts
-            .history()
-            .any(|toast| toast.message.contains(
-                "Unsupported transcript part: this client cannot read the saved part type. Update CodeGG and reopen this session."
-            )),
+        assert!(
+            app.messages_state
+                .toasts
+                .history()
+                .any(|toast| toast.message.contains(
+                    "Unsupported transcript part: this client cannot read the saved part type."
+                )),
             "an unknown saved-part detail must be presented as an unsupported transcript"
         );
     }
@@ -3036,7 +3032,7 @@ mod transcript_reload_tests {
 
         assert_eq!(
             transcript_load_error_message(error),
-            "Unsupported transcript part: this client cannot read the saved part type. Update CodeGG and reopen this session."
+            "Unsupported transcript part: this client cannot read the saved part type."
         );
     }
 

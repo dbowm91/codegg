@@ -146,12 +146,7 @@ pub fn normalize_relative_path(input: &str) -> Result<String, String> {
         match component {
             "" => return Err("path has an empty component".to_string()),
             "." => continue,
-            ".." => {
-                return Err(
-                    "path escapes the project ('..' is not allowed); use a project-relative path"
-                        .to_string(),
-                )
-            }
+            ".." => return Err("path escapes the project ('..' is not allowed)".to_string()),
             other => normalized.push(other),
         }
     }
@@ -165,9 +160,9 @@ pub fn normalize_relative_path(input: &str) -> Result<String, String> {
 
 fn open_document_as_tab(app: &mut App, path: &str, scope: DocumentScope) -> bool {
     let Some(tab_id) = app.ui_state.files.open_or_focus(path, scope) else {
-        app.messages_state.toasts.warning(
-            "Cannot open document: the file tab limit is reached - close a tab with Shift+X",
-        );
+        app.messages_state
+            .toasts
+            .warning("Cannot open document: the file tab limit is reached");
         return false;
     };
     // Put the tab on screen; the previous document is parked in its own tab.
@@ -222,10 +217,9 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
         }
     };
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
-        app.messages_state.toasts.warning(
-            "Cannot open document: the selected project has no bound checkout. \
-             Restore the checkout before opening a document.",
-        );
+        app.messages_state
+            .toasts
+            .warning("Cannot open document: the selected project has no bound checkout.");
         return;
     };
 
@@ -1443,7 +1437,7 @@ fn start_editor_lsp_read(
     let Some(scope) = current_lsp_scope(app) else {
         app.messages_state
             .toasts
-            .warning("LSP is unavailable: open a project document first");
+            .warning("LSP is unavailable: no project document is open");
         return;
     };
     // A read result panel takes the centered surface; see above.
@@ -2120,7 +2114,7 @@ pub(crate) fn start_editor_completion(app: &mut App) {
         Err(CompletionScopeError::Unavailable) => {
             app.messages_state
                 .toasts
-                .warning("Completion needs an open project document — open a file first");
+                .warning("Completion needs an open project document");
             return;
         }
     };

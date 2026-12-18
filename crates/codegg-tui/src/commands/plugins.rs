@@ -511,15 +511,15 @@ mod tests {
             None,
             None,
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("diagnostics open the persistent info dialog");
         assert!(
-            toasts.iter().any(|t| t.contains("diag-cmd")),
-            "should show diagnostic info, got: {toasts:?}"
+            report.contains("diag-cmd"),
+            "should show diagnostic info, got: {report:?}"
         );
     }
 
@@ -572,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn stdout_fallback_short_toasts() {
+    fn stdout_fallback_short_opens_info_dialog() {
         let mut app = make_test_app();
         apply_plugin_command_finished(
             &mut app,
@@ -583,15 +583,15 @@ mod tests {
             None,
             None,
         );
-        let toasts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("short stdout opens the persistent info dialog");
         assert!(
-            toasts.iter().any(|t| t.contains("short output")),
-            "short stdout should toast, got: {toasts:?}"
+            report.contains("short output"),
+            "short stdout should open the info dialog, got: {report:?}"
         );
     }
 
@@ -1283,10 +1283,10 @@ mod tests {
 
     // --- EmitChat rendering tests ---
 
-    /// A short EmitChat block must toast (≤3 lines) so the user sees plugin
+    /// A short EmitChat block opens the info dialog so the user sees plugin
     /// stdout immediately.
     #[test]
-    fn emit_chat_short_block_toasts() {
+    fn emit_chat_short_block_opens_info_dialog() {
         let mut app = make_test_app();
         let result = app.apply_plugin_ui_effect(
             UiEffect::EmitChat {
@@ -1298,15 +1298,15 @@ mod tests {
             None,
         );
         assert_eq!(result, PluginUiApplyResult::ChatApplied);
-        let toast_msgs: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("short EmitChat opens the persistent info dialog");
         assert!(
-            toast_msgs.iter().any(|m| m.contains("line one")),
-            "EmitChat content should appear in toast, got: {toast_msgs:?}"
+            report.contains("line one"),
+            "EmitChat content should appear in the dialog, got: {report:?}"
         );
     }
 

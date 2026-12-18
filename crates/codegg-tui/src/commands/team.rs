@@ -888,9 +888,9 @@ fn mutation_result(
         Ok(CoreResponse::Error { code, message }) => {
             let unauthorized = unauthorized_of(&code);
             let hint = if code == "team_revision_conflict" {
-                " — stale revision; run /team to reload and retry with the current rev"
+                " — stale revision"
             } else if code == "team_membership_conflict" {
-                " — pair already exists (including revoked rows); use /team role|reactivate with the current rev"
+                " — pair already exists (including revoked rows)"
             } else {
                 ""
             };
@@ -915,9 +915,7 @@ fn mutation_result(
             request_id,
             project_id,
             message: None,
-            error: Some(format!(
-                "Team request failed: {e} — reconcile with /team before retrying (no silent retry)"
-            )),
+            error: Some(format!("Team request failed: {e}")),
             unauthorized: false,
             reconnect_epoch,
         },
@@ -1463,18 +1461,16 @@ fn start_token_create(app: &mut App, project_id: String, principal_id: String, l
                         reconnect_epoch,
                     })
                 }
-                Ok(CoreResponse::Error { code, message }) => {
-                    Some(TuiCommand::TeamTokenCreated {
-                        request_id,
-                        project_id: Some(project_id),
-                        principal_id,
-                        token: None,
-                        plaintext: None,
-                        error: Some(format!("{code}: {message}")),
-                        unauthorized: unauthorized_of(&code),
-                        reconnect_epoch,
-                    })
-                }
+                Ok(CoreResponse::Error { code, message }) => Some(TuiCommand::TeamTokenCreated {
+                    request_id,
+                    project_id: Some(project_id),
+                    principal_id,
+                    token: None,
+                    plaintext: None,
+                    error: Some(format!("{code}: {message}")),
+                    unauthorized: unauthorized_of(&code),
+                    reconnect_epoch,
+                }),
                 Ok(other) => Some(TuiCommand::TeamTokenCreated {
                     request_id,
                     project_id: Some(project_id),
@@ -1491,9 +1487,7 @@ fn start_token_create(app: &mut App, project_id: String, principal_id: String, l
                     principal_id,
                     token: None,
                     plaintext: None,
-                    error: Some(format!(
-                        "Token create failed: {e} — reconcile with /team tokens before retrying (no silent retry)"
-                    )),
+                    error: Some(format!("Token create failed: {e}")),
                     unauthorized: false,
                     reconnect_epoch,
                 }),
@@ -1535,9 +1529,9 @@ pub(crate) fn apply_team_token_created(
         return;
     }
     let (Some(token), Some(plaintext)) = (token, plaintext) else {
-        app.messages_state.toasts.warning(
-            "Token created but the one-time response was unusable; reconcile with /team tokens",
-        );
+        app.messages_state
+            .toasts
+            .warning("Token created but the one-time response was unusable");
         return;
     };
     // Stale route: the credential may have minted. Never log it to
@@ -1546,8 +1540,8 @@ pub(crate) fn apply_team_token_created(
     if let Some(ref project_id) = project_id {
         if app.active_project_id() != Some(project_id.as_str()) {
             app.messages_state.toasts.info(&format!(
-                "Token {} minted while another project is active; credential withheld — reconcile with /team tokens {} (revoke + re-issue for a new credential)",
-                token.token_id, token.principal_id
+                "Token {} minted while another project is active; credential withheld",
+                token.token_id
             ));
             return;
         }
@@ -1556,7 +1550,7 @@ pub(crate) fn apply_team_token_created(
         Ok(bearer) => bearer,
         Err(error) => {
             app.messages_state.toasts.warning(&format!(
-                "Token created but the one-time response was unusable ({error}); reconcile with /team tokens"
+                "Token created but the one-time response was unusable ({error})"
             ));
             return;
         }

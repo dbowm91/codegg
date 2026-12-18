@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19586
-banked_on = "2026-12-17"
-banked_at = "fb9b29a60ecd2cf3e9908d020654cb7711b92d69"
-reason = "M024-M032 focused regression tests: python submission/scratch, workspace cache/redaction, test resolution, text inspection, edit/directory diagnostics, plan allowlist, shell warnings, cwd response, repo_map fallback and group progress"
+ceiling = 19589
+banked_on = "2026-12-18"
+banked_at = "718753179b1719db2c71ccee1d8580718a108a0f"
+reason = "S008 WP-C adds required toast-audit, prompt-affordance and InfoDialog tests; +3 functions net"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

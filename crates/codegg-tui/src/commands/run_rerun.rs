@@ -310,10 +310,7 @@ pub(crate) fn apply_test_run_history_loaded(
     {
         return;
     }
-    let stale_error = || {
-        "The active view changed while test-run history was loading; reopen /test history."
-            .to_string()
-    };
+    let stale_error = || "The active view changed while test-run history was loading.".to_string();
     let Some(check) = current_test_run_history_route_check(app, &route) else {
         app.dialog_state.test_run_history_request.cancel();
         app.messages_state.toasts.error(&stale_error());
@@ -332,7 +329,7 @@ pub(crate) fn apply_test_run_history_loaded(
         app.dialog_state.test_run_history_request.cancel();
         app.messages_state
             .toasts
-            .error("Test-run history workspace identity is unavailable; reopen /test history.");
+            .error("Test-run history workspace identity is unavailable.");
         return;
     };
 
@@ -494,7 +491,7 @@ fn resolve_rerun_workspace(app: &App, selected: Option<String>) -> Result<String
     {
         return Ok(workspace_id);
     }
-    Err("The selected run's checkout could not be determined; open its project checkout before rerunning.".to_string())
+    Err("The selected run's checkout could not be determined.".to_string())
 }
 
 fn selected_workspace_context(
@@ -511,10 +508,7 @@ fn selected_workspace_context(
                 {
                     return Ok(context);
                 }
-                return Err(
-                    "The selected run's checkout has no project binding; reopen its project before rerunning."
-                        .to_string(),
-                );
+                return Err("The selected run's checkout has no project binding.".to_string());
             }
         }
     }
@@ -534,15 +528,9 @@ fn selected_workspace_context(
         }
     }
     match matching.len() {
-        0 => Err(
-            "The selected run's checkout is not open; open its project before rerunning."
-                .to_string(),
-        ),
+        0 => Err("The selected run's checkout is not open.".to_string()),
         1 => Ok(matching.remove(0)),
-        _ => Err(
-            "The selected run's checkout matches multiple project tabs; close one before rerunning."
-                .to_string(),
-        ),
+        _ => Err("The selected run's checkout matches multiple project tabs.".to_string()),
     }
 }
 
@@ -1351,13 +1339,11 @@ mod tests {
         invalid.dispatch_builtin_command(BuiltinSlashAction::Test, Some("history extra"));
         assert!(!invalid.dialog_state.test_run_history_request.is_loading());
         let usage = invalid
-            .messages_state
-            .toasts
-            .history()
-            .next()
-            .expect("extra arguments show usage")
-            .message
-            .clone();
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("extra arguments open the Usage dialog");
         assert!(usage.contains("Usage: /test history"), "got {usage}");
     }
 }

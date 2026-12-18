@@ -279,9 +279,7 @@ fn resolve_collaborator_project(
             {
                 Some(project_id) => Some(project_id),
                 None => {
-                    app.messages_state
-                        .toasts
-                        .error("No project is selected; choose a project first.");
+                    app.messages_state.toasts.error("No project is selected.");
                     None
                 }
             }

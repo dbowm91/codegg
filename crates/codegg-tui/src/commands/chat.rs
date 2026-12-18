@@ -1344,9 +1344,7 @@ pub(crate) fn show_chat(app: &mut App) {
             if let Some(project_id) = context.project_id.filter(|id| !id.trim().is_empty()) {
                 show_chat_for_project(app, &project_id);
             } else {
-                app.messages_state
-                    .toasts
-                    .info("No project selected; choose one in /projects");
+                tracing::info!("chat command refused: no project selected");
             }
         }
         crate::commands::workspace_dashboard::ComposerTargetStart::Pending(request_id) => {
@@ -1364,7 +1362,7 @@ pub(crate) fn show_chat(app: &mut App) {
             }
         }
         crate::commands::workspace_dashboard::ComposerTargetStart::Refused(refusal) => {
-            app.messages_state.toasts.info(&refusal.to_string());
+            tracing::info!(%refusal, "chat command refused");
         }
     }
 }

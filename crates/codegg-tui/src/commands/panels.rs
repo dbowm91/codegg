@@ -926,41 +926,14 @@ pub(crate) fn dock_open_box(app: &mut App, dir: PanelDirection) {
     // returned component and rebuild from their own state, which is why a
     // `false` from `adopt` below is expected for them rather than a failure.
     let unmounted = app.close_dialog();
-    let from = app.panel_host.placement();
-    let placement = edge_named_by(dir, from);
+    let placement = edge_named_by(dir, app.panel_host.placement());
     app.panel_host.dock(id, placement);
-    // The panel moving is visible; what the edge it left is showing now is not.
-    // Nothing is said when the gesture names the edge the panel is already on —
-    // there is no second edge to describe, and the layout already shows that it
-    // did not move.
-    if from != placement {
-        app.messages_state.toasts.info(&format!(
-            "{} moved to the {}; the {} is now {}",
-            id.label(),
-            placement.label(),
-            from.label(),
-            describe_vacated(app, from)
-        ));
-    }
     app.ui_state.sidebar_visible = app.panel_host.any_visible();
     if let Some(widget) = unmounted {
         app.panel_host.adopt(id, widget);
     }
     select_panel(app, id);
     focus_panel(app);
-}
-
-/// What the edge a panel just left is showing `now`.
-///
-/// The vacated edge either restores the panel it held before or collapses, and
-/// that is a layout change the user did not ask for and cannot watch happen —
-/// so it is the part of a move that has to be said out loud.
-fn describe_vacated(app: &App, placement: PanelPlacement) -> String {
-    if app.panel_host.is_visible_at(placement) {
-        app.panel_host.panel_at(placement).label().to_string()
-    } else {
-        "collapsed".to_string()
-    }
 }
 
 /// The edge a directional gesture names.

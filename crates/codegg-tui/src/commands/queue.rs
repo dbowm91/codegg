@@ -205,9 +205,7 @@ pub fn send_now_outcome_message(
             (consequence.accepted(None), SendNowTone::Info)
         }
         UserPromptQueueSendNowResult::AcceptedNotSettled { .. } => (
-            "The running turn took it, but this queue could not record that — so treat \
-             it as sent, and check before sending it again."
-                .to_string(),
+            "The running turn took it, but this queue could not record that.".to_string(),
             SendNowTone::Warning,
         ),
         UserPromptQueueSendNowResult::EntryNotFound => (
@@ -364,22 +362,15 @@ pub(super) fn refusal_message(code: &str) -> String {
              here. Claiming it is a separate, explicit operation outside this box."
                 .to_string()
         }
-        OWNER_REVISION_CODE => {
-            "The queue owner changed while you were looking. Refresh and try again.".to_string()
-        }
+        OWNER_REVISION_CODE => "The queue owner changed while you were looking.".to_string(),
         ORDER_MISMATCH_CODE => {
             "The queue changed underneath that reorder, so it was refused rather \
              than merged. Showing the current order."
                 .to_string()
         }
-        TOO_MANY_ENTRIES_CODE => {
-            "This session's queue is full. Delete or deliver something before adding more."
-                .to_string()
-        }
-        ENTRY_TOO_LARGE_CODE => {
-            "That prompt is too long for one queue entry. Shorten it and save again.".to_string()
-        }
-        INVALID_CODE => "That prompt was refused as invalid. Check it and try again.".to_string(),
+        TOO_MANY_ENTRIES_CODE => "This session's queue is full.".to_string(),
+        ENTRY_TOO_LARGE_CODE => "That prompt is too long for one queue entry.".to_string(),
+        INVALID_CODE => "That prompt was refused as invalid.".to_string(),
         _ => format!("The queue refused that change ({code})."),
     }
 }

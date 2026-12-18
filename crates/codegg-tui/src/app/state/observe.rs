@@ -612,10 +612,10 @@ pub fn is_observer_allowed_command(command: &str) -> bool {
 }
 
 /// Human-readable denial for blocked observer commands. Bounded and
-/// secret-free; directs to `/stop-observing` and the project chat seam.
+/// secret-free.
 pub fn observer_blocked_message(command: &str) -> String {
     format!(
-        "Observer mode is read-only — /{0} is disabled while observing. Use /stop-observing to resume control.",
+        "Observer mode is read-only — /{0} is disabled while observing.",
         command
             .trim()
             .trim_start_matches('/')

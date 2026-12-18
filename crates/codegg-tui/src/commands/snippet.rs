@@ -1195,11 +1195,20 @@ mod tests {
             ]),
         );
 
-        assert!(app.messages_state.toasts.iter().any(|toast| {
-            toast
-                .message
-                .contains("2 snippets are titled daily: id-a, id-b")
-        }));
+        let report = app
+            .focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                dialog.content_lines().join("\n")
+            })
+            .expect("title ambiguity opens the persistent usage dialog");
+        assert!(
+            report.contains("2 snippets are titled daily: id-a, id-b"),
+            "got: {report}"
+        );
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "the ambiguity report belongs in the dialog, not a toast"
+        );
         assert_eq!(app.prompt_state.prompt.text(), "draft");
         assert!(!app.prompt_state.pending_send);
     }

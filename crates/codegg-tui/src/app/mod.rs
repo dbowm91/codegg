@@ -3643,9 +3643,9 @@ impl App {
             if self.prompt_state.prompt.get_text().is_empty() {
                 self.prompt_state.prompt.set_text(projection);
             }
-            self.messages_state.toasts.warning(
-                "This shell promotion was already consumed or expired; review the composer before retrying",
-            );
+            self.messages_state
+                .toasts
+                .warning("This shell promotion was already consumed or expired");
             return;
         }
         if !self
@@ -4706,10 +4706,7 @@ impl App {
             Some(InputAction::ClearSession) => self.process_msg(TuiMsg::ClearSession),
             Some(InputAction::NewSession) => self.process_msg(TuiMsg::NewSession),
             Some(InputAction::ToggleAgentRun) => {
-                crate::commands::turn_control::toggle_stop_or_resume(
-                    self,
-                    crate::commands::turn_control::STOP_KEY_LABEL,
-                );
+                crate::commands::turn_control::toggle_stop_or_resume(self);
             }
             Some(InputAction::ToggleSidebar) => self.process_msg(TuiMsg::ToggleSidebar),
             // Every direction shares one contextual dispatcher: it docks the
@@ -5443,7 +5440,7 @@ impl App {
         if cleared {
             self.messages_state
                 .toasts
-                .warning("That subagent finished, so your next prompt starts a normal turn again.");
+                .warning("That subagent finished; the addressee was cleared.");
         }
         // The snapshot is also where a delegated run's transcript
         // watermark and its lifecycle status arrive. Both feed the live
@@ -6673,7 +6670,6 @@ impl App {
         }
         if self.prompt_state.pending_shell_ask.take().is_some() {
             self.prompt_state.prompt.clear();
-            self.messages_state.toasts.info("Shell question cancelled");
             return;
         }
 
@@ -6876,7 +6872,7 @@ impl App {
         } else {
             self.messages_state
                 .toasts
-                .error("Unable to queue TUI command; please retry");
+                .error("Unable to queue TUI command");
             false
         }
     }
@@ -10182,28 +10178,11 @@ impl App {
                         debug_log!("composer claim: open line below");
                     }
                     ComposerVerb::Undo => {
-                        // The verb reports in both branches. A silent no-op
-                        // would teach the operator that `u` is dead, and
-                        // "there was nothing to undo" is a different fact from
-                        // "nothing happened" — so the two branches say
-                        // different things and neither can be mistaken for the
-                        // other. The wording names the composer because the
-                        // transcript has its own undo with its own message.
-                        let undone = self.prompt_state.prompt.undo();
-                        self.messages_state.toasts.info(if undone {
-                            "Undid the composer's last edit"
-                        } else {
-                            "Nothing to undo in the composer"
-                        });
+                        let _ = self.prompt_state.prompt.undo();
                         debug_log!("composer claim: undo");
                     }
                     ComposerVerb::Redo => {
-                        let redone = self.prompt_state.prompt.redo();
-                        self.messages_state.toasts.info(if redone {
-                            "Redid the composer's last edit"
-                        } else {
-                            "Nothing to redo in the composer"
-                        });
+                        let _ = self.prompt_state.prompt.redo();
                         debug_log!("composer claim: redo");
                     }
                     ComposerVerb::WordForward => {
@@ -10404,6 +10383,10 @@ impl App {
             return Some(format!(
                 "RESIZE {subject} · h/j/k/l drag its own borders out · Esc/Enter exit"
             ));
+        }
+        if let Some(id) = self.prompt_state.pending_shell_ask {
+            let label = format!("Enter ask about shell run {id}");
+            return Some(fit_row(&[label.as_str(), "Esc cancel"], budget));
         }
         if let Some(seed) = self.prompt_state.chat_seed.as_ref() {
             let mut hint = crate::components::hint_line::HintLine::new();
@@ -12686,7 +12669,7 @@ impl App {
             {
                 self.messages_state
                     .toasts
-                    .info("Subagent tab limit reached — close a tab with Shift+X to open another");
+                    .info("Subagent tab limit reached");
             }
         }
         if opened {
@@ -13205,7 +13188,7 @@ impl App {
         // summary but can never answer for the target session.
         if self.observer.blocks_permission_response() {
             self.messages_state.toasts.warning(
-                "Observer mode is read-only — question answers are disabled while observing. Use /stop-observing to resume control.",
+                "Observer mode is read-only — question answers are disabled while observing.",
             );
             self.dialog_state.question_dialog = None;
             self.dialog_state.question_session_id = None;
@@ -13420,7 +13403,7 @@ impl App {
         if self.dialog_state.permission_dialog.is_some() {
             self.messages_state
                 .toasts
-                .warning("Queued approval moved to the front — answer the open request first.");
+                .warning("Queued approval moved to the front");
         } else {
             self.promote_next_permission();
         }
@@ -13466,7 +13449,7 @@ impl App {
 
     fn refuse_permission_response_while_observing(&mut self) {
         self.messages_state.toasts.warning(
-            "Observer mode is read-only — permission answers are disabled while observing. Use /stop-observing to resume control.",
+            "Observer mode is read-only — permission answers are disabled while observing.",
         );
         self.dialog_state.permission_dialog = None;
         self.dialog_state.permission_perm_id = None;
@@ -15265,11 +15248,10 @@ mod lsp_command_dispatch_tests {
         Arc::new(LspTool::new(svc))
     }
 
-    fn assert_lsp_report(app: &App, command: &str, expected: Option<&str>) {
+    fn assert_lsp_dialog(app: &App, command: &str, dialog: Dialog, expected: Option<&str>) {
         assert_eq!(
-            app.ui_state.dialog,
-            Dialog::Context,
-            "{command} output should open the persistent context dialog"
+            app.ui_state.dialog, dialog,
+            "{command} output should open its persistent dialog"
         );
         assert!(
             app.messages_state.toasts.is_empty(),
@@ -15291,6 +15273,14 @@ mod lsp_command_dispatch_tests {
                 "{command} report should contain {expected:?}, got: {report:?}"
             );
         }
+    }
+
+    fn assert_lsp_report(app: &App, command: &str, expected: Option<&str>) {
+        assert_lsp_dialog(app, command, Dialog::Context, expected);
+    }
+
+    fn assert_lsp_usage(app: &App, command: &str) {
+        assert_lsp_dialog(app, command, Dialog::Usage, Some("Usage:"));
     }
 
     fn dispatch(app: &mut App, query: &str) {
@@ -15335,7 +15325,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp capabilities");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp capabilities");
     }
 
     #[test]
@@ -15362,7 +15352,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp errors");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp errors");
     }
 
     #[test]
@@ -15382,7 +15372,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp root");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp root");
     }
 
     #[test]
@@ -15400,7 +15390,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp restart");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp restart");
     }
 
     #[test]
@@ -15416,23 +15406,23 @@ mod lsp_command_dispatch_tests {
     // ── /lsp stop ──
 
     #[test]
-    fn lsp_stop_no_args_produces_toast() {
+    fn lsp_stop_no_args_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp stop");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp stop", Some("All LSP servers stopped"));
     }
 
     #[test]
-    fn lsp_stop_all_produces_toast() {
+    fn lsp_stop_all_opens_report() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _guard = rt.enter();
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp stop --all");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp stop --all", Some("All LSP servers stopped"));
     }
 
     #[test]
@@ -15462,19 +15452,23 @@ mod lsp_command_dispatch_tests {
     // ── /lsp cache clear ──
 
     #[test]
-    fn lsp_cache_clear_no_args_produces_toast() {
+    fn lsp_cache_clear_no_args_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp cache clear");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(&app, "/lsp cache clear", Some("Cleared"));
     }
 
     #[test]
-    fn lsp_cache_clear_with_root_produces_toast() {
+    fn lsp_cache_clear_with_root_opens_report() {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp cache clear /tmp/proj");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_report(
+            &app,
+            "/lsp cache clear /tmp/proj",
+            Some("for root: /tmp/proj"),
+        );
     }
 
     #[test]
@@ -15552,7 +15546,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp repair local");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp repair local");
     }
 
     #[test]
@@ -15578,7 +15572,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp review file");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp review file");
     }
 
     #[test]
@@ -15604,7 +15598,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp impact");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp impact");
     }
 
     #[test]
@@ -15631,7 +15625,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp repair test");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp repair test");
     }
 
     #[test]
@@ -15658,7 +15652,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp interface");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp interface");
     }
 
     #[test]
@@ -15685,7 +15679,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp repair cross");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp repair cross");
     }
 
     #[test]
@@ -15712,7 +15706,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp call-neighbors");
-        assert!(!app.messages_state.toasts.is_empty());
+        assert_lsp_usage(&app, "/lsp call-neighbors");
     }
 
     #[test]
@@ -15738,17 +15732,7 @@ mod lsp_command_dispatch_tests {
         let mut app = App::new_for_testing("/tmp".into());
         app.lsp_tool = Some(sample_lsp_tool());
         dispatch(&mut app, "/lsp context diagnostics");
-        assert!(!app.messages_state.toasts.is_empty());
-        let texts: Vec<String> = app
-            .messages_state
-            .toasts
-            .iter()
-            .map(|t| t.message.clone())
-            .collect();
-        assert!(
-            texts.iter().any(|t| t.contains("Usage")),
-            "missing arg must show Usage toast, got: {texts:?}"
-        );
+        assert_lsp_usage(&app, "/lsp context diagnostics");
     }
 
     #[test]

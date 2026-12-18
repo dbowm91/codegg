@@ -398,10 +398,9 @@ fn reload_editor_after_apply(app: &mut App) {
         return;
     }
     if app.editor_state.status != crate::app::state::editor::EditorStatus::Synced {
-        app.messages_state.toasts.warning(
-            "The applied file changed on disk and this buffer still has unsaved edits — \
-             save or reload before editing it further",
-        );
+        app.messages_state
+            .toasts
+            .warning("The applied file changed on disk and this buffer still has unsaved edits");
         return;
     }
     crate::commands::editor::reload_editor(app);

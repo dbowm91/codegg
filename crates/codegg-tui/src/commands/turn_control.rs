@@ -58,9 +58,9 @@ pub(crate) fn stop(app: &mut App) {
     // This is the honest failure rather than a turn that looks stopped and
     // keeps running.
     let Some(turn_id) = app.session_state.active_turn_id.clone() else {
-        app.messages_state.toasts.error(
-            "Cannot stop the agent: this turn has not reported an id yet. Try again in a moment.",
-        );
+        app.messages_state
+            .toasts
+            .error("Cannot stop the agent: this turn has not reported an id yet.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -299,7 +299,7 @@ pub(crate) fn apply_retry_result(
     } else if error.starts_with("retry_turn_changed") {
         app.messages_state
             .toasts
-            .warning("The failed turn changed; run /retry again to retry the latest failure.");
+            .warning("The failed turn changed.");
     } else if error.starts_with("retry_payload_unavailable") {
         app.messages_state
             .toasts
@@ -338,7 +338,7 @@ pub(crate) fn clear_pending_stop_armed(app: &mut App) {
 /// working one stops. Stop is the destructive direction, so it takes a
 /// confirmed second press inside [`STOP_ARM_WINDOW`] — an accidental `x` while
 /// reaching for a chord must not kill a turn.
-pub(crate) fn toggle_stop_or_resume(app: &mut App, key_label: &str) {
+pub(crate) fn toggle_stop_or_resume(app: &mut App) {
     if app.session_state.stopped_turn {
         clear_pending_stop_armed(app);
         start(app);
@@ -357,11 +357,8 @@ pub(crate) fn toggle_stop_or_resume(app: &mut App, key_label: &str) {
         stop(app);
         return;
     }
-    // First press (or a lapsed arm): arm, and say exactly what to press.
+    // First press (or a lapsed arm): arm; the hint row names the confirming press.
     app.prompt_state.stop_armed_at = Some(std::time::Instant::now());
-    app.messages_state
-        .toasts
-        .info(&format!("press {key_label} again to stop agent"));
 }
 
 /// Drop an armed confirmation that has outlived its window.
@@ -442,7 +439,7 @@ mod retry_tests {
             ),
             (
                 "retry_turn_changed: newer failure",
-                "The failed turn changed; run /retry again to retry the latest failure.",
+                "The failed turn changed.",
             ),
             (
                 "retry_payload_unavailable: old receipt",

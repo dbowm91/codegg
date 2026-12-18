@@ -370,8 +370,8 @@ reason = "Path-resolution error naming the concrete workspace root passed to the
 path = "crates/codegg-tui/src/commands/policy.rs"
 symbol = "dispatch_sandbox"
 text = "{} (usage: /sandbox [read-only|workspace-write|full-host])"
-disposition = "technical"
-reason = "Documents the workspace-write sandbox profile token in the usage line."
+disposition = "removed"
+reason = "Retired when WP-C trimmed the usage tail from the refusal toast; the /sandbox command description documents the profiles."
 
 [[literal]]
 path = "crates/codegg-tui/src/commands/primary_projection.rs"
@@ -446,7 +446,7 @@ reason = "Rewritten to project/checkout vocabulary; new copy: \"Research access 
 [[literal]]
 path = "crates/codegg-tui/src/commands/run_rerun.rs"
 symbol = "apply_test_run_history_loaded"
-text = "Test-run history workspace identity is unavailable; reopen /test history."
+text = "Test-run history workspace identity is unavailable."
 disposition = "technical"
 reason = "Names the missing route workspace_id identity used to scope test-run history."
 

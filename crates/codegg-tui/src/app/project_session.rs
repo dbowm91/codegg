@@ -146,9 +146,9 @@ impl App {
         if restore_prompt {
             if let Some(pending) = pending_session {
                 self.prompt_state.restore_prompt_with_stash(&pending.prompt);
-                self.messages_state.toasts.warning(
-                    "Session creation was interrupted; review the prompt and press Enter to retry",
-                );
+                self.messages_state
+                    .toasts
+                    .warning("Session creation was interrupted");
             } else if let Some(prompt) = pending_turn {
                 // A submit interrupted by a dropped connection is restored the
                 // same way a refused one is. The daemon may well have accepted
@@ -157,9 +157,9 @@ impl App {
                 // second transcript entry and daemon-side turn admission keeps
                 // it from becoming a second turn.
                 self.prompt_state.restore_prompt_with_stash(&prompt);
-                self.messages_state.toasts.warning(
-                    "Turn submission was interrupted; review the prompt and press Enter to retry",
-                );
+                self.messages_state
+                    .toasts
+                    .warning("Turn submission was interrupted");
             }
         }
         self.prompt_state.pending_send = false;

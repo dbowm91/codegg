@@ -27,7 +27,7 @@ impl ProjectExecutionContext {
     pub fn from_tab(tab: &ProjectTabState) -> Result<Self, String> {
         let workspace_root = tab.workspace_root.clone().ok_or_else(|| {
             format!(
-                "project '{}' has no resolved checkout root; select or restore its checkout before running this action",
+                "project '{}' has no resolved checkout root",
                 tab.project_id.as_deref().unwrap_or("active tab")
             )
         })?;
@@ -59,7 +59,7 @@ impl ProjectExecutionContext {
 pub fn resolve_active(tabs: &ProjectTabs) -> Result<ProjectExecutionContext, String> {
     let tab = tabs
         .active()
-        .ok_or_else(|| "No project is selected; choose a project first.".to_string())?;
+        .ok_or_else(|| "No project is selected.".to_string())?;
     ProjectExecutionContext::from_tab(tab)
 }
 
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn missing_active_tab_fails_closed() {
         let error = resolve_active(&ProjectTabs::new()).unwrap_err();
-        assert_eq!(error, "No project is selected; choose a project first.");
+        assert_eq!(error, "No project is selected.");
         assert!(
             !error.to_ascii_lowercase().contains("tab"),
             "a missing tab must never be reported as a prerequisite"

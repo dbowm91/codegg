@@ -183,17 +183,17 @@ fn handle_routed_event(app: &mut App, event: AppEvent) -> bool {
             if matches!(kind, InactiveSummaryKind::PendingPermission) {
                 let active_id = app.project_tabs.active_tab_id().cloned();
                 if Some(&tab_id) != active_id.as_ref() {
-                    app.messages_state.toasts.info(
-                        "Permission request in inactive project; switch to that tab to respond.",
-                    );
+                    app.messages_state
+                        .toasts
+                        .info("Permission request in inactive project.");
                 }
             }
             if matches!(kind, InactiveSummaryKind::PendingQuestion) {
                 let active_id = app.project_tabs.active_tab_id().cloned();
                 if Some(&tab_id) != active_id.as_ref() {
-                    app.messages_state.toasts.info(
-                        "Question pending in inactive project; switch to that tab to answer.",
-                    );
+                    app.messages_state
+                        .toasts
+                        .info("Question pending in inactive project.");
                 }
             }
             true
@@ -215,8 +215,7 @@ fn handle_routed_event(app: &mut App, event: AppEvent) -> bool {
                         .map(|p| format!("{tool} ({p})"))
                         .unwrap_or_else(|| tool.clone());
                     app.messages_state.toasts.warning(&format!(
-                        "Approval request for {target} could not be routed to an open \
-                         tab; answering it requires reopening that session."
+                        "Approval request for {target} could not be routed to an open tab."
                     ));
                     surfaced = true;
                 }

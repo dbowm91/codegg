@@ -138,7 +138,7 @@ pub(crate) fn dispatch_security_review(app: &mut App, argument: &str) {
     if app.security_review_running.is_some() {
         app.messages_state
             .toasts
-            .warning("Security review already running. Wait for it to finish or cancel it.");
+            .warning("Security review already running");
         return;
     }
 
@@ -207,7 +207,7 @@ pub(crate) fn dispatch_security_review_show(app: &mut App) {
     } else {
         app.messages_state
             .toasts
-            .warning("No security review result available yet. Run /security-review first.");
+            .warning("No security review result available yet");
     }
 }
 
