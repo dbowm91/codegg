@@ -53,33 +53,15 @@ pub enum HelpMode {
 
 /// How the help box was opened.
 ///
-/// The route, not the mode, decides whether `y` is a verb here: the copy
-/// gesture belongs to the box the `space` chord opens, and to no other box.
-/// A `/help` box starts in Insert and `Esc` moves it to Normal, so a
-/// mode-only rule would make `y` copy in a box that must not copy; and a
-/// `space`-opened box moves to Insert with `Enter`, where `y` must stay a
-/// filter character. The mode is a *consequence* of the route, not a
-/// substitute for it.
-///
-/// The route lives here, beside the help's **content**, because it selects
-/// content as well as behaviour: the chord route's box lists the copy
-/// gesture, and the command route's box does not.
+/// The help box has one route since ADR-0100: `?`, `/help` and the docked
+/// help panel all open the same read-only box. The composer's copy verb lives
+/// in the composer's contextual space menu, so the old chord route that
+/// carried `y copy selection` is retired.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpRoute {
-    /// The composer's help chord — `space` (and `?`, which opens the same box
-    /// from the same Normal-mode chord position). This box owns the copy
-    /// gesture.
-    Chord,
-    /// The app's help — the `/help` command, and the docked help panel. It
-    /// lists the keys; it never copies.
+    /// The app's help — `?`, the `/help` command, and the docked help panel.
+    /// It lists the keys; it never copies.
     Command,
-}
-
-impl HelpRoute {
-    /// Whether this route's box owns the copy gesture.
-    pub fn owns_copy(self) -> bool {
-        matches!(self, HelpRoute::Chord)
-    }
 }
 
 /// A single help entry describing a keybinding.
@@ -888,9 +870,9 @@ fn default_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> 
         ),
         InputAction::RetryTranscriptFollow,
     );
-    // Normal-mode space opens help (the `/help` affordance). Insert mode is
-    // unaffected: bare printable keys remain prompt text there.
-    map.insert((KeyModifiers::NONE, KeyCode::Char(' ')), InputAction::Help);
+    // Bare space is the contextual space menu's toggle, resolved by the App
+    // before the binding map: it is not an `InputAction`. Insert mode keeps
+    // space as text.
     // ── Chord-selection contract ────────────────────────────────────────
     //
     // Multi-modifier chords must be built from `{CONTROL, ALT}` only: a bare
@@ -1165,13 +1147,9 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         (KeyModifiers::NONE, KeyCode::Char('g')),
         InputAction::GoToTop,
     );
-    // Sidebar focus in Normal mode. The Insert map already binds `Space`, but
-    // the vim map did not, so sidebar focus was unreachable whenever
-    // `vim_mode=true` even though the help advertised it unconditionally.
-    map.insert((KeyModifiers::NONE, KeyCode::Char(' ')), InputAction::Help);
-    // Sidebar focus keeps a reachable chord now that space is help. See the
-    // CONTROL|ALT chord contract in `default_bindings_internal` for why this
-    // is not `Ctrl+Alt+S`.
+    // Sidebar focus keeps a reachable chord. See the CONTROL|ALT chord
+    // contract in `default_bindings_internal` for why this is not
+    // `Ctrl+Alt+S`.
     map.insert(
         (
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -1411,12 +1389,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
             condition: None,
         },
         HelpEntry {
-            mode: HelpMode::Normal,
-            key: "Space",
-            action: "Show help",
-            condition: None,
-        },
-        HelpEntry {
             mode: HelpMode::Insert,
             key: "Ctrl+Alt+S",
             action: "Focus sidebar",
@@ -1579,7 +1551,7 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         HelpEntry {
             mode: HelpMode::Normal,
             key: "Space",
-            action: "Show help",
+            action: "Open or close the contextual space menu",
             condition: None,
         },
         HelpEntry {
@@ -2116,37 +2088,14 @@ fn composer_help_entries() -> Vec<HelpEntry> {
         .collect()
 }
 
-/// The help's route-dependent rows.
-///
-/// The copy gesture is the **second step of the `space` chord**, and only the
-/// box the `space` chord opens performs it. The `/help` command's box does
-/// not list it: there `y` is a filter character, and listing it would teach a
-/// gesture that does nothing.
-///
-/// The composer's own verbs are **not** here — they are documentation, and a
-/// user who opens `/help` is exactly the user who needs to know what `w`
-/// does. Only the `y` **verb** is route-dependent, because only the `y` verb
-/// is *performed* by a route.
-fn route_help_entries(route: HelpRoute) -> Vec<HelpEntry> {
-    if !route.owns_copy() {
-        return Vec::new();
-    }
-    vec![HelpEntry {
-        mode: HelpMode::Normal,
-        key: "space+y",
-        action: "Copy the composer's selection",
-        condition: None,
-    }]
-}
-
 /// The help entries for a mode and a route.
 ///
-/// The route's rows are appended after the route-independent ones, so the
-/// copy gesture reads as the last thing the chord route's box teaches.
-pub fn help_entries_for_mode_and_route(mode: HelpMode, route: HelpRoute) -> Vec<HelpEntry> {
+/// ADR-0100 retired the route-dependent copy row: the composer's copy verb is
+/// reached through the composer's contextual space menu, and every help box
+/// lists the same route-independent entries.
+pub fn help_entries_for_mode_and_route(mode: HelpMode, _route: HelpRoute) -> Vec<HelpEntry> {
     default_help_entries()
         .into_iter()
-        .chain(route_help_entries(route))
         .filter(|entry| entry.mode == mode)
         .collect()
 }
@@ -2163,13 +2112,10 @@ pub fn help_entries_for_mode(mode: HelpMode) -> Vec<HelpEntry> {
 ///
 /// When `vim_mode` is true, normal-mode entries include vim-specific bindings.
 /// The `active_mode` parameter determines which section is shown first/prominently.
-/// The `route` parameter selects the **route-dependent** rows: the copy
-/// gesture belongs to the chord route's box and to no other.
-pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, route: HelpRoute) -> Vec<String> {
-    let all_entries: Vec<HelpEntry> = default_help_entries()
-        .into_iter()
-        .chain(route_help_entries(route))
-        .collect();
+/// The `route` parameter is retained for the dialog's open-request type;
+/// every route now lists the same entries.
+pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, _route: HelpRoute) -> Vec<String> {
+    let all_entries: Vec<HelpEntry> = default_help_entries();
     let mut lines = Vec::new();
 
     // Helper to format a section
@@ -2696,23 +2642,38 @@ mod tests {
     }
 
     #[test]
-    fn normal_space_opens_help_and_insert_space_remains_text() {
-        let key = make_key(KeyCode::Char(' '), KeyModifiers::NONE);
+    fn space_is_not_help_and_question_mark_remains_help() {
+        let space = make_key(KeyCode::Char(' '), KeyModifiers::NONE);
+        for mode in [InputMode::Normal, InputMode::Insert] {
+            assert_ne!(
+                handle_key_with_bindings(space, None, mode),
+                Some(InputAction::Help),
+                "bare space must never open help in {mode:?}"
+            );
+        }
         assert_eq!(
-            handle_key_with_bindings(key, None, InputMode::Normal),
-            Some(InputAction::Help)
+            handle_key_with_bindings(space, None, InputMode::Insert),
+            Some(InputAction::Char(' ')),
+            "space remains text in Insert"
+        );
+        let question = make_key(KeyCode::Char('?'), KeyModifiers::NONE);
+        assert_eq!(
+            handle_key_with_bindings(question, None, InputMode::Normal),
+            Some(InputAction::Help),
+            "? remains help in Normal mode"
         );
         assert_eq!(
-            handle_key_with_bindings(key, None, InputMode::Insert),
-            Some(InputAction::Char(' '))
+            handle_key_with_bindings(question, None, InputMode::Insert),
+            Some(InputAction::Char('?')),
+            "? is text in Insert mode"
         );
     }
 
     #[test]
     fn sidebar_focus_keeps_a_reachable_chord() {
-        // Space moved to help, so focus must stay reachable on a chord that
-        // does not collide with a terminal control character — or with the
-        // bare-Ctrl twin, which is why this is Ctrl+Alt+S.
+        // Focus must stay reachable on a chord that does not collide with a
+        // terminal control character — or with the bare-Ctrl twin, which is
+        // why this is Ctrl+Alt+S.
         let key = make_key(
             KeyCode::Char('s'),
             KeyModifiers::CONTROL | KeyModifiers::ALT,
@@ -3101,6 +3062,12 @@ mod tests {
                     // audited against the claim table instead, by
                     // `every_claimed_composer_letter_has_a_help_row`.
                     if mode == HelpMode::Normal && composer_claims_key(modifiers, code) {
+                        continue;
+                    }
+                    // Space toggles the contextual space menu at the App
+                    // layer, before the binding map, and is deliberately not
+                    // an `InputAction` (ADR-0100).
+                    if mode == HelpMode::Normal && code == KeyCode::Char(' ') {
                         continue;
                     }
                     // Terminals differ in how they report an uppercase letter:

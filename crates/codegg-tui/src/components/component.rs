@@ -109,11 +109,22 @@ pub trait Component: Send + Any + AsAny {
     fn docks_as_viewer(&self) -> bool {
         false
     }
+    /// Whether this box inserts a bare space as text right now.
+    ///
+    /// The app-level space menu yields to an active input field: Insert mode
+    /// and filter fields keep their space character instead of opening the
+    /// menu.
+    fn claims_space_text(&self) -> bool {
+        matches!(
+            self.dialog_esc_disposition(),
+            DialogEscDisposition::PreserveInsert
+        )
+    }
     /// Authoritative structured keymap row; override this, not `keymap_hint`.
     fn keymap_hint_line(&self) -> Option<HintLine> {
         None
     }
-    /// Render `keymap_hint_line` for the host's shared hint row.
+    /// Render `keymap_hint_line` for the host's contextual space menu.
     fn keymap_hint(&self) -> Option<String> {
         self.keymap_hint_line().map(|line| line.render(0))
     }

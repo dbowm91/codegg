@@ -24,6 +24,7 @@ pub mod routing;
 pub mod session;
 pub mod session_work;
 pub mod snapshot;
+pub mod space_menu;
 pub mod subagent_addressee;
 pub mod subagents;
 pub mod tasks;
@@ -85,6 +86,7 @@ pub use routing::{
     UiRouteToken, MAX_TAB_HEALTH_SUMMARY_LEN, MAX_TAB_LAST_ERROR_LEN, MAX_TAB_UNREAD_DISPLAY,
 };
 pub use session::{RunningTool, SessionState};
+pub use space_menu::{SpaceMenuContext, SpaceMenuSource, SpaceMenuState};
 pub use subagent_addressee::{
     reconcile_addressee, SubagentAddressee, MAX_ADDRESSED_DESCRIPTION_CHARS,
 };

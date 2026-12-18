@@ -63,25 +63,16 @@ fn buffer_text(buf: &Buffer) -> String {
         .join("\n")
 }
 
-/// Text of the row directly above the composer.
+/// Text of the footer row, where the always-visible status notices live.
 ///
-/// The main buffer's one situational surface: the latched turn failure and
-/// the exit confirmations live there, and a panel's keymap is advertised
-/// there too. A toast has its own planned strip, so this reads the row
-/// itself rather than inferring the hint from buffer-wide text.
-///
-/// The row directly **above** the input box.
-///
-/// The prompt chunk is carved in this order: the hint line, then the todo
-/// strip, then the tasks overlay, and the input box gets what is left. With no
-/// todos and no overlay open — the default in these tests — the row above the
-/// input box is the hint line.
-fn hint_row_text(app: &App, buf: &Buffer) -> String {
-    let prompt = app.frame_plan.prompt;
-    if prompt.y == 0 {
-        return String::new();
-    }
-    let y = prompt.y - 1;
+/// The composer hint row was removed (ADR-0100): latched turn failures,
+/// pending shell asks, armed exits and resize mode are footer notices and
+/// menu entries now. A toast has its own strip, so reading the footer row
+/// itself keeps a toast from satisfying the fact's assertion.
+fn footer_text(buf: &Buffer) -> String {
+    // The frame reserves its bottom-border row below the pane, and
+    // `finish_render` paints that edge last, so the footer is the row above it.
+    let y = buf.area.height.saturating_sub(2);
     (0..buf.area.width)
         .map(|x| buf[(x, y)].symbol())
         .collect::<String>()
@@ -209,33 +200,211 @@ fn a_click_cancels_rather_than_copying_one_character() {
 
 #[test]
 fn the_main_buffer_reserves_no_status_row() {
-    // The working strip is gone. Its status row read `idle` for most of the
-    // buffer's life and spent a row of vertical space to say it; the task
-    // state it carried now lives in the `Ctrl+T` tasks overlay, and the row
-    // above the composer is the buffer's one *situational* surface.
+    // The working strip and the hint row are gone. The task state now lives
+    // in the `Ctrl+T` tasks overlay, and nothing is reserved between the
+    // transcript and the input box.
     let mut app = test_app();
     app.session_state.session_status = SessionStatus::Working;
     let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
+    let text = buffer_text(&buffer);
 
     assert!(
-        !row.contains("idle"),
-        "the buffer must not carry an idle indicator any more:\n{row}"
+        !text.contains("idle"),
+        "the buffer must not carry an idle indicator any more:\n{text}"
     );
     assert!(
-        !row.contains("awaiting"),
-        "the wait for delegated work is the overlay's business, not a row here:\n{row}"
+        !text.contains("awaiting your approval"),
+        "the wait for delegated work is the overlay's business, not a row here:\n{text}"
     );
-    // The row above the composer is the hint line, and it is the *only*
-    // thing between the transcript and the input.
+    // With no hint row or status row reserved, the input box starts directly
+    // below the transcript.
     let prompt = app.frame_plan.prompt;
     let viewport = app.frame_plan.viewport;
-    assert!(
-        prompt.y > viewport.y + viewport.height,
-        "the prompt chunk must start below the transcript: {prompt:?} {viewport:?}"
+    assert_eq!(
+        prompt.y,
+        viewport.y + viewport.height,
+        "the prompt chunk must start directly below the transcript: {prompt:?} {viewport:?}"
     );
 }
 
+/// No composer hint row is reserved or painted in either mode on the main
+/// routes (ADR-0100): the input starts directly below the transcript and the
+/// old hint text never appears.
+#[test]
+fn no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route() {
+    for route in [
+        codegg_tui::route::Route::Home,
+        codegg_tui::route::Route::Session("session-no-hint".into()),
+        codegg_tui::route::Route::Workspace,
+        codegg_tui::route::Route::Editor,
+    ] {
+        for mode in [
+            codegg_tui::input::InputMode::Normal,
+            codegg_tui::input::InputMode::Insert,
+        ] {
+            let mut app = test_app();
+            app.ui_state.routes.navigate_to(route.clone());
+            app.ui_state.input_mode = mode;
+            app.session_state.session_status = SessionStatus::Working;
+            let buffer = render_to_buffer(&mut app, 100, 30);
+            let text = buffer_text(&buffer);
+            assert!(
+                !text.contains("space help"),
+                "a space-help hint must not paint on {route:?} in {mode:?}: {text}"
+            );
+            assert!(
+                !text.contains("Esc normal"),
+                "an Esc-normal hint must not paint on {route:?} in {mode:?}: {text}"
+            );
+            let prompt = app.frame_plan.prompt;
+            let viewport = app.frame_plan.viewport;
+            assert_eq!(
+                prompt.y,
+                viewport.y + viewport.height,
+                "no row may be reserved between transcript and input on {route:?} in {mode:?}: {prompt:?} {viewport:?}"
+            );
+        }
+    }
+}
+
+/// The footer carries the safety facts that used to sit on the hint row, and
+/// clearing a state clears its notice — no fact lives only inside the closed menu.
+#[test]
+fn the_footer_carries_the_safety_facts_the_hint_row_used_to_hold() {
+    use codegg::protocol::core::{ProjectAgentTrustState, UserPromptQueueEntryDto};
+    use codegg_tui::chat_browser::{input_hints, ChatComposeSeed};
+
+    fn session_app() -> App {
+        let mut app = test_app();
+        app.ui_state
+            .routes
+            .navigate_to(codegg_tui::route::Route::Session("s1".into()));
+        app.ui_state.input_mode = codegg_tui::input::InputMode::Normal;
+        app
+    }
+
+    let mut app = session_app();
+    app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("press q again to quit"),
+        "the armed exit must stay visible in the footer: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.panel_host.set_resizing(true);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("RESIZE LLM"),
+        "resize mode must stay visible: {footer:?}"
+    );
+    assert!(
+        footer.contains("Esc/Enter exit"),
+        "resize mode must name how to leave: {footer:?}"
+    );
+    app.panel_host.set_resizing(false);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        !footer.contains("RESIZE LLM"),
+        "clearing resize mode must clear its footer notice: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.session_state
+        .user_prompt_queue
+        .push(UserPromptQueueEntryDto {
+            id: "queued-1".into(),
+            ordinal: 0,
+            text: "next".into(),
+            text_bytes: 4,
+            status: "queued".into(),
+            created_at_ms: 0,
+            expires_at_ms: 0,
+            run_at_ms: None,
+        });
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("1 queued"),
+        "a queued prompt must stay visible: {footer:?}"
+    );
+    app.session_state.user_prompt_queue.clear();
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        !footer.contains("1 queued"),
+        "clearing the queue must clear its footer notice: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.dialog_state.project_agent_trust_state = Some(ProjectAgentTrustState::Denied);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("agents blocked in this project"),
+        "blocked agents must stay visible: {footer:?}"
+    );
+    app.dialog_state.project_agent_trust_state = None;
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        !footer.contains("agents blocked"),
+        "clearing trust state must clear its footer notice: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.prompt_state.pending_shell_ask = Some(7);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("Enter ask about shell run 7") && footer.contains("Esc cancel"),
+        "a pending shell ask must stay visible: {footer:?}"
+    );
+
+    let mut app = session_app();
+    app.session_state.session_status = SessionStatus::Working;
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("stop agent"),
+        "a working turn must name its stop control: {footer:?}"
+    );
+    app.session_state.session_status = SessionStatus::Idle;
+    app.session_state.stopped_turn = true;
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("start agent"),
+        "a stopped turn must name its start control: {footer:?}"
+    );
+
+    let mut app = session_app();
+    let seed = ChatComposeSeed {
+        reply_to: Some("m1".into()),
+        ..Default::default()
+    };
+    let expected = input_hints(&seed).render(0);
+    assert!(!expected.is_empty(), "the reply seed must produce a hint");
+    app.prompt_state.chat_seed = Some(seed);
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains(expected.as_str()),
+        "an armed chat seed must stay visible: {footer:?} expected {expected:?}"
+    );
+
+    let mut app = session_app();
+    app.session_state.last_error = Some("model stream ended unexpectedly".to_string());
+    let buffer = render_to_buffer(&mut app, 200, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("model stream ended unexpectedly"),
+        "a latched failure must stay visible: {footer:?}"
+    );
+}
 #[test]
 fn the_composer_does_not_move_between_session_states() {
     // The strip's height used to be subtracted from the transcript viewport, so
@@ -278,19 +447,15 @@ fn an_idle_buffer_says_nothing_about_the_turn_state() {
     let mut app = test_app();
     app.session_state.session_status = SessionStatus::Idle;
     let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
+    let footer = footer_text(&buffer);
 
     assert!(
-        !row.contains("idle"),
-        "the buffer must not carry an idle indicator any more:\n{row}"
+        !footer.contains("working"),
+        "an idle session must never claim to be working:\n{footer}"
     );
     assert!(
-        !row.contains("working"),
-        "an idle session must never claim to be working:\n{row}"
-    );
-    assert!(
-        !row.contains("stop"),
-        "an idle session must not advertise a stop key it cannot honour:\n{row}"
+        !footer.contains("stop agent"),
+        "an idle session must not advertise a stop key it cannot honour:\n{footer}"
     );
 }
 
@@ -316,13 +481,13 @@ fn a_failed_turn_keeps_saying_why_until_the_agent_resumes() {
 
     // The reason must be readable from the main buffer alone. A toast is the
     // notification; this is the record, and it is the only surface that survives
-    // long enough to be read after the fact. Read from the row above the
-    // composer so a toast that happens to be on screen cannot satisfy this.
-    let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
+    // long enough to be read after the fact. Read from the footer row so a
+    // toast that happens to be on screen cannot satisfy this.
+    let buffer = render_to_buffer(&mut app, 240, 30);
+    let footer = footer_text(&buffer);
     assert!(
-        row.contains("529 overloaded"),
-        "the failure reason must stay on screen:\n{row}"
+        footer.contains("529 overloaded"),
+        "the failure reason must stay on screen:\n{footer}"
     );
     assert_eq!(
         app.session_state.last_error.as_deref(),
@@ -339,8 +504,8 @@ fn a_failed_turn_keeps_saying_why_until_the_agent_resumes() {
         app.session_state.last_error, None,
         "a resumed agent must stop reporting the previous failure"
     );
-    let buffer = render_to_buffer(&mut app, 100, 30);
-    let resumed = hint_row_text(&app, &buffer);
+    let buffer = render_to_buffer(&mut app, 240, 30);
+    let resumed = footer_text(&buffer);
     assert!(
         !resumed.contains("529 overloaded"),
         "a resumed agent must not keep reporting the previous failure:\n{resumed}"
@@ -358,13 +523,16 @@ fn an_error_outranks_a_running_phase_so_the_reason_is_never_buried() {
     app.session_state.session_status = SessionStatus::Working;
     app.report_turn_error("Agent error: provider error: 429 rate_limit");
 
-    let buffer = render_to_buffer(&mut app, 100, 30);
-    let row = hint_row_text(&app, &buffer);
-    assert!(row.contains("429 rate_limit"), "reason must show:\n{row}");
+    let buffer = render_to_buffer(&mut app, 240, 30);
+    let footer = footer_text(&buffer);
+    assert!(
+        footer.contains("429 rate_limit"),
+        "reason must show:\n{footer}"
+    );
     // A spinner beside a failure would claim work is still progressing.
     assert!(
-        !row.contains('⠋') && !row.contains('⠙') && !row.contains('⠹'),
-        "a latched failure must not animate as though work continues:\n{row}"
+        !footer.contains('⠋') && !footer.contains('⠙') && !footer.contains('⠹'),
+        "a latched failure must not animate as though work continues:\n{footer}"
     );
 }
 
@@ -1157,9 +1325,9 @@ fn a_pending_shell_ask_arms_the_composer_badge_placeholder_and_hint() {
     let mut app = test_app();
     app.prompt_state.pending_shell_ask = Some(7);
 
-    let buffer = render_to_buffer(&mut app, 100, 30);
+    let buffer = render_to_buffer(&mut app, 200, 30);
     let text = buffer_text(&buffer);
-    let hint = hint_row_text(&app, &buffer);
+    let footer = footer_text(&buffer);
 
     assert!(
         text.contains("ASK #7"),
@@ -1170,12 +1338,12 @@ fn a_pending_shell_ask_arms_the_composer_badge_placeholder_and_hint() {
         "the empty composer must say what the next submission asks. Rendered:\n{text}"
     );
     assert!(
-        hint.contains("Enter ask about shell run 7"),
-        "the row above the composer must state what Enter does: {hint:?}"
+        footer.contains("Enter ask about shell run 7"),
+        "the footer must state what Enter does: {footer:?}"
     );
     assert!(
-        hint.contains("Esc cancel"),
-        "the hint must name the cancel key: {hint:?}"
+        footer.contains("Esc cancel"),
+        "the notice must name the cancel key: {footer:?}"
     );
     assert!(
         app.messages_state.toasts.is_empty(),

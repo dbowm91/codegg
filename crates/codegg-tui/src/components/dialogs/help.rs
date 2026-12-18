@@ -1,22 +1,11 @@
 //! The help box.
 //!
-//! # The route, and why it is not the mode
+//! # One read-only route
 //!
-//! ADR-0042 part 7 gives the copy gesture to this box: `space` opens the
-//! composer's help, and `y` in that box copies the composer's selection to
-//! the system clipboard. The `/help` command's box does **not** carry the
-//! verb — it is opened to type a query, and `y` there is a filter character.
-//!
-//! The obvious discriminator is the **mode**, and it is not enough. A
-//! `/help` box starts in Insert and `Esc` moves it to Normal
-//! ([`HelpDialog::handle_key`]), so a mode-only rule would make `y` copy in a
-//! box that must not copy. A `space`-opened box can be switched to Insert
-//! with `Enter`, where `y` must stay a filter character. The mode is a
-//! *consequence* of the route, not a substitute for it.
-//!
-//! So the route is carried **into** the widget with the open request
-//! ([`HelpRoute`]), and the widget never infers it. One gesture, one owner:
-//! the copy verb belongs to the composer's help and to no other surface.
+//! ADR-0100 retired the chord-opened copy route: `?`, `/help` and the docked
+//! panel all open the same read-only box, and the composer's copy verb lives
+//! in the composer's contextual space menu. The route type remains on the
+//! open request for the dialog map, with a single `Command` variant.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -94,19 +83,12 @@ pub struct HelpDialog {
     scroll: usize,
     /// Whether the filter currently has the keyboard.
     mode: InputMode,
-    /// How this box was opened.
-    ///
-    /// Carried in with the open request, because the copy gesture belongs to
-    /// the composer's help and to no other box — and the mode cannot say
-    /// which box this is. See the module docs.
+    /// How this box was opened. ADR-0100 leaves one read-only route.
     route: HelpRoute,
     /// The configuration the content was built from.
     ///
-    /// The route selects **content** as well as behaviour — the chord route's
-    /// box lists the copy gesture and the command route's box does not — so a
-    /// route change has to rebuild the content rather than only relabel it.
-    /// The two are kept so the rebuild uses the same configuration the first
-    /// build did.
+    /// The configuration the content was built from is kept so a route change
+    /// rebuilds the content rather than only relabelling it.
     vim_mode: bool,
     /// The mode the content was built around: the section listed first, and
     /// the mode the filter starts in.
@@ -160,10 +142,7 @@ impl HelpDialog {
             InputMode::Insert => HelpMode::Insert,
             InputMode::Normal => HelpMode::Normal,
         };
-        // The default route is the one that **cannot** copy, so a box built
-        // without a route — the pre-rendered constructor, the docked panel —
-        // is inert rather than armed. `with_route` rebuilds the content when
-        // the route does change.
+        // One read-only route since ADR-0100: the box never copies.
         let route = HelpRoute::Command;
         let help_lines = build_help_lines(vim_mode, active_mode, route);
         let rows = searchable_help_rows(vim_mode, active_mode, route);
@@ -180,19 +159,9 @@ impl HelpDialog {
         }
     }
 
-    /// Mark this box as the composer's help chord.
-    ///
-    /// The builder exists because the route is a property of the *open
-    /// request*, and the request is what carries it: the app's
-    /// `open_dialog(Dialog::Help(route))` has to name a route, so a call
-    /// site cannot forget one. The docked help panel and the pre-rendered
-    /// constructor are the app's help and keep the default route.
+    /// Set the box's open route (one read-only route since ADR-0100).
     pub fn with_route(mut self, route: HelpRoute) -> Self {
         self.route = route;
-        // The route selects **content** as well as behaviour: the chord
-        // route's box lists the copy gesture and the command route's box does
-        // not. Relabelling the box without rebuilding its content would leave
-        // the chord route teaching a gesture it does not have.
         self.help_lines = build_help_lines(self.vim_mode, self.active_mode, self.route);
         self.rows = searchable_help_rows(self.vim_mode, self.active_mode, self.route);
         self
@@ -437,21 +406,6 @@ impl Component for HelpDialog {
             }
             KeyCode::Char('i') | KeyCode::Char('a') if self.mode == InputMode::Normal => {
                 self.mode = InputMode::Insert;
-            }
-            // The copy gesture. ADR-0042 part 7: `y` in the box the `space`
-            // chord opened copies the composer's selection to the system
-            // clipboard.
-            //
-            // The **route** decides, not the mode. A `/help` box reaches
-            // Normal with `Esc` — where a mode-only rule would make `y` copy
-            // in a box that must not copy — and a `space` box reaches Insert
-            // with `Enter`, where `y` must stay a filter character.
-            //
-            // It **returns** the message rather than copying. The focused
-            // component is a clone of the dialog, and a clone cannot reach
-            // the app's composer; the app performs the copy.
-            KeyCode::Char('y') if self.mode == InputMode::Normal && self.route.owns_copy() => {
-                return Some(TuiMsg::CopyComposerSelection);
             }
             // `j`/`k` are navigation *only* in Normal. While Insert is live
             // they have to be typeable so `help` itself can be searched for.
@@ -1078,54 +1032,33 @@ mod tests {
         );
     }
 
-    // ── The route, and the copy gesture ──────────────────────────────────
+    // ── The read-only help box ────────────────────────────────────────────
 
-    /// The composer's help chord, in Normal mode — where the copy verb lives.
-    fn chord_dialog(mode: InputMode) -> HelpDialog {
-        HelpDialog::new_with_mode(Arc::new(Theme::dark()), false, mode).with_route(HelpRoute::Chord)
-    }
-
-    /// The app's help — the `/help` command, and the docked panel.
     fn command_dialog(mode: InputMode) -> HelpDialog {
         HelpDialog::new_with_mode(Arc::new(Theme::dark()), false, mode)
             .with_route(HelpRoute::Command)
     }
 
     #[test]
-    fn the_chord_route_copies_in_normal_mode() {
-        let mut d = chord_dialog(InputMode::Normal);
-        let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(
-            matches!(msg, Some(TuiMsg::CopyComposerSelection)),
-            "the composer's help box must offer the copy gesture"
-        );
-    }
-
-    #[test]
-    fn the_command_route_never_copies_even_in_normal_mode() {
+    fn the_help_box_never_copies_in_normal_mode() {
         let mut d = command_dialog(InputMode::Normal);
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(msg.is_none(), "the `/help` box must not copy");
+        assert!(msg.is_none(), "the help box must not copy after ADR-0100");
     }
 
     #[test]
-    fn a_command_route_box_that_esc_reaches_normal_still_does_not_copy() {
-        // The case the mode alone cannot answer: a `/help` box starts in
-        // Insert, and `Esc` moves it to Normal — where a mode-only rule
-        // would make `y` copy in a box that must not copy.
+    fn a_help_box_that_esc_reaches_normal_still_does_not_copy() {
         let mut d = command_dialog(InputMode::Insert);
         d.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(d.input_mode(), InputMode::Normal);
 
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
-        assert!(msg.is_none(), "a `/help` box must not copy");
+        assert!(msg.is_none(), "a help box must not copy");
     }
 
     #[test]
-    fn a_chord_route_box_in_insert_mode_filters_instead_of_copying() {
-        // The mirror image: a `space`-opened box can be switched to Insert
-        // with `Enter`, and `y` there is a filter character.
-        let mut d = chord_dialog(InputMode::Insert);
+    fn a_help_box_in_insert_mode_filters_y_instead_of_copying() {
+        let mut d = command_dialog(InputMode::Insert);
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
         assert!(msg.is_none(), "Insert mode filters; it does not copy");
         assert_eq!(d.query(), "y");
@@ -1133,8 +1066,6 @@ mod tests {
 
     #[test]
     fn the_default_route_never_copies() {
-        // A box built without a route — the pre-rendered constructor, or the
-        // docked panel — must not offer the copy gesture.
         let mut d = HelpDialog::new(Arc::new(Theme::dark()), vec!["a".to_string()]);
         assert_eq!(d.route(), HelpRoute::Command);
         let msg = d.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));

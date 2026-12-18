@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19658
+ceiling = 19669
 banked_on = "2026-12-18"
-banked_at = "4175d8fbe667f7cdba6216c57ae6a6201fa37e7b"
-reason = "M006 central dialog mapping adds exhaustive conversion, HelpRoute, agents, Control/Team docking, Queue non-docking, registered-panel, focus-stack and App docking tests; the incomplete round-trip test was retired."
+banked_at = "26ad9ae6fe70e2601168ec15300a42163021987d"
+reason = "M001 contextual space menu shared renderer, state and dispatch tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

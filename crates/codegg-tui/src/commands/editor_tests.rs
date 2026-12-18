@@ -7953,6 +7953,10 @@ async fn space_q_a_runs_the_inline_generation_command() {
 }
 
 /// A configured menu binds a key the shipped defaults do not.
+///
+/// Driven through `App::on_key`, because the shared overlay is the visible
+/// authority now: each level of the configured menu must render its own
+/// entries and running the leaf must close it.
 #[tokio::test]
 async fn a_configured_menu_binds_a_command_the_defaults_do_not() {
     let (state, _daemon) = opened_writer("hello").await;
@@ -7963,19 +7967,84 @@ async fn a_configured_menu_binds_a_command_the_defaults_do_not() {
     let mut keymap = crate::editor_keymap::EditorKeymap::defaults();
     keymap.apply(&config);
     app.editor_state.keymap = keymap;
-    assert!(handle_editor_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE)
-    ));
-    assert!(handle_editor_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)
-    ));
-    assert!(handle_editor_key(
-        &mut app,
-        KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE)
-    ));
+    app.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+    let root = app
+        .space_menu_view()
+        .expect("space opens the shared overlay on the editor menu");
+    assert!(
+        root.entries
+            .iter()
+            .any(|entry| entry.key == "q" && entry.label == "the q menu" && entry.is_menu),
+        "the shared overlay must show the configured q submenu: {root:?}"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+    let nested = app
+        .space_menu_view()
+        .expect("q opens the configured submenu in the shared overlay");
+    assert!(
+        nested.path.contains('q'),
+        "the nested title names its path: {:?}",
+        nested.path
+    );
+    assert!(
+        nested
+            .entries
+            .iter()
+            .any(|entry| entry.key == "b" && entry.available),
+        "the configured submenu binds its own command: {nested:?}"
+    );
+    app.on_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
     assert!(app.editor_state.inline_assist.is_field_open());
+    assert!(
+        app.space_menu_view().is_none(),
+        "running the leaf closes the shared overlay"
+    );
+    assert_eq!(
+        prefix_on_app(&app),
+        EditorPrefix::Idle,
+        "the prefix disarms with the closed menu"
+    );
+}
+
+/// The editor's shared space menu closes on the same key that opened it,
+/// and `Esc` closes it before any other Escape handling.
+#[tokio::test]
+async fn the_editor_space_menu_toggles_closed_on_space_and_esc() {
+    let (state, _daemon) = opened_writer("hello").await;
+    let mut app = app_on_the_editor_route(state).await;
+    let space = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE);
+    app.on_key(space);
+    let opening = app
+        .space_menu_view()
+        .expect("space opens the shared menu on the editor");
+    assert_eq!(opening.path, "Space");
+    assert!(
+        opening
+            .entries
+            .iter()
+            .any(|entry| entry.key == "q" && entry.is_menu),
+        "the editor menu comes from the configured keymap: {opening:?}"
+    );
+    assert_eq!(prefix_on_app(&app), EditorPrefix::Space);
+    app.on_key(space);
+    assert!(app.space_menu_view().is_none(), "a second space closes it");
+    assert_eq!(prefix_on_app(&app), EditorPrefix::Idle);
+    assert_eq!(editor_text(&app.editor_state), "hello");
+
+    app.on_key(space);
+    assert!(app.space_menu_view().is_some());
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(
+        app.space_menu_view().is_none(),
+        "Esc closes the open menu before the mode step"
+    );
+    assert_eq!(
+        prefix_on_app(&app),
+        EditorPrefix::Idle,
+        "Esc disarms the editor prefix with the menu"
+    );
+    assert_eq!(editor_text(&app.editor_state), "hello");
+    assert_eq!(app.ui_state.input_mode, InputMode::Normal);
 }
 
 /// Bind the active tab to a canonical project/workspace with `root`.

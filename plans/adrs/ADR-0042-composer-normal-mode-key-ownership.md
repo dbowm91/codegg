@@ -13,6 +13,11 @@ composer now word-wraps. See
 [§ Amendment: the wrapped visual row](#amendment-the-wrapped-visual-row).
 The original Decision text is unchanged; the amendment is appended.
 
+Superseded in part: 2026-12-18 — Decision part 7 and the 2026-10-19 space-chord
+amendment are superseded by
+`plans/adrs/ADR-0100-contextual-space-menu-replaces-composer-hint-row.md`;
+all other parts remain in force and the original text below is unchanged.
+
 Decision owners: project maintainers
 
 Related specification sections:

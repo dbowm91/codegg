@@ -66,6 +66,39 @@ pub enum Emphasis {
     Muted,
 }
 
+/// An always-visible fact moved off the removed composer hint row.
+///
+/// Notices are not part of the persisted status-line selection: they are
+/// safety and turn facts that must stay visible in every configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusNotice {
+    pub text: String,
+    pub emphasis: Emphasis,
+}
+
+impl StatusNotice {
+    pub fn warn(text: String) -> Self {
+        Self {
+            text,
+            emphasis: Emphasis::Warn,
+        }
+    }
+
+    pub fn muted(text: String) -> Self {
+        Self {
+            text,
+            emphasis: Emphasis::Muted,
+        }
+    }
+
+    pub fn error(text: String) -> Self {
+        Self {
+            text,
+            emphasis: Emphasis::Error,
+        }
+    }
+}
+
 /// One painted fragment of the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedSegment {
@@ -328,6 +361,8 @@ pub enum StatusKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusFacts {
     pub status: StatusKind,
+    /// Always-visible facts that are independent of the persisted selection.
+    pub notices: Vec<StatusNotice>,
     pub project: Option<String>,
     pub cwd: Option<String>,
     pub agent: Option<String>,
@@ -360,6 +395,7 @@ impl StatusFacts {
     pub fn empty() -> Self {
         Self {
             status: StatusKind::Idle,
+            notices: Vec::new(),
             project: None,
             cwd: None,
             agent: None,
@@ -502,6 +538,15 @@ pub fn effective_selection(selection: &[SegmentId]) -> Vec<SegmentId> {
 /// blank cell and not a placeholder, it is nothing at all. The result is one
 /// flat list carrying each segment's slot; the bar partitions it.
 pub fn compose(facts: &StatusFacts, selection: &[SegmentId]) -> Vec<RenderedSegment> {
+    let mut out: Vec<RenderedSegment> = facts
+        .notices
+        .iter()
+        .map(|notice| RenderedSegment {
+            text: notice.text.clone(),
+            slot: Slot::Left,
+            emphasis: notice.emphasis,
+        })
+        .collect();
     let mut rendered: Vec<(SegmentId, RenderedSegment)> = Vec::with_capacity(selection.len());
     for id in effective_selection(selection) {
         for segment in segments_for(id, facts) {
@@ -509,7 +554,8 @@ pub fn compose(facts: &StatusFacts, selection: &[SegmentId]) -> Vec<RenderedSegm
         }
     }
     place_reasoning_after_model(&mut rendered);
-    rendered.into_iter().map(|(_, segment)| segment).collect()
+    out.extend(rendered.into_iter().map(|(_, segment)| segment));
+    out
 }
 
 /// Keep a visible reasoning segment immediately right of a visible model
@@ -857,6 +903,7 @@ mod tests {
     fn facts() -> StatusFacts {
         StatusFacts {
             status: StatusKind::Idle,
+            notices: Vec::new(),
             project: Some("codegg".to_string()),
             cwd: Some("/work/codegg".to_string()),
             agent: Some("build".to_string()),

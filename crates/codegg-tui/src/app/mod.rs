@@ -25,6 +25,7 @@ mod prompt_turn;
 mod render;
 #[cfg(test)]
 mod slash_completion_tests;
+pub(crate) mod space_menu_dispatch;
 pub mod turn_submit;
 mod types;
 
@@ -53,12 +54,6 @@ pub fn default_tui_state_root() -> std::path::PathBuf {
         return home.join(".config").join("codegg").join("tui");
     }
     std::path::PathBuf::from(".codegg/tui")
-}
-
-/// Join pre-built situational parts with the shared hint separator, dropping
-/// whole parts that do not fit rather than constructing key/verb hints.
-fn fit_row(parts: &[&str], budget: usize) -> String {
-    crate::components::hint_line::fit_parts(parts, budget)
 }
 
 /// Build a terminal failed OAuth flow snapshot from a daemon or transport
@@ -1147,6 +1142,7 @@ impl App {
                 plugin_ui_caps: codegg::protocol::ui::PluginUiCapabilities::all_supported(),
                 subagents: Default::default(),
                 files: Default::default(),
+                space_menu: Default::default(),
             },
             session_state: SessionState {
                 session: None,
@@ -1768,6 +1764,7 @@ impl App {
                 plugin_ui_caps: codegg::protocol::ui::PluginUiCapabilities::all_supported(),
                 subagents: Default::default(),
                 files: Default::default(),
+                space_menu: Default::default(),
             },
             session_state: SessionState {
                 session: None,
@@ -4378,6 +4375,7 @@ impl App {
     }
 
     pub fn reset_state(&mut self) {
+        self.close_space_menu();
         self.ui_state.dialog = Dialog::None;
         self.ui_state.command_mode = false;
         self.ui_state.timeline_visible = false;
@@ -4386,6 +4384,11 @@ impl App {
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {
+        self.on_key_inner(key);
+        self.sync_space_menu_after_key();
+    }
+
+    fn on_key_inner(&mut self, key: KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
         debug_log!(
             "on_key: dialog_open={}, dialog={:?}, command_mode={}, timeline_visible={}, show_completions={}, pending_send={}, key_code={:?}, key_modifiers={:?}",
@@ -4441,6 +4444,13 @@ impl App {
                 return;
             }
             self.handle_dialog_key(key);
+            return;
+        }
+
+        // An open space menu is the top-most transient overlay: Esc closes it
+        // before any other Escape handling (ADR-0100).
+        if self.ui_state.space_menu.is_open() && key.code == KeyCode::Esc {
+            self.close_space_menu();
             return;
         }
 
@@ -4607,6 +4617,45 @@ impl App {
         {
             return;
         }
+        // The contextual space menu toggles on a bare space in a navigation
+        // surface; panel-navigation chords stay live while it is open so the
+        // menu can follow the selected panel (ADR-0100).
+        if panel_active {
+            let panel_id = self.panel_host.active();
+            let claims_text = self.panel_claims_space_text();
+            let source = SpaceMenuSource::SidePanel(panel_id);
+            if self.space_menu_is_open_on(source) {
+                if crate::app::space_menu_dispatch::is_bare_space(key) && !claims_text {
+                    self.close_space_menu();
+                    return;
+                }
+                let action = crate::input::handle_key_with_bindings(
+                    key,
+                    Some(&self.ui_state.bindings),
+                    InputMode::Normal,
+                );
+                let keeps_open =
+                    crate::app::space_menu_dispatch::is_panel_navigation_action(action)
+                        && !claims_text;
+                if !keeps_open {
+                    self.close_space_menu();
+                    if !claims_text
+                        && panel_id == crate::panels::SidePanelId::Terminal
+                        && crate::app::space_menu_dispatch::is_bare_char(key, 'y')
+                    {
+                        self.terminal_menu_yank();
+                        return;
+                    }
+                }
+            } else if !self.ui_state.space_menu.is_open()
+                && crate::app::space_menu_dispatch::is_bare_space(key)
+                && !claims_text
+                && self.ui_state.input_mode == InputMode::Normal
+            {
+                self.open_space_menu_on(source, crate::editor_keymap::MenuPath::root());
+                return;
+            }
+        }
         // A focused side panel owns every key it is shown, and is consulted
         // before the non-modal primary views. Ordering matters: those views
         // also claim printable keys, and a chat panel in Compose mode needs
@@ -4679,6 +4728,30 @@ impl App {
             && self.composer_holds_keyboard()
             && self.composer_input_mode() == InputMode::Normal
         {
+            if self.ui_state.space_menu.is_open() {
+                if self.ui_state.space_menu.source == SpaceMenuSource::Composer {
+                    if crate::app::space_menu_dispatch::is_bare_space(key) {
+                        self.close_space_menu();
+                        return;
+                    }
+                    match self.handle_composer_space_menu_key(key) {
+                        crate::app::space_menu_dispatch::ComposerMenuOutcome::Handled => return,
+                        crate::app::space_menu_dispatch::ComposerMenuOutcome::PassThrough
+                        | crate::app::space_menu_dispatch::ComposerMenuOutcome::KeepOpenPassThrough => {}
+                    }
+                } else {
+                    self.close_space_menu();
+                }
+            } else if crate::app::space_menu_dispatch::is_bare_space(key)
+                && !self.prompt_state.show_completions
+                && !self.panel_host.is_resizing()
+            {
+                self.open_space_menu_on(
+                    SpaceMenuSource::Composer,
+                    crate::editor_keymap::MenuPath::root(),
+                );
+                return;
+            }
             // The fit is the **cached** measurement the layout pass took: the
             // wrapped row count against the visible row count. It is read, not
             // recomputed — a second computation of the same fact is a second
@@ -6898,6 +6971,7 @@ impl App {
         dialog: Dialog,
         component: Box<dyn crate::components::component::Component>,
     ) {
+        self.close_space_menu();
         let dialog_type = crate::components::component::DialogType::from(dialog.clone());
         if self.focus_manager.push(component) {
             self.ui_state.dialog = dialog;
@@ -7754,6 +7828,7 @@ impl App {
             }
         }
 
+        self.close_space_menu();
         self.begin_draft_session();
         self.prompt_state.pending_send = false;
         self.ui_state.routes.navigate_to(Route::Home);
@@ -9768,6 +9843,7 @@ impl App {
         sess: Session,
         resolved_workspace_root: Option<std::path::PathBuf>,
     ) {
+        self.close_space_menu();
         if self.prompt_state.pending_session_submit.is_some() {
             self.invalidate_pending_session_submit(false);
         }
@@ -10354,194 +10430,6 @@ impl App {
     /// predict.
     pub fn dock_target(&self) -> Option<crate::panels::SidePanelId> {
         self.focus_manager.active_dialog_type().dock_target()
-    }
-
-    /// The contextual key line rendered directly above the composer.
-    ///
-    /// An armed chat seed wins, because that is the most specific context
-    /// available: it describes what Enter will do (`↵ send reply · Esc cancel
-    /// reply`) rather than what the focused panel's keys would do.
-    ///
-    /// `None` when no panel is focused and nothing is armed — the row is not
-    /// reserved at all in that case, so the prompt keeps its height.
-    pub fn composer_hint_text(&mut self) -> Option<String> {
-        self.composer_hint_text_bounded(0)
-    }
-
-    /// The contextual key line, bounded to `budget` display columns.
-    ///
-    /// A budget of `0` means unbounded. The bound matters for the composer's
-    /// own row: it is a list of keys, and a key cut in half names a key that
-    /// does not exist, so the row drops whole keys instead.
-    pub fn composer_hint_text_bounded(&mut self, budget: usize) -> Option<String> {
-        crate::render_cost::count_composer_hint_build();
-        // Resize mode owns the frame, so it outranks every surface hint: the
-        // keys that just changed meaning are `h/j/k/l`, and a reader who sees
-        // "j/k scroll" while resize mode is armed has been told something
-        // false. A modal layer has to name itself on the line that exists to
-        // describe the modal layer.
-        if self.panel_host.is_resizing() {
-            let subject = match self.panel_host.resize_subject() {
-                crate::panel_resize::ResizeSubject::Main => "LLM",
-                crate::panel_resize::ResizeSubject::Panel(placement) => placement.label(),
-            };
-            return Some(format!(
-                "RESIZE {subject} · h/j/k/l drag its own borders out · Esc/Enter exit"
-            ));
-        }
-        if let Some(id) = self.prompt_state.pending_shell_ask {
-            let label = format!("Enter ask about shell run {id}");
-            return Some(fit_row(&[label.as_str(), "Esc cancel"], budget));
-        }
-        if let Some(seed) = self.prompt_state.chat_seed.as_ref() {
-            let mut hint = crate::components::hint_line::HintLine::new();
-            let fragment = crate::chat_browser::input_hints(seed);
-            hint.push("CHAT", "").push_line(&fragment);
-            return Some(hint.render(budget));
-        }
-        // The **editor** owns a keymap of its own — the `space ?` palette and
-        // the keymap overlay in the editor's bottom-right corner — so the
-        // composer's row has nothing to add for it, and leaving the row up
-        // would have two surfaces claiming the same keys.
-        //
-        // The row is **removed** rather than emptied. An allocated-but-blank
-        // row is a row of vertical space spent on nothing, and the whole
-        // point of the editor's own chrome is to stop spending vertical
-        // space on status.
-        if self.editor_state.is_open()
-            && *self.ui_state.routes.current() == crate::route::Route::Editor
-        {
-            return None;
-        }
-        // The LLM buffer has no panel to advertise keys for, which is exactly
-        // why its own keys were undiscoverable: the one surface where a turn
-        // runs long, and the one surface with nothing written above the input.
-        // Only during a turn — an idle buffer has nothing to stop.
-        //
-        // The turn keys come first but never gate the panel's own hints: the
-        // active panel advertises its keys whether a turn is running or not,
-        // and only a composer with neither shows no row at all. The panel may
-        // not have the keyboard either — a bespoke panel then declines, so the
-        // row still describes whoever holds it rather than the panel the user
-        // just walked away from.
-        let agent_keys = self.llm_buffer_key_hints();
-        // The same derived answer the `[NOR]`/`[INS]` badge renders, not the raw
-        // composer field. The two were separate reads of `ui_state.input_mode`,
-        // which is pinned to `Normal` whenever a panel holds the keyboard — so
-        // while a terminal panel owned a live PTY in Insert, the badge said
-        // `[NOR]` and this line advertised reader navigation (`i type · hjkl
-        // move`) at a user who was typing into a shell. One answer, both
-        // surfaces, and they cannot disagree again.
-        let input_mode = self.composer_input_mode();
-        // The composer's own claim on the row, and the panel's: exactly one of
-        // them owns the keyboard, so exactly one of them claims the row.
-        let composer_row = if agent_keys.is_none() && self.composer_holds_keyboard() {
-            Some(self.composer_hint_row(input_mode, budget))
-        } else {
-            None
-        };
-        let panel = if composer_row.is_none() {
-            self.panel_host
-                .composer_hints(self.chat_panel_project.as_deref(), input_mode)
-        } else {
-            None
-        };
-        let keys = match (
-            agent_keys.as_deref(),
-            panel.as_deref(),
-            composer_row.as_deref(),
-        ) {
-            (Some(agent), Some(panel), _) => Some(format!("{agent} · {panel}")),
-            (Some(agent), None, _) => Some(agent.to_string()),
-            (None, Some(panel), _) => Some(panel.to_string()),
-            (None, None, Some(composer)) => Some(composer.to_string()),
-            (None, None, None) => None,
-        };
-        // **Situational** information comes first: a fact the user needs now
-        // outranks a key they could press. The row above the input is the main
-        // buffer's one place for both, which is why the working strip's own
-        // status row could go: a latched turn failure and an armed exit both
-        // have a home here.
-        let facts: Vec<String> = self
-            .situational_facts()
-            .iter()
-            .map(|fact| crate::wrap::ellipsize_to_width(fact, budget))
-            .collect();
-        // The failure takes the tail: it is the one fact with another home.
-        let failure = self
-            .session_state
-            .last_error
-            .as_deref()
-            .map(|error| crate::wrap::ellipsize_to_width(&format!("✗ {error}"), budget));
-        let mut parts: Vec<&str> = facts.iter().map(String::as_str).collect();
-        if let Some(keys) = keys.as_deref() {
-            parts.push(keys);
-        }
-        if let Some(failure) = failure.as_deref() {
-            parts.push(failure);
-        }
-        if parts.is_empty() {
-            None
-        } else {
-            Some(fit_row(&parts, budget))
-        }
-    }
-
-    /// The facts that have no other home, one per part so the row drops a fact
-    /// rather than erasing itself.
-    fn situational_facts(&self) -> Vec<String> {
-        let mut facts: Vec<String> = Vec::new();
-        // The armed exit comes **first**: it is the one fact with a deadline,
-        // and the row is bounded from the end, so a fact that can expire has
-        // to be the one that survives.
-        if let Some(armed) = crate::commands::exit_control::exit_arm_hint(self) {
-            facts.push(armed);
-        }
-        if self.dialog_state.project_agent_trust_state
-            == Some(codegg::protocol::core::ProjectAgentTrustState::Denied)
-        {
-            facts.push("agents blocked in this project (allow in Agent access)".to_string());
-        }
-        // Keep queued prompts on the existing row; do not add a row or reflow
-        // the transcript.
-        let queued = self.session_state.user_prompt_queue.len();
-        if queued > 0 {
-            facts.push(format!("{queued} queued"));
-        }
-        facts
-    }
-
-    /// Point to help in Normal and provide text-safe hints in Insert. Keep the row
-    /// present across mode changes so the transcript does not reflow.
-    fn composer_hint_row(&self, input_mode: InputMode, budget: usize) -> String {
-        if input_mode == InputMode::Insert {
-            // In Insert the composer's verbs are text, so the row must not list them.
-            return fit_row(&["Esc normal", "type"], budget);
-        }
-        // The `space` chord opens the composer's help, where every verb is
-        // described. The row points at it rather than repeating it.
-        fit_row(&["space help"], budget)
-    }
-
-    /// The stop/resume keys for the main buffer, or `None` when idle.
-    ///
-    /// Distinct from the strip's own trailing hint: that one is drawn only
-    /// while the working strip is up, and this one is what reserves the row.
-    fn llm_buffer_key_hints(&self) -> Option<String> {
-        let key = crate::commands::turn_control::STOP_KEY_LABEL;
-        if self.session_state.stopped_turn {
-            if self.session_state.failed_turn_id.is_some() {
-                return Some(format!("{key} start agent · /retry · /start · i type"));
-            }
-            return Some(format!("{key} start agent · /start · i type"));
-        }
-        if matches!(self.session_state.session_status, SessionStatus::Working) {
-            if crate::commands::turn_control::stop_armed(self) {
-                return Some(format!("press {key} again to stop agent"));
-            }
-            return Some(format!("{key} stop agent (press twice) · /stop · i type"));
-        }
-        None
     }
 
     /// Arm the shared composer for a chat reply or edit.
@@ -12721,6 +12609,7 @@ impl App {
     }
 
     pub(crate) fn activate_center_tab(&mut self, tab: CenterTabRef) {
+        self.close_space_menu();
         match tab {
             CenterTabRef::Main => {
                 self.swap_editor_state(None);
@@ -12841,6 +12730,7 @@ impl App {
 
     fn enter_editor_route(&mut self) {
         if !matches!(self.ui_state.routes.current(), crate::route::Route::Editor) {
+            self.close_space_menu();
             self.ui_state
                 .routes
                 .navigate_to(crate::route::Route::Editor);
@@ -12851,6 +12741,7 @@ impl App {
         if !matches!(self.ui_state.routes.current(), crate::route::Route::Editor) {
             return;
         }
+        self.close_space_menu();
         if !self.ui_state.routes.back() {
             self.ui_state.routes.navigate_to(crate::route::Route::Home);
         }

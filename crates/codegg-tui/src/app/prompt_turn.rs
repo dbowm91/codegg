@@ -471,6 +471,7 @@ impl App {
 
         // Navigate to session view when user sends a prompt
         let session_id = self.session_state.session.as_ref().map(|s| s.id.clone());
+        self.close_space_menu();
         if let Some(ref sid) = session_id {
             self.ui_state
                 .routes

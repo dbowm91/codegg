@@ -233,11 +233,11 @@ pub enum ClaimCondition {
 }
 
 impl ComposerVerb {
-    /// The verb's human label — the words the help and the hint row use.
+    /// The verb's human label — the words the help and the composer menu use.
     ///
     /// The enum documents what each verb *means*; this is what it is
-    /// *called*. One label per verb, in one place, so the help and the hint
-    /// row cannot describe the same verb two ways.
+    /// *called*. One label per verb, in one place, so the help and the
+    /// composer menu cannot describe the same verb two ways.
     pub fn label(self) -> &'static str {
         match self {
             Self::WordForward => "Move to the start of the next word",
@@ -256,10 +256,40 @@ impl ComposerVerb {
             Self::OpenLineBelow => "Open a line below (enters insert mode)",
         }
     }
+
+    /// A concise label for the contextual space menu.
+    ///
+    /// The long label stays the authoritative description for help; the menu
+    /// is a key-discovery box beside a composer, so its rows stay short.
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::WordForward => "next word",
+            Self::WordBack => "previous word",
+            Self::WordEnd => "word end",
+            Self::LineDown => "line down",
+            Self::LineUp => "line up",
+            Self::SelectChars => "select chars",
+            Self::SelectLine => "select line",
+            Self::DeleteSelection => "delete selection",
+            Self::Paste => "paste",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::InsertBefore => "insert before",
+            Self::InsertAfter => "insert after",
+            Self::OpenLineBelow => "open line below",
+        }
+    }
+}
+
+impl ComposerVerbEntry {
+    /// A concise label for the space menu, derived from the verb.
+    pub fn menu_label(&self) -> &'static str {
+        self.verb.menu_label()
+    }
 }
 
 impl ClaimCondition {
-    /// The condition in the words the help and the hint row use.
+    /// The condition in the words the help and the composer menu use.
     ///
     /// `None` for an unconditional claim: the verb is available whenever the
     /// composer holds the keyboard.
@@ -275,8 +305,8 @@ impl ClaimCondition {
 ///
 /// This is a **read-only view** over [`COMPOSER_CLAIMS`]. It adds no claim and
 /// changes no table; it is the one place that says what the composer can do,
-/// so the hint row and the help are two renderings of the same answer rather
-/// than two answers.
+/// so the composer space menu and the help are two renderings of the same
+/// answer rather than two answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComposerVerbEntry {
     /// The claimed key.
@@ -285,10 +315,12 @@ pub struct ComposerVerbEntry {
     pub key_text: &'static str,
     /// The verb's human label.
     pub label: &'static str,
+    /// The verb itself, so a concise menu label can be derived from it.
+    pub verb: ComposerVerb,
     /// The condition the claim carries.
     ///
     /// The **enum**, not its label: the help needs the words
-    /// ([`ClaimCondition::label`]) and the hint row needs the *verdict*
+    /// ([`ClaimCondition::label`]) and the menu needs the *verdict*
     /// ([`ClaimCondition::holds`]), and a label alone cannot answer "is this
     /// verb available right now?".
     pub condition: ClaimCondition,
@@ -336,6 +368,7 @@ pub fn composer_verb_entries() -> Vec<ComposerVerbEntry> {
                 key: claim.key,
                 key_text: key_label(claim.key)?,
                 label: claim.verb.label(),
+                verb: claim.verb,
                 condition: claim.condition,
             })
         })

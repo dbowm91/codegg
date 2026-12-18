@@ -39,8 +39,6 @@ thread_local! {
     static SIDEBAR_LINE_BUILDS: Cell<u64> = const { Cell::new(0) };
     /// Subagent tabs cloned.
     static SUBAGENT_TAB_CLONES: Cell<u64> = const { Cell::new(0) };
-    /// Composer hint lines built.
-    static COMPOSER_HINT_BUILDS: Cell<u64> = const { Cell::new(0) };
     /// Status-bar summaries built.
     static STATUS_SUMMARY_BUILDS: Cell<u64> = const { Cell::new(0) };
     /// Transcript watermark scans.
@@ -100,8 +98,6 @@ pub struct RenderCost {
     pub sidebar_line_builds: u64,
     /// Subagent tabs cloned.
     pub subagent_tab_clones: u64,
-    /// Composer hint lines built.
-    pub composer_hint_builds: u64,
     /// Status-bar summaries built.
     pub status_summary_builds: u64,
     /// Transcript watermark scans.
@@ -233,9 +229,6 @@ impl RenderCost {
             subagent_tab_clones: self
                 .subagent_tab_clones
                 .saturating_sub(earlier.subagent_tab_clones),
-            composer_hint_builds: self
-                .composer_hint_builds
-                .saturating_sub(earlier.composer_hint_builds),
             status_summary_builds: self
                 .status_summary_builds
                 .saturating_sub(earlier.status_summary_builds),
@@ -298,7 +291,6 @@ pub fn snapshot() -> RenderCost {
         sidebar_populations: SIDEBAR_POPULATIONS.get(),
         sidebar_line_builds: SIDEBAR_LINE_BUILDS.get(),
         subagent_tab_clones: SUBAGENT_TAB_CLONES.get(),
-        composer_hint_builds: COMPOSER_HINT_BUILDS.get(),
         status_summary_builds: STATUS_SUMMARY_BUILDS.get(),
         watermark_scans: WATERMARK_SCANS.get(),
         file_tree_row_builds: FILE_TREE_ROW_BUILDS.get(),
@@ -363,11 +355,6 @@ pub(crate) fn count_sidebar_line_build() {
 /// Count one subagent tab clone.
 pub(crate) fn count_subagent_tab_clone() {
     SUBAGENT_TAB_CLONES.with(|count| count.set(count.get() + 1));
-}
-
-/// Count one composer hint line build.
-pub(crate) fn count_composer_hint_build() {
-    COMPOSER_HINT_BUILDS.with(|count| count.set(count.get() + 1));
 }
 
 /// Count one status-bar summary build.

@@ -21,6 +21,9 @@ Guide to `crates/codegg-tui/`; contract: `architecture/tui.md`. Each rule names 
 | `crates/codegg-tui/src/app/mod.rs` | `App` composition root, construction, facade, shutdown |
 | `crates/codegg-tui/src/app/types.rs` | `Dialog`, `TuiMsg`, stable app-facing types |
 | `crates/codegg-tui/src/app/render.rs` | Cached render composition; no I/O or async work |
+| `crates/codegg-tui/src/components/space_menu.rs` | Shared contextual space-menu view (`SpaceMenuEntry`, `SpaceMenuView`) and lower-right overlay renderer (`render_space_menu`) |
+| `crates/codegg-tui/src/app/space_menu_dispatch.rs` | `App` space-menu toggle/dispatch, per-surface menu providers, and always-visible footer `status_notices` |
+| `crates/codegg-tui/src/app/state/space_menu.rs` | `SpaceMenuState` transient open/source/path/context authority |
 | `crates/codegg-tui/src/app/project_session.rs` | Active project/session and projection lifecycle |
 | `crates/codegg-tui/src/commands/primary_projection.rs` | Default `/core` projection subscription, snapshot install, bounded pre-install events, ack/resync, teardown |
 | `crates/codegg-tui/src/app/prompt_turn.rs` | Prompt submission and route-safe turn start |
@@ -151,11 +154,13 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   `TuiMsg::ChatComposerSeed`.
 - **Panels get named borrows via `PanelCtx`, never `&App`,** and express every mutation as a
   `TuiMsg` into an existing command. Do not grow per-panel footers.
-- **`SidePanel::composer_hints` is the one hint seam:** hosted panels advertise unfocused,
+- **`SidePanel::composer_hints` is the one panel-hint seam:** hosted panels advertise unfocused,
   leading with `PanelPlacement::toward`; a bespoke panel answers `None`; an empty panel is silent.
-  `hint_line::fit_parts` fits the row to the panel edge.
-- **The hint row is carved and the input box does not move with it.** `session_layout` fixes the
-  prompt chunk to a bottom-anchored height and takes the hint line and todo strip off its top;
+  `App::panel_hint_entries` turns its items into the panel's contextual space-menu entries.
+- **No hint row is reserved and the input box never moves.** `session_layout` fixes the prompt
+  chunk to a bottom-anchored height and carves the todo strip and other strips off its top; the
+  space menu is an overlay painted last (`components::space_menu::render_space_menu`) and
+  `App::reconcile_space_menu` is its single visibility authority.
 - **A widget with chrome of its own overrides `Component::render_in_panel`, not `render`,** with
   both paths calling one routine parameterised by "draw chrome" (`FilesDialog`, `InfoDialog`).
 - **A hint names only keys a docked box receives.** The host answers `Esc`, `q`, the arrows and
@@ -284,8 +289,9 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   `HelixVerbOutcome::EditAndSelect` carries the members the command layer applies after submission.
 - **A text object follows the motion:** `m i w` uses `is_word_byte`, `m i W` uses
   `is_long_word_byte`, so each agrees with the `w`/`W` that got the reader there.
-- **The space menu is a table and a leaf names a request, not an action.** `SPACE_LEAVES` holds one
-  row per gesture, each `PrefixAction::Effect(EditorPendingEffect)`.
+- **The editor space menu is a table and a leaf names a request, not an action.** `SPACE_LEAVES`
+  holds one row per gesture, each `PrefixAction::Effect(EditorPendingEffect)`; the box is the
+  shared `components::space_menu` overlay, and bare `space` toggles it closed on the editor route.
 - **`space f` is a request for a root, not a walk.** The listing is daemon-owned (ADR-0022, C005),
   resolved from the active tab's canonical binding; the TUI never walks its own filesystem.
 - **A space key that cannot run says why.** `EditorPendingEffect::Unavailable` renders as a status
@@ -519,10 +525,12 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **An edit that changes length drops the held selection, and undo never evicts its newest entry.**
   The rule lives in `ComposerText::replace_range`, the one place every edit passes; `undo` and
   `redo` change length too.
-- **The hint row and the help are derived from the claim table and the guard polices both.**
-  `composer_verb_entries` is a read-only view over `COMPOSER_CLAIMS`;
-- **The copy gesture belongs to the help box and the ROUTE decides, never the mode.** `space` opens
-  the composer's help and `y` there copies; `/help`'s box does not, and `y` there filters.
+- **The composer space menu and the help are derived from the claim table and the guard polices
+  both.** `composer_verb_entries` is a read-only view over `COMPOSER_CLAIMS`; the menu shows each
+  verb's `ComposerVerb::menu_label` and availability from `ClaimCondition::holds`.
+- **The copy verb belongs to the composer space menu, and the help box never copies.** `space`
+  toggles the menu; `y copy selection` is available only with a selection; `?` opens the help box
+  and `HelpRoute` has only `Command`. Space inserts text in Insert mode and filter fields.
 - **A letter the composer claims is not available to the app.** The four app actions that owned `x`,
   `d`, `i`, `a` moved to `Ctrl+Alt+X/D/E/S` in both maps.
 - **Never make one key answer two questions.** `Esc` was both "leave insert" and "pass an escape
@@ -649,4 +657,4 @@ Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <
 
 ## Source verification
 
-Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit}`; `crates/codegg-tui/src/components/messages/layout.rs`; the 11 `check_tui_*` guards' `verify.sh`/CI wiring.
+Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit,ComposerVerb::menu_label}`; `crates/codegg-tui/src/components/messages/layout.rs`; `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`; `crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::status_notices}`; `crates/codegg-tui/src/layout.rs::FrameClaims`; `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`; the 11 `check_tui_*` guards' `verify.sh`/CI wiring.

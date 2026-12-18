@@ -157,7 +157,7 @@ The word motions move it by word instead of by character:
 
 ### The composer's own keymap in `[NOR]` mode
 
-This is the whole of the `[NOR]`-mode keymap, in one table. It is generated from the same source as the row above the composer and as the help box, so the three cannot disagree:
+This is the whole of the `[NOR]`-mode keymap, in one table. It is generated from the same source as the composer's space menu and the help box, so all three cannot disagree:
 
 | Key | What it does |
 |---|---|
@@ -190,7 +190,7 @@ Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the 
 
 A command-opened box can be moved into its matching panel with `Shift+H/J/K/L`; placement moves the same view rather than opening a second one. `/toast` opens Notifications as a box, and placing it in Logs keeps Notifications selected. On `/projects`, `/chat` opens Chat for the selected project as a box; placing it in Chat docks that same view.
 
-The project picker and panel manager have their own key hints. Press `?` or `Space` to see the current bindings.
+The project picker and panel manager have their own key hints. Press `?` to see the current bindings.
 
 A hosted panel without an adopted box reports its state: loading, empty within a named scope after a completed load, or failed/unavailable with the reason. It never infers an empty result from the absence of a box.
 
@@ -350,7 +350,7 @@ A transient message floats at the top right of the frame, over any open panel co
 
 Short command output — usage, lists, reports and structured results — opens in a scrollable info dialog rather than a toast, so it stays readable after a box would have faded. Toasts carry only the missable events above.
 
-Prompt-state confirmations render where the state lives. While a shell-run question is armed, the composer names the run (`ASK #<id>`), says what the next submission asks, and the row above it names `Enter` and `Esc`; the first stop press arms a second-press hint above the composer, and the sessions list shows the armed cleanup count and its confirming key.
+Prompt-state confirmations render where the state lives. While a shell-run question is armed, the composer names the run (`ASK #<id>`), says what the next submission asks, and the footer names `Enter` and `Esc`; the first stop press arms a second-press confirmation in the footer, and the sessions list shows the armed cleanup count and its confirming key.
 
 An error is never only a toast. The same message is also in the transcript, in the panel that
 failed, or in an info dialog, because a toast is gone in a few seconds and a fault you cannot read
@@ -456,7 +456,7 @@ Use `/terminal` to open an interactive terminal. Its `attach`, `resume`, `show`,
 
 ## Files and editor
 
-Use `/files` or `Ctrl+T` to browse the active workspace; the keys are in [Browsing files](#browsing-files). The editor has its own Normal and Insert modes. Press `Space` in the editor for the menu of keys it offers, and `Space ?` for its command palette. LSP setup and diagnostics are covered in [docs/LSP.md](LSP.md).
+Use `/files` or `Ctrl+T` to browse the active workspace; the keys are in [Browsing files](#browsing-files). The editor has its own Normal and Insert modes. Press `Space` in the editor to toggle the menu of keys it offers, and `Space ?` for its command palette. LSP setup and diagnostics are covered in [docs/LSP.md](LSP.md).
 
 The editor tab survives a restart. Closing the TUI and starting it again in the same home reopens the file you were editing and puts the cursor and the viewport back where they were. The remembered value is a workspace-relative path plus the cursor position — never the file's contents and never an absolute path — and it is restored only for the project and workspace the file was opened in. The TUI does not decide which directory that is: the daemon still authorizes the open, so a file that has since been moved or is no longer inside the workspace opens nothing.
 
@@ -850,13 +850,28 @@ instead of leaving the key dead.
 `space` is a menu, and every key in it either does something or says why it
 cannot. Nothing in it is dead.
 
-Pressing `space` draws the menu in the **lower right** of the editor, so the
-keys it offers and what each one does are on screen rather than in your
-memory, and the box never covers the text you are editing. A key that opens a
-menu of its own shows that menu instead, titled with the level you are in
-(`Space`, `Space q`), and `space` steps back out.
+Pressing `space` **toggles** one shared menu in the **lower right** corner of
+the screen, on top of every panel. In the editor it lists the editor's keys;
+on the composer it lists the composer's live Normal-mode verbs, `y copy
+selection` (enabled while text is selected), `? help`, and the turn stop/start
+key when a turn is active or stopped; in the files panel it lists the
+file-tree keys; in a docked side panel it lists that panel's keys. A surface
+with no contextual actions says `(no actions)`. While the menu is open,
+`Shift+H/J/K/L` or `Shift+Arrow` still moves between panels and the menu
+switches to the newly selected panel's entries. `space` closes the menu again,
+and `Esc` also closes it.
 
-The menu is yours to extend: see [Configuring the editor](#configuring-the-editor).
+In Normal mode `?` opens the read-only help box; bare `space` no longer opens
+help. In Insert mode and in filter fields `space` types a space. No composer
+hint row sits above the input: the facts it used to carry — an armed exit,
+resize mode, a pending shell question, queued prompts, blocked agents, the
+turn stop/start control and a latched failure — are always visible in the
+footer.
+
+A key that opens a menu of its own shows that menu instead, titled with the
+level you are in (`Space`, `Space q`). The editor's menu is yours to extend:
+see [Configuring the editor](#configuring-the-editor). The other panels' menus
+come from their own keymaps and are not configured in `editor.toml`.
 
 `space q a` asks a model for an insertion at the cursor. Its prompt opens as a
 **full-width band directly under the cursor's line**: the code below it moves
@@ -974,9 +989,10 @@ The `[editor]` section carries the editor's own switches:
 completion-popup = false
 ```
 
-Only the space menu is configurable so far. The editor's own Normal-mode
-chords are not, and a file that tries to change one says so when it loads
-rather than quietly doing nothing.
+Only the editor's space menu is configurable so far. The editor's own
+Normal-mode chords are not, and a file that tries to change one says so when it
+loads rather than quietly doing nothing. Other panels' space menus are not
+configured in `editor.toml`.
 
 ### The jumplist
 
@@ -1296,6 +1312,14 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 - [Daemon](daemon.md)
 
 ## Source verification
+
+Checked 2026-12-18 the shared contextual space menu, `?` help, and removed
+composer hint row against `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`,
+`crates/codegg-tui/src/app/space_menu_dispatch.rs::App::{space_menu_view,composer_space_entries,panel_hint_entries,status_notices}`,
+`crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`,
+`crates/codegg-tui/src/layout.rs::FrameClaims`,
+`crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`,
+and `crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route`.
 
 Checked 2026-12-18 the cross-session notification wording and the `notifications.cross_session` default against `crates/codegg-tui/src/app/mod.rs::{apply_config_notifications,apply_core_event}`, `crates/codegg-config/src/schema.rs::NotificationConfig`, and `src/core/attention.rs`.
 

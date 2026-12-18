@@ -255,6 +255,7 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
     // the bottom input box still takes typing.
     enter_editor_normal(app);
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
+        app.close_space_menu();
         app.ui_state.routes.navigate_to(crate::route::Route::Editor);
     }
 
@@ -362,6 +363,7 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
     // the bottom input box still takes typing.
     enter_editor_normal(app);
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
+        app.close_space_menu();
         app.ui_state.routes.navigate_to(crate::route::Route::Editor);
     }
 
@@ -717,6 +719,7 @@ pub(crate) fn open_editor_template_in(
     let session = TuiDocumentSession::new(core_client);
     app.editor_state.session = Some(session);
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
+        app.close_space_menu();
         app.ui_state.routes.navigate_to(crate::route::Route::Editor);
     }
     // A fresh template has nothing to navigate, so Normal already fits.
@@ -2636,6 +2639,7 @@ fn leave_editor_view(app: &mut App) {
     if !matches!(app.ui_state.routes.current(), crate::route::Route::Editor) {
         return;
     }
+    app.close_space_menu();
     if !app.ui_state.routes.back() {
         app.ui_state.routes.navigate_to(crate::route::Route::Home);
     }
@@ -4257,8 +4261,43 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     // for the `j` that comes back to the document.
     if app.ui_state.tree_focused {
         clear_count(&mut app.editor_state);
+        if app.space_menu_is_open_on(crate::app::state::space_menu::SpaceMenuSource::FilesTree) {
+            if crate::app::space_menu_dispatch::is_bare_space(key)
+                && app.file_tree_state.panel_mode
+                    != crate::app::state::file_tree::TreePanelMode::Insert
+            {
+                app.close_space_menu();
+                return true;
+            }
+            let action = crate::input::handle_key_with_bindings(
+                key,
+                Some(&app.ui_state.bindings),
+                crate::input::InputMode::Normal,
+            );
+            if !crate::app::space_menu_dispatch::is_panel_navigation_action(action) {
+                app.close_space_menu();
+            }
+        } else if crate::app::space_menu_dispatch::is_bare_space(key)
+            && app.file_tree_state.panel_mode != crate::app::state::file_tree::TreePanelMode::Insert
+        {
+            app.open_space_menu_on(
+                crate::app::state::space_menu::SpaceMenuSource::FilesTree,
+                crate::editor_keymap::MenuPath::root(),
+            );
+            return true;
+        }
     }
     if app.ui_state.tree_focused && handle_file_tree_key(app, key) {
+        return true;
+    }
+    // Space toggles the shared menu closed on the editor route, the same way
+    // it toggles open. The prefix machine is disarmed with the menu so the
+    // next key is an ordinary buffer key rather than a menu leaf.
+    if app.space_menu_is_open_on(crate::app::state::space_menu::SpaceMenuSource::Editor)
+        && crate::app::space_menu_dispatch::is_bare_space(key)
+        && app.ui_state.input_mode == crate::input::InputMode::Normal
+    {
+        app.close_space_menu();
         return true;
     }
     if app.editor_state.inline_assist.is_field_open() {

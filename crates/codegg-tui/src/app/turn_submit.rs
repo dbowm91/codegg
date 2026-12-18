@@ -392,41 +392,39 @@ mod tests {
 
     /// An app mid-turn: a live `active_turn_id`, a working clock, a running
     /// thinking indicator, and a composer that was optimistically cleared.
+    fn notice_text(app: &App) -> String {
+        app.status_notices()
+            .iter()
+            .map(|notice| notice.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
     #[test]
-    fn a_blocked_project_is_named_on_the_row_even_under_a_long_failure() {
+    fn a_blocked_project_is_named_in_footer_notices_even_under_a_long_failure() {
         let mut app = App::new_for_testing("/tmp".into());
         assert!(
-            !app.composer_hint_text_bounded(120)
-                .unwrap_or_default()
-                .contains("agents blocked"),
+            !notice_text(&app).contains("agents blocked"),
             "an allowed project says nothing about agents"
         );
         app.dialog_state.project_agent_trust_state =
             Some(codegg::protocol::core::ProjectAgentTrustState::Denied);
-        let row = app
-            .composer_hint_text_bounded(120)
-            .expect("a blocked project is stated on the row");
+        let row = notice_text(&app);
         assert!(row.contains("agents blocked in this project"), "{row}");
         assert!(
             row.contains("Agent access"),
-            "the row names where to change it: {row}"
+            "the notice names where to change it: {row}"
         );
         app.session_state.last_error = Some(format!(
             "agents are not permitted in /private/tmp/project: the directory may not run \
              agents. {}",
             "Allow agents for this project to run a turn. ".repeat(3)
         ));
-        let row = app
-            .composer_hint_text_bounded(120)
-            .expect("a blocked project is still stated under a long failure");
+        let row = notice_text(&app);
         assert!(row.contains("agents blocked in this project"), "{row}");
         assert!(
-            !row.contains("not permitted"),
-            "the failure yields to the fact that has no other home: {row}"
-        );
-        assert!(
-            row.contains("Esc normal"),
-            "and it does not take the key hints with it: {row}"
+            row.contains("not permitted"),
+            "the failure keeps its own notice beside the blocked fact: {row}"
         );
     }
 

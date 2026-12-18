@@ -1,9 +1,9 @@
-//! I4, I5 and I6: measured, and recorded in a manifest that may shrink and
+//! I4 and I5: measured, and recorded in a manifest that may shrink and
 //! may not grow.
 //!
-//! ## Why these three are recorded rather than asserted
+//! ## Why these are recorded rather than asserted
 //!
-//! Each is assigned to a later pass (I4 → later, I5 → later, I6 → later).
+//! Each is assigned to a later pass (I4 → later, I5 → later).
 //! The defects are real, so asserting them would fail here; leaving them
 //! unmeasured would let them grow unnoticed. The
 //! compromise is the one `docs/comment-budget.toml` already established: a
@@ -12,7 +12,7 @@
 //! longer reproduces is *also* an error, because an unbanked reduction is the
 //! same drift with the sign flipped.
 //!
-//! ## The three measurements
+//! ## The two measurements
 //!
 //! * **I4** — a key the surface advertises must change the rendered frame or
 //!   close the surface. Read from the surface's own declaration
@@ -24,14 +24,13 @@
 //! * **I5** — every painted cell's foreground must clear
 //!   `MIN_DERIVED_TEXT_RATIO` against the fill under it, on every bundled
 //!   theme. The bar is the shipped constant; this module defines no threshold.
-//! * **I6** — a hint row that shows any part must still carry its exit key.
-//!   Measured through `App::composer_hint_text_bounded` at fixed budgets,
-//!   because `fit_parts` is private and is not widened here.
+//! I6 (a hint row never loses its exit key) was banked empty and its measured
+//! producer `App::composer_hint_text_bounded` was deleted with the composer
+//! hint row (ADR-0100), so that section is retired.
 //!
 //! Each measurement has a synthetic negative case that proves it bites:
-//! [`the_i4_measurement_detects_an_advertised_key_that_does_nothing`],
-//! [`the_i5_measurement_detects_an_unreadable_cell`] and
-//! [`the_i6_measurement_detects_a_lost_exit_key`].
+//! [`the_i4_measurement_detects_an_advertised_key_that_does_nothing`] and
+//! [`the_i5_measurement_detects_an_unreadable_cell`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -43,7 +42,6 @@ use codegg_tui::app::{App, TuiMsg};
 use codegg_tui::components::component::{Component, DialogType, FocusManager};
 use codegg_tui::components::dialogs::info::{InfoDialog, InfoType};
 use codegg_tui::components::hint_line::{HintItem, HintLine};
-use codegg_tui::input::InputMode;
 use codegg_tui::panels::{PanelPlacement, SidePanelId};
 use codegg_tui::theme::Theme;
 use codegg_tui::ThemeRegistryTuiExt;
@@ -59,9 +57,6 @@ use super::fixtures;
 /// Where the recorded baseline lives, relative to the package root.
 pub const MANIFEST_PATH: &str = "../../docs/tui-render-invariant-baseline.toml";
 
-/// The budgets I6 measures. `0` is unbounded; the rest are the ones names.
-pub const HINT_BUDGETS: &[usize] = &[0, 1, 5, 20, 80];
-
 /// The largest fraction of a theme's painted cells the I5 sweep may skip.
 ///
 /// WP-D: "a theme which is mostly unmeasurable is a finding rather than a
@@ -69,17 +64,6 @@ pub const HINT_BUDGETS: &[usize] = &[0, 1, 5, 20, 80];
 /// admits a stray named-colour cell while a frame set that is largely
 /// unevaluated fails the sweep, named.
 pub const MAX_UNMEASURABLE_FRACTION: f64 = 0.05;
-
-/// The spelling the hint rows use for their exit verb.
-pub const EXIT_KEY: &str = "Esc";
-
-/// The producer names `[hint_truncation]` may use.
-///
-/// `composer_insert` is the Insert-mode composer row: it lists `type` and
-/// `Esc normal`, so the exit key is *last* and truncation from the end can
-/// drop it. The Normal-mode row carries no exit key at all, so measuring it
-/// would report a vocabulary choice as a truncation defect.
-pub const HINT_PRODUCERS: &[&str] = &["composer_insert"];
 
 /// The separators a hint row or footer uses between its parts.
 const PART_SEPARATORS: [char; 2] = ['|', '·'];
@@ -105,15 +89,12 @@ pub struct Manifest {
     pub advertised_keys: Vec<AdvertisedKey>,
     #[serde(default)]
     pub contrast: Vec<ContrastEntry>,
-    #[serde(default)]
-    pub hint_truncation: Vec<HintTruncation>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Totals {
     pub advertised_keys: usize,
     pub contrast: usize,
-    pub hint_truncation: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,13 +117,6 @@ pub struct ContrastEntry {
     pub theme: String,
     pub fg: String,
     pub bg: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct HintTruncation {
-    pub producer: String,
-    pub budget: usize,
-    pub exit_key: String,
 }
 
 /// Read the recorded baseline.
@@ -186,7 +160,6 @@ impl CellCounts {
 pub struct Measured {
     pub advertised_keys: BTreeSet<String>,
     pub contrast: BTreeSet<String>,
-    pub hint_truncation: BTreeSet<String>,
     /// Painted cells per theme, and the skipped share of them.
     ///
     /// WP-D requires the blind spot to be per theme: a global count cannot say
@@ -213,11 +186,7 @@ impl Measured {
                 .iter()
                 .map(|entry| key(&[&entry.surface, &entry.theme, &entry.fg, &entry.bg]))
                 .collect(),
-            hint_truncation: manifest
-                .hint_truncation
-                .iter()
-                .map(|entry| key(&[&entry.producer, &entry.budget.to_string(), &entry.exit_key]))
-                .collect(),
+
             per_theme_cells: BTreeMap::new(),
         }
     }
@@ -263,10 +232,9 @@ impl Measured {
         let mut out = String::new();
         out.push_str("[totals]\n");
         out.push_str(&format!(
-            "advertised_keys = {}\ncontrast = {}\nhint_truncation = {}\n",
+            "advertised_keys = {}\ncontrast = {}\n",
             self.advertised_keys.len(),
-            self.contrast.len(),
-            self.hint_truncation.len()
+            self.contrast.len()
         ));
         if !self.advertised_keys.is_empty() {
             out.push_str(
@@ -292,16 +260,7 @@ impl Measured {
                 ));
             }
         }
-        if !self.hint_truncation.is_empty() {
-            out.push_str("\n# [[hint_truncation]]: a budget that drops the exit key\n");
-            for entry in &self.hint_truncation {
-                let fields: Vec<&str> = entry.split(SEP).collect();
-                out.push_str(&format!(
-                    "\n[[hint_truncation]]\nproducer = {:?}\nbudget = {}\nexit_key = {:?}\n",
-                    fields[0], fields[1], fields[2]
-                ));
-            }
-        }
+
         out
     }
 }
@@ -913,32 +872,12 @@ fn measure_contrast(measured: &mut Measured) {
     }
 }
 
-// ── I6: a hint row never loses its exit key ─────────────────────────
-
-/// The loss I6 forbids: a non-empty row that does not carry the exit key.
-/// An empty row is the documented `fit_parts` rule, not a loss.
-fn hint_loses_exit_key(row: &str) -> bool {
-    !row.is_empty() && !row.contains(EXIT_KEY)
-}
-
-fn measure_hint_truncation(app: &mut App, out: &mut BTreeSet<String>) {
-    app.ui_state.input_mode = InputMode::Insert;
-    for budget in HINT_BUDGETS {
-        let row = app.composer_hint_text_bounded(*budget).unwrap_or_default();
-        if hint_loses_exit_key(&row) {
-            out.insert(key(&["composer_insert", &budget.to_string(), EXIT_KEY]));
-        }
-    }
-}
-
-/// Measure all three recorded invariants.
+/// Measure both recorded invariants.
 pub fn measure() -> Measured {
     let mut measured = Measured::default();
     let mut report = AdvertisedReport::default();
     measure_advertised_keys(&mut report, &mut measured.advertised_keys);
     measure_contrast(&mut measured);
-    let mut app = App::new_for_testing("/tmp".to_string());
-    measure_hint_truncation(&mut app, &mut measured.hint_truncation);
     measured
 }
 
@@ -958,7 +897,7 @@ fn assert_section(
     );
 }
 
-// ── The three recorded-invariant tests ──────────────────────────────
+// ── The two recorded-invariant tests ────────────────────────────────
 
 #[test]
 fn the_recorded_i4_baseline_is_exactly_what_the_harness_measures() {
@@ -1025,26 +964,6 @@ fn the_recorded_i5_baseline_is_exactly_what_the_harness_measures() {
          these themes rather than passing them:\n{}\n\n{report}",
         MAX_UNMEASURABLE_FRACTION * 100.0,
         offenders.join("\n")
-    );
-}
-
-#[test]
-fn the_recorded_i6_baseline_is_exactly_what_the_harness_measures() {
-    let manifest = recorded();
-    assert_eq!(
-        manifest.totals.hint_truncation,
-        manifest.hint_truncation.len(),
-        "the recorded total does not match the recorded entries"
-    );
-    let recorded_entries = Measured::from_manifest(&manifest).hint_truncation;
-    let mut app = App::new_for_testing("/tmp".to_string());
-    let mut measured = Measured::default();
-    measure_hint_truncation(&mut app, &mut measured.hint_truncation);
-    assert_section(
-        "hint_truncation",
-        &measured.hint_truncation,
-        &recorded_entries,
-        &measured,
     );
 }
 
@@ -1420,42 +1339,6 @@ fn the_i5_skip_report_counts_a_colour_the_theme_does_not_determine() {
     assert_eq!(
         counts.unmeasurable, 0,
         "`Reset` is resolved against the theme's foreground, so it is measurable"
-    );
-}
-
-#[test]
-fn the_i6_measurement_detects_a_lost_exit_key() {
-    // The detector I6 relies on. A row that shows a part but not the exit key is
-    // the loss the invariant forbids; an empty row is the documented `fit_parts`
-    // rule (a budget too small for the exit item alone), not a loss.
-    assert!(
-        hint_loses_exit_key("type"),
-        "a row showing a verb without the exit key must count as a loss"
-    );
-    assert!(
-        !hint_loses_exit_key(""),
-        "an empty row is the documented rule, not a loss"
-    );
-    assert!(
-        !hint_loses_exit_key(&format!("{EXIT_KEY} normal · type")),
-        "a row carrying the exit key is not a loss"
-    );
-
-    // And the real producer keeps its exit key at every measured budget, which
-    // is why the manifest banks no entry here.
-    let mut app = App::new_for_testing("/tmp".to_string());
-    app.ui_state.input_mode = InputMode::Insert;
-    let mut lost = BTreeSet::new();
-    measure_hint_truncation(&mut app, &mut lost);
-    assert!(
-        lost.is_empty(),
-        "the composer row must keep its exit key at every measured budget, got {lost:?}"
-    );
-
-    let unbounded = app.composer_hint_text_bounded(0).unwrap_or_default();
-    assert!(
-        unbounded.contains(EXIT_KEY),
-        "an unbounded row must still carry the exit key, got {unbounded:?}"
     );
 }
 

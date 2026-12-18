@@ -157,6 +157,12 @@ impl SidePanel for HostPanel {
         }
     }
 
+    /// The hosted widget's own filter or input field keeps its space
+    /// character; every other reading surface toggles the space menu.
+    fn claims_space_text(&self, _ctx: &PanelCtx<'_>) -> bool {
+        self.widget.claims_space_text()
+    }
+
     /// The verbs this panel actually dispatches, named once by the widget.
     fn composer_hints(&self, hints: &PanelHints<'_>) -> Option<String> {
         // Nothing adopted, so there are no verbs to teach and no keys the user

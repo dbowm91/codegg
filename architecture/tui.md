@@ -2688,13 +2688,14 @@ Insert without the claim table's help.
 | `w` | word forward | always | **live** — M004 |
 | `x` | select line | always | **live** — M005 |
 
-Four letters are **not** in the table, and each absence is deliberate.
-`space` keeps opening the help menu — ADR-0042's amendment puts the Helix
-copy gesture in the box that chord opens, so the composer claims neither
-`space` nor `y`, and one gesture has one owner. `g` keeps `GoToTop`; if a
-later milestone claims it, that milestone owns the re-spelling. `h` and `l`
-are not re-spelled: the existing actions already move the composer caret,
-which is exactly Helix `h` and `l`.
+Four keys are **not** in the table, and each absence is deliberate. `space`
+toggles the contextual space menu (ADR-0100) and is not a composer verb; the
+composer's copy verb (`y copy selection`) is an entry inside that menu, and
+`?` opens help. ADR-0100 superseded the 2026-10-19 space-chord amendment, so
+the composer still claims neither `space` nor a bare `y`. `g` keeps
+`GoToTop`; if a later milestone claims it, that milestone owns the
+re-spelling. `h` and `l` are not re-spelled: the existing actions already
+move the composer caret, which is exactly Helix `h` and `l`.
 
 That last exclusion rests on a **premise about the binding maps**, and a
 premise is only as good as the check on it. `h` and `l` were bound in the
@@ -2958,51 +2959,40 @@ satisfy the same rules, and the cheapest way to prove that is to run the same
 rules against it rather than to write a second set of tests that says the same
 thing in different words.
 
-**The hint row above the composer is derived from the claim table.**
-`composer_verb_entries` (`crates/codegg-tui/src/composer_claims.rs`) is a read-only view over
-`COMPOSER_CLAIMS`: the live claims, each with its key, its human label, and the
-condition it carries. Three surfaces read it, and none of them keeps a copy:
+**The composer's contextual space menu is derived from the claim table.**
+`composer_verb_entries` (`crates/codegg-tui/src/composer_claims.rs`) is a
+read-only view over `COMPOSER_CLAIMS`: the live claims, each with its key, its
+full label for help, its concise `menu_label`, and the condition it carries.
+Three surfaces read it, and none of them keeps a copy:
 
-- The **hint row** (`App::composer_hint_row`, `crates/codegg-tui/src/app/mod.rs`) names the
-  composer's **keys** — not their descriptions. The descriptions live in the
-  help, one keypress away, and a row that spelled out fourteen verbs would not
-  fit a terminal: measured at eighty columns the grouped form runs to
-  ninety-four characters and loses the line motions to the truncation. The keys
-  fit, and the row's job — "which letters are mine right now" — is answered by
-  the keys alone.
+- The **composer space menu** (`App::composer_space_entries`,
+  `crates/codegg-tui/src/app/space_menu_dispatch.rs`) shows each live verb's
+  concise `menu_label` with availability from `ClaimCondition::holds(fit)`,
+  plus `y copy selection` (available only while a selection exists), `? help`,
+  and the turn stop/start entry while a turn is active or stopped. The menu is
+  an overlay, so an entry never changes the frame's height.
 - The **help**'s composer section (`composer_help_entries`,
-  `crates/codegg-tui/src/input.rs`) is one row per live claim, with the verb's label as the
-  action and the claim's condition as the row's condition.
+  `crates/codegg-tui/src/input.rs`) is one row per live claim, with the verb's
+  full label as the action and the claim's condition as the row's condition.
 - The **guard** (below) reads the same table and the same labels.
 
-The row's **presence** is gated on the composer holding the keyboard, never on
-the mode: the row is present in Normal and in Insert alike, so `Esc` does not
-reflow the transcript, and only its *text* changes. That is the interactive
-terminal panel's shape (`crates/codegg-tui/src/panels/terminal.rs:416`): focus gates the
-row, the mode changes it.
+The composer has **no hint row**: `composer_hint_row`,
+`composer_hint_text_bounded`, `render_composer_hints` and
+`FrameClaims::hint_rows` were removed with ADR-0100, so no row is reserved or
+painted above the composer in any mode or route. Safety and turn facts moved
+to always-visible footer notices (`App::status_notices`,
+`components/status_segments.rs::StatusNotice`) and the composer menu's turn
+entries; the todo/pending strip remains.
 
-The row is **bounded**. A part is never split, because a row that ends in the
-middle of a key names a key that does not exist; parts are dropped whole, from
-the end, in the claim table's order. `fit_parts` measures in display columns
-rather than bytes, so the `·` separator is counted as one column.
-
-**The composer's verbs are documentation, and the copy gesture is not.** The
-composer's own rows appear in **both** help routes: a user who opens `/help`
-is exactly the user who needs to know what `w` does. The copy gesture is
-different — it is the second step of the `space` chord, and only the box the
-`space` chord opens *performs* it. The `/help` box is opened to type a query,
-and `y` there is a filter character, so listing the gesture there would teach
-one that does nothing.
-
-That is why the content builders take a **route**
-(`build_help_lines(vim_mode, active_mode, route)` and
-`searchable_help_rows(vim_mode, active_mode, route)`), and why `HelpRoute` now
-lives in `crates/codegg-tui/src/input.rs` beside the content it selects: the route selects
-content as well as behaviour. `HelpDialog::with_route` **rebuilds** the
-content, because relabelling the box without rebuilding it would leave the
-chord route teaching a gesture it does not have. The default route is
-`HelpRoute::Command` — the one that cannot copy — so a box opened without a
-route is inert rather than armed.
+**The composer's verbs are documentation, and the copy verb lives in the
+menu.** The composer's own rows appear in help: a user who opens `/help` or
+`?` is exactly the user who needs to know what `w` does. The copy verb
+(`y copy selection`) is performed by the composer's contextual space menu
+entry, available only while a selection exists; the help box is read-only and
+never copies. `HelpRoute` has the single `Command` variant after ADR-0100
+retired the chord route, and `help_entries_for_mode_and_route` /
+`build_help_lines` list the same route-independent rows for every open
+request.
 
 **Two guard rules police the help.** They are separate rules because they read
 different tables and catch different classes, and one rule doing both would be
@@ -3076,8 +3066,9 @@ is a single row they fall through to transcript scroll unchanged. The condition
 is evaluated at the claim gate, before the binding map, so a single-row
 composer scrolls exactly as it did before M004.
 
-**The composer's selection is one range, and the copy gesture belongs to the
-help box.** M005 made `v`, `x`, `d` and `p` live.
+**The composer's selection is one range, and the copy verb is a space-menu
+entry.** M005 made `v`, `x`, `d` and `p` live; ADR-0100 moved copying out of
+the old help chord box into the composer's contextual space menu.
 
 There is **one** selection range, and it has three consumers: the delete verb
 removes it, the copy verb copies it, and the renderer paints it.
@@ -3088,24 +3079,17 @@ are clamped into the buffer and onto character boundaries. A selection that
 each consumer computed for itself would be three answers to one question, and
 "copy" and "delete" would stop meaning the same thing.
 
-The **copy gesture** is `space` and then `y` in the help box the chord
-opened, and that box is the only surface that owns it. The composer does not
-claim `y`; the help box does, and only in the box the chord opened.
+The **copy verb** is `y` in the composer's contextual space menu
+(`SpaceMenuEntry::new("y", "copy selection")`). The entry is available only
+when `ComposerText::selected_text()` is `Some`; choosing it closes the menu
+and emits `TuiMsg::CopyComposerSelection` from
+`App::handle_composer_space_menu_key`, which the app handles through the
+existing composer clipboard path. Bare `y` stays unclaimed in the composer's
+Normal map, and the help box never copies.
 
-The **route** decides, and the mode cannot. A `/help` box starts in Insert
-and `Esc` moves it to Normal, so a mode-only rule would make `y` copy in a
-box that must not copy; a `space`-opened box can be switched to Insert with
-`Enter`, where `y` must stay a filter character. So the route travels **with
-the open request** — `Dialog::Help(HelpRoute)` — and a call site cannot open
-the help box without saying which help box it is. The `HelpRoute::Command`
-default is the one that cannot copy, so a box opened without a route is inert
-rather than armed.
-
-The copy is a **`TuiMsg`**, not a dialog-side mutation. `open_dialog` pushes
-a *clone* of the dialog onto the focus manager, and the clone is what receives
-the keys; a clone cannot reach the app's composer. So the box returns
-`TuiMsg::CopyComposerSelection` and the app performs the copy — the same
-pattern `q` already uses to close a box.
+`OpenHelpDialog` opens `Dialog::Help(HelpRoute::Command)`. The box displays
+the help content; it performs no composer action. `?` in Normal mode opens it
+and closes any open space menu first.
 
 The clipboard is the **system** clipboard, and the report names the **size**
 of what was copied rather than its text: toasts are retained for `/logs`, and
@@ -4094,7 +4078,7 @@ a user-visible change is a different milestone than a cost one.
 A frame's regions are planned once, by `TuiLayout::plan_frame`
 (`crates/codegg-tui/src/layout.rs`), into a `FramePlan`: the pane, the header, the
 transcript, the tab bar, the composer's whole allocation, the input box, the
-hint line, the todo strip, the tasks overlay, the deliverable card, the
+todo strip, the tasks overlay, the deliverable card, the
 footer, the two border strips and the panel edges. `App::render` stores that
 plan and paints from it, and mouse hit-testing reads the same value, so a
 click cannot resolve against a rect the frame did not paint. Three regions
@@ -4106,7 +4090,7 @@ painted box and the clickable box are one value.
 **The carve-order rule is a property of `plan_frame`, and it is stated
 once.** A claim is carved where it is drawn, in the order it is drawn. The
 pane divides into header, transcript, composer and footer. Off the composer's
-top, in this order: the hint line, the todo strip, the tasks overlay, the
+top, in this order: the todo strip, the tasks overlay, the
 deliverable card — and the input box takes what is left, so the strips'
 vertical order *is* the order of the claims and a claim can never be honoured
 above a row that is drawn below it. The subagent tab bar is carved off the
@@ -4125,7 +4109,7 @@ for one row.
 
 `plan_frame` is **pure**. Its inputs are the frame, resolved with its panels
 into a `FrameOuter` (the pane, the border strips and the panel edges), the
-row claims (`FrameClaims`: the todo strip, the hint line, the tab bar, the
+row claims (`FrameClaims`: the todo strip, the tab bar, the
 overlay, the card and the composer's own height), and the layout's
 configuration. It takes no `&App`, paints nothing and performs no I/O, so
 equal inputs return equal plans. The composer's claim is the one input that
@@ -4971,10 +4955,10 @@ this panel" was two meanings for one press, and `q` is now the program's quit
 key — gated behind a second press like `Ctrl+C`.
 
 The panel's own verbs never mention the exit — they say what the panel *does* —
-so `SidePanelHost::composer_hints` adds `⇧Q leave` to a **focused** panel's row.
-One place adds it, so no panel can forget it and none can advertise a
-different exit; it leads the row because the tail is the first thing a narrow
-column clips. The Terminal in INS is the exception: there `Shift+Q` is program
+so `SidePanelHost::composer_hints` adds `⇧Q leave` to a **focused** panel's
+hints. One place adds it, so no panel can forget it and none can advertise a
+different exit; it leads the hints so it stays visible in the menu box. The
+Terminal in INS is the exception: there `Shift+Q` is program
 input that reaches the shell, so that row keeps saying `Esc read` and the exit
 is offered again once the reader is back in NOR.
 
@@ -5018,15 +5002,18 @@ rules replace the original "consumes every key" contract:
    everything so falling text is never edited in one buffer while rendered in
    another.
 
-**Panels advertise their own keys.** `SidePanel::composer_hints` is the
-generalisation seam: a panel declares the verbs it owns, and they appear on
-the shared hint line above the composer. `hint_line::fit_parts` fits it to the
-panel edge. It takes a narrow `PanelHints` (`focused`, `placement`, `chat_project`,
-`input_mode`) rather than the full
-`PanelCtx`, so the composer row can ask for a string during render without
-taking `&mut` borrows of the sidebar and chat state. Adding the next panel — a
-multiplexer-style region that brings up a box where `/chat` used to — is still
-an enum variant, an entry in `SidePanelId::ALL`, and one `SidePanel` impl.
+**Panels advertise their own keys through the space menu.**
+`SidePanel::composer_hints` is the generalisation seam: a panel declares the
+verbs it owns, and `App::panel_hint_entries` turns those items into the
+panel's contextual space-menu entries when the menu is open on that panel.
+Items are separated by `HINT_SEPARATOR` and built through `HintLine`; the
+overlay sizes its own box, and no row is painted above the composer. It takes
+a narrow `PanelHints` (`focused`, `placement`, `chat_project`, `input_mode`)
+rather than the full `PanelCtx`, so the menu provider can ask for a string
+without taking `&mut` borrows of the sidebar and chat state. Adding the next
+panel — a multiplexer-style region that brings up a box where `/chat` used to
+— is still an enum variant, an entry in `SidePanelId::ALL`, and one
+`SidePanel` impl.
 
 **A hosted box's verbs come from the box, not from the host.** `HostPanel`
 holds a `Box<dyn Component>`, and a widget that knows its own keymap answers
@@ -5079,8 +5066,8 @@ border and a title of its own overrides `render_in_panel` instead: painted over
 the same rect, its chrome did not layer but *overwrite*, taking the title and
 the focus dot with it, so a focused panel and an unfocused one rendered
 identically. `/files` also drops its in-box keymap footer there, because the
-composer row carries those bytes and a column too narrow to hold a keymap gives
-its rows to the listing instead.
+panel's contextual space menu carries those keys and a column too narrow to
+hold a keymap gives its rows to the listing instead.
 
 Every dockable box has now adopted this: fifteen `render_in_panel` overrides
 (thirteen dialogs plus `Placeholder`) and fourteen `keymap_hint` overrides,
@@ -5093,8 +5080,9 @@ it is now correct for no dockable box at all.
 producer of a **hint row** — a painted row of `<key> <verb>` items. No hint row
 is composed from a hand-formatted string, a `format!`, an opaque row fragment,
 or a caller-supplied footer string; a caller with items hands the box the
-items, and the box renders them at its own width. A surface spells `(key,
-verb)` items and the builder decides the rest:
+items, and the box renders them at its own width. The composer has no hint
+row: its contextual keys use the shared `components/space_menu.rs` overlay. A
+surface spells `(key, verb)` items and the builder decides the rest:
 
 - the item form is `<Key> <verb>`, and the separator is ` · ` (space, U+00B7,
   space) — the dialect the panel row has used all along;
@@ -5118,9 +5106,9 @@ surface is for:
 
 - **tooltips** — a prose line attached to a cell (the sidebar's
   `tooltip_text`), with no item list and no exit key;
-- **status rows** — the composer's situational layer, the terminal's status
-  header, and the composer's composite row, whose priority order (situational
-  first) the builder's required-first ordering cannot express;
+- **status rows** — the terminal's status header and the footer's
+  always-visible notices, whose priority order the builder's required-first
+  ordering cannot express;
 - **value rows** — `focus: … (Esc leaves focus …)` in a diagnostics dump;
 - **dead strings** — a footer a box discards by its own rule
   (`InfoDialog::renders_caller_footer`), which is not rendered at all.
@@ -5528,20 +5516,27 @@ length, the marker, the width or the cursor — is re-rendered on the next
 frame. The two surfaces keep **separate** caches because each browser owns its
 own cursor; a shared cache would serve one surface's selection to the other.
 
-**Contextual keys above the input.** `SidePanel::composer_hints` returns the
-verbs the active panel owns; `App::composer_hint_text` prefers an armed seed
-(`↵ send reply · Esc cancel reply`) over panel hints, and falls back to the
-**composer's own verbs** when the composer holds the keyboard and no panel
-does. `render.rs` reserves one row for the line directly above the composer —
-inside the prompt allocation, so focusing a panel cannot shrink the input.
-Panels advertise their keys once, next to the input those keys modify, rather
-than growing per-panel footers.
+**Contextual keys live in the space menu, not above the input.**
+`SidePanel::composer_hints` returns the verbs the active panel owns and
+`App::panel_hint_entries` exposes them as that panel's contextual space-menu
+entries. On the composer the menu shows the live composer verbs, `y copy
+selection` when a selection exists, `? help` and the turn stop/start control;
+on the editor route it shows the configured `EditorKeymap` menu; on the file
+tree it shows the tree keys; a surface with no contextual actions paints
+`(no actions)`. The menu is toggled by bare `space` in a navigation surface
+(`App::open_space_menu_on` / `App::close_space_menu`), closes on `Esc`, a
+modal, a route/tab/session switch or a blocked text field, and stays open
+while panel-selection chords retarget it to the newly selected panel.
+`App::reconcile_space_menu` is the single visibility authority and
+`render_space_menu_overlay` paints the shared
+`components::space_menu::render_space_menu` last, anchored lower right, so it
+sits on top of every panel and never reserves layout.
 
 **A docked panel advertises itself before you go in — but only a *hosted* one.**
 The host used to return `None` for any unfocused panel, so a docked `/files`
 showed its keymap only after the user had already guessed the keys correctly. It
 now asks every panel regardless of focus and passes honest focus state plus the
-edge it is docked to, so the line can lead with the gesture that makes the verbs
+edge it is docked to, so the hints can lead with the gesture that makes the verbs
 live — `Files · Shift+→/Shift+L in · j/k move · …` — and swap that for
 `Shift+← back` once the panel holds the keyboard. The gesture comes from
 `PanelPlacement::toward`/`away` and `PanelDirection::gesture_key`, the same
@@ -5551,39 +5546,21 @@ values the dispatcher parses, so it cannot name a key that does not work there.
 That "advertise without the keyboard" contract belongs to a **hosted** panel —
 an adopted box whose verbs exist nowhere else. A **bespoke** panel holds a live
 projection the reader can already see and whose chrome names it, so it declines
-when it does not hold the keyboard, and the row goes away. The terminal panel
+when it does not hold the keyboard, and its hints are absent. The terminal panel
 was the one panel keeping an unfocused branch, and the branch outlived its
 reasoning: `"TERM · focus to scroll, select and type"` — and the
 `Shift+←/→` gesture it advertised — all need the keyboard the composer had just
-taken, so the row persisted above the LLM buffer describing a terminal the
+taken, so the hints persisted above the LLM buffer describing a terminal the
 reader was not in. `TerminalPanel::composer_hints` now answers `None` when
 `!hints.focused`.
 
-Two things follow, and both are the point rather than a side effect:
-
-- **The input box does not move.** `session_layout` gives the prompt chunk a
-  fixed, bottom-anchored height, and the hint line and the todo strip are
-  carved off its **top** in that order. Removing the hint therefore shrinks
-  the carved region and hands the row to the transcript (`Min(10)`) — the only
-  chunk that absorbs slack — while the composer stays on its row. Stated
-  explicitly because the arithmetic reads as though the opposite should happen:
-  a hint row that appeared or vanished and dragged the input with it would
-  reflow the frame under the user's hands every time a panel took or lost focus.
-- **Nothing is reserved above the hint row.** There is no working strip, so the
-  transcript gets the rows the strip used to take, and the hint row is a
-  separate row carved from the prompt chunk.
-
-**The row is not vacated when a panel lets go — the composer takes it.** The
-composer's own `space help` chord (see *The row above the composer is the
-buffer's situational surface*) is what the row is for, so a panel releasing the
-keyboard hands the row to the composer rather than removing it. The carved
-region therefore keeps its height, and the transcript above it does not move at
-all. This is
-*stronger* than the property above, and it is the one the frame actually
-carries: the row's **content** changes with the keyboard, its **presence** does
-not, so neither the composer nor the transcript moves when a panel takes or
-loses focus. The row is absent only when nobody holds the keyboard in the main
-buffer — the timeline is open, or the editor's buffer owns it.
+**The layout does not move for a menu or a panel switch.** `session_layout`
+gives the prompt chunk a fixed, bottom-anchored height; with the hint row
+removed, the strips carved from its top are the todo strip, tasks overlay,
+deliverable card and transient banner, in that order. Opening or closing the
+space menu, or switching panels while it is open, changes no claim and no
+rect: the overlay paints over the frame and the transcript and composer stay
+where they are.
 
 What each panel does when it does *not* have the keyboard is the panel's own
 decision, and the split is deliberate. The session, chat, help and agents
@@ -5742,8 +5719,9 @@ switches it to Insert — see
 
 Bodies hard-wrap through `wrap::wrap_to_strings` with continuation lines
 indented under the first body column. The panel has **no in-panel keybar**:
-the keys appear on the shared hint line above the composer, so they sit next
-to the input they modify rather than inside the panel they apply to.
+its keys are exposed through `SidePanel::composer_hints` and appear in the
+panel's contextual space menu, so they sit beside the input they modify
+rather than inside the panel they apply to.
 
 Invariants carried over from the window:
 
@@ -6263,9 +6241,9 @@ pub enum DialogType {
 
 The mapping table in `crates/codegg-tui/src/dialog_map.rs` derives both
 `Dialog` conversions and the optional dock target from one row per variant.
-`Dialog::Help(HelpRoute)` is the intentionally non-bijective case: converting
-its request to the bare `DialogType::Help` drops the route, and a bare identity
-opens the non-copying `HelpRoute::Command` box.
+`Dialog::Help(HelpRoute)` carries the route enum, which after ADR-0100 has the
+single `HelpRoute::Command` variant; converting through `DialogType::Help`
+constructs that same read-only help box, which never copies.
 
 `TaskSchedule` is the WorkOrder scheduling sheet
 (`components/dialogs/task_schedule.rs`): seeded buffers for
@@ -6402,8 +6380,8 @@ Three of these defaults are load-bearing:
   composer, a filter, or its own mode tracking must answer the gesture
   itself, so the default `false` is the safe one.
 - `keymap_hint` — the verbs this widget owns, spelled the way this widget
-  spells them. The panel host asks for it so the shared hint line above the
-  composer describes **this box** rather than a host-side paraphrase.
+  spells them. The panel host asks for it so the contextual space menu for
+  this panel describes **this box** rather than a host-side paraphrase.
 - `render_in_panel` — defaults to the modal render. A widget that draws its
   own border, title, or keymap footer overrides this instead of `render`,
   because the host has already painted a border and a title into the same
@@ -8152,11 +8130,12 @@ live in `crates/codegg-tui/src/editor_palette.rs` as `EDITOR_KEYMAP`, so
 nothing was lost: the key that was supposed to answer "what can I press
 here?" still does, in a box the reader can search.
 
-**The composer's hint row carries keys only.** It no longer repeats the
-`COMP`/`NOR`/`INS` prefix — the badge directly above the input box already says
-it — and the row is **removed** while the editor is the active surface, because
-the editor has a keymap of its own and two surfaces claiming the same keys is
-how a keymap becomes a lie.
+**The composer has no hint row; its keys live in the space menu.** The
+contextual space menu carries the composer's live verb entries and `? help`;
+the `[NOR]`/`[INS]` badge directly above the input still names the mode. The
+editor surface uses its configured `EditorKeymap::menu_view` through the same
+shared overlay renderer, so one grammar and one box serve both surfaces and
+neither claims a second visible hint row.
 
 ### Project-scoped file tree (M006-D)
 
@@ -9553,6 +9532,19 @@ and the tests `attention_notification_renders_origin_label_and_never_switches_se
 `attention_notifications_are_raw_live_only_and_never_persisted`,
 `attention_notification_has_no_projection_mapping`, and
 `crossing_attention_toast_renders_class_phrase_and_origin_label`.
+
+Checked 2026-12-18 the shared contextual space menu and the retired composer
+hint row against `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`,
+`crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`,
+`crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::composer_space_entries,App::panel_hint_entries,App::status_notices}`,
+`crates/codegg-tui/src/app/render.rs::render_space_menu_overlay`,
+`crates/codegg-tui/src/layout.rs::{FrameClaims,FramePlan}`,
+`crates/codegg-tui/src/components/status_segments.rs::StatusNotice`,
+`crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`,
+and the render tests
+`crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route`
+and
+`crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::the_footer_carries_the_safety_facts_the_hint_row_used_to_hold`.
 
 Checked 2026-12-18 the WP-C notification-surface contract against
 `crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`

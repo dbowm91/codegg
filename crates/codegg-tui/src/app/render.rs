@@ -794,13 +794,6 @@ impl App {
         let outer = self.ui_state.layout.frame_outer(area, regions);
 
         let todo_rows = self.todo_strip_height();
-        // The hint line is built **once** for the frame: `is_some()` decides
-        // whether the row is reserved and the same string is carried to the
-        // draw site below. Its chunk is a split of the composer, so its width
-        // is the pane's and the budget is already known here.
-        let hint_budget = usize::from(outer.pane.width).saturating_sub(4);
-        let composer_hint = self.composer_hint_text_bounded(hint_budget);
-        let hint_rows = u16::from(composer_hint.is_some());
         let tab_rows = self.center_tab_strip_height();
         // The overlay's rows are derived **once** for the frame: the claim
         // below and the painter further down are two readers of one build.
@@ -826,7 +819,6 @@ impl App {
             self.editor_state.is_open() && matches!(self.ui_state.routes.current(), Route::Editor);
         let claims = FrameClaims {
             todo_rows,
-            hint_rows,
             tab_rows,
             tasks_rows,
             present_rows,
@@ -914,7 +906,6 @@ impl App {
         // drawn and leave the view claiming a run is live.
         self.sync_subagent_rows_from_projection();
 
-        self.render_composer_hints(frame, plan.hint, composer_hint.as_deref());
         self.render_todo_strip(frame, plan.todo);
         // Hand the painter the rows the height already derived, and clear the
         // per-frame cache so a reader between frames cannot see a stale list.
@@ -1073,6 +1064,17 @@ impl App {
         }
 
         self.finish_render(frame);
+        self.render_space_menu_overlay(frame);
+    }
+
+    /// Paint the contextual space menu last so it stays on top of every panel.
+    fn render_space_menu_overlay(&mut self, frame: &mut Frame) {
+        if !self.reconcile_space_menu() {
+            return;
+        }
+        let view = self.build_space_menu_view();
+        let theme = Arc::clone(&self.ui_state.theme);
+        crate::components::space_menu::render_space_menu(frame, frame.area(), &view, &theme);
     }
 
     /// Apply the live text selection over the finished frame, then retain
@@ -1658,9 +1660,6 @@ impl App {
         let writable = self.editor_state.is_writer();
         let busy = self.editor_state.is_busy();
         self.render_file_tree_pane(frame, tree_area);
-        let menu = pending_prefix
-            .space_menu_path()
-            .and_then(|path| self.editor_state.keymap.menu_view(path));
         if let Some(session) = self.editor_state.session.as_mut() {
             crate::components::editor::EditorWidget {
                 path: &path,
@@ -1672,7 +1671,6 @@ impl App {
                 mode,
                 buffer_focused: focus,
                 pending_prefix,
-                menu: menu.as_ref(),
                 command_active,
                 command_line: &command_line,
                 command_selection,
@@ -3485,47 +3483,6 @@ impl App {
         }
     }
 
-    /// The contextual key line for whatever currently owns the keyboard.
-    ///
-    /// Rendered from the panel's own `composer_hints`, so a panel advertises
-    /// its verbs once and they appear next to the input they modify. Kept out
-    /// of each panel's own chrome: inside the panel they described the
-    /// panel, while the keys actually operate on the shared composer.
-    ///
-    /// `text` is the frame's **one** build of the line, made where the row's
-    /// height was decided. This function only draws it.
-    fn render_composer_hints(
-        &mut self,
-        frame: &mut Frame,
-        chunk: Option<Rect>,
-        text: Option<&str>,
-    ) {
-        let Some(area) = chunk else {
-            return;
-        };
-        if area.width < 4 || area.height == 0 {
-            return;
-        }
-        let budget = usize::from(area.width).saturating_sub(4);
-        let Some(text) = text else {
-            return;
-        };
-        let theme = &self.ui_state.theme;
-        let line = Line::from(vec![
-            Span::styled(
-                " \u{258c} ",
-                Style::default()
-                    .fg(theme.primary)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                crate::wrap::ellipsize_to_width(text, budget),
-                Style::default().fg(theme.muted),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
-    }
-
     fn render_prompt(&mut self, frame: &mut Frame, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
@@ -4135,6 +4092,7 @@ impl App {
 
         TuiStatusSummary {
             status,
+            notices: self.status_notices(),
             project,
             cwd,
             agent: Some(agent_name),

@@ -1295,6 +1295,38 @@ pub(crate) fn panel_claims_insert_keys(app: &mut App) -> bool {
     panel_host.claims_insert_keys(&mut ctx)
 }
 
+/// Whether the focused panel inserts a bare space as text right now.
+///
+/// See [`SidePanel::claims_space_text`](crate::panels::SidePanel::claims_space_text).
+/// The context is built and dropped here so the query stays a single explicit
+/// grant; the panel never sees `&App`.
+pub(crate) fn panel_claims_space_text(app: &mut App) -> bool {
+    let area = painted_panel_area(app);
+    let App {
+        panel_host,
+        sidebar,
+        chat,
+        interactive_terminals,
+        chat_panel_project,
+        ui_state,
+        ..
+    } = app;
+    if !panel_host.is_focused() || !panel_host.is_visible_at(panel_host.placement()) {
+        return false;
+    }
+    let mut ctx = panel_ctx(
+        ui_state,
+        sidebar,
+        chat,
+        interactive_terminals,
+        chat_panel_project,
+        area,
+        true,
+        InputMode::Normal,
+    );
+    panel_host.claims_space_text(&mut ctx)
+}
+
 /// The rect the selected edge painted on the last frame.
 ///
 /// The key path has no frame of its own, so it reads the one the render wrote.

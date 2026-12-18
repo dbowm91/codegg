@@ -107,6 +107,11 @@ impl SidePanel for HelpPanel {
         }
     }
 
+    /// The help filter is a text field; looking at the list is not.
+    fn claims_space_text(&self, _ctx: &PanelCtx<'_>) -> bool {
+        self.dialog.claims_space_text()
+    }
+
     fn composer_hints(&self, hints: &PanelHints<'_>) -> Option<String> {
         if !hints.focused {
             return None;

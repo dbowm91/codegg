@@ -470,14 +470,24 @@ mod retry_tests {
     }
 
     #[test]
-    fn a_failed_turn_advertises_retry_in_the_key_hint() {
+    fn a_failed_turn_advertises_retry_in_the_footer_notices() {
         let mut app = app_with_failed_turn();
-        let hint = app.composer_hint_text_bounded(240).expect("a key hint");
-        assert!(hint.contains("/retry"), "missing retry hint: {hint}");
-        assert!(hint.contains("/start"), "missing start hint: {hint}");
+        let hint = app
+            .status_notices()
+            .iter()
+            .map(|notice| notice.text.clone())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(hint.contains("/retry"), "missing retry notice: {hint}");
+        assert!(hint.contains("/start"), "missing start notice: {hint}");
 
         app.session_state.failed_turn_id = None;
-        let hint = app.composer_hint_text_bounded(240).expect("a key hint");
+        let hint = app
+            .status_notices()
+            .iter()
+            .map(|notice| notice.text.clone())
+            .collect::<Vec<_>>()
+            .join(" | ");
         assert!(
             !hint.contains("/retry"),
             "only a failed turn can be retried: {hint}"

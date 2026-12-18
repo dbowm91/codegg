@@ -130,16 +130,16 @@ mod tests {
     }
 
     #[test]
-    fn help_identity_drops_the_chord_route_to_the_non_copying_default() {
+    fn help_identity_round_trips_through_the_single_read_only_route() {
         assert_eq!(
-            DialogType::from(Dialog::Help(HelpRoute::Chord)),
+            DialogType::from(Dialog::Help(HelpRoute::Command)),
             DialogType::Help
         );
-        let round_trip = Dialog::from(DialogType::from(Dialog::Help(HelpRoute::Chord)));
+        let round_trip = Dialog::from(DialogType::from(Dialog::Help(HelpRoute::Command)));
         assert_eq!(
             round_trip,
             Dialog::Help(HelpRoute::Command),
-            "an identity round trip cannot invent the chord route"
+            "an identity round trip preserves the help identity"
         );
         assert_eq!(
             Dialog::from(DialogType::Help),

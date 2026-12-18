@@ -62,10 +62,9 @@ impl App {
                 }
             }
             TuiMsg::OpenSessionDialog => self.open_dialog(Dialog::Session),
-            // The composer's help chord. ADR-0042 part 7: the box this opens
-            // owns the copy gesture, and the route is what says so — the mode
-            // cannot, because `Esc` and `Enter` move a box between modes.
-            TuiMsg::OpenHelpDialog => self.open_dialog(Dialog::Help(HelpRoute::Chord)),
+            // `?` opens the read-only help box (ADR-0100). The composer's
+            // copy verb lives in the composer's contextual space menu.
+            TuiMsg::OpenHelpDialog => self.open_dialog(Dialog::Help(HelpRoute::Command)),
             TuiMsg::CopyComposerSelection => self.copy_composer_selection(),
             TuiMsg::OpenTreeDialog => {
                 self.enqueue_tui_command(TuiCommand::OpenTreeDialog);

@@ -155,6 +155,8 @@ pub struct UiState {
     pub subagents: SubagentState,
     /// The open documents, and which one the center is showing.
     pub files: crate::app::state::center_tabs::FileTabs,
+    /// The contextual space menu's visibility authority.
+    pub space_menu: crate::app::state::space_menu::SpaceMenuState,
 }
 
 impl UiState {

@@ -226,7 +226,7 @@ impl SidePanel for TerminalPanel {
         let Some(handle) = self.handle.clone() else {
             // The in-flight create is visible immediately; otherwise state the
             // project condition honestly, without claiming an attachment is
-            // missing. The hint row owns any key instructions.
+            // missing. The space menu owns any key instructions.
             let message = if self.starting {
                 " Starting terminal for this project"
             } else {
@@ -400,6 +400,12 @@ impl SidePanel for TerminalPanel {
         self.handle
             .as_deref()
             .is_some_and(|handle| ctx.terminal.is_focused(handle))
+    }
+
+    /// A focused PTY is a live text target: space reaches the shell instead
+    /// of opening the menu. A reading terminal toggles the menu.
+    fn claims_space_text(&self, ctx: &PanelCtx<'_>) -> bool {
+        self.claims_insert_keys(ctx)
     }
 
     fn composer_hints(&self, hints: &PanelHints<'_>) -> Option<String> {

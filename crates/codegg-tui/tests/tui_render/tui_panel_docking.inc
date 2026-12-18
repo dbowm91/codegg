@@ -11,6 +11,7 @@
 //! path no user can reach.
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use codegg::util::clipboard::take_written;
 use codegg_tui::app::{App, TuiMsg};
 use codegg_tui::components::component::DialogType;
 use codegg_tui::components::toast::{Toast, ToastLevel};
@@ -881,13 +882,38 @@ async fn v_selects_characters_and_space_y_arms_only_a_prefix() {
         "character selection stays inside the cursor's row"
     );
 
-    // `space` alone arms nothing visible; the following `y` consumes the prefix.
+    // Space opens the terminal's contextual menu with its copy verb. The old
+    // `space` prefix is gone; `y` is the menu entry, not a second keystroke of
+    // a chord.
+    let _ = take_written();
     app.on_key(plain(' '));
-    assert!(app.interactive_terminals.prefix_pending("t-char"));
-    app.on_key(plain('y'));
+    let view = app
+        .space_menu_view()
+        .expect("space opens the terminal panel's contextual menu");
+    assert!(
+        view.entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.label == "copy selection" && entry.available),
+        "the terminal menu must offer y copy selection: {view:?}"
+    );
     assert!(
         !app.interactive_terminals.prefix_pending("t-char"),
-        "the yank must disarm the prefix"
+        "space must open the menu, not arm the retired two-key prefix"
+    );
+
+    app.on_key(plain('y'));
+    assert!(
+        app.space_menu_view().is_none(),
+        "choosing an entry closes the menu"
+    );
+    assert_eq!(
+        take_written(),
+        vec!["ghi".to_string()],
+        "the menu's y must copy the selection"
+    );
+    assert!(
+        !app.interactive_terminals.prefix_pending("t-char"),
+        "the yank must leave no prefix pending"
     );
 }
 
@@ -1736,15 +1762,12 @@ fn frame_rows(app: &mut App) -> Vec<String> {
         .collect()
 }
 
-/// The reported defect: `TERM · focus to scroll, select and type` stayed on
-/// screen above the composer after `Shift+←` handed the keyboard back, so the
-/// row described the terminal's verbs at a user who was typing into the LLM
-/// buffer. The row names whoever holds the keyboard, so the terminal's verbs
-/// must leave with it — and come back when the panel takes it again. The row
-/// itself stays: the composer takes it over, because the composer's own verbs
-/// are what the row is for.
+/// The contextual space menu follows the keyboard instead of a permanent hint
+/// row: the terminal's verbs are on the menu only while the terminal holds the
+/// keyboard, and the composer's menu takes over when `Shift+←` hands it back.
+/// The composer's own row never moves however the menu opens or closes.
 #[tokio::test(flavor = "current_thread")]
-async fn the_terminal_hint_row_only_exists_while_the_panel_holds_the_keyboard() {
+async fn the_terminal_space_menu_only_offers_its_verbs_while_the_panel_holds_the_keyboard() {
     let mut app = test_app();
     app.ui_state.sidebar_visible = true;
     attach_terminal(&mut app, "t-hint", &["$ ", "bravo"]);
@@ -1752,13 +1775,45 @@ async fn the_terminal_hint_row_only_exists_while_the_panel_holds_the_keyboard() 
 
     let focused = frame_rows(&mut app);
     assert!(
-        focused.iter().any(|row| row.contains("TERM ·")),
-        "a focused panel must still advertise its verbs, got {focused:?}"
+        focused.iter().any(|row| row.contains("❯")),
+        "the composer is always drawn, got {focused:?}"
     );
     let focused_prompt = composer_row(&focused);
 
-    // The helper already handed the keyboard back with `Esc`; `Shift+←` is
-    // the way out of a right-hand column from there.
+    app.on_key(plain(' '));
+    let focused_view = app
+        .space_menu_view()
+        .expect("space opens a menu on the focused terminal");
+    assert!(
+        focused_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.label == "copy selection" && entry.available),
+        "the terminal menu names the terminal's own copy verb: {focused_view:?}"
+    );
+    assert!(
+        !focused_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "?" && entry.label == "help"),
+        "composer verbs must not leak into the terminal's menu: {focused_view:?}"
+    );
+    let framed = frame_rows(&mut app);
+    assert!(
+        framed.iter().any(|row| row.contains("copy selection")),
+        "the menu is painted in the frame: {framed:?}"
+    );
+    app.on_key(plain(' '));
+    assert!(
+        app.space_menu_view().is_none(),
+        "a second space toggles the menu closed"
+    );
+    assert!(
+        app.panel_host.is_focused(),
+        "closing the menu leaves the panel with the keyboard"
+    );
+
+    // `Shift+←` is the way out of a right-hand column.
     app.on_key(key(KeyCode::Char('H'), KeyModifiers::SHIFT));
     assert!(
         !app.panel_host.is_focused(),
@@ -1767,53 +1822,51 @@ async fn the_terminal_hint_row_only_exists_while_the_panel_holds_the_keyboard() 
     let unfocused = frame_rows(&mut app);
     assert!(
         !unfocused.iter().any(|row| row.contains("TERM ·")),
-        "the terminal's verbs must not survive losing the keyboard, got {unfocused:?}"
+        "there is no permanent hint row to keep advertising the terminal: {unfocused:?}"
     );
-
-    // The row the hint occupied is not the input box's. `session_layout` gives
-    // the prompt chunk a fixed, bottom-anchored height and the working strip,
-    // hint line and todo strip are carved off its **top** in that order, so
-    // the composer below it stays on its row whatever the carved region does.
-    //
-    // That is the property worth pinning, and it is not the one that is easy to
-    // assume: a hint row that appeared or vanished and dragged the composer with
-    // it would reflow the frame under the user's hands every time a panel took
-    // or lost focus. Asserted here rather than assumed, because the layout code
-    // reads as though the opposite should happen.
-    assert_eq!(
-        composer_row(&unfocused),
-        focused_prompt,
-        "the input box must not move when the hint row is added or removed"
-    );
-    // The row is not *vacated* when the panel lets go — the composer takes it,
-    // because the composer's own verbs are what the row is for. The carved
-    // region therefore keeps its height, and the working strip above it stays
-    // exactly where it was. Before the composer's verbs were named here, the
-    // row was absent in this state and the working strip moved up into it.
-    assert_eq!(
-        unfocused[focused_prompt - 2],
-        focused[focused_prompt - 2],
-        "the working strip is carved off the prompt chunk's top edge and the hint row \
-         is never vacated, so the strip does not move when the panel lets go"
+    app.on_key(plain(' '));
+    let composer_view = app
+        .space_menu_view()
+        .expect("space opens the composer's menu once the panel lets go");
+    assert!(
+        composer_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "?" && entry.label == "help"),
+        "the composer menu names the composer's own verbs: {composer_view:?}"
     );
     assert!(
-        unfocused[focused_prompt - 1].contains("space help"),
-        "the row the panel vacated now names the composer's own verbs, got {}",
-        unfocused[focused_prompt - 1]
+        !composer_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.available),
+        "the composer has no selection, so copy is not offered as available: {composer_view:?}"
+    );
+    app.on_key(plain(' '));
+    assert_eq!(
+        composer_row(&frame_rows(&mut app)),
+        focused_prompt,
+        "opening and closing the overlay must never move the composer"
     );
 
     app.ui_state.input_mode = InputMode::Normal;
     app.on_key(key(KeyCode::Char('L'), KeyModifiers::SHIFT));
     assert!(app.panel_host.is_focused(), "the panel is back");
-    let refocused = frame_rows(&mut app);
+    app.on_key(plain(' '));
+    let refocused_view = app
+        .space_menu_view()
+        .expect("space opens the terminal menu after refocus");
     assert!(
-        refocused.iter().any(|row| row.contains("TERM ·")),
-        "re-focusing must bring the row back"
+        refocused_view
+            .entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.label == "copy selection" && entry.available),
+        "re-focusing brings the terminal verbs back: {refocused_view:?}"
     );
     assert_eq!(
-        composer_row(&refocused),
+        composer_row(&frame_rows(&mut app)),
         focused_prompt,
-        "and the reflow must be symmetric — a hint row that only ever shrinks is its own bug"
+        "the composer does not move when the panel reclaims the keyboard"
     );
 }
 

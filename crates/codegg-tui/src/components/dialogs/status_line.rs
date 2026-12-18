@@ -472,6 +472,7 @@ mod tests {
 
     fn facts() -> StatusFacts {
         StatusFacts {
+            notices: Vec::new(),
             agent: Some("build".to_string()),
             reasoning: "minimal".to_string(),
             tasks: 3,

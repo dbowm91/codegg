@@ -25,7 +25,6 @@ use codegg::protocol::projection::replay::{
 };
 use codegg_tui::app::state::subagents::SubagentRow;
 use codegg_tui::app::App;
-use codegg_tui::input::InputMode;
 use codegg_tui::panels::PanelPlacement;
 use codegg_tui::render_cost::{self, RenderCost};
 use codegg_tui::selection::TextSelection;
@@ -342,51 +341,6 @@ fn the_subagent_view_draws_the_same_buffer_on_every_frame() {
         cold, warm,
         "a warm frame must draw exactly what the cold frame drew"
     );
-}
-
-// ── WP5: the composer hint ─────────────────────────────────────────────
-
-/// The hint line is built once per frame, not once for its height and once
-/// for its text — on every branch of the builder's dispatch.
-///
-/// The two branches here are the composer's own row (Insert) and the LLM
-/// buffer's turn keys (Working). The build is made once where the row's
-/// height is decided and the resulting string is carried to the draw site,
-/// so no branch can reintroduce a second build.
-#[test]
-fn the_composer_hint_is_built_once_per_frame() {
-    let mut cases: Vec<(&str, App)> = Vec::new();
-
-    let mut insert = test_app();
-    insert.ui_state.input_mode = InputMode::Insert;
-    cases.push(("insert", insert));
-
-    let mut working = test_app();
-    working.session_state.session_status = codegg_tui::app::SessionStatus::Working;
-    cases.push(("working", working));
-
-    // Resize mode outranks every surface hint, so it is the arm whose text is
-    // built by a different branch than the panel and key hints below it. The
-    // other branches (an armed chat seed, the editor route, an active panel)
-    // are not separately constructed: the build happens at **one** call site
-    // before the dispatch, so the branch cannot change how many builds a frame
-    // performs — only which string is built, and that is the render comparison's
-    // business rather than the counter's.
-    let mut resizing = test_app();
-    resizing.panel_host.set_resizing(true);
-    cases.push(("resize mode", resizing));
-
-    for (branch, mut app) in cases {
-        // Warm the frame so the measurement is of a steady state.
-        render(&mut app);
-
-        let cost = frame_cost(&mut app);
-
-        assert_eq!(
-            cost.composer_hint_builds, 1,
-            "{branch}: the height check and the draw each built the hint line"
-        );
-    }
 }
 
 // ── WP6: the status summary (deferred) ─────────────────────────────────

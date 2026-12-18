@@ -187,20 +187,13 @@ impl LayoutConfig {
     ///
     /// What remains after the other claims and transcript floor. The tab bar
     /// takes its row first, then the on-demand overlays share what is left.
-    fn spare_rows(
-        &self,
-        pane_height: u16,
-        todo_rows: u16,
-        hint_rows: u16,
-        max_prompt_rows: u16,
-    ) -> u16 {
+    fn spare_rows(&self, pane_height: u16, todo_rows: u16, max_prompt_rows: u16) -> u16 {
         let claimed = self
             .header_height
             .saturating_add(self.footer_height)
             .saturating_add(MIN_TRANSCRIPT_HEIGHT)
             .saturating_add(max_prompt_rows)
-            .saturating_add(todo_rows)
-            .saturating_add(hint_rows);
+            .saturating_add(todo_rows);
         pane_height.saturating_sub(claimed)
     }
 }
@@ -233,8 +226,6 @@ impl Default for LayoutConfig {
 pub struct FrameClaims {
     /// Rows the above-input todo strip asks for.
     pub todo_rows: u16,
-    /// Rows the contextual key line asks for.
-    pub hint_rows: u16,
     /// Rows the subagent tab bar asks for.
     pub tab_rows: u16,
     /// Rows the unified tasks overlay asks for.
@@ -250,9 +241,9 @@ pub struct FrameClaims {
 /// The frame's outer geometry: the panel edges it was given, the strip its own
 /// border takes, and the pane the session layout divides.
 ///
-/// Settled before a row is claimed, because the hint line and the composer both
-/// wrap at the pane's width and that width is a function of the frame and its
-/// panels — never of a claim. Deriving it once is what lets the plan be planned
+/// Settled before a row is claimed, because the composer wraps at the pane's
+/// width and that width is a function of the frame and its panels — never of a
+/// claim. Deriving it once is what lets the plan be planned
 /// from numbers alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameOuter {
@@ -317,8 +308,6 @@ pub struct FramePlan {
     /// The subagent tab bar, when a tab is open and the transcript can spare
     /// the row.
     pub tab_bar: Option<Rect>,
-    /// The contextual key line.
-    pub hint: Option<Rect>,
     /// The above-input todo strip.
     pub todo: Option<Rect>,
     /// The unified tasks overlay (`Ctrl+T`).
@@ -535,7 +524,7 @@ impl TuiLayout {
     ///
     /// **A claim is carved where it is drawn, in the order it is drawn.** The
     /// pane divides into header, transcript, composer and footer. Off the
-    /// composer's top, in this order: the hint line, the todo strip, the tasks
+    /// composer's top, in this order: the todo strip, the tasks
     /// overlay, the deliverable card, the transient banner, then the prompt. So
     /// the strips' vertical order *is* the order of the claims, and a claim can
     /// never be honoured above a row that is drawn below it. The subagent tab
@@ -561,14 +550,10 @@ impl TuiLayout {
             .min(outer.max_prompt_rows())
             .min(composer_budget);
         let strip_budget = composer_budget.saturating_sub(prompt_rows);
-        let hint_rows = claims.hint_rows.min(strip_budget);
-        let todo_rows = claims.todo_rows.min(strip_budget.saturating_sub(hint_rows));
-        let spare_rows = self.config.spare_rows(
-            outer.pane.height,
-            todo_rows,
-            hint_rows,
-            outer.max_prompt_rows(),
-        );
+        let todo_rows = claims.todo_rows.min(strip_budget);
+        let spare_rows =
+            self.config
+                .spare_rows(outer.pane.height, todo_rows, outer.max_prompt_rows());
         let tab_rows = claims.tab_rows.min(spare_rows);
         let tasks_rows = claims.tasks_rows.min(spare_rows.saturating_sub(tab_rows));
         let present_rows = claims.present_rows.min(
@@ -579,12 +564,10 @@ impl TuiLayout {
         let prompt_height = prompt_rows
             .saturating_add(todo_rows)
             .saturating_add(tasks_rows)
-            .saturating_add(present_rows)
-            .saturating_add(hint_rows);
+            .saturating_add(present_rows);
         let chunks = self.session_layout(outer.pane, Some(prompt_height));
 
-        let (hint, available) = carve_top(chunks[2], hint_rows);
-        let (todo, available) = carve_top(available, todo_rows);
+        let (todo, available) = carve_top(chunks[2], todo_rows);
         let (tasks, available) = carve_top(available, tasks_rows);
         let (present, available) = carve_top(available, present_rows);
         let (tab_bar, viewport) = carve_top(chunks[1], tab_rows);
@@ -613,7 +596,6 @@ impl TuiLayout {
             prompt,
             viewport,
             tab_bar,
-            hint,
             todo,
             tasks,
             present,
@@ -871,7 +853,6 @@ mod tests {
     fn strips(plan: &FramePlan) -> Vec<(&'static str, Rect)> {
         let mut ordered = Vec::new();
         for (name, rect) in [
-            ("hint", plan.hint),
             ("todo", plan.todo),
             ("tasks", plan.tasks),
             ("present", plan.present),
@@ -898,7 +879,6 @@ mod tests {
         let area = Rect::new(0, 0, 120, 40);
         let claims = FrameClaims {
             todo_rows: 1,
-            hint_rows: 1,
             tasks_rows: 2,
             ..bare_claims()
         };
@@ -925,7 +905,6 @@ mod tests {
             area,
             FrameClaims {
                 todo_rows: 1,
-                hint_rows: 1,
                 tab_rows: 1,
                 tasks_rows: 2,
                 present_rows: 3,
@@ -947,7 +926,6 @@ mod tests {
             plan.composer.y + plan.composer.height,
             "the strips tile the composer: no row is lost and none is counted twice"
         );
-        assert_eq!(plan.hint.expect("a hint row").height, 1);
         assert_eq!(plan.todo.expect("a todo row").height, 1);
         assert_eq!(plan.tasks.expect("task rows").height, 2);
         assert_eq!(plan.present.expect("card rows").height, 3);
@@ -958,23 +936,21 @@ mod tests {
         );
     }
 
-    /// Reordering the two one-row claims is the bug this catches: swapping the
-    /// hint and the todo strip leaves both present and both one row tall, so
-    /// only their order distinguishes the frame the comments describe from the
-    /// frame a reordering produces.
+    /// The first strip carved from the composer's top is the todo strip: with
+    /// the hint row gone, it sits directly on the composer's top edge.
     #[test]
-    fn a_swapped_carve_puts_a_strip_on_the_wrong_row() {
+    fn the_todo_strip_is_the_first_row_above_the_composer() {
         let area = Rect::new(0, 0, 120, 40);
         let plan = plan_at(
             area,
             FrameClaims {
-                hint_rows: 1,
                 todo_rows: 1,
                 ..bare_claims()
             },
         );
-        assert_eq!(plan.hint.expect("a hint row").y, plan.composer.y);
-        assert_eq!(plan.todo.expect("a todo row").y, plan.composer.y + 1);
+        let todo = plan.todo.expect("a todo row");
+        assert_eq!(todo.y, plan.composer.y);
+        assert_eq!(todo.height, 1);
     }
 
     /// A claim that cannot be honoured takes nothing, and what it would have
@@ -1093,7 +1069,6 @@ mod tests {
             area,
             FrameClaims {
                 todo_rows: 5,
-                hint_rows: 5,
                 tab_rows: 5,
                 tasks_rows: 5,
                 present_rows: 5,
@@ -1146,7 +1121,6 @@ mod tests {
             },
             FrameClaims {
                 todo_rows: 1,
-                hint_rows: 1,
                 tab_rows: 1,
                 tasks_rows: 2,
                 present_rows: 2,
@@ -1251,7 +1225,6 @@ mod tests {
             FrameClaims {
                 prompt_rows: 20,
                 todo_rows: 4,
-                hint_rows: 3,
                 tasks_rows: 4,
                 present_rows: 4,
                 ..FrameClaims::default()
@@ -1263,7 +1236,7 @@ mod tests {
             plan.viewport.height
         );
         assert_eq!(plan.prompt.height, 2);
-        assert!(plan.todo.is_none() && plan.hint.is_none());
+        assert!(plan.todo.is_none());
     }
 
     #[test]
@@ -1285,15 +1258,13 @@ mod tests {
             FrameClaims {
                 prompt_rows: 3,
                 todo_rows: 1,
-                hint_rows: 1,
                 ..FrameClaims::default()
             },
         );
-        assert_eq!(plan.viewport.height, 16);
-        assert_eq!(plan.composer.height, 5);
+        assert_eq!(plan.viewport.height, 17);
+        assert_eq!(plan.composer.height, 4);
         assert_eq!(plan.prompt.height, 3);
         assert_eq!(plan.todo.expect("todo strip").height, 1);
-        assert_eq!(plan.hint.expect("hint line").height, 1);
     }
 
     #[test]

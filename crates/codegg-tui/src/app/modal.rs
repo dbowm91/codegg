@@ -398,6 +398,7 @@ impl App {
     }
 
     pub fn open_dialog(&mut self, dialog: Dialog) {
+        self.close_space_menu();
         match dialog {
             Dialog::Session => {
                 self.load_sessions_dialog();

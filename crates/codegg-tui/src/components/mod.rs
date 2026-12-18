@@ -53,6 +53,7 @@ pub mod section;
 pub mod session_sections;
 pub mod session_vitals;
 pub mod sidebar;
+pub mod space_menu;
 pub mod spinner;
 pub mod status_bar;
 pub mod status_segments;

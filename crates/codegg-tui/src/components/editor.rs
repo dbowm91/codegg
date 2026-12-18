@@ -196,7 +196,6 @@ pub struct EditorWidget<'a> {
     pub buffer_focused: bool,
     /// The armed multi-key prefix, rendered as its pending indicator.
     pub pending_prefix: EditorPrefix,
-    pub menu: Option<&'a crate::editor_keymap::EditorMenuView>,
     /// Whether the `:` command line is open.
     pub command_active: bool,
     /// Authority root the open document is confined to. Drives the global /
@@ -360,7 +359,6 @@ impl EditorWidget<'_> {
         // After the text: the match list is a floating overlay, and an overlay
         // painted before the document would be painted over by it.
         self.render_command_matches(frame, text_area);
-        self.render_space_menu(frame, text_area);
         if self.presentation.jumplist.picker_open() {
             self.render_jumplist_picker(frame, text_area);
         }
@@ -1218,87 +1216,6 @@ impl EditorWidget<'_> {
             area.x + viewport.gutter + 1 + column as u16,
             area.y + row as u16,
         ))
-    }
-
-    fn render_space_menu(&self, frame: &mut Frame, text_area: Rect) {
-        let Some(menu) = self.menu.filter(|menu| !menu.entries.is_empty()) else {
-            return;
-        };
-        let theme = Arc::clone(&self.theme);
-        let key_width = menu
-            .entries
-            .iter()
-            .map(|entry| {
-                display_width_str(&entry.key).saturating_add(if entry.is_menu { 2 } else { 0 })
-            })
-            .max()
-            .unwrap_or(0);
-        let desc_width = menu
-            .entries
-            .iter()
-            .map(|entry| display_width_str(&entry.label))
-            .max()
-            .unwrap_or(0);
-        let Ok(width) = u16::try_from(
-            key_width
-                .saturating_add(desc_width)
-                .saturating_add(5)
-                .min(text_area.width as usize),
-        ) else {
-            return;
-        };
-        let Ok(height) = u16::try_from(menu.entries.len().saturating_add(2)) else {
-            return;
-        };
-        if width == 0 || height == 0 || height > text_area.height {
-            return;
-        }
-        let rect = Rect {
-            x: text_area.x + text_area.width - width,
-            y: text_area.y + text_area.height - height,
-            width,
-            height,
-        };
-        let block = Block::default()
-            .title(format!(" {} ", menu.path))
-            .title_bottom(" <space> ")
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(theme.primary))
-            .style(Style::default().bg(theme.background));
-        let inner = block.inner(rect);
-        let lines = menu
-            .entries
-            .iter()
-            .map(|entry| {
-                let key = if entry.is_menu {
-                    format!("{} >", entry.key)
-                } else {
-                    entry.key.clone()
-                };
-                Line::from(vec![
-                    Span::styled(
-                        format!(" {key:>key_width$}  "),
-                        Style::default()
-                            .fg(theme.primary)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        entry.label.as_str(),
-                        Style::default().fg(if entry.available {
-                            theme.foreground
-                        } else {
-                            theme.muted
-                        }),
-                    ),
-                ])
-            })
-            .collect::<Vec<_>>();
-        frame.render_widget(Clear, rect);
-        frame.render_widget(block, rect);
-        frame.render_widget(
-            Paragraph::new(lines).style(Style::default().bg(theme.background).fg(theme.foreground)),
-            inner,
-        );
     }
 
     fn render_command_palette(&self, frame: &mut Frame, area: Rect) {
@@ -3322,7 +3239,6 @@ mod tests {
         mode: EditorMode,
         buffer_focused: bool,
         pending_prefix: EditorPrefix,
-        menu: Option<&'a crate::editor_keymap::EditorMenuView>,
         command_active: bool,
         command_line: &'a str,
         command_selection: usize,
@@ -3365,7 +3281,6 @@ mod tests {
             mode: EditorMode::Normal,
             buffer_focused: true,
             pending_prefix: EditorPrefix::Idle,
-            menu: None,
             command_active: false,
             command_line: "",
             command_selection: 0,
@@ -3445,7 +3360,6 @@ mod tests {
                     mode: options.mode,
                     buffer_focused: options.buffer_focused,
                     pending_prefix: options.pending_prefix,
-                    menu: options.menu,
                     command_active: options.command_active,
                     command_line: options.command_line,
                     command_selection: options.command_selection,
@@ -3530,7 +3444,6 @@ mod tests {
                     mode: EditorMode::Normal,
                     buffer_focused: true,
                     pending_prefix: EditorPrefix::Idle,
-                    menu: None,
                     command_active: false,
                     command_line: "",
                     command_selection: 0,
@@ -3652,7 +3565,6 @@ mod tests {
                     mode: options.mode,
                     buffer_focused: options.buffer_focused,
                     pending_prefix: options.pending_prefix,
-                    menu: options.menu,
                     command_active: options.command_active,
                     command_line: options.command_line,
                     command_selection: options.command_selection,
@@ -5016,7 +4928,6 @@ mod tests {
                     mode: options.mode,
                     buffer_focused: options.buffer_focused,
                     pending_prefix: options.pending_prefix,
-                    menu: options.menu,
                     command_active: options.command_active,
                     command_line: options.command_line,
                     command_selection: options.command_selection,
@@ -5147,7 +5058,6 @@ mod tests {
             mode: EditorMode::Normal,
             buffer_focused: true,
             pending_prefix: EditorPrefix::Idle,
-            menu: None,
             command_active: false,
             command_line: "",
             command_selection: 0,
@@ -5179,7 +5089,6 @@ mod tests {
                     mode: options.mode,
                     buffer_focused: options.buffer_focused,
                     pending_prefix: options.pending_prefix,
-                    menu: options.menu,
                     command_active: options.command_active,
                     command_line: options.command_line,
                     command_selection: options.command_selection,
@@ -5209,90 +5118,6 @@ mod tests {
                     .collect::<String>()
             })
             .collect()
-    }
-
-    #[test]
-    fn minor_mode_menu_renders_entries_only_when_present() {
-        let menu = crate::editor_keymap::EditorMenuView {
-            path: "Space".to_string(),
-            entries: vec![
-                crate::editor_keymap::EditorMenuEntry {
-                    key: "q".to_string(),
-                    label: "the insert menu".to_string(),
-                    is_menu: true,
-                    available: true,
-                },
-                crate::editor_keymap::EditorMenuEntry {
-                    key: "a".to_string(),
-                    label: "ask for an insertion".to_string(),
-                    is_menu: false,
-                    available: true,
-                },
-            ],
-        };
-        let rows = lines_of(&render_buffer(
-            "anchor\n",
-            80,
-            16,
-            0,
-            Options {
-                pending_prefix: EditorPrefix::Space,
-                menu: Some(&menu),
-                ..defaults()
-            },
-        ))
-        .join("\n");
-        assert!(rows.contains("Space"), "menu title renders:\n{rows}");
-        assert!(
-            rows.contains("<space>"),
-            "the pop-back key renders:\n{rows}"
-        );
-        assert!(rows.contains("q >"), "submenu key renders:\n{rows}");
-        assert!(
-            rows.contains("the insert menu"),
-            "submenu label renders:\n{rows}"
-        );
-        assert!(
-            rows.contains("ask for an insertion"),
-            "command renders:\n{rows}"
-        );
-
-        let no_menu = lines_of(&render_buffer(
-            "anchor\n",
-            80,
-            16,
-            0,
-            Options {
-                pending_prefix: EditorPrefix::Space,
-                ..defaults()
-            },
-        ))
-        .join("\n");
-        assert!(
-            !no_menu.contains("the insert menu"),
-            "no menu draws no entries"
-        );
-
-        let empty_menu = crate::editor_keymap::EditorMenuView {
-            path: "Space".to_string(),
-            entries: Vec::new(),
-        };
-        let empty = lines_of(&render_buffer(
-            "anchor\n",
-            80,
-            16,
-            0,
-            Options {
-                pending_prefix: EditorPrefix::Space,
-                menu: Some(&empty_menu),
-                ..defaults()
-            },
-        ))
-        .join("\n");
-        assert_eq!(
-            empty, no_menu,
-            "an empty menu draws exactly what no menu draws"
-        );
     }
 
     #[test]
@@ -5594,7 +5419,6 @@ mod tests {
             mode: EditorMode::Normal,
             buffer_focused: true,
             pending_prefix: EditorPrefix::Idle,
-            menu: None,
             command_active: false,
             command_line: "",
             command_selection: 0,
@@ -5733,7 +5557,6 @@ mod tests {
             mode: EditorMode::Normal,
             buffer_focused: true,
             pending_prefix: EditorPrefix::Idle,
-            menu: None,
             command_active: false,
             command_line: "",
             command_selection: 0,
@@ -6006,7 +5829,6 @@ mod tests {
             mode: EditorMode::Normal,
             buffer_focused: true,
             pending_prefix: EditorPrefix::Idle,
-            menu: None,
             command_active: false,
             command_line: "",
             command_selection: 0,

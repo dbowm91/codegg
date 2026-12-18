@@ -327,14 +327,10 @@ fn x_does_not_stop_the_turn_in_the_main_buffer() {
     );
 }
 
-/// `space` still opens help — the ADR's amendment is the whole reason the
-/// claim set has no `space` and no `y`.
-///
-/// This is the app-level assertion, not the map-level one: the claim step
-/// sits in front of the binding map, so "the map still binds space" is not
-/// by itself proof that "space still opens help".
+/// `space` opens the contextual menu and `?` opens help in both maps
+/// (ADR-0100). The composer claims neither key, so both reach the app.
 #[test]
-fn space_still_opens_help_in_the_main_buffer() {
+fn space_opens_the_contextual_menu_and_question_mark_opens_help() {
     for vim_mode in [false, true] {
         let label = if vim_mode { "vim" } else { "default" };
         let mut app = test_app();
@@ -342,10 +338,24 @@ fn space_still_opens_help_in_the_main_buffer() {
         normal_mode(&mut app);
 
         press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(
+            app.space_menu_view().is_some(),
+            "space must open the contextual menu in the {label} map"
+        );
+        assert!(
+            !help_is_open(&app),
+            "space must not open help in the {label} map"
+        );
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(
+            app.space_menu_view().is_none(),
+            "a second space must close the contextual menu in the {label} map"
+        );
 
+        press(&mut app, KeyCode::Char('?'), KeyModifiers::NONE);
         assert!(
             help_is_open(&app),
-            "space must still open help in the {label} map"
+            "? must still open help in the {label} map"
         );
     }
 }

@@ -3389,8 +3389,8 @@ mod tests {
     /// focusing, and the test that pressed `i` "to take the PTY" silently went on
     /// to assert against a terminal nobody was typing into.
     ///
-    /// That was a latent race in the fixtures until the hint row narrowed to
-    /// `None`: a panel that never got the keyboard looks exactly like a panel that
+    /// That was a latent race in the fixtures until the terminal panel's hints
+    /// narrowed to `None`: a panel that never got the keyboard looks exactly like a panel that
     /// just handed it back, so the stale fixture kept passing and reported the
     /// failure somewhere else entirely.
     async fn await_live_attachment(app: &mut App, handle: &str) {
@@ -3952,16 +3952,18 @@ mod tests {
              composer privately believes"
         );
 
-        let hints = app
-            .composer_hint_text()
-            .expect("a visible terminal panel always names itself");
         assert!(
-            hints.contains("INS typing to the shell"),
-            "the terminal's own Insert hint must be reachable, not dead code: {hints}"
+            app.panel_claims_space_text(),
+            "the focused PTY claims the space character as shell input"
         );
         assert!(
-            !hints.contains("hjkl move"),
-            "and it must not advertise reader navigation to someone typing: {hints}"
+            app.space_menu_view().is_none(),
+            "a live PTY does not open the contextual menu"
+        );
+        app.on_key(key(crossterm::event::KeyCode::Char(' ')));
+        assert!(
+            app.space_menu_view().is_none(),
+            "space typed into the shell never opens the menu"
         );
     }
 
@@ -3993,17 +3995,32 @@ mod tests {
             crate::input::InputMode::Normal,
             "Esc handed the keys back and the reader holds them"
         );
-        let hints = app
-            .composer_hint_text()
-            .expect("a focused terminal panel always names itself");
         assert!(
-            hints.contains("hjkl move"),
-            "reader navigation is the hint that applies now: {hints}"
+            !app.panel_claims_space_text(),
+            "a reading terminal does not claim space as text"
+        );
+        app.on_key(key(crossterm::event::KeyCode::Char(' ')));
+        let view = app
+            .space_menu_view()
+            .expect("space opens the terminal's contextual menu");
+        let keys: Vec<&str> = view
+            .entries
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect();
+        let labels: Vec<&str> = view
+            .entries
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect();
+        assert!(
+            keys.contains(&"hjkl") && labels.contains(&"move"),
+            "reader navigation is in the menu now: {keys:?} {labels:?}"
         );
         assert!(
-            !hints.contains("INS typing"),
+            !labels.iter().any(|label| label.contains("typing")),
             "and it must not tell someone reading a shell that they are typing into it: \
-             {hints}"
+             {labels:?}"
         );
     }
 
@@ -4040,7 +4057,7 @@ mod tests {
         // Read it repeatedly, then render the real frame that draws the badge.
         for _ in 0..3 {
             let _ = app.composer_input_mode();
-            let _ = app.composer_hint_text();
+            let _ = app.space_menu_view();
         }
         let _ = render_buffer_text(&mut app, 120, 40);
 

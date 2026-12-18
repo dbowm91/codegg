@@ -306,17 +306,17 @@ fn painted_hints() -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The side panels' hint rows and the composer's own row, each with whether it
-/// is rendered under a budget.
+/// The side panels' hint rows, each with whether it is rendered under a budget.
 ///
 /// These are the surfaces a reader spends the most time in, and until now the
 /// vocabulary check could not see them: it scanned `fixtures::dialogs()` only,
 /// so a panel that hand-formatted `j/k move | enter select` was caught by
 /// nothing. The panels render **unbounded** (`HintLine::render(0)`) because
-/// their row is given the column's width by the frame, while the composer row
-/// takes a real budget — which is why the exit-key rule applies to one and not
-/// the other.
-fn panel_and_row_hints() -> Vec<(&'static str, String, bool)> {
+/// their row is given the column's width by the frame. The composer row this
+/// scan used to read was removed with the hint row (ADR-0100); the composer's
+/// discovery surface is the contextual space menu, whose entries are built
+/// from `composer_verb_entries` rather than a painted hint line.
+fn panel_hints() -> Vec<(&'static str, String, bool)> {
     let hints = PanelHints {
         focused: true,
         placement: PanelPlacement::Right,
@@ -339,12 +339,12 @@ fn panel_and_row_hints() -> Vec<(&'static str, String, bool)> {
     {
         rows.push(("PanelAgents", hint.render(0), false));
     }
-    if let Some(hint) = TerminalPanel::default().composer_hints(&hints) {
+    let mut terminal = TerminalPanel::default();
+    // A terminal panel declines hints until a terminal attaches; attach one
+    // so the scan sees the reading-mode verbs the panel advertises.
+    terminal.show(Some("t-1"));
+    if let Some(hint) = terminal.composer_hints(&hints) {
         rows.push(("PanelTerminal", hint, false));
-    }
-    let mut app = App::new_for_testing("/tmp".to_string());
-    if let Some(hint) = app.composer_hint_text_bounded(0) {
-        rows.push(("ComposerRow", hint, true));
     }
     rows
 }
@@ -385,7 +385,7 @@ const RECORDED: &[(&str, &str)] = &[
 #[test]
 fn every_surface_hint_uses_the_one_vocabulary() {
     let dialogs = rendered_hints();
-    let panels = panel_and_row_hints();
+    let panels = panel_hints();
     // The floor is the measured count, not a comfortable fraction of it: a
     // floor far below the real surface count lets half the scan disappear and
     // still pass, which is the failure mode this check exists to prevent. Add

@@ -278,6 +278,7 @@ mod tests {
     fn the_footer_is_byte_identical_after_the_refactor() {
         let facts = StatusFacts {
             status: StatusKind::Idle,
+            notices: Vec::new(),
             project: Some("my-project".to_string()),
             tokens: "\u{2193}10 \u{2191}5".to_string(),
             context_pct: Some("75%".to_string()),
@@ -423,6 +424,7 @@ mod tests {
     #[test]
     fn a_selection_paints_in_its_stored_order() {
         let facts = StatusFacts {
+            notices: Vec::new(),
             agent: Some("build".to_string()),
             reasoning: "minimal".to_string(),
             ..StatusFacts::empty()

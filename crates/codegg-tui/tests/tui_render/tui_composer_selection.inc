@@ -641,11 +641,16 @@ fn space_then_y_copies_the_composers_selection() {
     press(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
     press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
 
-    // The chord opens the composer's help box.
+    // Space opens the composer's contextual menu with the copy entry.
     press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    let view = app
+        .space_menu_view()
+        .expect("space opens the composer space menu");
     assert!(
-        matches!(app.ui_state.dialog, Dialog::Help(_)),
-        "the space chord did not open the help box"
+        view.entries
+            .iter()
+            .any(|entry| entry.key == "y" && entry.label == "copy selection" && entry.available),
+        "the composer menu must offer `y copy selection` while a selection exists: {view:?}"
     );
 
     press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
@@ -653,7 +658,11 @@ fn space_then_y_copies_the_composers_selection() {
     assert_eq!(
         take_written(),
         vec!["he".to_string()],
-        "the chord's `y` did not copy the selected range"
+        "the menu's `y` did not copy the selected range"
+    );
+    assert!(
+        app.space_menu_view().is_none(),
+        "dispatching the copy entry closes the menu"
     );
 }
 
@@ -732,46 +741,19 @@ fn the_help_commands_box_does_not_copy_even_after_esc() {
     assert!(written.is_empty(), "the `/help` box copied: {written:?}");
 }
 
-/// The chord's box copies after the same `Esc`.
-///
-/// This is the half that makes the test above meaningful: the box is opened
-/// in Insert, `Esc` moves it into Normal, and `y` copies. The mode is
-/// therefore the same in both boxes — only the route differs.
+/// In Insert mode, `y` is a filter character in the help box.
 #[test]
-fn the_chords_box_copies_after_the_same_esc() {
+fn y_is_a_filter_character_in_insert_mode() {
     let mut app = test_app();
-    compose(&mut app, "hello world", 0);
-    press(&mut app, KeyCode::Char('v'), KeyModifiers::NONE);
-    press(&mut app, KeyCode::Char('l'), KeyModifiers::NONE);
-
+    compose(&mut app, "hello", 0);
     app.ui_state.input_mode = InputMode::Insert;
-    app.open_dialog(Dialog::Help(HelpRoute::Chord));
+    app.open_dialog(Dialog::Help(HelpRoute::Command));
 
-    press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
 
-    assert_eq!(
-        take_written(),
-        vec!["he".to_string()],
-        "the chord's box did not copy the selected range"
+    let written = take_written();
+    assert!(
+        written.is_empty(),
+        "the box copied in Insert mode: {written:?}"
     );
-}
-
-/// In Insert mode, `y` is a filter character in **both** routes.
-#[test]
-fn y_is_a_filter_character_in_insert_mode_in_both_routes() {
-    for route in [HelpRoute::Chord, HelpRoute::Command] {
-        let mut app = test_app();
-        compose(&mut app, "hello", 0);
-        app.ui_state.input_mode = InputMode::Insert;
-        app.open_dialog(Dialog::Help(route));
-
-        press(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
-
-        let written = take_written();
-        assert!(
-            written.is_empty(),
-            "the box copied in Insert mode: {written:?}"
-        );
-    }
 }

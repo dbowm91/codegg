@@ -1064,6 +1064,14 @@ pub trait SidePanel {
         false
     }
 
+    /// Whether this panel inserts a bare space as text right now.
+    ///
+    /// A panel with an open filter or input field keeps its space character;
+    /// every other focused panel lets `space` toggle the contextual space menu.
+    fn claims_space_text(&self, _ctx: &PanelCtx<'_>) -> bool {
+        false
+    }
+
     /// The keys that apply to *this* panel, rendered on the shared hint line
     /// directly above the composer while it holds the keyboard.
     ///
@@ -1607,7 +1615,7 @@ impl SidePanelHost {
         self.chat.cursor()
     }
 
-    /// The contextual key line for the active panel.
+    /// The contextual space-menu hints for the active panel.
     ///
     /// The composer is aimed at the agent session whenever no panel has
     /// focus, so a panel whose verbs are only live *with* the keyboard has
@@ -1625,7 +1633,7 @@ impl SidePanelHost {
             input_mode,
         };
         // Read-only dispatch: a hint must not require an exclusive borrow of
-        // the panel, or the composer row could not ask for it during render.
+        // the panel, or the menu provider could not ask for it during render.
         //
         // Asked whether or not this panel is focused, on purpose, and the two
         // answers differ by *kind* rather than by accident:
@@ -1638,7 +1646,7 @@ impl SidePanelHost {
         //   appear).
         // - A **bespoke** panel holds a live projection the user can already
         //   see and whose chrome names it, so an unfocused one declines and
-        //   the row goes away entirely.
+        //   its hints are absent entirely.
         let panel = match self.active() {
             SidePanelId::Session => self.session.composer_hints(&hints),
             SidePanelId::Chat => self.chat.composer_hints(&hints),
@@ -1950,6 +1958,14 @@ impl SidePanelHost {
     /// has not opted in.
     pub fn claims_insert_keys(&self, ctx: &mut PanelCtx<'_>) -> bool {
         self.focused && self.panel_ref().claims_insert_keys(ctx)
+    }
+
+    /// Whether the focused panel inserts a bare space as text right now.
+    ///
+    /// See [`SidePanel::claims_space_text`]. Only a focused panel is asked,
+    /// so a background panel cannot claim a key it does not own.
+    pub fn claims_space_text(&self, ctx: &mut PanelCtx<'_>) -> bool {
+        self.focused && self.panel_ref().claims_space_text(ctx)
     }
 
     /// Route one key while the host holds focus.
@@ -2809,8 +2825,8 @@ mod tests {
 
     /// A panel with nothing in it has no verbs, and cannot be given the keyboard
     /// to discover them with — so it says nothing in either state. The
-    /// placeholder itself names the command; the hint row is not a second place
-    /// to have to keep that in sync.
+    /// placeholder itself names the command; the space menu is not a second
+    /// place to have to keep that in sync.
     #[test]
     fn an_unloaded_panel_is_quiet_and_refuses_the_keyboard() {
         let mut host = host_showing(SidePanelId::Files, PanelPlacement::Right);

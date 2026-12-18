@@ -297,12 +297,12 @@ Rules that are easy to get wrong:
   `NewEvidence` and is never escalated; ladder state resets when `action_key()`
   changes. The outer bound is `ExecutionLimits::max_turns`. A `ProgressSignal`
   variant with no producer is a claim, not a hook. See `architecture/agent.md`.
-- **The main buffer has no status row**, and nothing is reserved between transcript
-  and composer. Task state is the `Ctrl+T` overlay; the row above the composer is
-  the one situational surface (`space help`, a latched failure, an armed exit).
-  Turn failures are latched in `SessionState::last_error` and cleared only by
-  `TurnStarted`. One cadence (`tui::components::spinner`, 100ms) and one
-  `ActivityPhase` enum. See `architecture/tui.md`.
+- **The main buffer has no status row**, and no hint row is reserved above it.
+  Task state is the `Ctrl+T` overlay; contextual keys live in the `space` menu,
+  and safety facts (latched failure, armed exit, resize mode) are visible in
+  the footer. Turn failures are latched in `SessionState::last_error` and
+  cleared only by `TurnStarted`. One cadence (`tui::components::spinner`, 100ms)
+  and one `ActivityPhase` enum. See `architecture/tui.md`.
 - **Leaving takes two deliberate presses.** `q` and `Ctrl+C` each need a second press
   within `EXIT_ARM_WINDOW` (3s); `Ctrl+C` first clears the input and arms. `Esc`
   is the Insert/Normal mode switch; `Shift+Q` is the panel exit. A timed arm needs

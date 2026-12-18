@@ -676,6 +676,7 @@ pub(crate) fn open_workspace_dashboard(app: &mut App) {
     dashboard.view.reset_modes();
     app.dialog_state.workspace_dashboard = Some(dashboard);
     app.workspace_focus = crate::app::state::WorkspaceFocus::default();
+    app.close_space_menu();
     if !matches!(app.ui_state.routes.current(), Route::Workspace) {
         app.ui_state.routes.navigate_to(Route::Workspace);
     }
@@ -724,6 +725,7 @@ pub(crate) fn leave_workspace_view(app: &mut App) {
         app.ui_state.input_mode = mode;
     }
     crate::commands::panels::sync_chat_panel_project(app);
+    app.close_space_menu();
     if !app.ui_state.routes.back() {
         app.ui_state.routes.navigate_to(Route::Home);
     }
@@ -737,6 +739,7 @@ pub(crate) fn refresh_workspace_dashboard(app: &mut App) {
     // Re-assert the primary route without pushing history when a modal
     // dialog (e.g. TaskView) is open above the view.
     if app.focus_manager.is_empty() && !matches!(app.ui_state.routes.current(), Route::Workspace) {
+        app.close_space_menu();
         app.ui_state.routes.navigate_to(Route::Workspace);
     }
     start_dashboard_refresh(app);

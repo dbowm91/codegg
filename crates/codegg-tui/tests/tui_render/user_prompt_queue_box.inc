@@ -1063,12 +1063,11 @@ fn user_prompt_queue_suffix_adds_no_row_and_changes_no_geometry() {
          y={} and a three-entry queue at y={}",
         empty_prompt.y, full_prompt.y
     );
-    // And the count is on screen, on the row above the composer.
+    // And the count is on screen, on the footer row rather than a new row.
     let row = row_containing(&mut full, "3 queued");
     assert_eq!(
-        row,
-        full_prompt.y - 1,
-        "the queue count belongs on the row above the composer"
+        row, full.frame_plan.footer.y,
+        "the queue count belongs on the footer row"
     );
 }
 
