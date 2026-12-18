@@ -1,6 +1,6 @@
 # ADR-0100: Contextual space menu replaces the composer hint row
 
-Status: proposed
+Status: accepted
 
 Date: 2026-12-18
 

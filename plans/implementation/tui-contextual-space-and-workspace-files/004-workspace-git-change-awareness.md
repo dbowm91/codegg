@@ -1,6 +1,6 @@
 # TUI contextual space menu and workspace files Milestone 004 — Files panel and editor git awareness
 
-Status: proposed
+Status: ready for handoff
 
 Repository baseline: `a44582b7e` (branch `feat/auto-20261217-8ab62ae2`)
 

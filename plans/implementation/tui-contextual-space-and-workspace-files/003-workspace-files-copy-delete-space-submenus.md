@@ -1,6 +1,6 @@
 # TUI contextual space menu and workspace files Milestone 003 — Workspace files duplicate, copy, paste, delete and space submenus
 
-Status: proposed
+Status: ready for handoff
 
 Repository baseline: `a44582b7e` (branch `feat/auto-20261217-8ab62ae2`)
 

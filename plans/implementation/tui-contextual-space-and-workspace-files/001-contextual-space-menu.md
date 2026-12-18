@@ -1,6 +1,6 @@
 # TUI contextual space menu and workspace files Milestone 001 — Contextual space menu replaces the composer hint row
 
-Status: proposed
+Status: active
 
 Repository baseline: `a44582b7e` (branch `feat/auto-20261217-8ab62ae2`)
 

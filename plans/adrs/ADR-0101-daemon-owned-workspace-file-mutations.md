@@ -1,6 +1,6 @@
 # ADR-0101: Daemon-owned workspace file mutations and undo history
 
-Status: proposed
+Status: accepted
 
 Date: 2026-12-18
 

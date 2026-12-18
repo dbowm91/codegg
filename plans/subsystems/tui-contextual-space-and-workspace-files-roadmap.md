@@ -1,6 +1,6 @@
 # TUI contextual space menu and workspace files roadmap
 
-Status: proposed
+Status: active
 
 Repository baseline: `a44582b7e` (branch `feat/auto-20261217-8ab62ae2`).
 
@@ -199,10 +199,10 @@ All four milestones are closed, their acceptance criteria are demonstrated with 
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| M001 | proposed | `plans/implementation/tui-contextual-space-and-workspace-files/001-contextual-space-menu.md` | — | ADR-0100 acceptance |
-| M002 | proposed | `plans/implementation/tui-contextual-space-and-workspace-files/002-workspace-files-create-rename-undo.md` | — | ADR-0101 acceptance |
-| M003 | proposed | `plans/implementation/tui-contextual-space-and-workspace-files/003-workspace-files-copy-delete-space-submenus.md` | — | M002, ADR-0101 |
-| M004 | proposed | `plans/implementation/tui-contextual-space-and-workspace-files/004-workspace-git-change-awareness.md` | — | M002, M003, ADR-0102 |
+| M001 | active | `plans/implementation/tui-contextual-space-and-workspace-files/001-contextual-space-menu.md` | — | none (ADR-0100 accepted 2026-12-18) |
+| M002 | ready | `plans/implementation/tui-contextual-space-and-workspace-files/002-workspace-files-create-rename-undo.md` | — | none (ADR-0101 accepted 2026-12-18) |
+| M003 | ready | `plans/implementation/tui-contextual-space-and-workspace-files/003-workspace-files-copy-delete-space-submenus.md` | — | M002 hard; ADR-0101 accepted |
+| M004 | ready | `plans/implementation/tui-contextual-space-and-workspace-files/004-workspace-git-change-awareness.md` | — | M002, M003 hard; ADR-0102 accepted |
 
 ## Source verification
 
