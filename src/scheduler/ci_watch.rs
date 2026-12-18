@@ -1139,7 +1139,7 @@ impl CiWatchService {
                 // ETag revalidation: nothing changed. Advance the schedule
                 // without treating it as a state transition. The per-observation
                 // lease is released so the next due occurrence can be claimed.
-                self.advance_schedule(&mut record, false).await?;
+                self.advance_schedule(&mut record).await?;
                 record.claim_owner = None;
                 record.claim_until = None;
                 self.update_row(&record).await?;
@@ -1261,7 +1261,7 @@ impl CiWatchService {
             // (The watch row is the projection; wakes only on terminal.)
             // Release the per-observation lease so the next due can be claimed.
             record.state = CiWatchState::Observing;
-            self.advance_schedule(record, false).await?;
+            self.advance_schedule(record).await?;
             record.claim_owner = None;
             record.claim_until = None;
             self.update_row(record).await?;
@@ -1436,7 +1436,7 @@ impl CiWatchService {
             self.emit_terminal_notice(&record.watch_id).await?;
             return Ok(ObserveOutcome::BudgetExhausted);
         }
-        self.advance_schedule(record, true).await?;
+        self.advance_schedule(record).await?;
         // Release the per-observation lease so the backed-off due can be
         // claimed by the next driver tick.
         record.claim_owner = None;
@@ -1447,11 +1447,7 @@ impl CiWatchService {
 
     /// Advance `next_check_at` with exponential backoff + deterministic
     /// jitter, and consume one attempt from the budget.
-    async fn advance_schedule(
-        &self,
-        record: &mut CiWatchRecord,
-        _transient: bool,
-    ) -> Result<(), CiWatchError> {
+    async fn advance_schedule(&self, record: &mut CiWatchRecord) -> Result<(), CiWatchError> {
         let now = chrono::Utc::now().timestamp_millis();
         let shift = record.attempt_count.min(10);
         let backoff_secs = (self.config.backoff_base_secs.saturating_mul(1 << shift))

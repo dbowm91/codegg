@@ -18,7 +18,6 @@
 //! the [`JobDispatcher`] compatibility trait.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +34,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use thiserror::Error;
-use tokio::sync::Mutex as AsyncMutex;
 
 use crate::error::StorageError;
 use crate::run_store::RunId;
@@ -2168,14 +2166,6 @@ pub async fn recover_at_startup(
 
 /// Re-export for backward compat with newtypes used elsewhere.
 pub type JobError = JobStoreError;
-
-// `Arc<Mutex<()>>` is used as an in-process fairness primitive in the
-// in-memory store; reference it here to silence dead-code warnings on
-// minimal build configurations where the in-memory variant is unused.
-#[allow(dead_code)]
-fn _ensure_async_mutex_used(_m: &AsyncMutex<()>) {}
-#[allow(dead_code)]
-fn _ensure_pathbuf_used(_p: PathBuf) {}
 
 #[cfg(test)]
 mod tests {

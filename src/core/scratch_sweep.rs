@@ -184,10 +184,9 @@ impl SweepStop {
 /// The daemon's scratch retention policy.
 ///
 /// The defaults are **specified**, not measured: they are derived from the
-/// disposal contract. the census ran as this milestone's WP0 and was
-/// consulted — it did not contradict the default, so the default was not
-/// adjusted — but the measured population was synthetic, so the number itself
-/// is still contract-derived.
+/// disposal contract. A prior synthetic census did not contradict the default,
+/// but its measured population was synthetic, so the number itself remains
+/// contract-derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScratchRetentionPolicy {
     /// Whether the sweep runs at all. Off means the sweep never fires; the

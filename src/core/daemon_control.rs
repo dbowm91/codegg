@@ -160,8 +160,7 @@ impl CoreDaemon {
     /// the daemon's typed-denial convention.
     ///
     /// This is the turn-scoped arm of [`Self::check_controller`], kept as its
-    /// own named entry point so every existing call site reads unambiguously and
-    /// its behavior is unchanged by M002b.
+    /// own named entry point so every call site reads unambiguously.
     pub(crate) async fn check_turn_controller(
         &self,
         session_id: &str,
@@ -182,9 +181,8 @@ impl CoreDaemon {
 
     /// The single controller predicate, and the only one.
     ///
-    /// M002b (ADR-0037) added a second ownership notion — the durable,
-    /// session-scoped **queue owner** — beside the existing turn-scoped
-    /// **controller lease**. ADR-0037's Negative consequences require that every
+    /// The durable, session-scoped **queue owner** is a second ownership notion
+    /// beside the turn-scoped **controller lease**. ADR-0037 requires that every
     /// future reader can tell which question a check is asking, so the question
     /// is named by the call shape rather than inferred from arguments.
     ///
@@ -212,8 +210,8 @@ impl CoreDaemon {
         // Solo behavior is unchanged for turns: the submitter automatically
         // controls its turn.
         //
-        // M002b (ADR-0037) narrows this to the turn scope deliberately. The
-        // bypass is an identity-only comparison that is NOT bound to a session,
+        // This is deliberately narrowed to the turn scope. The bypass is an
+        // identity-only comparison that is NOT bound to a session,
         // so letting it carry queue-mutation authority would let the local
         // interactive owner mutate *any* session's queue — exactly what ADR-0037
         // rejects, and what `user_prompt_queue_bypass_carries_no_authority`

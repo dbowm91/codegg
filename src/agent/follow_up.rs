@@ -383,8 +383,8 @@ impl AgentLoop {
     /// inject them as system messages. Called at safe turn boundaries
     /// (start of each run).
     ///
-    /// Classifies notifications into three categories as required by
-    /// the plan: completed, incomplete-recoverable, and failed-terminal.
+    /// Classifies notifications into three categories: completed,
+    /// incomplete-recoverable, and failed-terminal.
     /// Recovery for cross-process crashes is delegated to
     /// [`crate::agent::tool_program_recovery::inject_recoverable_notifications`].
     pub(super) async fn inject_pending_notifications(&self, messages: &mut Vec<Message>) {

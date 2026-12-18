@@ -272,8 +272,7 @@ pub async fn admit_process_for_context(
 ///
 /// A `None` policy is an execution that is not under the restricted shared
 /// profile — an ordinary single-user session, a CLI run, a test harness.
-/// There is no reservation to violate, so the launch is allowed, exactly as
-/// it was before this milestone.
+/// There is no reservation to violate, so the launch is allowed.
 ///
 /// The refusal is typed and carries the recovery path. It is deliberately
 /// *not* a [`codegg_core::error::ToolError::Permission`]: a permission

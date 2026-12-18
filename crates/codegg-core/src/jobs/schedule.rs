@@ -7,8 +7,6 @@
 //! after a restart cannot enqueue the same occurrence twice.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -571,8 +569,3 @@ pub fn missed_run_targets(
         MissedRunPolicy::CatchUpBounded { .. } => candidates,
     }
 }
-
-#[allow(dead_code)]
-fn _ensure_pathbuf_used(_p: PathBuf) {}
-#[allow(dead_code)]
-fn _ensure_arc_used<T>(_a: &Arc<T>) {}

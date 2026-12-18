@@ -66,9 +66,7 @@ pub enum UnifiedRetryDisposition { Never, Transient, RateLimited { retry_after }
 ## Provider (`src/agent/provider_turn.rs`)
 
 - `receive_with_retry_context(loop_, request, Option<RetryContext>)`
-  binds to the caller chain; `receive` preserves legacy single-chain
-  behavior via `for_provider_turn()` (it is `#[allow(dead_code)]` — the
-  chain-bearing entry point is the live one).
+  binds to the caller chain and is the sole entry point.
 - Provider inference is attempt-bounded, not wall-clock-bounded: the loop
   clears any passed chain deadline (`chain.clear_deadline()`) and effective
   attempts = `min(configured retry_attempts, chain.remaining)`. The
@@ -282,8 +280,8 @@ Corrections made in this pass:
 - **Corrected the broker's attempt-budget formula** to
   `min(1 + max_retries, chain.attempts_remaining())` and named the backoff
   policy (doubling from `base_delay_ms`, capped at `max_delay_ms`).
-- **Corrected `ProviderTurnAdapter::receive`**: it is
-  `#[allow(dead_code)]` — the chain-bearing entry point is the live one.
+- **Removed the caller-free `ProviderTurnAdapter::receive` wrapper**: the
+  chain-bearing `receive_with_retry_context` entry point is the only one.
 - **Added the provider's own ceilings** (`MAX_ATTEMPTS = 3`, 120s setup
   budget, 90s stream-idle timeout).
 - **Added the second qualification suite** and a `## Testing` section with
@@ -307,7 +305,9 @@ Confirmed explicitly: `MAX_CHAIN_ATTEMPTS = 8` (`retry.rs:17`),
 `ToolBroker::execute` (`broker.rs:752`) and `execute_with_retry` (`:774`);
 `ProgrammaticOutcome::UncertainSideEffect` (`broker.rs:494`, mapped from
 `ToolTerminalStatus::UncertainSideEffect`);
-`receive`/`receive_with_retry_context` (`provider_turn.rs:49,56`);
+`receive_with_retry_context` (`provider_turn.rs`);
 `JobSubmissionService::submit` (`submission.rs:250`) and
 `reconcile_by_key` (`:494`); the one `for_operation()` chain per turn
 (`loop.rs:1467`, `follow_up.rs:499`); and both qualification suites.
+
+2026-12-18 — rechecked `src/agent/provider_turn.rs` and removed the caller-free `ProviderTurnAdapter::receive` wrapper and its sole `stream_with_retry` wrapper; `receive_with_retry_context` is now the sole entry point and still reports the credential outcome after the bounded context-overflow retry.

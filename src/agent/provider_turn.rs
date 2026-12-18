@@ -27,16 +27,6 @@ use std::time::{Duration, Instant};
 pub(super) struct ProviderTurnAdapter;
 
 impl ProviderTurnAdapter {
-    /// Legacy single-chain entry point. Preserved for callers that have
-    /// not yet threaded a parent [`RetryContext`](crate::provider::RetryContext).
-    #[allow(dead_code)]
-    pub(super) async fn receive(
-        loop_: &mut AgentLoop,
-        request: &ChatRequest,
-    ) -> Result<Vec<ChatEvent>, AppError> {
-        stream_with_retry(loop_, request, None).await
-    }
-
     pub(super) async fn receive_with_retry_context(
         loop_: &mut AgentLoop,
         request: &mut ChatRequest,
@@ -115,21 +105,6 @@ fn stream_idle_timeout(
 
 fn bounded_wait(bound: Option<Duration>) -> Option<Duration> {
     bound.map(|duration| duration.min(MAX_PROVIDER_WAIT))
-}
-
-async fn stream_with_retry(
-    loop_: &mut AgentLoop,
-    request: &ChatRequest,
-    retry: Option<RetryContext>,
-) -> Result<Vec<ChatEvent>, AppError> {
-    let result = stream_with_retry_inner(loop_, request, retry).await;
-    // The terminal outcome of a real inference request is the first and
-    // only genuinely authenticated signal a connection produces for providers
-    // whose catalog discovery cannot validate a credential. Reporting is
-    // derived from the typed error class, revision-scoped on the writer side,
-    // and never blocks or retries the turn.
-    report_credential_outcome(loop_, &result);
-    result
 }
 
 /// Return a provider's explicit hard context maximum for a rejected request.

@@ -7,11 +7,9 @@
 //! round-trip through SQL.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use parking_lot::Mutex as SyncMutex;
 use sqlx::{Row, SqlitePool};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -2812,11 +2810,6 @@ fn row_to_attempt(row: &sqlx::sqlite::SqliteRow) -> Result<JobAttempt, JobStoreE
     })
 }
 
-#[allow(dead_code)]
-fn _ensure_sync_mutex_used<T>(_m: &SyncMutex<T>) {}
-#[allow(dead_code)]
-fn _ensure_arc_used<T>(_a: &Arc<T>) {}
-
 #[cfg(test)]
 mod source_subject_tests {
     use super::*;
@@ -2824,6 +2817,7 @@ mod source_subject_tests {
         ExecutionSubjectKind, ExecutionSubjectRevision, ExecutionSubjectSealKind,
         ExecutionSubjectState,
     };
+    use std::sync::Arc;
 
     fn test_job() -> NewJob {
         NewJob {

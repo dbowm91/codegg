@@ -1552,10 +1552,10 @@ impl CoreDaemon {
             CoreRequest::UserPromptQueueList { session_id } => {
                 return Ok(self.list_user_prompt_queue(&session_id).await);
             }
-            // M002b (ADR-0037): every queue mutation goes through one handler
-            // that runs the capability gate's follow-up — the durable queue
-            // owner — before any write. Routing them to a single function keeps
-            // that from being re-implemented per operation.
+            // Every queue mutation goes through one handler that runs the
+            // capability gate's follow-up — the durable queue owner — before
+            // any write. Routing them to a single function keeps that from being
+            // re-implemented per operation.
             CoreRequest::UserPromptQueueAdd {
                 session_id,
                 entry_id,
@@ -2825,16 +2825,13 @@ impl CoreDaemon {
         }
     }
 
-    /// M002a (ADR-0035): read the durable user prompt queue projection.
+    /// Read the durable user prompt queue projection.
     ///
     /// Read-only. Authority is enforced by the `operation_descriptor` seam
     /// (`ScopeKind::ViaSession` + `Capability::SessionRead`) before this
     /// handler runs — there is no hand-rolled check here and deliberately no
     /// `is_controller_bypass` path: a read needs session read authority, not
     /// an identity bypass.
-    ///
-    /// The queue reads empty until M002b lands, because nothing can enqueue an
-    /// entry yet. That is expected, not a defect.
     async fn list_user_prompt_queue(&self, session_id: &str) -> CoreResponse {
         let Some(pool) = self.pool.clone() else {
             return promotion_error_response(
@@ -2860,7 +2857,7 @@ impl CoreDaemon {
     }
 }
 
-/// One M002b queue mutation, after the capability gate has run.
+/// One queue mutation, after the capability gate has run.
 ///
 /// The capability gate is necessary but not sufficient: `AgentInvoke` says the
 /// caller may act on this project, not that this caller owns this session's

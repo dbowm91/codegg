@@ -1853,9 +1853,6 @@ impl LspClient {
         guard.take()
     }
 
-    #[allow(dead_code)]
-    const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
     /// Timeout for server-request dispatch. Current handlers are fast and
     /// local (hashmap lookups, vector construction), but this guard prevents
     /// a misbehaving server from blocking stdout consumption indefinitely.

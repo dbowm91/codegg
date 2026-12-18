@@ -56,7 +56,7 @@ pub enum NativeEffectClass {
     GitMutation,
     /// A process spawned against the checkout.
     ProcessSpawn,
-    /// An effect this milestone cannot classify.
+    /// An effect the classifier does not recognize.
     ///
     /// Unknown is not "probably fine". It is refused under a shared profile.
     Unknown,

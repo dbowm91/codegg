@@ -451,20 +451,15 @@ pub fn executor_kind_for_job(job: &JobRecord) -> Option<ExecutorKind> {
         (JobKind::Subagent, _) => Some(ExecutorKind::Subagent),
         (JobKind::Python, _) => Some(ExecutorKind::Python),
         (JobKind::ToolProgram, _) => Some(ExecutorKind::ToolProgram),
-        // The bash-dispatch path uses TestRunner but with a
-        // BashDispatch payload, so the executor is distinct.
-        (_, PayloadVariant::BashDispatch) => Some(ExecutorKind::BashDispatch),
         _ => None,
     }
 }
 
 /// Discriminator for a `JobPayload` variant. Kept internal so the
-/// dispatcher can treat `Test` and `BashDispatch` distinctly.
+/// dispatcher can distinguish the payload shapes it maps to executors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum PayloadVariant {
     Test,
-    BashDispatch,
     ManagedArgv,
     Subagent,
     Python,

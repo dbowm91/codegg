@@ -220,10 +220,9 @@ impl DaemonRequestFamily {
             CoreRequest::HumanShellPromotionStage { .. } => Self::Turns,
             CoreRequest::HumanShellPromotionsGet { .. } => Self::Turns,
             CoreRequest::UserPromptQueueList { .. } => Self::Turns,
-            // M002b (ADR-0037): the queue mutations share the Turns family with
-            // the read and with turn submission. They are not a scheduler or
-            // execution surface — a queued entry becomes a turn only through
-            // ordinary `TurnSubmit`.
+            // The queue mutations share the Turns family with the read and with
+            // turn submission. They are not a scheduler or execution surface —
+            // a queued entry becomes a turn only through ordinary `TurnSubmit`.
             CoreRequest::UserPromptQueueAdd { .. } => Self::Turns,
             CoreRequest::UserPromptQueueEdit { .. } => Self::Turns,
             CoreRequest::UserPromptQueueDelete { .. } => Self::Turns,
