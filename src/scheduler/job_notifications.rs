@@ -30,13 +30,17 @@
 //! - The notice carries status, job/run references and a redacted bounded
 //!   summary — never stdout dumps or credentials.
 //!
-//! This module intentionally mirrors the verified Tool Program
-//! `tool_program_notifications` CAS/claim/ack mechanics without mutating its
-//! IDs or tables.
+//! The state tokens and pure lease-transition arithmetic are shared with the
+//! Tool Program notification service through
+//! `codegg_core::notification_state`; this service keeps its own records,
+//! `job_notification` table, SQL CAS predicates, and delivery lifecycle.
 
 use std::collections::HashMap;
 
 use codegg_core::jobs::{JobId, JobKind, JobPayload, JobRecord, JobSource, JobState};
+use codegg_core::notification_state::{
+    NotificationLeaseTransition, NotificationQueueBounds, NotificationQueueState,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
@@ -65,47 +69,28 @@ pub struct JobNotificationPolicy {
 
 impl Default for JobNotificationPolicy {
     fn default() -> Self {
+        let bounds = NotificationQueueBounds::default();
         Self {
-            max_pending_per_session: 16,
-            claim_lease_ms: 300_000,
-            max_payload_bytes: 8_192,
+            max_pending_per_session: bounds.max_pending_per_session,
+            claim_lease_ms: bounds.claim_lease_ms,
+            max_payload_bytes: bounds.max_payload_bytes,
             max_summary_chars: 2_048,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JobNotificationState {
-    Pending,
-    Claimed,
-    Delivered,
-    Suppressed,
-    Expired,
-    Failed,
-}
+/// Compatibility name for the shared durable notification queue state.
+///
+/// The six variants and their snake_case tokens are identical to the Tool
+/// Program notification queue and remain byte-compatible with persisted rows.
+pub type JobNotificationState = NotificationQueueState;
 
 pub fn job_notification_state_to_str(state: JobNotificationState) -> &'static str {
-    match state {
-        JobNotificationState::Pending => "pending",
-        JobNotificationState::Claimed => "claimed",
-        JobNotificationState::Delivered => "delivered",
-        JobNotificationState::Suppressed => "suppressed",
-        JobNotificationState::Expired => "expired",
-        JobNotificationState::Failed => "failed",
-    }
+    state.as_str()
 }
 
 fn job_notification_state_from_str(s: &str) -> Option<JobNotificationState> {
-    match s {
-        "pending" => Some(JobNotificationState::Pending),
-        "claimed" => Some(JobNotificationState::Claimed),
-        "delivered" => Some(JobNotificationState::Delivered),
-        "suppressed" => Some(JobNotificationState::Suppressed),
-        "expired" => Some(JobNotificationState::Expired),
-        "failed" => Some(JobNotificationState::Failed),
-        _ => None,
-    }
+    NotificationQueueState::from_token(s)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +373,31 @@ impl Default for JobContinuationPolicy {
             max_ttl_ms: 4 * 60 * 60 * 1_000,
             max_wakes: 1,
         }
+    }
+}
+
+fn apply_job_lease_transition(
+    notice: &mut JobTerminalNotice,
+    to: JobNotificationState,
+    now: i64,
+    owner: Option<String>,
+    transition: NotificationLeaseTransition,
+) {
+    notice.state = to;
+    notice.updated_at = now;
+    if transition.sets_claim {
+        notice.claim_owner = owner.or_else(|| notice.claim_owner.clone());
+        notice.claim_lease_until = transition.claim_lease_until;
+    }
+    if transition.clears_claim {
+        notice.claim_owner = None;
+        notice.claim_lease_until = None;
+    }
+    if transition.increments_retry {
+        notice.retry_count = notice.retry_count.saturating_add(1);
+    }
+    if let Some(delivered_at) = transition.delivered_at {
+        notice.delivered_at = Some(delivered_at);
     }
 }
 
@@ -1626,7 +1636,7 @@ impl JobNotificationService {
         .bind(notice.claim_lease_until)
         .bind(notice.created_at)
         .bind(notice.updated_at)
-        .bind((notice.state == JobNotificationState::Delivered).then_some(notice.updated_at))
+        .bind(notice.state.delivered_at(notice.updated_at))
         .bind(&notice.injection_key)
         .bind(&notice.injected_event_id)
         .execute(pool)
@@ -1672,20 +1682,13 @@ impl JobNotificationService {
         owner: Option<String>,
         injected_event_id: Option<&str>,
     ) -> Result<bool, JobNotificationError> {
+        let transition = to.lease_transition(now, self.policy.claim_lease_ms);
         if let Some(pool) = &self.pool {
             let from_str = job_notification_state_to_str(from);
             let to_str = job_notification_state_to_str(to);
             let owner_str = owner.as_deref();
-            let claim_lease_until = if to == JobNotificationState::Claimed {
-                Some(now.saturating_add(self.policy.claim_lease_ms))
-            } else {
-                None
-            };
-            let delivered_at = if to == JobNotificationState::Delivered {
-                Some(now)
-            } else {
-                None
-            };
+            let claim_lease_until = transition.claim_lease_until;
+            let delivered_at = transition.delivered_at;
             let result = sqlx::query(
                 "UPDATE job_notification SET state = ?2, updated_at = ?3, \
                  claim_owner = CASE WHEN ?2 = 'claimed' THEN ?4 ELSE NULL END, \
@@ -1711,25 +1714,7 @@ impl JobNotificationService {
             if changed {
                 let mut notices = self.notices.write().await;
                 if let Some(n) = notices.get_mut(notice_id) {
-                    n.state = to;
-                    n.updated_at = now;
-                    match to {
-                        JobNotificationState::Claimed => {
-                            n.claim_owner = owner.or_else(|| n.claim_owner.clone());
-                            n.claim_lease_until = claim_lease_until;
-                            n.retry_count = n.retry_count.saturating_add(1);
-                        }
-                        JobNotificationState::Delivered => {
-                            n.claim_owner = None;
-                            n.claim_lease_until = None;
-                            n.delivered_at = Some(now);
-                        }
-                        JobNotificationState::Pending | JobNotificationState::Expired => {
-                            n.claim_owner = None;
-                            n.claim_lease_until = None;
-                        }
-                        JobNotificationState::Suppressed | JobNotificationState::Failed => {}
-                    }
+                    apply_job_lease_transition(n, to, now, owner, transition);
                 }
             }
             return Ok(changed);
@@ -1742,25 +1727,7 @@ impl JobNotificationService {
             if n.state != from {
                 return Ok(false);
             }
-            n.state = to;
-            n.updated_at = now;
-            match to {
-                JobNotificationState::Claimed => {
-                    n.claim_owner = owner.or_else(|| n.claim_owner.clone());
-                    n.claim_lease_until = Some(now.saturating_add(self.policy.claim_lease_ms));
-                    n.retry_count = n.retry_count.saturating_add(1);
-                }
-                JobNotificationState::Delivered => {
-                    n.claim_owner = None;
-                    n.claim_lease_until = None;
-                    n.delivered_at = Some(now);
-                }
-                JobNotificationState::Pending | JobNotificationState::Expired => {
-                    n.claim_owner = None;
-                    n.claim_lease_until = None;
-                }
-                JobNotificationState::Suppressed | JobNotificationState::Failed => {}
-            }
+            apply_job_lease_transition(n, to, now, owner, transition);
             n.clone()
         };
         self.persist_notice(&updated).await?;
@@ -2330,5 +2297,51 @@ mod tests {
             "a foreground job never produces a notice, got {}",
             pending.len()
         );
+    }
+
+    #[test]
+    fn state_tokens_match_shared_serde_and_tokens() {
+        for state in JobNotificationState::ALL {
+            let token = job_notification_state_to_str(state);
+            assert_eq!(job_notification_state_from_str(token), Some(state));
+            assert_eq!(
+                serde_json::to_string(&state).unwrap(),
+                format!("\"{token}\"")
+            );
+        }
+        assert_eq!(job_notification_state_from_str("\"pending\""), None);
+    }
+
+    #[test]
+    fn default_policy_uses_shared_bounds_and_keeps_job_only_fields() {
+        let policy = JobNotificationPolicy::default();
+        let bounds = NotificationQueueBounds::default();
+        assert_eq!(
+            policy.max_pending_per_session,
+            bounds.max_pending_per_session
+        );
+        assert_eq!(policy.claim_lease_ms, bounds.claim_lease_ms);
+        assert_eq!(policy.max_payload_bytes, bounds.max_payload_bytes);
+        assert_eq!(policy.max_summary_chars, 2_048);
+        let json = serde_json::to_value(&policy).expect("serialize job policy");
+        let object = json.as_object().expect("policy serializes to an object");
+        assert!(object.contains_key("max_summary_chars"));
+        assert_eq!(object.len(), 4);
+    }
+
+    #[tokio::test]
+    async fn empty_session_subscription_is_rejected() {
+        let svc = JobNotificationService::new();
+        let err = svc
+            .subscribe(
+                &JobId::new_unchecked("job-empty-session"),
+                "test",
+                "",
+                None,
+                "inv",
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, JobNotificationError::Storage(_)));
     }
 }

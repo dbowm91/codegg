@@ -26,6 +26,7 @@ pub mod memory;
 pub mod migration;
 pub mod model_profile;
 pub mod model_routing;
+pub mod notification_state;
 pub mod plan_corpus;
 pub mod presence;
 pub mod process_admission;

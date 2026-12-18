@@ -9,12 +9,20 @@
 //! - Progress events never enqueue model follow-ups.
 //! - Notification delivery is durable and survives daemon restart via
 //!   the job store's terminal state.
+//!
+//! The state tokens and pure lease-transition arithmetic are shared with the
+//! job notification service through `codegg_core::notification_state`; this
+//! service keeps its own records, `tool_program_notification` table, SQL CAS
+//! predicates, and delivery lifecycle.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::tool::tool_program_result::ProgramResultRecord;
 use codegg_core::jobs::JobPayload;
+use codegg_core::notification_state::{
+    NotificationLeaseTransition, NotificationQueueBounds, NotificationQueueState,
+};
 use codegg_protocol::projection::dto::NotificationClassification;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -38,44 +46,26 @@ pub struct NotificationPolicy {
 
 impl Default for NotificationPolicy {
     fn default() -> Self {
+        let bounds = NotificationQueueBounds::default();
         Self {
-            max_pending_per_session: 16,
-            claim_lease_ms: 300_000, // 5 minutes
-            max_payload_bytes: 8_192,
+            max_pending_per_session: bounds.max_pending_per_session,
+            claim_lease_ms: bounds.claim_lease_ms,
+            max_payload_bytes: bounds.max_payload_bytes,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NotificationState {
-    /// Terminal event received, notification pending delivery to parent.
-    Pending,
-    /// Parent agent has claimed the notification (lease acquired).
-    Claimed,
-    /// Parent agent has acknowledged consumption.
-    Delivered,
-    /// Notification suppressed (e.g. parent session archived).
-    Suppressed,
-    /// Notification expired without delivery (lease timeout).
-    Expired,
-    /// Terminal failure to deliver (inspectable, does not mutate
-    /// program status).
-    Failed,
-}
+/// Compatibility name for the shared durable notification queue state.
+///
+/// The six variants and their snake_case tokens are identical to the job
+/// notification queue and remain byte-compatible with persisted rows.
+pub type NotificationState = NotificationQueueState;
 
 /// Canonical textual representation of [`NotificationState`] for
 /// SQLite columns and CAS predicates. Avoids the JSON-quoted `"pending"`
 /// form produced by `serde_json::to_string` for unit-variant enums.
 pub fn notification_state_to_str(state: NotificationState) -> &'static str {
-    match state {
-        NotificationState::Pending => "pending",
-        NotificationState::Claimed => "claimed",
-        NotificationState::Delivered => "delivered",
-        NotificationState::Suppressed => "suppressed",
-        NotificationState::Expired => "expired",
-        NotificationState::Failed => "failed",
-    }
+    state.as_str()
 }
 
 /// Error type for notification store operations.
@@ -200,6 +190,31 @@ pub struct ToolProgramNotificationService {
     /// Policy configuration for bounds and backpressure.
     pub policy: NotificationPolicy,
     pool: Option<SqlitePool>,
+}
+
+fn apply_notification_lease_transition(
+    notification: &mut ToolProgramNotification,
+    to: NotificationState,
+    now: i64,
+    owner: Option<String>,
+    transition: NotificationLeaseTransition,
+) {
+    notification.state = to;
+    notification.updated_at = now;
+    if transition.sets_claim {
+        notification.claim_owner = owner.or_else(|| notification.claim_owner.clone());
+        notification.claim_lease_until = transition.claim_lease_until;
+    }
+    if transition.clears_claim {
+        notification.claim_owner = None;
+        notification.claim_lease_until = None;
+    }
+    if transition.increments_retry {
+        notification.retry_count = notification.retry_count.saturating_add(1);
+    }
+    if let Some(delivered_at) = transition.delivered_at {
+        notification.delivered_at = Some(delivered_at);
+    }
 }
 
 impl ToolProgramNotificationService {
@@ -801,7 +816,7 @@ impl ToolProgramNotificationService {
         .bind(notification.claim_lease_until)
         .bind(notification.created_at)
         .bind(notification.updated_at)
-        .bind((notification.state == NotificationState::Delivered).then_some(notification.updated_at))
+        .bind(notification.state.delivered_at(notification.updated_at))
         .bind(notification.injection_key.as_deref().unwrap_or(""))
         .execute(pool)
         .await
@@ -847,20 +862,13 @@ impl ToolProgramNotificationService {
         injected_event_id: Option<&str>,
     ) -> Result<bool, NotificationStoreError> {
         // When a SQLite pool is available, use CAS as the authority.
+        let transition = to.lease_transition(now, self.policy.claim_lease_ms);
         if let Some(pool) = &self.pool {
             let from_str = notification_state_to_str(from);
             let to_str = notification_state_to_str(to);
             let owner_str = owner.as_deref();
-            let claim_lease_until = if to == NotificationState::Claimed {
-                Some(now.saturating_add(self.policy.claim_lease_ms))
-            } else {
-                None
-            };
-            let delivered_at = if to == NotificationState::Delivered {
-                Some(now)
-            } else {
-                None
-            };
+            let claim_lease_until = transition.claim_lease_until;
+            let delivered_at = transition.delivered_at;
             let result = sqlx::query(
                 "UPDATE tool_program_notification
                    SET state = ?2, updated_at = ?3,
@@ -902,26 +910,7 @@ impl ToolProgramNotificationService {
                 // Update in-memory cache to match durable state
                 let mut notifications = self.notifications.write().await;
                 if let Some(notification) = notifications.get_mut(notification_id) {
-                    notification.state = to;
-                    notification.updated_at = now;
-                    match to {
-                        NotificationState::Claimed => {
-                            notification.claim_owner =
-                                owner.or_else(|| notification.claim_owner.clone());
-                            notification.claim_lease_until = claim_lease_until;
-                            notification.retry_count = notification.retry_count.saturating_add(1);
-                        }
-                        NotificationState::Delivered => {
-                            notification.claim_owner = None;
-                            notification.claim_lease_until = None;
-                            notification.delivered_at = Some(now);
-                        }
-                        NotificationState::Pending | NotificationState::Expired => {
-                            notification.claim_owner = None;
-                            notification.claim_lease_until = None;
-                        }
-                        NotificationState::Suppressed | NotificationState::Failed => {}
-                    }
+                    apply_notification_lease_transition(notification, to, now, owner, transition);
                 }
             }
             return Ok(changed);
@@ -936,26 +925,7 @@ impl ToolProgramNotificationService {
             if notification.state != from {
                 return Ok(false);
             }
-            notification.state = to;
-            notification.updated_at = now;
-            match to {
-                NotificationState::Claimed => {
-                    notification.claim_owner = owner.or_else(|| notification.claim_owner.clone());
-                    notification.claim_lease_until =
-                        Some(now.saturating_add(self.policy.claim_lease_ms));
-                    notification.retry_count = notification.retry_count.saturating_add(1);
-                }
-                NotificationState::Delivered => {
-                    notification.claim_owner = None;
-                    notification.claim_lease_until = None;
-                    notification.delivered_at = Some(now);
-                }
-                NotificationState::Pending | NotificationState::Expired => {
-                    notification.claim_owner = None;
-                    notification.claim_lease_until = None;
-                }
-                NotificationState::Suppressed | NotificationState::Failed => {}
-            }
+            apply_notification_lease_transition(notification, to, now, owner, transition);
             notification.clone()
         };
         self.persist_record(&updated).await?;
@@ -1322,5 +1292,34 @@ mod tests {
 
         let pending = svc.pending_for_session("s1").await.unwrap();
         assert_eq!(pending.len(), 2);
+    }
+
+    #[test]
+    fn notification_state_tokens_match_shared_serde() {
+        for state in NotificationState::ALL {
+            let token = notification_state_to_str(state);
+            assert_eq!(NotificationState::from_token(token), Some(state));
+            assert_eq!(
+                serde_json::to_string(&state).unwrap(),
+                format!("\"{token}\"")
+            );
+        }
+        assert!(NotificationState::from_token("unknown").is_none());
+    }
+
+    #[test]
+    fn default_policy_matches_shared_bounds_without_job_only_fields() {
+        let policy = NotificationPolicy::default();
+        let bounds = NotificationQueueBounds::default();
+        assert_eq!(
+            policy.max_pending_per_session,
+            bounds.max_pending_per_session
+        );
+        assert_eq!(policy.claim_lease_ms, bounds.claim_lease_ms);
+        assert_eq!(policy.max_payload_bytes, bounds.max_payload_bytes);
+        let json = serde_json::to_value(&policy).expect("serialize notification policy");
+        let object = json.as_object().expect("policy serializes to an object");
+        assert!(!object.contains_key("max_summary_chars"));
+        assert_eq!(object.len(), 3);
     }
 }

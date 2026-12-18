@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19618
+ceiling = 19634
 banked_on = "2026-12-18"
-banked_at = "d89fd20b732894fcf19793a8a85997f7007f9e54"
-reason = "maintainability M002 adds focused shared backoff, canonical JSON, permission key and MCP notification tests"
+banked_at = "25d881ce060f3784419a9787e98459bb0d5b7367"
+reason = "M003 adds durable claimed/delivered restart and expiry reconstruction tests for both notification queues"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
