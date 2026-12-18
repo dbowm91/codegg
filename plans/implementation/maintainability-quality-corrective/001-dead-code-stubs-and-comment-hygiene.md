@@ -1,12 +1,12 @@
 # Maintainability and Quality Milestone 001 — Dead-Code Stubs and Comment Hygiene
 
-Status: proposed
+Status: ready for handoff
 
-Repository baseline: cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; current working tree also contains uncommitted changes.
+Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
 Source roadmap:
 
-- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-1-dead-code-stubs-and-comment-hygiene
+- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-1--dead-code-stubs-and-comment-hygiene
 
 Long-term requirements:
 
@@ -25,11 +25,11 @@ Remove verified dead scaffolding and planning-history comments from the core/pro
 
 ## 2. Why this milestone is ready
 
-The Goal 4 core audit and audit notes name concrete candidates, and current source still contains the job _ensure_*_used stubs, the unused _transient parameter in ci_watch::advance_schedule, and the relevant MCP and provider surfaces. The implementation work is mechanically bounded, but the public permission wrappers and src/mcp/ide_server public module require compatibility evidence before removal. This plan remains proposed until that evidence is supplied.
+The Goal 4 core audit and audit notes name concrete candidates, and current source still contains the job _ensure_*_used stubs, the unused _transient parameter in ci_watch::advance_schedule, and the relevant MCP and provider surfaces. The implementation work is mechanically bounded, and the public permission wrappers and `src/mcp/ide_server` public module are gated by WP-A's compatibility inventory rather than by an open design decision: the plan is ready for handoff, and WP-A's stop condition retains any API whose external compatibility cannot be established.
 
 ## 3. Current implementation evidence
 
-At the audited HEAD, crates/codegg-core/src/jobs/schedule.rs, jobs/mod.rs, and jobs/store.rs contain _ensure_*_used functions with allow(dead_code). src/scheduler/executor.rs has a PayloadVariant::BashDispatch match arm and comments distinguishing it from ExecutorKind; current source proves the arm exists, not that its variant is dead. crates/egglsp/src/client.rs retains REQUEST_TIMEOUT and SERVER_REQUEST_TIMEOUT with test-oriented documentation and allows; SERVER_REQUEST_TIMEOUT has a test caller and is not a blind deletion. src/agent/provider_turn.rs retains a legacy ProviderTurnAdapter::receive entry point behind allow(dead_code). src/permission/mod.rs exposes legacy wrappers, and src/mcp/mod.rs publicly exports ide_server. The audit also identifies allow(dead_code) candidates in egglsp/service.rs. Comment-artifact examples remain in core files such as follow_up.rs, daemon_control.rs, daemon_turns.rs, and tool/writer_fence.rs.
+At the audited HEAD, crates/codegg-core/src/jobs/schedule.rs, jobs/mod.rs, and jobs/store.rs contain _ensure_*_used functions with allow(dead_code). src/scheduler/executor.rs has a PayloadVariant::BashDispatch match arm and comments distinguishing it from ExecutorKind; current source proves the arm exists, not that its variant is dead. crates/egglsp/src/client.rs retains REQUEST_TIMEOUT and SERVER_REQUEST_TIMEOUT with test-oriented documentation and allows; SERVER_REQUEST_TIMEOUT has a test caller and is not a blind deletion. src/agent/provider_turn.rs retains a legacy ProviderTurnAdapter::receive entry point behind allow(dead_code). src/permission/mod.rs exposes the caller-free legacy wrappers `check_legacy`, `check_bash_legacy`, `always_allow_legacy`, and `always_deny_legacy`, and src/mcp/mod.rs publicly exports ide_server. The audit also identifies allow(dead_code) candidates in egglsp/service.rs. Comment-artifact examples remain in core files such as follow_up.rs, daemon_control.rs, daemon_turns.rs, and tool/writer_fence.rs.
 
 ## 4. Invariants that must not regress
 
@@ -184,8 +184,10 @@ Record the exact baseline; candidate-by-candidate caller disposition; source pat
 
 ## 16. Handoff notes
 
-No source change has been made by this plan-writing task. Do not collapse similarly named BashDispatch types. Avoid touching unrelated uncommitted work. The current worktree has changes in .github/workflows/ci.yml, architecture/tui.md, crates/codegg-tui/src/app/prompt_turn.rs, crates/codegg-tui/src/commands/prompt.rs, scripts/verify.sh, docs/project-vocabulary.toml, and scripts/check_project_vocabulary.py; preserve them and revalidate before implementation.
+No source change has been made by this plan-writing task. Do not collapse similarly named BashDispatch types. The worktree is clean at the review baseline `b8cb8e4d6` (the WP-A–E CI/TUI/vocabulary changes that were uncommitted at audit time are committed); revalidate the inventory at implementation-time HEAD and preserve unrelated concurrent changes if any.
 
 ## Source verification
 
 2026-12-17 — rechecked the jobs stubs, executor discriminator, egglsp timeout constants, provider adapter, MCP exports, permission legacy surface, ci_watch parameter, and audit comment candidates against current source; the read-only audits were captured at b2a08b80a. No Cargo, build, test, verify, or formatting command was run.
+
+2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked the `_ensure_*_used` stubs, `advance_schedule`'s unused `_transient` parameter, the single `PayloadVariant::BashDispatch` match arm with no producer, `SERVER_REQUEST_TIMEOUT` test caller, `ProviderTurnAdapter::receive`, the four legacy permission wrappers, `pub mod ide_server`, and `app/state/session.rs` `allow(dead_code)`; no runtime contract change and no ADR required. External compatibility of public API removal remains a WP-A inventory gate and stop condition.

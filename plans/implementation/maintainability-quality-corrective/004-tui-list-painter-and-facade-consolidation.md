@@ -1,12 +1,12 @@
 # Maintainability and Quality Milestone 004 — TUI List Painter and Facade Consolidation
 
-Status: proposed
+Status: ready for handoff
 
-Repository baseline: cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; TUI files also have uncommitted changes.
+Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
 Source roadmap:
 
-- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-4-tui-list-painter-and-completion-facade
+- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-4--tui-list-painter-and-completion-facade
 
 Long-term requirements:
 
@@ -26,7 +26,7 @@ Adopt the existing list-row painter in ListCursor dialogs whose row rendering ma
 
 ## 2. Why this milestone is ready
 
-components/list_paint.rs already provides row_budget, ListPaint, RowStyles, and paint_list_rows, but the audit found one production adopter in dialogs/template.rs. Candidate ListCursor dialogs are visible in the current tree. App::apply_presence_snapshot and apply_observe_subscribed demonstrate the facade wrapper pattern. Existing tui_render and command-routing test families provide regression evidence. The work remains proposed because the TUI worktree is concurrently modified and each dialog must be checked for custom row semantics.
+components/list_paint.rs already provides row_budget, ListPaint, RowStyles, and paint_list_rows, but the audit found one production adopter in dialogs/template.rs. Candidate ListCursor dialogs are visible in the current tree. App::apply_presence_snapshot and apply_observe_subscribed demonstrate the facade wrapper pattern. Existing tui_render and command-routing test families provide regression evidence. The work is ready for handoff at the clean review baseline `b8cb8e4d6`; each dialog must still be checked for custom row semantics in WP-A.
 
 ## 3. Current implementation evidence
 
@@ -179,8 +179,10 @@ Record each dialog’s adopt/retain rationale, before/after frame evidence and w
 
 ## 16. Handoff notes
 
-Before editing, reconcile the current uncommitted changes in architecture/tui.md, crates/codegg-tui/src/app/prompt_turn.rs, crates/codegg-tui/src/commands/prompt.rs, and other dirty worktree files. Do not touch their contents as part of this plan unless ownership is explicitly coordinated. Keep changes incremental and dialog-local.
+The review baseline is clean at `b8cb8e4d6`; the TUI changes that were uncommitted at audit time are committed. Reconcile any concurrent changes at implementation time and keep changes incremental and dialog-local.
 
 ## Source verification
 
 2026-12-17 — inspected ListPaint and its tests, template adoption, ListCursor consumers, the theme Wrap policy, selected apply_* wrappers, dispatcher types, and TUI dirty-worktree status. No Cargo, build, test, verify, or formatting command was run.
+
+2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked `paint_list_rows` still has one production adopter (`dialogs/template.rs`), the remaining ListCursor consumers are `keybind.rs`, `queue.rs`, `research.rs`, `review.rs`, `security_review.rs`, `tree.rs`, and excluded `theme.rs` (`ScrollPolicy::Wrap`), and `App::apply_presence_snapshot`/`apply_observe_subscribed` still forward primitive arguments. No wire or storage change and no ADR required.

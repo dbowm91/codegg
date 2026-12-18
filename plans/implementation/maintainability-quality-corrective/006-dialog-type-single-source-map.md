@@ -1,12 +1,12 @@
 # Maintainability and Quality Milestone 006 — Dialog Type Single-Source Map
 
-Status: proposed
+Status: ready for handoff
 
-Repository baseline: cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; current working tree also contains TUI changes.
+Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
 Source roadmap:
 
-- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-6-dialog-identity-single-source-map
+- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-6--dialog-identity-single-source-map
 
 Long-term requirements:
 
@@ -181,8 +181,10 @@ Record the complete variant-to-construction-to-identity-to-dock matrix; explicit
 
 ## 16. Handoff notes
 
-Inspect the current dirty TUI worktree before changing shared files. Do not merge Dialog and DialogType by name alone. Prefer one source of mapping metadata with distinct payload types over a superficially smaller but lossy enum.
+The review baseline is clean at `b8cb8e4d6`; revalidate the TUI baseline at implementation time. Do not merge Dialog and DialogType by name alone. Prefer one source of mapping metadata with distinct payload types over a superficially smaller but lossy enum.
 
 ## Source verification
 
 2026-12-17 — inspected Dialog and DialogType definitions/conversions, App::dock_target, info-dialog identity, focus and panel test locations, and the current TUI worktree status. No Cargo, build, test, verify, or formatting command was run.
+
+2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked `Dialog` (`app/types.rs`), `DialogType` and both `From` impls (`components/component.rs`), and `App::dock_target` (`app/mod.rs`), confirming the non-bijective `Agent`/`Agents`, payload-bearing `Help` (`HelpRoute`), `Control`/`Team`, and non-docking `Queue` distinctions. Frontend-local refactor only; no ADR required.

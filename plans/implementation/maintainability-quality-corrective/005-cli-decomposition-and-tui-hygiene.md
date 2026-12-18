@@ -1,12 +1,12 @@
 # Maintainability and Quality Milestone 005 — CLI Decomposition and TUI Hygiene
 
-Status: proposed
+Status: ready for handoff
 
-Repository baseline: cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; TUI/CI files also have uncommitted changes.
+Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
 Source roadmap:
 
-- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-5-cli-decomposition-and-tui-hygiene
+- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-5--cli-decomposition-and-tui-hygiene
 
 Long-term requirements:
 
@@ -192,8 +192,10 @@ Record before/after CLI help/parse/output evidence, module move inventory, affec
 
 ## 16. Handoff notes
 
-Current working tree contains uncommitted .github/workflows/ci.yml, scripts/verify.sh, architecture/tui.md and TUI prompt changes plus untracked project-vocabulary files. Preserve them. Do not treat grep counts as proof that an ignored result or public alias is dead. Keep module moves mechanical and small.
+The review baseline is clean at `b8cb8e4d6`; the CI/TUI/vocabulary changes that were uncommitted at audit time are committed. Revalidate the CLI and TUI baseline at implementation time. Do not treat grep counts as proof that an ignored result or public alias is dead. Keep module moves mechanical and small.
 
 ## Source verification
 
 2026-12-17 — checked CLI module/file structure and test modules, TUI comment/painter ownership, plugin alias and allow references, projection result discards, and interactive terminal queue/resize/focus sites. No Cargo, build, test, verify, or formatting command was run.
+
+2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked `crates/codegg-cli/src/main.rs` (6,724 lines) with only the `client/` module seam, the extracted `command_route_tests.rs` and `app/slash_completion_tests.rs` precedents, `commands/editor.rs` inline tests, `PluginUiRenderer` re-export in `components/plugin_renderer.rs`, `GitSidebarState`'s `allow(dead_code)` impl, and the named interactive-terminal/projection ignored-result sites. No CLI surface change and no ADR required.

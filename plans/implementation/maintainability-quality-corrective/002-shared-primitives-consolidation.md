@@ -1,12 +1,12 @@
 # Maintainability and Quality Milestone 002 — Shared Primitives Consolidation
 
-Status: proposed
+Status: ready for handoff
 
-Repository baseline: cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; current working tree also contains uncommitted changes.
+Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
 Source roadmap:
 
-- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-2-shared-primitives-consolidation
+- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-2--shared-primitives-consolidation
 
 Long-term requirements:
 
@@ -44,7 +44,7 @@ Backoff implementations are in src/agent/provider_turn.rs::backoff_cap/retry_del
 
 ### In scope
 
-- Extract the deterministic saturating exponential cap arithmetic used by backoff callers, keeping policy-specific jitter and floors in each caller.
+- Extract the deterministic saturating exponential cap arithmetic used by the root-package backoff callers (`provider_turn`, `ci_watch`, `eggwork`, `broker`), keeping policy-specific jitter and floors in each caller. `egglsp::restart::backoff_delay` stays separate unless a dependency-neutral home is justified: `codegg-core` already depends on `egglsp`, so `egglsp` must not depend on `codegg-core`.
 - Factor a canonical JSON object walker that accepts the current key-encoding rule and preserves output exactly.
 - Share the active LocalClient/RemoteClient JsonRpcNotification structure through the existing MCP protocol module if privacy and serde behavior remain identical.
 - Preserve and strengthen existing tests that pin schedule bounds and canonical output.
@@ -60,7 +60,7 @@ Backoff implementations are in src/agent/provider_turn.rs::backoff_cap/retry_del
 
 ### Core/domain
 
-Add a small reusable deterministic delay-cap helper in the shared core location selected by existing dependency direction. The helper computes only bounded exponential growth; caller code retains its policy wrapper.
+Add a small reusable deterministic delay-cap helper in `codegg-core` for the root-package callers that already depend on it. The helper computes only bounded exponential growth; caller code retains its policy wrapper. Because `codegg-core` depends on `egglsp`, keep `egglsp::restart::backoff_delay` as an explicit separate implementation unless a dependency-neutral location is independently justified; do not add an `egglsp -> codegg-core` cycle.
 
 ### Storage and migrations
 
@@ -152,7 +152,7 @@ No migration. Byte/payload fixtures are the compatibility tests for persisted ca
 cargo test -p codegg-providers --lib
 cargo test -p egglsp --test scenario_engine
 cargo test -p codegg --lib
-cargo test -p codegg --lib
+cargo test -p codegg --lib canonicalize_json
 scripts/verify.sh scoped
 ```
 
@@ -164,7 +164,7 @@ Update helper docs and in-code comments to define what is shared and what remain
 
 ## 13. Acceptance criteria
 
-- All five delay callers use a common cap primitive only where their existing function is mathematically equivalent.
+- Every eligible caller that can depend on the shared helper uses the common cap primitive only where its existing function is mathematically equivalent; `egglsp::restart::backoff_delay` is either explicitly retained with the dependency-direction reason recorded or routed through an independently justified dependency-neutral helper.
 - Existing jitter, floor, deadline, retry budget, side-effect, and cancellation behavior is unchanged.
 - Canonical JSON outputs and hashes remain byte-identical for pinned fixtures.
 - Local and remote MCP notification serialization remains identical; the IDE server DTO is not incorrectly unified.
@@ -175,7 +175,7 @@ Update helper docs and in-code comments to define what is shared and what remain
 - Caller schedules cannot be preserved with one policy-neutral arithmetic primitive.
 - Canonical outputs or hash keys differ, or permission key injectivity is uncertain.
 - A shared MCP DTO changes serde defaults/omission or the IDE server needs deserialization.
-- The proposed code location violates a crate boundary or requires a new authority.
+- The proposed code location violates a crate boundary, requires a new authority, or would introduce a dependency cycle (`egglsp -> codegg-core`).
 - Any verification requires widening into a separate subsystem roadmap.
 
 ## 15. Closure evidence required
@@ -184,8 +184,10 @@ Record caller-by-caller before/after delay tables, jitter and Retry-After eviden
 
 ## 16. Handoff notes
 
-Prefer the smallest pure helper; no generic retry framework. Do not reimplement provider policy in core. Current working-tree changes in CI/TUI are outside ownership; avoid unrelated files.
+Prefer the smallest pure helper; no generic retry framework. Do not reimplement provider policy in core. The review baseline is clean at `b8cb8e4d6`; revalidate the caller set at implementation-time HEAD and avoid unrelated files.
 
 ## Source verification
 
 2026-12-17 — checked the five retry implementations and their distinct tests/policies, both JSON canonicalizers and key comments, RetryContext ownership, and all three MCP DTO definitions against current source. No Cargo, build, test, verify, or formatting command was run.
+
+2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked the five delay implementations, both `canonicalize_json` bodies and their key-encoding difference, the three `JsonRpcNotification` definitions, and the workspace dependency direction (`codegg-core` depends on `egglsp`, so the shared helper cannot be reached from `egglsp` without a cycle). Plan corrected to scope the shared helper to root-package callers and keep `egglsp::restart::backoff_delay` explicitly separate unless a dependency-neutral home is justified. No ADR required.

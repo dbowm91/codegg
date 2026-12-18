@@ -1,6 +1,6 @@
 # Maintainability and Quality Corrective Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 
@@ -54,7 +54,7 @@ This roadmap schedules a bounded maintainability pass across the core/provider, 
 
 The two read-only Goal 4 audits were captured at b2a08b80a. Representative findings were rechecked against the current tracked HEAD cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467 on 2026-12-17. Current evidence includes _ensure_*_used stubs in crates/codegg-core/src/jobs, a PayloadVariant::BashDispatch arm that must be distinguished from ExecutorKind::BashDispatch, parallel canonicalizers with different key rendering in src/context/mod.rs and src/permission/mod.rs, five caller-specific backoff implementations, overlapping lease/state mechanics in job and tool-program notification services, a single production adopter of components/list_paint.rs, hand-written dialog identity conversions, and the large CLI main.rs. The audit reports are evidence pointers, not proof of zero external consumers or compile-time deadness.
 
-The existing TUI painter deliberately composes Lines so Paragraph retains wrapping; theme.rs uses ListCursor with ScrollPolicy::Wrap and is a documented exception. Dialog and DialogType are non-bijective: Help carries a route, and AgentsInfo differs from the Agents management surface. The current tree also has uncommitted CI and TUI changes; no plan assumes those changes are part of the audited baseline.
+The existing TUI painter deliberately composes Lines so Paragraph retains wrapping; theme.rs uses ListCursor with ScrollPolicy::Wrap and is a documented exception. Dialog and DialogType are non-bijective: Help carries a route, and AgentsInfo differs from the Agents management surface. The CI/TUI/vocabulary changes that were uncommitted at audit time landed before review; the plans were reviewed at clean HEAD b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde on 2026-12-18 and must revalidate their inventories at implementation time.
 
 ## 5. Target architecture
 
@@ -214,7 +214,7 @@ Use exact current caller searches before deletion; focused module tests for ever
 - Notification states are persisted and claim transitions are concurrency-sensitive.
 - A ListCursor user may have custom row semantics; retain the custom painter when equivalence is not proven.
 - Dialog and DialogType are not bijective. If one mapping source cannot represent payload and identity semantics cleanly, retain both types and centralize only the correspondence.
-- Current uncommitted CI/TUI work must be preserved and reviewed before assigning overlapping files.
+- Concurrent work must be preserved and reviewed before assigning overlapping files; the review baseline is clean at b8cb8e4d6.
 
 ## 11. Completion definition
 
@@ -224,13 +224,15 @@ All six proposed milestones are either implemented with closure evidence or expl
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| 1 | proposed | plans/implementation/maintainability-quality-corrective/001-dead-code-stubs-and-comment-hygiene.md | — | Caller and compatibility proof before removal |
-| 2 | proposed | plans/implementation/maintainability-quality-corrective/002-shared-primitives-consolidation.md | — | Byte/schedule equivalence evidence |
-| 3 | proposed | plans/implementation/maintainability-quality-corrective/003-durable-notification-lease-state-core.md | — | Preserve durable state and concurrency semantics |
-| 4 | proposed | plans/implementation/maintainability-quality-corrective/004-tui-list-painter-and-facade-consolidation.md | — | Reconcile current TUI worktree changes |
-| 5 | proposed | plans/implementation/maintainability-quality-corrective/005-cli-decomposition-and-tui-hygiene.md | — | Reconcile current TUI worktree changes |
-| 6 | proposed | plans/implementation/maintainability-quality-corrective/006-dialog-type-single-source-map.md | — | Preserve non-bijective dialog identity semantics |
+| 1 | ready for handoff | plans/implementation/maintainability-quality-corrective/001-dead-code-stubs-and-comment-hygiene.md | — | WP-A caller/compatibility inventory gate |
+| 2 | ready for handoff | plans/implementation/maintainability-quality-corrective/002-shared-primitives-consolidation.md | — | Byte/schedule equivalence evidence; egglsp cannot depend on codegg-core (cycle) |
+| 3 | ready for handoff | plans/implementation/maintainability-quality-corrective/003-durable-notification-lease-state-core.md | — | Preserve durable state and concurrency semantics |
+| 4 | ready for handoff | plans/implementation/maintainability-quality-corrective/004-tui-list-painter-and-facade-consolidation.md | — | Revalidate the clean TUI baseline at implementation time |
+| 5 | ready for handoff | plans/implementation/maintainability-quality-corrective/005-cli-decomposition-and-tui-hygiene.md | — | Revalidate the clean TUI/CLI baseline at implementation time |
+| 6 | ready for handoff | plans/implementation/maintainability-quality-corrective/006-dialog-type-single-source-map.md | — | Preserve non-bijective dialog identity semantics |
 
 ## Source verification
 
 2026-12-17 — checked the Goal 4 audits and audit notes against current source at HEAD cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; inspected the relevant notification, retry, canonicalization, dead-code, MCP, TUI painter, dialog mapping, CLI, and ignored-result symbols. Audit baselines were b2a08b80a; no Cargo, build, test, verify, or formatting command was run.
+
+2026-12-18 — reviewed M001–M006 and promoted the roadmap to active with every milestone ready for handoff at clean HEAD b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde: rechecked each plan's named symbols and paths, corrected M002's dependency scoping (`codegg-core` depends on `egglsp`, so `egglsp` cannot use the `codegg-core` helper without a cycle), fixed roadmap anchors and stale uncommitted-worktree notes, and confirmed no ADR is required because no authority, protocol, persistence, or user-visible contract changes. No Cargo, build, test, verify, or formatting command was run during review.

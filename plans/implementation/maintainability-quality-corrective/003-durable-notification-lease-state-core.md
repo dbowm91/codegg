@@ -1,12 +1,12 @@
 # Maintainability and Quality Milestone 003 — Durable Notification Lease/State Core
 
-Status: proposed
+Status: ready for handoff
 
-Repository baseline: cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467; current working tree also contains uncommitted changes.
+Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
 Source roadmap:
 
-- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-3-durable-notification-lease-state-core
+- plans/subsystems/maintainability-quality-corrective-addendum.md#milestone-3--durable-notification-lease-state-core
 
 Long-term requirements:
 
@@ -26,7 +26,7 @@ Extract the identical bounded lease/state mechanics used by durable job and tool
 
 ## 2. Why this milestone is ready
 
-The audit identifies common policy bounds, six state names, and string conversions in the two durable services. Current source confirms JobNotificationService and ToolProgramNotificationService each own separate caches, indexes, SQLite-backed records, and service logic. The overlap is specific enough to isolate, but durable transitions are concurrency-sensitive and this plan stays proposed until focused restart and claim tests are specified.
+The audit identifies common policy bounds, six state names, and string conversions in the two durable services. Current source confirms JobNotificationService and ToolProgramNotificationService each own separate caches, indexes, SQLite-backed records, and service logic. The overlap is specific enough to isolate, and durable transitions are concurrency-sensitive; the focused restart, idempotency, lease-expiry, and contention tests are specified in WP-C and §10, so the plan is ready for handoff.
 
 ## 3. Current implementation evidence
 
@@ -182,8 +182,10 @@ Include the field/state equivalence matrix; pre/post persisted state and serde f
 
 ## 16. Handoff notes
 
-Keep codegg-core domain-only and dependency-clean. Existing test pools own migrations; use isolated_pool() and do not add a second migrate(). No source changes were made by plan authoring.
+Keep codegg-core domain-only and dependency-clean. Existing test pools own migrations; use isolated_pool() and do not add a second migrate(). The review baseline is clean at `b8cb8e4d6`; revalidate the service records and defaults at implementation-time HEAD. No source changes were made by plan authoring.
 
 ## Source verification
 
 2026-12-17 — inspected policy/state definitions and service adapters in src/scheduler/job_notifications.rs and src/scheduler/tool_program_notifications.rs, presentation routing in src/core/notification.rs, and follow-up injection in src/agent/follow_up.rs. No Cargo, build, test, verify, or formatting command was run.
+
+2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked `JobNotificationPolicy`/`JobNotificationState`/`job_notification_state_to_str` against `NotificationPolicy`/`NotificationState`/`notification_state_to_str` (same six lowercase snake_case tokens and 16/300_000/8_192 defaults; job-only summary/continuation fields remain distinct), separate tables/caches/services, and the existing restart/claim test coverage. No schema change and no ADR required.
