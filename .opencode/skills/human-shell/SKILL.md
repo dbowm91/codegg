@@ -82,15 +82,15 @@ question and evidence under one stable identity before submitting the turn.
 The WebSocket prompt-string transport retains its explicit unsubmitted-draft
 behavior and does not treat queue delivery as staging.
 
-**Both keep `origin: ShellOrigin::HumanEphemeral`**
-(`crates/codegg-tui/src/runtime/command_dispatch.rs`; also
-`src/shell/runtime.rs` and `crates/codegg-tui/src/lib.rs`).
-`promote_after` only selects the capture
-policy — do not branch on origin to detect promotion. The
-`ShellOrigin::HumanPromoted` variant is declared (`src/shell/types.rs`)
-but is **never constructed** anywhere in `src/`, `crates/`, or `tests/`;
-`ShellOutputEntry::promoted` is the field that records the actual promotion
-(`src/shell/store.rs`).
+**The origin follows the promotion decision.** `HumanEphemeral` is the
+unpromoted origin; `ShellOrigin::HumanPromoted` is constructed where the
+promotion is requested — the daemon maps `HumanShellOriginDto::BangBang` to
+`HumanPromoted` (`src/shell/daemon.rs`), and the TUI maps `promote_after`
+to it (`crates/codegg-tui/src/runtime/command_dispatch.rs`,
+`crates/codegg-tui/src/commands/shell.rs`). `promote_after` selects both
+the capture policy and the origin — do not branch on origin to detect
+promotion. `ShellOutputEntry::promoted` is the field that records the
+actual promotion (`src/shell/store.rs`).
 
 ## Safety Policy
 
@@ -194,7 +194,7 @@ disables one family.
 ## Key Types
 
 - `ShellOrigin` — Declared: `HumanEphemeral`, `HumanPromoted`, `AgentTool`.
-  Only `HumanEphemeral` is ever constructed
+  `HumanEphemeral` and `HumanPromoted` are constructed; `AgentTool` is not
 - `ShellCapturePolicy` — What to store: `DisplayOnly`, `StoreEphemeral`,
   `StoreAndPromote`. Only the latter two are ever constructed
 - `ShellCommandId` — Newtype `u64`, monotonically allocated (`src/shell/types.rs`)
@@ -222,4 +222,4 @@ disables one family.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: `ShellOrigin`/`ShellCapturePolicy` construction sites in `src/shell/daemon.rs`, `crates/codegg-tui/src/runtime/command_dispatch.rs`, `crates/codegg-tui/src/commands/shell.rs`, and `src/shell/store.rs`; the capture defaults `1_000_000`/`8_000_000`/`100`/`256 KiB`/`300s`.

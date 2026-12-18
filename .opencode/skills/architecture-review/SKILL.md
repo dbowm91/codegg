@@ -33,16 +33,9 @@ Do not trust any snapshot, including this one. Re-measure with
 `python3 scripts/measure_overview_counts.py`, which applies each row's
 `Source` method from the `overview.md` table and prints one row per count.
 
-Snapshot re-measured 2026-10-27 (a stale-trip alarm, not evidence): 67 tool
-registrations in `src/tool/mod.rs::with_options()` (53 `register` + 14
-`register_boxed`), 79 measured distinct production tool names (63 literal +
-16 counted `eggsact` names, of which the 16th — `probe` — is
-`#[cfg(test)]`-only, so true production is 78), 40 LSP server
-definitions (`crates/egglsp/src/server.rs::server_definitions()`), 61
-`AppEvent` variants, 169 built-in slash commands, 10 built-in agents, 100
-`CREATE TABLE` statements / 96 tables / storage layout 91, 355
-integration test files, 92
-architecture docs, 104 `check_*` guards of which CI runs 70.
+Do not keep a count snapshot in this skill. The dated counts formerly here
+were a stale-trip alarm and drifted; read `architecture/overview.md`
+"Verified counts" and re-run `python3 scripts/measure_overview_counts.py`.
 
 **Scope the production-tool row to the whole `src/` tree.** It previously
 measured `src/tool/` + `src/context/` only, which hid `python_script` — a
@@ -186,9 +179,8 @@ Each subagent must confirm:
 ## Key Counts to Verify
 
 See `architecture/overview.md` "Verified counts" — that table is
-authoritative. Re-verify every entry against its listed source; the
-snapshot in this skill's "Count Source of Truth" section is a stale-trip
-alarm, not evidence. Pay special attention to historically drifting
+authoritative. Re-verify every entry against its listed source; this skill
+keeps no snapshot. Pay special attention to historically drifting
 claims: tool registration call sites vs distinct production tool names,
 LSP server definitions (struct definition is not a server entry),
 `AppEvent` variants, the slash-command registry test, `CREATE TABLE`
@@ -210,4 +202,4 @@ providers.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848, and re-checked 2026-12-04 that every document under `architecture/` is named in a batch; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: every document under `architecture/` is named in a batch; the stale count snapshot was removed in favour of `python3 scripts/measure_overview_counts.py`.

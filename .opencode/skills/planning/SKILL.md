@@ -321,13 +321,14 @@ Repeated corrective passes indicate the subsystem roadmap or milestone sizing ne
 `plans/registry.md` is the compact control surface. It links active documents and blockers without duplicating their detailed requirements. Its sections today are:
 
 - Status vocabulary
+- Active now
 - Active subsystem roadmaps
 - Eggplan integration planning reconciliation
 - Active implementation plans
 - Dependency-ready implementation plans
 - Current execution order and dependency gates
 - Milestones eligible for fresh planning
-- Blocked work and blockers
+- Blocked work
 - Eggwork remote-execution control point
 - Closure work and current control points
 - Recently closed or conditionally closed work (with commit references)
@@ -507,4 +508,4 @@ When adding to `plans/registry.md`:
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: the `plans/registry.md` section headings and the `plans/subsystems/README.md`, `plans/implementation/README.md`, `plans/closure/README.md`, `plans/adrs/README.md`, and `plans/archive/README.md` files.

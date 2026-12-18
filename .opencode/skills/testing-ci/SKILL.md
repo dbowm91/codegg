@@ -29,7 +29,7 @@ verifier evolves with the workspace.
   a workflow) widens the scope to the whole workspace, and a changed file in
   a crate that **another crate depends on** widens every transitive dependent
   to its full surface. That last rule is the one people are surprised by:
-  the root package depends on 13 workspace crates and re-exports several,
+  the root package depends on 14 workspace crates and re-exports several,
   while `codegg-tui` and `codegg-cli` depend on the root and the CLI depends
   on the TUI. The manifest's `[[dependencies]]` section records these edges,
   so the selector widens changes through actual dependents without inventing
@@ -112,4 +112,4 @@ scan reads `&'a T` as a character literal and undercounts `tests/` by 76%.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: the root package's 14 `[[dependencies]]` entries in `docs/test-ownership.toml`.

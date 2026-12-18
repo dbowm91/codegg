@@ -197,7 +197,7 @@ no target, selects zero tests, and still exits 0. `durable_jobs_phase4.inc`
 is a member of the `scheduler_jobs` family, so the correct form is
 `cargo test --test scheduler_jobs -- durable_jobs_phase4`.
 
-All tests use `current_thread` Tokio runtime. In-memory stores for state-machine tests; SQLite stores for integration tests.
+Durable job and schedule tests use the `current_thread` Tokio runtime except where real concurrency is tested: `tests/scheduler_jobs/durable_jobs_phase4.inc` has two `multi_thread` tests. In-memory stores for state-machine tests; SQLite stores for integration tests.
 
 ## See Also
 
@@ -208,4 +208,4 @@ All tests use `current_thread` Tokio runtime. In-memory stores for state-machine
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: `tests/scheduler_jobs/durable_jobs_phase4.inc` is the `scheduler_jobs` member with two `multi_thread` tests; `crates/codegg-core/src/jobs` tests use `current_thread`.

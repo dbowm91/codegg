@@ -180,13 +180,14 @@ staged labels that also do not restore bypass.
 11. **`deferred_domain_executor` is not coverage.** The manifest's six
    owner classifications include `deferred_domain_executor` — a typed
    subsystem scheduled for future migration, currently a documented
-   compatibility path. 9 of the 60 declared sites carry it
+   compatibility path. 10 of the 69 declared sites carry it
    (`src/git_mutations.rs`, `src/git_network_ops.rs`,
    `src/git_recovery.rs`, `src/git_service.rs`,
    `src/plugin/runtime/process.rs`, `crates/egggit/src/`,
    `crates/codegg-core/src/worktree.rs`,
    `crates/codegg-core/src/repository_lineage.rs`,
-   `crates/codegg-core/src/project_catalog.rs`). Do not describe
+   `crates/codegg-core/src/project_catalog.rs`,
+   `src/plan_corpus_repository_binding.rs`). Do not describe
    these as covered by the daemon scheduler invariant until migrated;
    see `architecture/scheduler.md` "Execution-surface inventory".
 
@@ -367,4 +368,4 @@ holds a parent execution permit, so it cannot deadlock.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: `docs/execution-ownership.toml` (`[[site]]` 69, `deferred_domain_executor` 10); the scheduler test counts in `tests/scheduler_jobs/*.inc` and `tests/scheduler_cancellation/scheduler_cancellation.inc`; `SchedulerRolloutConfig`/`ResolvedSchedulerConfig` and `scheduler.quota.max_concurrent_builds_per_workspace`.

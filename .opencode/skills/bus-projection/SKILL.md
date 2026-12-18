@@ -62,10 +62,12 @@ python3 scripts/check_projection_transport_lifecycle.py  # transport lifecycle
 python3 scripts/check_websocket_bounds.py                # WS bounds
 ```
 
-None of these run in `scripts/verify.sh quick`; they are change-triggered.
-Run all five when you touch `crates/codegg-protocol/src/projection/`,
-`crates/codegg-core/src/projection_replay/`, a transport adapter, or a WS
-route. All five pass on the current tree.
+All five run in `scripts/verify.sh quick` (the plain tier) and the CI
+`verify` job; `check_projection_transport_isolation.py` and
+`check_projection_transport_lifecycle.py` also carry self-tests in `full`
+and the hosted guard step. Run all five when you touch
+`crates/codegg-protocol/src/projection/`, `crates/codegg-core/src/projection_replay/`,
+a transport adapter, or a WS route. All five pass on the current tree.
 
 `check_projection_transport_lifecycle.py` splits each Rust source at its
 test module so `#[cfg(test)]` fixtures are not scanned as production
@@ -80,7 +82,7 @@ cargo test -p codegg-core bus::
 cargo test -p codegg-protocol projection
 cargo test --test core_daemon -- collaboration_m001_chat
 cargo test --test core_daemon -- collaboration_m002_chat_policy
-cargo test --test tui_render -- collaboration_m002_chat_tui
+cargo test -p codegg-tui --test tui_render -- collaboration_m002_chat_tui
 cargo test --test core_daemon -- collaboration_m003_chat_actions
 ```
 
@@ -101,4 +103,4 @@ one.
 
 ## Source verification
 
-Verified 2026-12-06: `src/core/daemon_refresh.rs::{checkpoint_terminal_projection,projection_snapshot_for_session}`.
+Checked 2026-12-18: the five projection guards' `verify.sh`/CI wiring; `src/core/daemon_refresh.rs::{checkpoint_terminal_projection,projection_snapshot_for_session}`; `crates/codegg-tui/tests/tui_render/mod.rs::collaboration_m002_chat_tui`.

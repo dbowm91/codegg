@@ -53,7 +53,7 @@ This repository also keeps agent-facing maintenance copies of its own skill docs
 | 21 | `.pi/skills/` (project) |
 | 22 | `.cursor/skills/` (project) |
 | 24 | `.gemini/skills/` (project) |
-| 26 | `.opencode/skills/` (project) |
+| 26 | `.github/skills/` (project) |
 | 27 | `.cline/skills/`, `.clinerules/skills/` (project) |
 | 28 | `.roo/skills/` (project; mode-specific roots excluded) |
 | 29 | `.factory/skills/` (project) |
@@ -266,4 +266,4 @@ See `architecture/skills.md` for the authoritative module contract.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: `SourceKind` 23 variants and ranks (`src/skills/source.rs`, `CopilotProject = 26`); `src/skills/registry.rs::resolve_source_roots_with_home`; `AssetRegistry::build`, `MAX_GLOBAL_DISCOVERY_ROOTS = 16`, and the `.skills`/`.agents/skills` symlinks.

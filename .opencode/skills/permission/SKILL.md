@@ -154,14 +154,15 @@ python3 scripts/check_sandbox_contract.py
 python3 scripts/check_sandbox_policy_wiring.py
 ```
 
-Only `check_sandbox_contract.py` runs in `scripts/verify.sh quick` and CI; run
-the other three by hand.
+All four run in `scripts/verify.sh quick` and CI: `check_sandbox_contract.py`
+and `check_sandbox_policy_wiring.py` in the plain tier, and
+`check_approval_reviewer.py` / `check_approval_router.py` with self-tests.
 
 ## Testing
 
 ```bash
 cargo test -p codegg permission::
-cargo test --test security_permission -- approval_reviewer     # reviewer isolation contract (9 tests)
+cargo test --test security_permission -- approval_reviewer     # reviewer isolation contract
 cargo test --test security_permission -- sandbox_landlock
 cargo test --test security_permission -- sandbox_policy_wiring
 cargo test -p codegg-core approval
@@ -183,4 +184,4 @@ security_permission -- <member>`. New `#[tokio::test]`s default to
 
 ## Source verification
 
-2026-12-16: M012 verified `src/agent/worker.rs::resolve_child_approval_mode`, `src/agent/tool_batch.rs::deny_without_human_approval_channel`, `crates/codegg-core/src/approval.rs::child_mode_allowed`, `crates/codegg-core/src/jobs/mod.rs::JobPayload`, `src/tool/task.rs::parent_approval_mode_from_context`.
+Checked 2026-12-18: all four guards' `scripts/verify.sh`/CI wiring; `tests/security_permission/approval_reviewer.inc`; `ApprovalMode` `{Interactive, Automatic, Yolo}`; M012 symbols `src/agent/worker.rs::resolve_child_approval_mode`, `src/agent/tool_batch.rs::deny_without_human_approval_channel`, `crates/codegg-core/src/approval.rs::child_mode_allowed`, `crates/codegg-core/src/jobs/mod.rs::JobPayload`, `src/tool/task.rs::parent_approval_mode_from_context`.

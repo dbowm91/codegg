@@ -97,7 +97,7 @@ Configured via `[context_policy]` section:
   user-authored messages, or assistant messages carrying tool calls.
 - Machine-generated control instructions (single-part user messages starting
   `[[`, containing `SYSTEM:`, or starting `<control`) **are** eligible when
-  `compact_tool_results_only` is `false`; under the default `true` they are
+  `compact_tool_results_only_first` is `false`; under the default `true` they are
   skipped.
 - Assistant narration is never compacted in the first pass.
 - Already-compacted messages are detected by tombstone format and skipped (idempotent).
@@ -186,4 +186,4 @@ cargo test -p codegg --test command_git -- context_projection_adversarial
 
 ## Source verification
 
-Checked 2026-12-08: `src/workspace_cache.rs::gc_workspace_caches` and `src/context/artifact.rs::gc_context_artifacts_dir`.
+Checked 2026-12-18: `[context_policy]` defaults in `crates/codegg-config/src/schema.rs`, including `compact_tool_results_only_first`; `src/workspace_cache.rs::gc_workspace_caches` and `src/context/artifact.rs::gc_context_artifacts_dir`.

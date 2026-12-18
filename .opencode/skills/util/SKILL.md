@@ -72,7 +72,7 @@ pub fn truncate_prefix(text: &str, max_bytes: usize) -> &str;
 pub fn truncate_suffix(text: &str, max_bytes: usize) -> &str;
 ```
 
-- `truncate_lines`: Keeps `max_lines/2` from start and end, shows "[X lines truncated]" in middle
+- `truncate_lines`: Keeps `max_lines.div_ceil(2)` from the start and `max_lines/2` from the end, with a separate `\n\n... [N lines truncated] ...\n\n` marker between
 - `truncate_bytes`: Safely truncates at UTF-8 character boundary, appends "... [truncated]"
 - `truncate_prefix` / `truncate_suffix`: Borrowing variants that keep the tail/head respectively, truncated at a UTF-8 char boundary
 
@@ -185,4 +185,4 @@ Tests include:
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: `src/util/truncate.rs::truncate_lines` head/tail split and marker; `fuzzy_match`, `fuzzy_score`, `Metrics`, and the `arboard` default feature.

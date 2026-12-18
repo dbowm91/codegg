@@ -330,24 +330,24 @@ other variants to 500 (`src/error.rs`).
 
 ## Static Guards
 
-Run these after touching `src/server/`. The first two fail `verify.sh quick`
-and the CI `verify` job; the projection and ownership guards are
-change-triggered and are not wired into either, so run them explicitly when
-you touch those surfaces.
+Run these after touching `src/server/`. All five run in `verify.sh quick`
+(the plain tier) and the CI `verify` job; `check_http_route_disposition.py`,
+`check_websocket_bounds.py`, `check_projection_transport_isolation.py` and
+`check_projection_transport_lifecycle.py` also carry self-tests in `full`.
 
 | Script | Enforces | In `quick`/CI |
 |---|---|---|
 | `python3 scripts/check_http_route_disposition.py` | Every `.route(...)` in `http.rs` and `task_trigger.rs` appears in `authz::route_disposition_table()` with a matching method (and vice versa); handlers under `routes/` reference the shared `authz` adapter rather than touching stores/bus directly (except the `TriggerCapability` trigger module); no handler introduces body/query `principal`, `role`, or `capability` fields. | yes |
 | `python3 scripts/check_execution_ownership.py` | Process/execution surfaces stay inside the documented ownership model (see `docs/execution-ownership.toml`). | yes |
-| `python3 scripts/check_websocket_bounds.py` | WebSocket queue-capacity and inbound size bounds stay in sync with the constants in `src/server/ws.rs`. | no — run on change |
-| `python3 scripts/check_projection_transport_isolation.py` | Projection transport stays connection-local; no daemon-wide broadcast carries projection events. | no — run on change |
-| `python3 scripts/check_projection_transport_lifecycle.py` | Projection connection lifecycle/fencing invariants hold. | no — run on change |
+| `python3 scripts/check_websocket_bounds.py` | WebSocket queue-capacity and inbound size bounds stay in sync with the constants in `src/server/ws.rs`. | yes |
+| `python3 scripts/check_projection_transport_isolation.py` | Projection transport stays connection-local; no daemon-wide broadcast carries projection events. | yes |
+| `python3 scripts/check_projection_transport_lifecycle.py` | Projection connection lifecycle/fencing invariants hold. | yes |
 
 ## Testing
 
 ```bash
 cargo test -p codegg --features server     # server crate (feature-gated)
-cargo test --test tui_render               # WebSocket/TUI integration
+cargo test -p codegg-tui --test tui_render -- tui_render  # WebSocket/TUI integration
 ```
 
 ## See Also
@@ -384,4 +384,4 @@ Key implementation details:
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: the `src/server/` file table; `ServerState`, `run_server`, WS bounds, rate limiters, auth and SSE; all five guard scripts' `verify.sh`/CI wiring; and the `-p codegg-tui --test tui_render` target.

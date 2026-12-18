@@ -40,9 +40,10 @@ implement local affinity caching. See `architecture/agent.md` and
 handling is physically decomposed by family; do not add a new generic
 coordinator, service bus, or DI framework:
 
-`DaemonRequestFamily` has 18 variants; 13 are dispatched by the family
-router in `handle_request_with_client`, and 5 (chat, team, interactive,
-human shell, work orders) return earlier through their own pre-router arms.
+`DaemonRequestFamily` has 23 variants; 18 are dispatched by
+`dispatch_family_request`, and 5 (chat, team, interactive, human shell,
+work orders) return earlier through their own boxed pre-router arms in
+`handle_request_with_client`.
 
 | Family | Handler | Module |
 |---|---|---|
@@ -59,6 +60,11 @@ human shell, work orders) return earlier through their own pre-router arms.
 | project initialization | `handle_project_init_request` | `src/core/daemon_project_init.rs` |
 | lsp | `handle_lsp_request` | `src/core/daemon_lsp.rs` |
 | scratch | `handle_scratch_request` | `src/core/daemon_scratch.rs` |
+| git | `handle_git_family_request` | `src/core/daemon_git.rs` |
+| skills | `handle_skill_catalogue_request` (promotion/habit forms in `handle_skill_promotion` / `handle_habit_request`) | `src/core/daemon_reads.rs` / `src/core/daemon_skills.rs` |
+| commands | `handle_command_request` | `src/core/daemon_commands.rs` |
+| plugins | `handle_plugin_request` | `src/core/daemon_plugins.rs` |
+| agent runs | `handle_agent_run_request` | `src/core/daemon_refresh.rs` |
 | chat | `handle_chat_request` | `src/core/daemon.rs` |
 | team | `handle_team_request` | `src/core/daemon_team.rs` |
 | human shell | `handle_human_shell_request` | `src/core/daemon_human_shell.rs` |
@@ -142,7 +148,7 @@ with `CODEGG_DAEMON_HOME`; override only the socket with
 
 ## Protocol Basics
 
-Core requests and responses are defined in the `codegg-protocol` workspace crate (`crates/codegg-protocol`), re-exported as `codegg::protocol` via `src/lib.rs`. The root-level `crates/codegg-protocol/` directory no longer exists.
+Core requests and responses are defined in the `codegg-protocol` workspace crate (`crates/codegg-protocol`), re-exported as `codegg::protocol` via `src/lib.rs`. There is no root-level protocol source directory; the crate lives only at `crates/codegg-protocol`.
 
 Important points:
 - `protocol_version` is part of every request envelope
@@ -227,16 +233,18 @@ See `architecture/core.md` "Workspace Registry and Execution Context (Phase 2)" 
 
 `CoreRuntimeDeps` (`src/core/runtime_deps.rs`) is the daemon dependency bundle.
 The legacy three-argument constructor is `CoreRuntimeDeps::new(pool,
-subagent_pool, memory_store)`; the struct itself carries far more — 28
+subagent_pool, memory_store)`; the struct itself carries far more — 33
 fields today:
-`pool`, `memory_store`, `legacy_agent`, `agent_run_store`, `run_control`,
-`run_group_service`, `convergence_store`, `turn_runtime`, `lsp_service`,
+`pool`, `memory_store`, `memory_auto_consolidate`, `habit_root`,
+`legacy_agent`, `agent_run_store`, `run_control`, `run_group_service`,
+`convergence_store`, `turn_runtime`, `lsp_service`, `lsp_process_budget`,
 `workspace_services`, `worktree_service`, `writer_permit_service`,
 `session_launch_service`, `workspace_service_policy`, `job_store`,
 `schedule_store`, `recovery_policy`, `daemon_generation`, `scheduler`,
 `submission`, `job_notification_service`, `ci_watch_service`,
 `continuation_service`, `ci_watch_driver`, `scheduler_config`,
-`remote_target_policy`, `connection_manager`, `node_telemetry`.
+`remote_target_policy`, `connection_manager`, `node_telemetry`,
+`run_store`, `search_runtime`.
 `turn_runtime` is always present and defaults to
 `DefaultTurnRuntime`; override via `with_turn_runtime()`.
 
@@ -269,4 +277,4 @@ cargo test -p codegg-core               # domain types, workspace, storage
 
 ## Source verification
 
-Previously verified 2026-12-03; disconnect checked 2026-12-05 at `src/core/daemon.rs::CoreDaemon::note_client_disconnected`.
+Checked 2026-12-18: `DaemonRequestFamily` 23 variants and `dispatch_family_request` 18 routed arms (`src/core/daemon_family.rs`, `src/core/daemon.rs`); `CoreRuntimeDeps` 33 fields (`src/core/runtime_deps.rs`); the `codegg-protocol` workspace crate; disconnect previously checked 2026-12-05 at `src/core/daemon.rs::CoreDaemon::note_client_disconnected`.

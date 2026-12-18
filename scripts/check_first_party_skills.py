@@ -84,6 +84,9 @@ SYNTHETIC_PATHS: set[tuple[str, str]] = {
     # The architecture-review process writes this consolidation; it is an
     # output of the skill, never a checked-in file.
     ("architecture-review", "plans/review_consolidated.md"),
+    # Copilot's project skill root is discovered in consumer projects; this
+    # repository deliberately does not hold one (the rank table documents it).
+    ("skills", ".github/skills/"),
 }
 
 

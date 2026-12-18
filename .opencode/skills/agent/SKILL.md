@@ -114,11 +114,14 @@ instructions into the candidate. See `architecture/agent.md`.
   `ContextPreparation`, `ProviderInvocation`, `ToolExecution`, `Recovery`,
   `Completion`. `TurnLifecycle` is a sequencing aid; durable state belongs to
   run-control/RunStore/scheduler.
-- **Provider retry is bounded before visible output.** `MAX_ATTEMPTS = 3`
-  (`src/agent/provider_turn.rs`) under one UUID-scoped attempt chain; backoff is
-  1s/2s/4s capped at 30s. After a `TextDelta`/`ReasoningDelta`/
-  `ToolCallStarted` the turn aborts rather than replaying, so an abandoned
-  tool-call start never executes.
+- **Provider retry is bounded before visible output.** The loop runs at most
+  `bounds.retry_attempts` (default `DEFAULT_PROVIDER_RETRY_ATTEMPTS = 3`,
+  `crates/codegg-config/src/schema.rs`) narrowed by the UUID-scoped attempt
+  chain's remaining attempts (`src/agent/provider_turn.rs`
+  `stream_with_retry_inner`); backoff is full jitter in `[0, cap]` with a 1s
+  base and 30s cap (`BASE_RETRY_DELAY`, `MAX_RETRY_DELAY`). After a
+  `TextDelta`/`ReasoningDelta`/`ToolCallStarted` the turn aborts rather than
+  replaying, so an abandoned tool-call start never executes.
 - **Group ops are bounded.** `MAX_GROUP_MEMBERS = 16` and
   `MAX_GROUP_WAIT_MS = 30_000`
   (`crates/codegg-core/src/agent_run_group.rs`); `wait`/`wait_group`
@@ -159,4 +162,4 @@ no target, selects zero tests, and still exits 0. The correct form is
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: `TurnPhase` six variants, `DEFAULT_PROVIDER_RETRY_ATTEMPTS`/`MAX_PROVIDER_RETRY_ATTEMPTS` and `retry_attempts` bounds, `src/agent/provider_turn.rs::{stream_with_retry_inner,backoff_cap}`, and the `agent_loop`/`tool_programs` test members.

@@ -78,11 +78,12 @@ python3 scripts/check_audit_invariants.py       # fail-closed / bounded-writer r
 python3 scripts/audit_tokio_tests.py
 ```
 
-Only `check_audit_coverage.py` is wired into `scripts/verify.sh quick` and CI
-(`scripts/verify.sh` (`run_guards`), ``.github/workflows/ci.yml``). The matrix,
-invariants, and tokio-test guards are **manual** — run them by hand before
-opening a change that adds an operation or touches audit semantics, or a
-matrix gap will reach CI unnoticed.
+`check_authorization_matrix.py`, `check_audit_coverage.py`, and
+`check_audit_invariants.py` are wired into `scripts/verify.sh quick`
+(`scripts/verify.sh` (`run_guards`)) and CI (``.github/workflows/ci.yml``).
+`audit_tokio_tests.py` is **manual** — run it by hand before opening a change
+that adds an operation or touches audit semantics, or a tokio-test gap will
+reach CI unnoticed.
 
 `architecture/authorization.md` carries a per-operation matrix. When you add an
 operation, update that table in the same change or `check_authorization_matrix.py`
@@ -95,15 +96,16 @@ project/workspace scope; the publish request contains no path or file content.
 
 ## Testing
 
-The `authorization/` modules carry no inline `#[test]`s — authority behavior is
-covered by integration tests at the repo root:
+`crates/codegg-core/src/authorization/policy.rs` and `crates/codegg-core/src/authorization.rs`
+carry inline `#[test]`s; daemon-level authority behavior is covered by
+integration tests:
 
 ```bash
-cargo test --test core_daemon -- identity_m003_daemon_authorization
+cargo test -p codegg-tui --test core_daemon -- identity_m003_daemon_authorization
 cargo test --test scheduler_jobs -- scheduler_authority_matrix
 cargo test --test core_daemon -- identity_m004_audit_foundation
 cargo test --test core_daemon -- identity_m005_audit_instrumentation
-cargo test -p codegg-core --test identity        # CapabilitySet / narrowing
+cargo test -p codegg-core authorization::        # CapabilitySet / narrowing inline tests
 cargo test -p codegg-core audit::                # inline audit unit tests
 ```
 
@@ -113,8 +115,9 @@ no target, selects zero tests, and still exits 0. The correct form is
 `cargo test --test <family> -- <member>`; a test's full path is
 `family::member::test_name`.
 
-Do not write `cargo test -p codegg-core authorization::` expecting coverage — it
-matches nothing today.
+`identity_m003_daemon_authorization` lives in `crates/codegg-tui/tests/`, so its
+command needs `-p codegg-tui --test core_daemon`; `identity_m004` and
+`identity_m005` stay in the root package's `core_daemon` family.
 
 ## See Also
 
@@ -127,4 +130,4 @@ matches nothing today.
 
 ## Source verification
 
-Verified 2026-12-15: `run_rerun` descriptor, `src/core/daemon_jobs.rs::rerun_session_matches_workspace`, and `crates/codegg-tui/src/commands/run_rerun.rs::{start_run_rerun, create_locator_and_rerun}`; base review 2026-12-03 at d32161e877160c6a23bec09c594b911a6fd8b848. Re-verify the symbols this skill names before relying on a line number.
+Checked 2026-12-18: the authorization/audit guard wiring; inline tests in `crates/codegg-core/src/authorization/policy.rs` and `crates/codegg-core/src/authorization.rs`; `crates/codegg-tui/tests/core_daemon/mod.rs::identity_m003_daemon_authorization`; `tests/core_daemon/mod.rs::{identity_m004_audit_foundation,identity_m005_audit_instrumentation}`; `scripts/audit_tokio_tests.py`.

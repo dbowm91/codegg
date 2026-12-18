@@ -169,9 +169,10 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **The manager opens in Normal and must not change the frame.** It must not force a collapsed edge
   visible, and opening in Insert would make `j`/`k` filter text. Its directional is
   `TuiMsg::MovePanelTo`.
-- **Two panel boxes, one list implementation.** `PanelManagerDialog` and `PanelPickerDialog` share
-  `PanelListState`; the cursor indexes `SidePanelId::ALL`, never the filtered view. A selected panel
-  row must do something.
+- **One panel list implementation.** `PanelManagerDialog` alone reads `PanelListState`
+  (`components/dialogs/panel_list.rs`) for its cursor, scroll, filter and badge; the retired
+  `PanelPickerDialog` must not return. The cursor indexes `SidePanelId::ALL`, never the filtered
+  view. A selected panel row must do something.
 - **A focused panel and the composer mode are one fact.** `focus_panel` parks the mode in
   `App::composer_mode_before_panel_focus` and forces Normal; `blur_panel` restores it.
 - **Every dockable box answers the gesture from one place.** `App::handle_dialog_key` intercepts
@@ -360,7 +361,7 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   row;
 - **Disclosures are collapsed by default and a collapsed tool call is one row.** No preview row and
   no `(+N more lines)` hint while collapsed; the one remaining hint belongs to `MsgPart::ShellCell`.
-- **A clicked row resolves to the part that owns it, not to the message.** `messages/layout.rs`
+- **A clicked row resolves to the part that owns it, not to the message.** `components/messages/layout.rs`
   records `RowPart::{ToolCall, Reasoning}` and `PartSpan`, and `MessageLayoutCache::part_offsets`
   holds the row ranges.
 - **The expand-all gesture is `Ctrl+Alt+O`; `Ctrl+Shift+O` cannot be decoded.**
@@ -369,7 +370,7 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **The viewport rect has exactly one owner.** `render()` picks one of the route view, the change
   review, or the open subagent tab: review outranks tab, tab outranks transcript.
 - **One row producer for the main buffer.** `MessagesWidget::build_message_rows` is the only thing
-  turning a message into rows, and `messages/layout.rs` derives every scroll offset from what it
+  turning a message into rows, and `components/messages/layout.rs` derives every scroll offset from what it
   emits;
 - **`/chat` and the chat panel are one implementation, not two.** `chat_browser.rs` owns cursor,
   keymap, rendering, anchor and hints; each surface owns only its composer. They were peers with a
@@ -507,8 +508,9 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
 - **The composer owns a closed set of Normal-mode letters and a claimed letter never falls
   through.** `composer_claims.rs` is the single table; the binding map is consulted only for
   unclaimed letters.
-- **A condition lives on the entry.** `j`/`k` carry `ClaimCondition::ContentOverflowsBox`, measured
-  in the layout pass and cached as `ComposerFit::Measured`, so the gate and layout cannot disagree.
+- **A condition lives on the entry.** `j`/`k` carry `ClaimCondition::ContentSpansMultipleRows`,
+  measured in the layout pass and cached as `ComposerFit::Measured`, so the gate and layout
+  cannot disagree.
 - **A consumed claim that does nothing is a dead key.** `i` is the app's only route back to Insert —
   the `None` arm, not a binding — so a reserved `i` would swallow the key and strand the user in
   Normal.
@@ -647,4 +649,4 @@ Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <
 
 ## Source verification
 
-Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/commands/panels.rs::control_and_team_mount_their_own_docking_panels`.
+Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit}`; `crates/codegg-tui/src/components/messages/layout.rs`; the 11 `check_tui_*` guards' `verify.sh`/CI wiring.
