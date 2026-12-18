@@ -48,16 +48,18 @@ pub(crate) fn start_observe(app: &mut App, project_id: String, session_id: Strin
         let epoch = app.observer.reconnect_epoch;
         apply_observe_subscribed(
             app,
-            request_id,
-            project_id,
-            session_id,
-            None,
-            None,
-            None,
-            Some("Core unavailable — check daemon status with /doctor".to_string()),
-            false,
-            true,
-            epoch,
+            ObserveSubscribedCompletion {
+                request_id,
+                project_id,
+                session_id,
+                subscription_id: None,
+                cursor: None,
+                projection: None,
+                error: Some("Core unavailable — check daemon status with /doctor".to_string()),
+                unauthorized: false,
+                unsupported: true,
+                reconnect_epoch: epoch,
+            },
         );
         return;
     }
@@ -192,25 +194,52 @@ pub(crate) fn start_observe(app: &mut App, project_id: String, session_id: Strin
     );
 }
 
-/// Apply an `ObserveSubscribed` completion. Drops stale completions and
-/// installs only a snapshot bound to the requested project/session stream.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_observe_subscribed(
-    app: &mut App,
-    request_id: u64,
-    project_id: String,
-    session_id: String,
-    subscription_id: Option<codegg_protocol::projection::replay::ProjectionSubscriptionId>,
-    cursor: Option<codegg_protocol::projection::replay::ProjectionCursor>,
-    projection: Option<(
+/// One completed observe subscribe request.
+///
+/// The completion carries the request id, target locator, and reconnect epoch
+/// the subscribe was issued under, so the applier can drop a stale answer
+/// without re-deriving any fence. Frontend-local and never serialized.
+pub struct ObserveSubscribedCompletion {
+    /// The observer request id the subscribe was issued under.
+    pub request_id: u64,
+    /// The project the observe request targeted.
+    pub project_id: String,
+    /// The session the observe request targeted.
+    pub session_id: String,
+    /// The observer-owned subscription id, when the daemon subscribed.
+    pub subscription_id: Option<codegg_protocol::projection::replay::ProjectionSubscriptionId>,
+    /// The cursor the subscription starts from.
+    pub cursor: Option<codegg_protocol::projection::replay::ProjectionCursor>,
+    /// The authoritative stream descriptor and snapshot bundle.
+    pub projection: Option<(
         codegg_protocol::projection::replay::ProjectionStreamDescriptor,
         codegg_protocol::projection::replay::ProjectionSnapshotBundle,
     )>,
-    error: Option<String>,
-    unauthorized: bool,
-    unsupported: bool,
-    reconnect_epoch: u64,
-) {
+    /// The failure message, when the subscribe did not succeed.
+    pub error: Option<String>,
+    /// Whether the daemon refused the target as absent or unauthorized.
+    pub unauthorized: bool,
+    /// Whether the daemon advertised no projection support.
+    pub unsupported: bool,
+    /// The reconnect epoch the subscribe was issued under.
+    pub reconnect_epoch: u64,
+}
+
+/// Apply an `ObserveSubscribed` completion. Drops stale completions and
+/// installs only a snapshot bound to the requested project/session stream.
+pub(crate) fn apply_observe_subscribed(app: &mut App, completion: ObserveSubscribedCompletion) {
+    let ObserveSubscribedCompletion {
+        request_id,
+        project_id,
+        session_id,
+        subscription_id,
+        cursor,
+        projection,
+        error,
+        unauthorized,
+        unsupported,
+        reconnect_epoch,
+    } = completion;
     if !app
         .observer
         .request_matches(request_id, &project_id, &session_id, reconnect_epoch)
@@ -1949,5 +1978,91 @@ mod observer_projection_tests {
             &requests[1],
             CoreRequest::ProjectionSubscribe { request } if request.cursor.is_none()
         ));
+    }
+
+    #[test]
+    fn subscribed_completion_retains_fence_and_drops_stale_generations() {
+        use crate::app::state::observe::ObserveStatus;
+
+        let mut app = App::new_for_testing("/tmp/m004-observe".into());
+        let epoch = app.observer.reconnect_epoch;
+        let stale = app
+            .observer
+            .begin_observe("project", "session")
+            .expect("valid locator");
+        let current = app
+            .observer
+            .begin_observe("project", "session")
+            .expect("valid locator");
+        apply_observe_subscribed(
+            &mut app,
+            ObserveSubscribedCompletion {
+                request_id: stale,
+                project_id: "project".into(),
+                session_id: "session".into(),
+                subscription_id: None,
+                cursor: None,
+                projection: None,
+                error: Some("stale".into()),
+                unauthorized: false,
+                unsupported: false,
+                reconnect_epoch: epoch,
+            },
+        );
+        let target = app.observer.target().expect("observed target");
+        assert_eq!(
+            target.current_request_id, current,
+            "a stale request id must not replace the newer observe request"
+        );
+        assert_eq!(target.status, ObserveStatus::Loading);
+        assert!(target.last_error.is_none());
+
+        apply_observe_subscribed(
+            &mut app,
+            ObserveSubscribedCompletion {
+                request_id: current,
+                project_id: "project".into(),
+                session_id: "session".into(),
+                subscription_id: None,
+                cursor: None,
+                projection: None,
+                error: None,
+                unauthorized: true,
+                unsupported: false,
+                reconnect_epoch: epoch,
+            },
+        );
+        assert_eq!(
+            app.observer.target().expect("denied target").status,
+            ObserveStatus::Denied
+        );
+
+        let new_epoch = app.observer.on_reconnect();
+        assert_ne!(new_epoch, epoch);
+        let next = app
+            .observer
+            .begin_observe("project", "session")
+            .expect("valid locator");
+        apply_observe_subscribed(
+            &mut app,
+            ObserveSubscribedCompletion {
+                request_id: next,
+                project_id: "project".into(),
+                session_id: "session".into(),
+                subscription_id: None,
+                cursor: None,
+                projection: None,
+                error: None,
+                unauthorized: true,
+                unsupported: false,
+                reconnect_epoch: epoch,
+            },
+        );
+        let target = app.observer.target().expect("observed target");
+        assert_eq!(
+            target.current_request_id, next,
+            "a pre-reconnect epoch must not settle the newer request"
+        );
+        assert_eq!(target.status, ObserveStatus::Loading);
     }
 }

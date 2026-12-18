@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::list_paint::{paint_list_rows, row_budget, ListPaint, RowStyles};
 use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
@@ -419,22 +420,23 @@ impl ResearchBrowserDialog {
                     self.visible_height,
                 );
 
-                let items: Vec<ListItem> = self
-                    .runs
-                    .iter()
-                    .enumerate()
-                    .skip(self.cursor.offset())
-                    .map(|(i, run)| {
-                        let is_selected = i == self.cursor.index(self.runs.len());
-                        let style = if is_selected {
-                            Style::default()
-                                .bg(theme.selection)
-                                .fg(theme.primary)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(theme.foreground)
-                        };
-
+                let mut lines: Vec<Line> = Vec::new();
+                let styles = RowStyles::new(theme).selected(
+                    Style::default()
+                        .bg(theme.selection)
+                        .fg(theme.primary)
+                        .add_modifier(Modifier::BOLD),
+                );
+                paint_list_rows(
+                    self.runs.len(),
+                    ListPaint::new(
+                        self.cursor.offset(),
+                        self.cursor.index(self.runs.len()),
+                        row_budget(inner.height, 0),
+                    ),
+                    &styles,
+                    |i, style, out| {
+                        let run = &self.runs[i];
                         let short_id: String = run.run_id.chars().take(8).collect();
                         let status_icon = match run.status {
                             RunStatus::Completed => ("done", theme.success),
@@ -448,7 +450,7 @@ impl ResearchBrowserDialog {
                             run.question.clone()
                         };
 
-                        let line = Line::from(vec![
+                        out.push(Line::from(vec![
                             Span::styled(
                                 format!(" {} ", status_icon.0),
                                 Style::default().fg(status_icon.1),
@@ -456,11 +458,11 @@ impl ResearchBrowserDialog {
                             Span::styled(short_id.clone(), Style::default().fg(theme.muted)),
                             Span::styled("  ", Style::default()),
                             Span::styled(question_display, style),
-                        ]);
-                        ListItem::new(line)
-                    })
-                    .collect();
-
+                        ]));
+                    },
+                    &mut lines,
+                );
+                let items: Vec<ListItem> = lines.into_iter().map(ListItem::new).collect();
                 let list = List::new(items);
                 frame.render_widget(list, inner);
             }
@@ -792,6 +794,97 @@ mod tests {
                     .any(|row| row.contains(&hint)),
                 "{mode:?}: the same verbs must not also be a body row: {rows:?}"
             );
+        }
+    }
+
+    #[test]
+    fn runs_list_paints_the_cursor_window_within_the_row_budget() {
+        use codegg::research::types::{ResearchDepth, ResearchMode, ResearchRunCounts};
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        let now = chrono::Utc::now();
+        let theme = Arc::new(Theme::dark());
+        for (width, height, expect_offset, expect_rows) in [
+            (40u16, 8u16, 3usize, 6usize),
+            (80u16, 14u16, 0usize, 12usize),
+        ] {
+            let mut dialog = ResearchBrowserDialog::new();
+            dialog.set_runs(
+                (0..14)
+                    .map(|i| ResearchRunSummary {
+                        run_id: format!("run-{i:02}-abcdefgh"),
+                        status: RunStatus::Completed,
+                        question: format!("question-{i:02}"),
+                        mode: ResearchMode::Landscape,
+                        depth: ResearchDepth::Medium,
+                        started_at: now,
+                        finished_at: Some(now),
+                        artifact_dir: std::path::PathBuf::from("/tmp"),
+                        counts: ResearchRunCounts::default(),
+                    })
+                    .collect(),
+            );
+            let _ = rows(&mut dialog, width, height);
+            let key = KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+            for _ in 0..8 {
+                dialog.handle_key(key);
+            }
+            assert_eq!(dialog.cursor.index(dialog.runs.len()), 8);
+            assert_eq!(dialog.cursor.offset(), expect_offset);
+            assert_eq!(dialog.visible_height, expect_rows);
+
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+            terminal
+                .draw(|frame| Component::render(&mut dialog, frame, frame.area(), &theme))
+                .expect("draw");
+            let buf = terminal.backend().buffer().clone();
+            let text_rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect();
+            let first = expect_offset;
+            let last = first + expect_rows - 1;
+            let selected_y = text_rows
+                .iter()
+                .position(|row| row.contains("question-08"))
+                .unwrap_or_else(|| {
+                    panic!("selected run missing at {width}x{height}: {text_rows:?}")
+                });
+            assert!(
+                text_rows
+                    .iter()
+                    .any(|row| row.contains(&format!("question-{last:02}"))),
+                "the painted window must reach its budget at {width}x{height}: {text_rows:?}"
+            );
+            if first > 0 {
+                assert!(
+                    !text_rows.iter().any(|row| row.contains("question-00")),
+                    "runs above the offset must stay unpainted at {width}x{height}: {text_rows:?}"
+                );
+            }
+            let selected_x = text_rows[selected_y]
+                .find("question-08")
+                .expect("selected question column") as u16;
+            let selected = buf
+                .cell((selected_x, selected_y as u16))
+                .expect("selected cell");
+            assert_eq!(selected.fg, theme.primary);
+            assert_eq!(selected.bg, theme.selection);
+            assert!(selected.modifier.contains(Modifier::BOLD));
+            let plain_y = text_rows
+                .iter()
+                .position(|row| row.contains(&format!("question-{first:02}")))
+                .expect("first painted row");
+            let plain_x = text_rows[plain_y]
+                .find(&format!("question-{first:02}"))
+                .expect("plain question column") as u16;
+            let plain = buf.cell((plain_x, plain_y as u16)).expect("plain cell");
+            assert_eq!(plain.fg, theme.foreground);
+            assert_ne!(plain.bg, theme.selection);
         }
     }
 }

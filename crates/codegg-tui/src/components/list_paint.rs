@@ -249,6 +249,50 @@ mod tests {
         }
     }
 
+    /// Every dialog that paints its window through the shared painter.
+    const PAINTED: &[(&str, &str)] = &[
+        ("dialogs/template.rs", include_str!("dialogs/template.rs")),
+        ("dialogs/queue.rs", include_str!("dialogs/queue.rs")),
+        ("dialogs/research.rs", include_str!("dialogs/research.rs")),
+        ("dialogs/review.rs", include_str!("dialogs/review.rs")),
+        (
+            "dialogs/security_review.rs",
+            include_str!("dialogs/security_review.rs"),
+        ),
+    ];
+
+    /// ListCursor dialogs whose row policy the shared painter cannot express,
+    /// retained on purpose rather than forced through two styles.
+    const RETAINED: &[(&str, &str)] = &[
+        ("dialogs/keybind.rs", include_str!("dialogs/keybind.rs")),
+        ("dialogs/tree.rs", include_str!("dialogs/tree.rs")),
+        ("dialogs/theme.rs", include_str!("dialogs/theme.rs")),
+    ];
+
+    #[test]
+    fn adopted_dialogs_paint_through_the_shared_painter() {
+        for (path, source) in PAINTED {
+            assert!(
+                source.contains("paint_list_rows("),
+                "{path} no longer paints through paint_list_rows"
+            );
+            assert!(
+                !source.contains("skip(self.cursor.offset())"),
+                "{path} carries a manual cursor skip beside the painter"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_dialogs_keep_their_custom_row_policy() {
+        for (path, source) in RETAINED {
+            assert!(
+                !source.contains("paint_list_rows("),
+                "{path} adopted the shared painter without updating its retention decision"
+            );
+        }
+    }
+
     #[test]
     fn the_proving_dialog_paints_through_the_shared_painter() {
         // template.rs is the extraction's proof: both of its former loops are

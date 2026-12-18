@@ -729,7 +729,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 19634 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,072 · `src/` 5,698 · `crates/` 9,864, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 19643 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,072 · `src/` 5,698 · `crates/` 9,873, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 307 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 141 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 141 |
 | CI guard scripts | 121 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
@@ -1999,3 +1999,13 @@ policy-exclusion tests, and SQLite parity tests account for this change's share.
 No guard script, integration test file, tool, theme, agent, or storage schema was
 added. Durable notification ownership, tables, and persisted tokens are unchanged,
 so no contract doc or skill update was required.
+
+**2026-12-18 (maintainability M004).** Migrated four ListCursor dialog renderers
+to the shared `paint_list_rows` painter and typed the presence/observe completion
+inputs; no production module, guard, integration test file, tool, theme, agent,
+storage schema, or wire DTO changed. *Test functions* measured **19643**
+(`tests/` 4,072 · `src/` 5,698 · `crates/` 9,873) with
+`python3 scripts/measure_test_portfolio.py`; the nine focused painter, completion,
+and stale-generation tests account for the change, and the banked ceiling in
+`docs/test-portfolio.toml` moved with it. Every other row was re-measured with
+`python3 scripts/measure_overview_counts.py` and matched.

@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::list_paint::{paint_list_rows, row_budget, ListPaint, RowStyles};
 use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
@@ -564,20 +565,23 @@ impl SecurityReviewDialog {
             return;
         }
 
-        let items: Vec<ListItem> = self
-            .visible_items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let is_selected = i == self.selected_index();
-                let base_style = if is_selected {
-                    Style::default()
-                        .bg(theme.selection)
-                        .fg(theme.primary)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.foreground)
-                };
+        let mut lines: Vec<Line> = Vec::new();
+        let styles = RowStyles::new(theme).selected(
+            Style::default()
+                .bg(theme.selection)
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        );
+        paint_list_rows(
+            self.visible_items.len(),
+            ListPaint::new(
+                self.cursor.offset(),
+                self.selected_index(),
+                row_budget(inner.height, 0),
+            ),
+            &styles,
+            |i, style, out| {
+                let item = &self.visible_items[i];
                 let marker = match item.kind {
                     SecurityReviewPanelItemKind::Finding => {
                         let color = match item.severity {
@@ -609,11 +613,15 @@ impl SecurityReviewDialog {
                         Span::styled("[PREFLIGHT] ", Style::default().fg(theme.warning))
                     }
                 };
-                Line::from(vec![marker, Span::styled(item.title.clone(), base_style)])
-            })
-            .map(ListItem::new)
-            .collect();
+                out.push(Line::from(vec![
+                    marker,
+                    Span::styled(item.title.clone(), style),
+                ]));
+            },
+            &mut lines,
+        );
 
+        let items: Vec<ListItem> = lines.into_iter().map(ListItem::new).collect();
         let list = List::new(items);
         frame.render_widget(list, inner);
     }
@@ -878,5 +886,96 @@ mod tests {
                 .all(|row| !row.contains("Esc close")),
             "a body row still carries the verbs: {rows:#?}"
         );
+    }
+
+    #[test]
+    fn render_list_paints_the_cursor_window_within_the_row_budget() {
+        let theme = Arc::new(Theme::dark());
+        let items: Vec<SecurityReviewPanelItem> = (0..14)
+            .map(|i| SecurityReviewPanelItem {
+                kind: match i % 4 {
+                    0 => SecurityReviewPanelItemKind::Finding,
+                    1 => SecurityReviewPanelItemKind::Prompt,
+                    2 => SecurityReviewPanelItemKind::Note,
+                    _ => SecurityReviewPanelItemKind::Preflight,
+                },
+                file_path: None,
+                line: None,
+                title: format!("item-{i:02}"),
+                severity: None,
+                confidence: None,
+                summary: String::new(),
+                detail: Vec::new(),
+                hunk: None,
+            })
+            .collect();
+        for (width, height, selected, expect_rows) in [
+            (30u16, 5u16, 1usize, 3usize),
+            (60u16, 10u16, 3usize, 8usize),
+        ] {
+            let mut dialog = SecurityReviewDialog::new();
+            dialog.all_items = items.clone();
+            dialog.visible_items = items.clone();
+            dialog.cursor.set_index(selected);
+            assert_eq!(dialog.selected_index(), selected);
+            assert_eq!(dialog.cursor.offset(), 0);
+
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+            terminal
+                .draw(|frame| {
+                    dialog.render_list(frame, frame.area(), &theme, SectionFrame::Owned);
+                })
+                .expect("draw");
+            let buf = terminal.backend().buffer().clone();
+            let text_rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect();
+            let selected_title = format!("item-{selected:02}");
+            let selected_y = text_rows
+                .iter()
+                .position(|row| row.contains(&selected_title))
+                .unwrap_or_else(|| {
+                    panic!("selected item missing at {width}x{height}: {text_rows:?}")
+                });
+            let last = expect_rows - 1;
+            assert!(
+                text_rows
+                    .iter()
+                    .any(|row| row.contains(&format!("item-{last:02}"))),
+                "the painted window must reach its budget at {width}x{height}: {text_rows:?}"
+            );
+            assert!(
+                !text_rows
+                    .iter()
+                    .any(|row| row.contains(&format!("item-{expect_rows:02}"))),
+                "a row beyond the budget must not be painted at {width}x{height}: {text_rows:?}"
+            );
+            let selected_x = text_rows[selected_y]
+                .find(&selected_title)
+                .expect("selected title column") as u16;
+            let selected_cell = buf
+                .cell((selected_x, selected_y as u16))
+                .expect("selected title cell");
+            assert_eq!(selected_cell.fg, theme.primary);
+            assert_eq!(selected_cell.bg, theme.selection);
+            assert!(selected_cell.modifier.contains(Modifier::BOLD));
+            let plain_y = text_rows
+                .iter()
+                .rposition(|row| row.contains("item-00"))
+                .expect("first item row");
+            let plain_x = text_rows[plain_y]
+                .find("item-00")
+                .expect("first item column") as u16;
+            let plain = buf
+                .cell((plain_x, plain_y as u16))
+                .expect("plain title cell");
+            assert_eq!(plain.fg, theme.foreground);
+            assert_ne!(plain.bg, theme.selection);
+        }
     }
 }

@@ -15,6 +15,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::super::component::{Component, DialogType};
+use super::super::list_paint::{paint_list_rows, row_budget, ListPaint, RowStyles};
 use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
@@ -629,13 +630,6 @@ impl QueueDialog {
         true
     }
 
-    /// The rows that fit on screen after the current scroll offset.
-    fn window(&self) -> &[UserPromptQueueEntryDto] {
-        let start = self.cursor.offset().min(self.entries.len());
-        let end = (start + self.visible_height).min(self.entries.len());
-        &self.entries[start..end]
-    }
-
     fn title(&self) -> String {
         if self.entries.is_empty() {
             " Prompt Queue ".to_string()
@@ -684,17 +678,6 @@ impl QueueDialog {
             return out;
         }
         out
-    }
-
-    fn row_style(&self, is_selected: bool) -> Style {
-        if is_selected {
-            Style::default()
-                .fg(self.theme.background)
-                .bg(self.theme.primary)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(self.theme.foreground)
-        }
     }
 
     fn detail_style(&self, is_selected: bool) -> Style {
@@ -774,30 +757,42 @@ impl QueueDialog {
             let text_width = (rows_area.width as usize)
                 .saturating_sub(STATUS_COLUMN_WIDTH)
                 .saturating_sub(3);
-            let start = self.cursor.offset();
             let now_ms = chrono::Utc::now().timestamp_millis();
-            for (offset, entry) in self.window().iter().enumerate() {
-                let index = start + offset;
-                let is_selected = index == self.selected_index();
-                let marker = if is_selected { ">" } else { " " };
-                let ordinal = format!("{:>3}", entry.ordinal);
-                let body = QueueDialog::bounded_text(&entry.text, text_width);
-                // A scheduled row is marked by a **character**, not a
-                // colour, so the distinction survives a monochrome terminal and
-                // a colourblind reader.
-                let due = due_marker(entry.run_at_ms, now_ms);
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("{marker} {ordinal}{due} "),
-                        self.row_style(is_selected),
-                    ),
-                    Span::styled(body, self.row_style(is_selected)),
-                    Span::styled(
-                        format!("  {}", QueueDialog::status_of(entry)),
-                        self.detail_style(is_selected),
-                    ),
-                ]));
-            }
+            let styles = RowStyles::new(theme).selected(
+                Style::default()
+                    .fg(theme.background)
+                    .bg(theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            );
+            paint_list_rows(
+                self.entries.len(),
+                ListPaint::new(
+                    self.cursor.offset(),
+                    self.selected_index(),
+                    row_budget(rows_area.height, 0),
+                ),
+                &styles,
+                |index, style, out| {
+                    let entry = &self.entries[index];
+                    let is_selected = index == self.selected_index();
+                    let marker = if is_selected { ">" } else { " " };
+                    let ordinal = format!("{:>3}", entry.ordinal);
+                    let body = QueueDialog::bounded_text(&entry.text, text_width);
+                    // A scheduled row is marked by a **character**, not a
+                    // colour, so the distinction survives a monochrome terminal and
+                    // a colourblind reader.
+                    let due = due_marker(entry.run_at_ms, now_ms);
+                    out.push(Line::from(vec![
+                        Span::styled(format!("{marker} {ordinal}{due} "), style),
+                        Span::styled(body, style),
+                        Span::styled(
+                            format!("  {}", QueueDialog::status_of(entry)),
+                            self.detail_style(is_selected),
+                        ),
+                    ]));
+                },
+                &mut lines,
+            );
         }
 
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), rows_area);
@@ -2327,5 +2322,93 @@ mod tests {
         );
         assert_eq!(format_remaining(3_600_000), "1h");
         assert_eq!(format_remaining(86_400_000), "1d");
+    }
+
+    #[test]
+    fn user_prompt_queue_paints_the_cursor_window_within_the_row_budget() {
+        let theme = Arc::new(Theme::dark());
+        // (width, height, expected offset, expected painted rows)
+        for (width, height, expect_offset, expect_rows) in [
+            (40u16, 8u16, 6usize, 5usize),
+            (80u16, 14u16, 0usize, 11usize),
+        ] {
+            let entries: Vec<UserPromptQueueEntryDto> = (0..14)
+                .map(|i| {
+                    entry(
+                        &format!("q{i}"),
+                        i as i64,
+                        &format!("prompt-{i:02}"),
+                        "pending",
+                    )
+                })
+                .collect();
+            let mut dialog = QueueDialog::new(Arc::clone(&theme), entries);
+            // The first paint fixes the window height at this terminal size.
+            let _ = rendered_buffer(&mut dialog, width, height);
+            for _ in 0..8 {
+                dialog.handle_key(key(KeyCode::Char('j')));
+            }
+            let buf = rendered_buffer(&mut dialog, width, height);
+            assert_eq!(dialog.selected_index(), 8);
+            assert_eq!(dialog.cursor.offset(), expect_offset);
+            assert_eq!(dialog.visible_height, expect_rows);
+            let rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect();
+            let first = expect_offset;
+            let last = first + expect_rows - 1;
+            let selected_y = rows
+                .iter()
+                .position(|row| row.contains("prompt-08") && row.contains('>'))
+                .unwrap_or_else(|| panic!("selected row missing at {width}x{height}: {rows:?}"));
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains(&format!("prompt-{last:02}"))),
+                "the painted window must reach its budget at {width}x{height}: {rows:?}"
+            );
+            if first > 0 {
+                assert!(
+                    !rows.iter().any(|row| row.contains("prompt-00")),
+                    "rows above the offset must stay unpainted at {width}x{height}: {rows:?}"
+                );
+            }
+            let selected_x = rows[selected_y]
+                .find("prompt-08")
+                .expect("selected prompt column") as u16;
+            let selected = buf
+                .cell((selected_x, selected_y as u16))
+                .expect("selected cell");
+            assert_eq!(selected.fg, theme.background);
+            assert_eq!(selected.bg, theme.primary);
+            assert!(selected.modifier.contains(Modifier::BOLD));
+            let plain_y = rows
+                .iter()
+                .position(|row| row.contains(&format!("prompt-{first:02}")))
+                .expect("first painted row");
+            let plain_x = rows[plain_y]
+                .find(&format!("prompt-{first:02}"))
+                .expect("plain prompt column") as u16;
+            let plain = buf.cell((plain_x, plain_y as u16)).expect("plain cell");
+            assert_eq!(plain.fg, theme.foreground);
+            assert_ne!(plain.bg, theme.primary);
+        }
+    }
+
+    fn rendered_buffer(
+        dialog: &mut QueueDialog,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        let theme = Arc::new(Theme::dark());
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .expect("draw");
+        terminal.backend().buffer().clone()
     }
 }

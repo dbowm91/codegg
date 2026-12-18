@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19634
+ceiling = 19643
 banked_on = "2026-12-18"
-banked_at = "25d881ce060f3784419a9787e98459bb0d5b7367"
-reason = "M003 adds durable claimed/delivered restart and expiry reconstruction tests for both notification queues"
+banked_at = "85eca17acc549f0f2bef480ae1ad49d97a531f32"
+reason = "M004 migrates four list dialogs to the shared painter and types presence/observe completions with focused regression tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

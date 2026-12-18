@@ -417,13 +417,15 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             super::super::commands::presence::apply_presence_snapshot_loaded(
                 app,
-                request_id,
-                project_id,
-                snapshot,
-                error,
-                unauthorized,
-                unsupported,
-                reconnect_epoch,
+                super::super::commands::presence::PresenceSnapshotCompletion {
+                    request_id,
+                    project_id,
+                    snapshot,
+                    error,
+                    unauthorized,
+                    unsupported,
+                    reconnect_epoch,
+                },
             );
         }
         TuiCommand::PresenceHint { project_id } => {
@@ -463,16 +465,18 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             super::super::commands::observe::apply_observe_subscribed(
                 app,
-                request_id,
-                project_id,
-                session_id,
-                subscription_id,
-                cursor,
-                projection,
-                error,
-                unauthorized,
-                unsupported,
-                reconnect_epoch,
+                super::super::commands::observe::ObserveSubscribedCompletion {
+                    request_id,
+                    project_id,
+                    session_id,
+                    subscription_id,
+                    cursor,
+                    projection,
+                    error,
+                    unauthorized,
+                    unsupported,
+                    reconnect_epoch,
+                },
             );
         }
         TuiCommand::ObserveResumed {

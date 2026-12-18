@@ -9,6 +9,7 @@ use ratatui::Frame;
 
 use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
+use super::super::list_paint::{paint_list_rows, row_budget, ListPaint, RowStyles};
 use super::super::scroll::ListCursor;
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
@@ -278,22 +279,23 @@ impl ReviewDialog {
                     return;
                 }
 
-                let items: Vec<ListItem> = self
-                    .items
-                    .iter()
-                    .enumerate()
-                    .skip(self.cursor.offset())
-                    .map(|(i, item)| {
-                        let is_selected = i == self.cursor.index(self.items.len());
-                        let style = if is_selected {
-                            Style::default()
-                                .bg(theme.selection)
-                                .fg(theme.primary)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(theme.foreground)
-                        };
-
+                let mut lines: Vec<Line> = Vec::new();
+                let styles = RowStyles::new(theme).selected(
+                    Style::default()
+                        .bg(theme.selection)
+                        .fg(theme.primary)
+                        .add_modifier(Modifier::BOLD),
+                );
+                paint_list_rows(
+                    self.items.len(),
+                    ListPaint::new(
+                        self.cursor.offset(),
+                        self.cursor.index(self.items.len()),
+                        row_budget(inner.height, 0),
+                    ),
+                    &styles,
+                    |i, style, out| {
+                        let item = &self.items[i];
                         let kind_char = match item.kind.as_str() {
                             "Created" | "Added" => "A",
                             "Deleted" => "D",
@@ -314,14 +316,15 @@ impl ReviewDialog {
                             String::new()
                         };
 
-                        let line = Line::from(vec![
+                        out.push(Line::from(vec![
                             Span::styled(format!("  {} ", kind_char), kind_style),
                             Span::styled(&item.path, style),
                             Span::styled(stats, Style::default().fg(theme.muted)),
-                        ]);
-                        ListItem::new(line)
-                    })
-                    .collect();
+                        ]));
+                    },
+                    &mut lines,
+                );
+                let items: Vec<ListItem> = lines.into_iter().map(ListItem::new).collect();
                 let list = List::new(items);
 
                 // Both paths paint the rows into the rect the frame left: the
@@ -500,5 +503,91 @@ mod dialog_frame {
                 .all(|row| !row.contains("back to file list")),
             "a body row still carries the way back: {rows:#?}"
         );
+    }
+
+    #[test]
+    fn file_list_paints_the_cursor_window_within_the_row_budget() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let theme = Arc::new(Theme::dark());
+        for (width, height, expect_offset, expect_rows) in [
+            (40u16, 8u16, 3usize, 6usize),
+            (80u16, 14u16, 0usize, 12usize),
+        ] {
+            let mut dialog = ReviewDialog::new();
+            dialog.set_items(
+                (0..14)
+                    .map(|i| ReviewItem {
+                        path: format!("src/file-{i:02}.rs"),
+                        kind: "Modified".to_string(),
+                        additions: 1,
+                        deletions: 1,
+                    })
+                    .collect(),
+            );
+            let _ = painted(&mut dialog, width, height);
+            let key = crossterm::event::KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE);
+            for _ in 0..8 {
+                dialog.handle_key(key);
+            }
+            assert_eq!(dialog.cursor.index(dialog.items.len()), 8);
+            assert_eq!(dialog.cursor.offset(), expect_offset);
+            assert_eq!(dialog.visible_height, expect_rows);
+
+            let mut terminal =
+                Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+            terminal
+                .draw(|frame| dialog.render(frame, frame.area(), &theme))
+                .expect("draw");
+            let buf = terminal.backend().buffer().clone();
+            let text_rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect();
+            let first = expect_offset;
+            let last = first + expect_rows - 1;
+            let selected_y = text_rows
+                .iter()
+                .position(|row| row.contains("file-08.rs"))
+                .unwrap_or_else(|| {
+                    panic!("selected file missing at {width}x{height}: {text_rows:?}")
+                });
+            assert!(
+                text_rows
+                    .iter()
+                    .any(|row| row.contains(&format!("file-{last:02}.rs"))),
+                "the painted window must reach its budget at {width}x{height}: {text_rows:?}"
+            );
+            if first > 0 {
+                assert!(
+                    !text_rows.iter().any(|row| row.contains("file-00.rs")),
+                    "files above the offset must stay unpainted at {width}x{height}: {text_rows:?}"
+                );
+            }
+            let selected_x = text_rows[selected_y]
+                .find("file-08.rs")
+                .expect("selected file column") as u16;
+            let selected = buf
+                .cell((selected_x, selected_y as u16))
+                .expect("selected cell");
+            assert_eq!(selected.fg, theme.primary);
+            assert_eq!(selected.bg, theme.selection);
+            assert!(selected.modifier.contains(Modifier::BOLD));
+            let plain_y = text_rows
+                .iter()
+                .position(|row| row.contains(&format!("file-{first:02}.rs")))
+                .expect("first painted row");
+            let plain_x = text_rows[plain_y]
+                .find(&format!("file-{first:02}.rs"))
+                .expect("plain file column") as u16;
+            let plain = buf.cell((plain_x, plain_y as u16)).expect("plain cell");
+            assert_eq!(plain.fg, theme.foreground);
+            assert_ne!(plain.bg, theme.selection);
+        }
     }
 }

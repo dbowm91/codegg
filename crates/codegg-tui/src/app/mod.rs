@@ -28,6 +28,8 @@ mod slash_completion_tests;
 pub mod turn_submit;
 mod types;
 
+pub use crate::commands::observe::ObserveSubscribedCompletion;
+pub use crate::commands::presence::PresenceSnapshotCompletion;
 pub(crate) use commands::send_tui;
 pub use commands::{
     SessionMutationOp, ShellPromotionStageResult, TerminalResumeRequest, TuiCommand,
@@ -10959,27 +10961,8 @@ impl App {
 
     /// Apply a snapshot completion. Public for the same
     /// dispatcher/test reasons as the catalog apply path.
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply_presence_snapshot(
-        &mut self,
-        request_id: u64,
-        project_id: String,
-        snapshot: Option<codegg::protocol::core::PresenceSnapshotDto>,
-        error: Option<String>,
-        unauthorized: bool,
-        unsupported: bool,
-        reconnect_epoch: u64,
-    ) {
-        crate::commands::presence::apply_presence_snapshot_loaded(
-            self,
-            request_id,
-            project_id,
-            snapshot,
-            error,
-            unauthorized,
-            unsupported,
-            reconnect_epoch,
-        );
+    pub fn apply_presence_snapshot(&mut self, completion: PresenceSnapshotCompletion) {
+        crate::commands::presence::apply_presence_snapshot_loaded(self, completion);
     }
 
     /// Whether the daemon advertised presence support.
@@ -11008,36 +10991,8 @@ impl App {
 
     /// Apply a subscribe completion. Public for the same
     /// dispatcher/test reasons as the presence apply path.
-    #[allow(clippy::too_many_arguments)]
-    pub fn apply_observe_subscribed(
-        &mut self,
-        request_id: u64,
-        project_id: String,
-        session_id: String,
-        subscription_id: Option<codegg::protocol::projection::replay::ProjectionSubscriptionId>,
-        cursor: Option<codegg::protocol::projection::replay::ProjectionCursor>,
-        projection: Option<(
-            codegg::protocol::projection::replay::ProjectionStreamDescriptor,
-            codegg::protocol::projection::replay::ProjectionSnapshotBundle,
-        )>,
-        error: Option<String>,
-        unauthorized: bool,
-        unsupported: bool,
-        reconnect_epoch: u64,
-    ) {
-        crate::commands::observe::apply_observe_subscribed(
-            self,
-            request_id,
-            project_id,
-            session_id,
-            subscription_id,
-            cursor,
-            projection,
-            error,
-            unauthorized,
-            unsupported,
-            reconnect_epoch,
-        );
+    pub fn apply_observe_subscribed(&mut self, completion: ObserveSubscribedCompletion) {
+        crate::commands::observe::apply_observe_subscribed(self, completion);
     }
 
     /// Resume the active observation after reconnect/lag.
