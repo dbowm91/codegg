@@ -447,7 +447,7 @@ mod tests {
             "a repeated refusal from one site replaces its live toast"
         );
         assert!(toasts.iter().all(|toast| {
-            toast.level.label() == "warning" && toast.message.contains("workspace root")
+            toast.level.label() == "warning" && toast.message.contains("project root")
         }));
         assert_eq!(
             app.messages_state.toasts.history_len(),
@@ -459,7 +459,7 @@ mod tests {
             .toasts
             .history()
             .all(|record| record.level.label() == "warning"
-                && record.message.contains("workspace root")));
+                && record.message.contains("project root")));
     }
 
     #[test]

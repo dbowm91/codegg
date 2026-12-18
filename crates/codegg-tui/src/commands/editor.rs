@@ -8136,7 +8136,7 @@ mod tests {
     #[test]
     fn rejects_absolute_paths() {
         let error = normalize_relative_path("/etc/passwd").unwrap_err();
-        assert!(error.contains("workspace-relative"), "{error}");
+        assert!(error.contains("project-relative"), "{error}");
         assert!(normalize_relative_path("\\\\server\\share").is_err());
         assert!(normalize_relative_path("C:\\Windows\\system32").is_err());
     }
@@ -8144,7 +8144,7 @@ mod tests {
     #[test]
     fn rejects_traversal_components() {
         let error = normalize_relative_path("../../etc/passwd").unwrap_err();
-        assert!(error.contains("escapes the workspace"), "{error}");
+        assert!(error.contains("escapes the project"), "{error}");
         assert!(normalize_relative_path("src/../../secret").is_err());
         assert!(normalize_relative_path("..").is_err());
     }
@@ -8174,7 +8174,7 @@ mod tests {
         // The command layer refuses before any controller call, so no
         // attachment and no buffer can exist for a traversal attempt.
         let error = normalize_relative_path("../outside.txt").unwrap_err();
-        assert!(error.contains("escapes the workspace"));
+        assert!(error.contains("escapes the project"));
         let state = EditorState::default();
         assert!(state.session.is_none());
         assert_eq!(state.status, EditorStatus::Closed);
@@ -16138,7 +16138,7 @@ mod tests {
         assert_eq!(app.focus_manager.len(), before, "nothing opened");
         let note = notice_on_app(&app).expect("the reason is stated");
         assert!(
-            note.contains("file picker") && note.contains("workspace root"),
+            note.contains("file picker") && note.contains("project root"),
             "the reason names the picker and the missing root: {note}"
         );
     }

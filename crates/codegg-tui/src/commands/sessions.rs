@@ -2293,7 +2293,7 @@ mod tests {
             .messages_state
             .toasts
             .history()
-            .any(|toast| toast.message.contains("no resolved workspace binding")));
+            .any(|toast| toast.message.contains("no resolved checkout binding")));
     }
 
     #[tokio::test]

@@ -1270,7 +1270,7 @@ mod tests {
             assert!(!clear, "uncertain create keeps the in-flight marker");
             let error = error.expect("uncertain create reports an error");
             assert!(
-                error.contains("an action session may remain for workspace workspace-history"),
+                error.contains("an action session may remain for project workspace-history"),
                 "got {error}"
             );
             assert!(app.dialog_state.run_rerun_in_flight.contains("run-1"));
