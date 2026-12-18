@@ -510,7 +510,7 @@ mod shell_dispatch_tests {
         assert!(
             toasts
                 .iter()
-                .any(|toast| toast.contains("run or workspace binding changed")),
+                .any(|toast| toast.contains("run or checkout binding changed")),
             "the binding mismatch is named: {toasts:?}"
         );
         for toast in &toasts {

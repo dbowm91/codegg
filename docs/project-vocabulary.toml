@@ -1,0 +1,1207 @@
+# Exact production TUI literals containing the workspace vocabulary.
+# Technical entries name checkout/domain terms; removed entries preserve prior copy.
+schema-version = 1
+
+[[literal]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "build_remote_snapshot"
+text = "workspace"
+disposition = "technical"
+reason = "Serialized Route::Workspace discriminator in the remote snapshot; a route token, not copy."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "commit_picker_registration_confirm"
+text = "Workspace registration must complete first"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Checkout registration must complete first\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "handle_remote_event"
+text = "projection replay descriptor lacks session or workspace identity"
+disposition = "technical"
+reason = "Diagnostic for a protocol replay descriptor missing its session_id or workspace_id field."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/project_session.rs"
+symbol = "project_execution_context"
+text = "session workspace is being resolved; wait before starting new work"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The session's project and checkout are still being resolved; wait before starting new work\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+text = "The prompt target changed before submission; select the workspace again"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The prompt target changed before submission; select the project again\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+text = "The selected session does not match the selected project and workspace; prompt not sent"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The selected session does not match the selected project; prompt not sent\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/render.rs"
+symbol = "render_workspace_frame"
+text = "Project: {} ({workspace_id})"
+disposition = "technical"
+reason = "Labels the logical project and interpolates the concrete workspace_id identifier in parentheses."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/state/execution_context.rs"
+symbol = "from_tab"
+text = "active project has an empty workspace root"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"active project's checkout root is empty\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/state/execution_context.rs"
+symbol = "from_tab"
+text = "project '{}' has no resolved workspace root; select or restore the workspace before running this action"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"project '{}' has no resolved checkout root; select or restore its checkout before running this action\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/state/restore.rs"
+symbol = "classify_entry"
+text = "workspace {wid} not bound to project {pid}; dropping binding"
+disposition = "technical"
+reason = "Restore diagnostic naming the concrete workspace id that failed to bind to the project; not user guidance."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/state/restore.rs"
+symbol = "classify_entry"
+text = "workspace_invalid"
+disposition = "technical"
+reason = "Stable restoration classification token for an invalid workspace binding."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/state/work_orders.rs"
+symbol = "attention_label"
+text = "workspace/worktree conflict"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"project/worktree conflict\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/command.rs"
+symbol = "built_in_commands"
+text = "Browse workspace files"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Browse project files\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/command.rs"
+symbol = "built_in_commands"
+text = "Open a workspace document in the editor view (/open <path>)"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Open a project document in the editor view (/open <path>)\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/command.rs"
+symbol = "built_in_commands"
+text = "Run supervised tests (/test, /test workspace, /test changed, /test package <name>, /test file <path>, /test previous, /test custom <command>); browse history with /test history"
+disposition = "technical"
+reason = "Documents the /test workspace command selector, whose meaning is the concrete workspace scope."
+
+[[literal]]
+path = "crates/codegg-tui/src/command.rs"
+symbol = "built_in_commands"
+text = "Select sandbox profile: read-only, workspace-write, or full-host (/sandbox [profile])"
+disposition = "technical"
+reason = "Names the workspace-write sandbox profile token in the /sandbox description."
+
+[[literal]]
+path = "crates/codegg-tui/src/command.rs"
+symbol = "classify_domain"
+text = "workspace"
+disposition = "technical"
+reason = "Command-name classifier token mapping the /workspace spelling into the Project domain."
+
+[[literal]]
+path = "crates/codegg-tui/src/command.rs"
+symbol = "classify_domain"
+text = "workspaces"
+disposition = "technical"
+reason = "Command-name classifier token mapping the /workspaces spelling into the Project domain."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "apply_agent_selection"
+text = "Agent actions need a resolved project and workspace ({error})"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Agent actions need a resolved project and checkout ({error})\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "split_scope_word"
+text = "workspace"
+disposition = "technical"
+reason = "Accepted agent-file scope word workspace (alias of worktree) selecting the concrete workspace scope; an input token."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agent_editor.rs"
+symbol = "unavailable"
+text = "the project's primary checkout is not known in this session — open the \\ project's workspace view so the daemon reports it"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"the project's primary checkout is not known in this session — open the \\\\ project view so the daemon reports it\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agents.rs"
+symbol = "cli_compat_context"
+text = "workspace root is valid"
+disposition = "technical"
+reason = "Invariant panic message for the CLI-compat AssetContext built with its workspace root."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agents.rs"
+symbol = "format_agent_diff_for_root"
+text = "workspace"
+disposition = "technical"
+reason = "Rendered provenance token for AgentSourceKind::WorkspaceFile, the workspace-scoped agent file."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agents.rs"
+symbol = "format_agent_show_for_root"
+text = "workspace"
+disposition = "technical"
+reason = "Rendered provenance token for AgentSourceKind::WorkspaceFile in the source stack."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agents.rs"
+symbol = "format_agent_source"
+text = "workspace"
+disposition = "technical"
+reason = "Rendered provenance token for AgentSourceKind::WorkspaceFile, distinct from ProjectFile."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/agents.rs"
+symbol = "refresh_assets_for_session"
+text = "/reload requires a registered project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"/reload requires a registered project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "create_file_in"
+text = "Cannot write document: the selected project has no bound workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Cannot write document: the selected project has no bound checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "delete_file_in"
+text = "Cannot delete document: the selected project has no bound workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Cannot delete document: the selected project has no bound checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "dispatch_open_document"
+text = "Usage: /open <workspace-relative path> (e.g. /open src/lib.rs)"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Usage: /open <project-relative path> (e.g. /open src/lib.rs)\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "move_file_in"
+text = "Cannot move document: the selected project has no bound workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Cannot move document: the selected project has no bound checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "normalize_relative_path"
+text = "path escapes the workspace ('..' is not allowed); use a workspace-relative path"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"path escapes the project ('..' is not allowed); use a project-relative path\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "normalize_relative_path"
+text = "path must be workspace-relative, not absolute"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"path must be project-relative, not absolute\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "normalize_relative_path"
+text = "path must be workspace-relative, not drive-qualified"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"path must be project-relative, not drive-qualified\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "normalize_relative_path"
+text = "path resolves to the workspace root, not a file"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"path resolves to the project root, not a file\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_file_picker"
+text = "file picker: no usable workspace root ({error})"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"file picker: no usable project root ({error})\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_file_picker"
+text = "file picker: the selected project has no canonical project/workspace binding"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"file picker: the selected project has no canonical checkout binding\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_in"
+text = "Cannot open document: the selected project has no bound workspace. \\ Restore the workspace before opening a document."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Cannot open document: the selected project has no bound checkout. \\\\ Restore the checkout before opening a document.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_template_in"
+text = "Cannot create document: the selected project has no bound workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Cannot create document: the selected project has no bound checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_editor_via_command"
+text = "Cannot open document: the selected project has no bound workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Cannot open document: the selected project has no bound checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "open_selected_lsp_target"
+text = "This result has no validated workspace-relative target"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"This result has no validated project-relative target\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "run_editor_command"
+text = "`:open` needs a workspace-relative path"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"`:open` needs a project-relative path\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "rebuild"
+text = "Cannot list files: the selected project has no canonical workspace binding."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Cannot list files: the selected project has no canonical checkout binding.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "spawn_listing"
+text = "daemon directory listing answered for a different workspace; discarded without rendering"
+disposition = "technical"
+reason = "Protocol safety diagnostic naming the concrete workspace_id mismatch in the directory-listing response."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/git_sidebar.rs"
+symbol = "start_refresh_git_sidebar"
+text = "session has no workspace directory"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"session has no checkout directory\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
+symbol = "apply_terminal_attach_finished"
+text = "unknown-workspace"
+disposition = "technical"
+reason = "Placeholder workspace id stored for a terminal handle the daemon knows but the TUI never registered."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
+symbol = "apply_terminal_list_finished"
+text = "No interactive terminals in this workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"No interactive terminals in this project\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
+symbol = "resolve_terminal_workspace"
+text = "The active project has no canonical workspace binding; cannot create a terminal"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The active project has no canonical checkout binding; cannot create a terminal\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
+symbol = "resolve_terminal_workspace"
+text = "The current session has no canonical workspace binding; cannot create a terminal"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The current session has no canonical checkout binding; cannot create a terminal\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/lsp.rs"
+symbol = "dispatch_lsp_cache_clear"
+text = "Cache clear is scoped to the active session workspace; no root argument is accepted"
+disposition = "technical"
+reason = "States the real cache scope: the concrete workspace bound to the active session, not a path argument."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/plugin_management.rs"
+symbol = "show_plugins"
+text = "Activation defaults globally; workspace-scoped overrides are available through the management API."
+disposition = "technical"
+reason = "Names the real workspace-scoped plugin override feature, which is distinct from global activation."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/plugins.rs"
+symbol = "resolve_scoped_cwd"
+text = "plugin command cwd escapes workspace root: {}"
+disposition = "technical"
+reason = "Path-containment error naming the concrete workspace root the plugin command cwd escaped."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/plugins.rs"
+symbol = "resolve_scoped_cwd"
+text = "workspace root is unavailable: {error}"
+disposition = "technical"
+reason = "Path-resolution error naming the concrete workspace root passed to the plugin command resolver."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/policy.rs"
+symbol = "dispatch_sandbox"
+text = "{} (usage: /sandbox [read-only|workspace-write|full-host])"
+disposition = "technical"
+reason = "Documents the workspace-write sandbox profile token in the usage line."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/primary_projection.rs"
+symbol = "apply_subscribed"
+text = "Projection descriptor lacks workspace identity"
+disposition = "technical"
+reason = "Internal guard naming the missing workspace_id field on the projection descriptor."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/project_init.rs"
+symbol = "start_project_init_draft"
+text = "/init requires a registered project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"/init requires a registered project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "apply_project_get_loaded"
+text = "Project has no workspaces — using compat fallback"
+disposition = "technical"
+reason = "Diagnostic stating ProjectGet.workspaces is empty; workspaces are the project's concrete checkout records."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "apply_project_get_loaded"
+text = "Workspace has empty id"
+disposition = "technical"
+reason = "Picker validation error for a concrete workspace record whose workspace_id is empty."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "ensure_bound_project_context"
+text = "unexpected workspace response: {other:?}"
+disposition = "technical"
+reason = "Reports an unexpected response to the WorkspaceRegister core request; names the protocol operation."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "ensure_bound_project_context"
+text = "workspace registration failed ({code}): {message}"
+disposition = "technical"
+reason = "Reports failure of the WorkspaceRegister core request by code and message."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "ensure_bound_project_context"
+text = "workspace registration request failed: {error}"
+disposition = "technical"
+reason = "Reports transport failure of the WorkspaceRegister core request."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/project_picker.rs"
+symbol = "ensure_bound_project_context"
+text = "workspace-open-{}"
+disposition = "technical"
+reason = "Correlation request id prefix for the WorkspaceRegister core request."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/prompt.rs"
+symbol = "apply_session_create_for_prompt"
+text = "SessionCreate returned a session outside the captured workspace"
+disposition = "technical"
+reason = "Response guard comparing the created session's concrete workspace id with the captured workspace."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/research.rs"
+symbol = "resolve_research_root"
+text = "Research access requires a resolved workspace root"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Research access requires a resolved project root\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "apply_test_run_history_loaded"
+text = "Test-run history workspace identity is unavailable; reopen /test history."
+disposition = "technical"
+reason = "Names the missing route workspace_id identity used to scope test-run history."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "capture_test_run_history_scope"
+text = "Task workspace has multiple open tabs; history scope is ambiguous"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project has multiple open tabs; history scope is ambiguous\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "capture_test_run_history_scope"
+text = "The Task project workspace does not match its captured identity"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The Task's project checkout does not match its captured identity\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "capture_test_run_history_scope"
+text = "The Task project workspace is not available"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The Task's project checkout is not available\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "capture_test_run_history_scope"
+text = "The Task view has no captured workspace identity"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The Task view has no captured checkout identity\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "capture_test_run_history_scope"
+text = "The active project has no canonical workspace binding"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The active project has no canonical checkout binding\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Action session creation failed ({code}: {message}); an action session may remain for project {workspace_id}; rerun was not started"
+disposition = "technical"
+reason = "Reports the retained action-session project label while interpolating the concrete {workspace_id} identifier."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Action session creation failed ({code}: {message}); an action session may remain for workspace {workspace_id}; rerun was not started"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Action session creation failed ({code}: {message}); an action session may remain for project {workspace_id}; rerun was not started\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Action session creation request failed: {error}; an action session may remain for project {workspace_id}; rerun was not started"
+disposition = "technical"
+reason = "Reports the retained action-session project label while interpolating the concrete {workspace_id} identifier."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Action session creation request failed: {error}; an action session may remain for workspace {workspace_id}; rerun was not started"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Action session creation request failed: {error}; an action session may remain for project {workspace_id}; rerun was not started\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "An action session may remain for project {workspace_id}; rerun was not started"
+disposition = "technical"
+reason = "Reports the retained action-session project label while interpolating the concrete {workspace_id} identifier."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "An action session may remain for workspace {workspace_id}; rerun was not started"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"An action session may remain for project {workspace_id}; rerun was not started\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Rerun outcome is uncertain; retry is blocked to avoid a duplicate: {detail}. Retained action session {locator_id} remains for project {workspace_id}."
+disposition = "technical"
+reason = "Reports the retained action-session project label while interpolating the concrete {workspace_id} identifier."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Rerun outcome is uncertain; retry is blocked to avoid a duplicate: {detail}. Retained action session {locator_id} remains for workspace {workspace_id}."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Rerun outcome is uncertain; retry is blocked to avoid a duplicate: {detail}. Retained action session {locator_id} remains for project {workspace_id}.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Rerun refused: {detail}. Retained action session {locator_id} remains for project {workspace_id}."
+disposition = "technical"
+reason = "Reports the retained action-session project label while interpolating the concrete {workspace_id} identifier."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Rerun refused: {detail}. Retained action session {locator_id} remains for workspace {workspace_id}."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Rerun refused: {detail}. Retained action session {locator_id} remains for project {workspace_id}.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Unexpected response while creating the rerun action session; an action session may remain for project {workspace_id}; rerun was not started: {other:?}"
+disposition = "technical"
+reason = "Reports the retained action-session project label while interpolating the concrete {workspace_id} identifier."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "create_locator_and_rerun"
+text = "Unexpected response while creating the rerun action session; an action session may remain for workspace {workspace_id}; rerun was not started: {other:?}"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Unexpected response while creating the rerun action session; an action session may remain for project {workspace_id}; rerun was not started: {other:?}\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "resolve_rerun_workspace"
+text = "The selected run's workspace could not be determined; open its project workspace before rerunning."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The selected run's checkout could not be determined; open its project checkout before rerunning.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "selected_workspace_context"
+text = "The selected run's project workspace is not open; open its project before rerunning."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The selected run's checkout is not open; open its project before rerunning.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "selected_workspace_context"
+text = "The selected run's workspace has no project binding; reopen its project before rerunning."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The selected run's checkout has no project binding; reopen its project before rerunning.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "selected_workspace_context"
+text = "The selected run's workspace matches multiple project tabs; close one before rerunning."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The selected run's checkout matches multiple project tabs; close one before rerunning.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "validate_test_run_history_response"
+text = "Run history contains a run from a different workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Run history contains a run from a different checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/run_rerun.rs"
+symbol = "validate_test_run_history_response"
+text = "Run history response belongs to a different workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Run history response belongs to a different checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "apply_pending_session_create"
+text = "SessionCreate returned a session outside the captured workspace"
+disposition = "technical"
+reason = "Response guard comparing the created session's concrete workspace id with the captured workspace."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/session_seam.rs"
+symbol = "with_session"
+text = "The attached session is not bound to the selected project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"The attached session is not bound to the selected project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "apply_session_activated"
+text = "Could not switch sessions: daemon returned no canonical workspace root"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Could not switch sessions: daemon returned no canonical checkout root\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "load_session_activation"
+text = "daemon returned a non-absolute session workspace root"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"daemon returned a non-absolute session checkout root\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "load_session_activation"
+text = "session has no resolved workspace binding"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"session has no resolved checkout binding\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "load_session_activation"
+text = "session workspace binding has no canonical directory"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"session checkout binding has no canonical directory\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/sessions.rs"
+symbol = "load_session_activation"
+text = "session workspace binding is unavailable"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"session checkout binding is unavailable\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_ask"
+text = "Shell output cannot be submitted from a different run or workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Shell output cannot be submitted from a different run or checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_event"
+text = "Shell output stayed private because the active run or workspace changed"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Shell output stayed private because the active run or checkout changed\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "handle_shell_include_inner"
+text = "Shell output cannot be promoted because its run or workspace binding changed"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Shell output cannot be promoted because its run or checkout binding changed\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "spawn_human_shell"
+text = "daemon workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"project checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/shell.rs"
+symbol = "spawn_human_shell"
+text = "human shell requires a selected daemon workspace and project"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"human shell requires a selected project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "handle_spawn_subagent"
+text = "Spawning a subagent requires an active workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Spawning a subagent requires an active checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "handle_spawn_subagent"
+text = "subagent-workspace-{}"
+disposition = "technical"
+reason = "Correlation request id prefix for the WorkspaceRegister request that resolves the subagent workspace."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "handle_spawn_subagent"
+text = "unexpected workspace response: {other:?}"
+disposition = "technical"
+reason = "Reports an unexpected WorkspaceRegister response for the subagent spawn."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "handle_spawn_subagent"
+text = "workspace registration failed: {e}"
+disposition = "technical"
+reason = "Reports the failed WorkspaceRegister request for the subagent spawn."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "start_list_tasks"
+text = "Task listing requires a project workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task listing requires an active checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/tasks.rs"
+symbol = "start_task_schedule"
+text = "Scheduling a task requires a project workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Scheduling a task requires an active checkout.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/test.rs"
+symbol = "build_test_request"
+text = "workspace"
+disposition = "technical"
+reason = "Matches the TestScope::Workspace request scope string; a protocol scope token."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/test.rs"
+symbol = "parse_test_slash_args"
+text = "workspace"
+disposition = "technical"
+reason = "Parses the /test workspace selector (and ws alias); a command token."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/test.rs"
+symbol = "start_test_run"
+text = "test-workspace-{}"
+disposition = "technical"
+reason = "Correlation request id prefix for the WorkspaceRegister request made by a test run."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/test.rs"
+symbol = "start_test_run"
+text = "unexpected workspace response: {other:?}"
+disposition = "technical"
+reason = "Reports an unexpected WorkspaceRegister response for the test run."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/test.rs"
+symbol = "start_test_run"
+text = "workspace registration failed: {e}"
+disposition = "technical"
+reason = "Reports the failed WorkspaceRegister request for the test run."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_project_materialized"
+text = "ProjectGet contains ambiguous entries for the captured workspace"
+disposition = "technical"
+reason = "Names the duplicate concrete ProjectGet.workspaces entries matching the captured workspace_id."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_project_materialized"
+text = "ProjectGet does not contain the Task view's captured workspace"
+disposition = "technical"
+reason = "Names the missing concrete ProjectGet.workspaces record for the Task view's captured workspace_id."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_project_materialized"
+text = "ProjectGet workspace has no usable canonical root"
+disposition = "technical"
+reason = "Names the ProjectGet.workspaces record whose canonical_root is empty."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_project_materialized"
+text = "Task workspace has multiple open tabs; refusing ambiguous materialization"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project has multiple open tabs; refusing ambiguous materialization\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_project_materialized"
+text = "Task workspace tab disappeared during materialization"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project tab disappeared during materialization\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_schedule_project_materialized"
+text = "ProjectGet contains ambiguous entries for the captured workspace"
+disposition = "technical"
+reason = "Names the duplicate concrete ProjectGet.workspaces entries matching the Task schedule's captured workspace_id."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_schedule_project_materialized"
+text = "ProjectGet does not contain the Task schedule's captured workspace"
+disposition = "technical"
+reason = "Names the missing concrete ProjectGet.workspaces record for the Task schedule's captured workspace_id."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_schedule_project_materialized"
+text = "ProjectGet workspace has no usable canonical root"
+disposition = "technical"
+reason = "Names the ProjectGet.workspaces record whose canonical_root is empty for the Task schedule."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_schedule_project_materialized"
+text = "Task workspace has multiple open tabs; refusing ambiguous materialization"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project has multiple open tabs; refusing ambiguous materialization\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "apply_task_schedule_project_materialized"
+text = "Task workspace tab disappeared during materialization"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project tab disappeared during materialization\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "confirm_task_schedule_captured"
+text = "Selected Task workspace has no registered workspace binding; choose a workspace again"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Selected task has no registered checkout binding; choose a checkout again\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "confirm_task_schedule_captured"
+text = "Task workspace has multiple open tabs; close one to continue"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project has multiple open tabs; close one to continue\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "confirm_task_schedule_captured"
+text = "Task workspace restoration is already in progress; task was not scheduled"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project restoration is already in progress; task was not scheduled\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "defer_task_view_action_if_needed"
+text = "Task view has no captured workspace identity; refusing to materialize a tab"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task view has no captured checkout identity; refusing to materialize a tab\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "defer_task_view_action_if_needed"
+text = "Task workspace has multiple open tabs; close one to continue"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project has multiple open tabs; close one to continue\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/work_orders.rs"
+symbol = "open_task_by_id"
+text = "Task workspace has multiple open tabs; close one to continue"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Task project has multiple open tabs; close one to continue\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "fmt"
+text = "A Workspace project lookup is still awaiting completion."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Project lookup is still awaiting completion.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "fmt"
+text = "No unambiguous registered workspace and root are available for this project."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"No unambiguous registered checkout and root are available for this project.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "open_workspace_dashboard_inner"
+text = "Workspace — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Project view — j/k move, Enter reveal, n new session, i filter, Shift+X leaves\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "start_dashboard_refresh"
+text = "workspace-dashboard-{request_id}-{}"
+disposition = "technical"
+reason = "Protocol request id for the dashboard's project/workspace refresh call."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "start_dashboard_refresh"
+text = "workspace_dashboard_refresh"
+disposition = "technical"
+reason = "Internal task label for the dashboard refresh task."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "toggle_dashboard_expand"
+text = "workspace_dashboard_expand"
+disposition = "technical"
+reason = "Internal task label for the dashboard expand task."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "workspace_composer_context"
+text = "No project selected in Workspace; select a project first"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"No project selected; select a project first\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "workspace_composer_context"
+text = "Selected project '{selected}' has no resolved workspace root; select or restore the workspace before sending"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Selected project '{selected}' has no resolved checkout root; select or restore its checkout before sending\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "workspace_composer_context"
+text = "Selected project/workspace has no resolved binding for '{selected}'; select the workspace again"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Selected project '{selected}' has no resolved checkout binding; select a checkout before sending\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "workspace_composer_context"
+text = "Workspace view is not open; open /projects first"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Project view is not open; open /projects first\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "apply_branches_loaded"
+text = "dropping stale workspace branch completion"
+disposition = "technical"
+reason = "Internal stale-response diagnostic naming the workspace branch request completion."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "apply_launch_finished"
+text = "dropping stale workspace launch completion"
+disposition = "technical"
+reason = "Internal stale-response diagnostic naming the workspace launch completion."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "apply_project_loaded"
+text = "dropping stale workspace ProjectGet completion"
+disposition = "technical"
+reason = "Internal stale-response diagnostic naming the workspace ProjectGet completion."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "begin_launch"
+text = "select a workspace or worktree, then n"
+disposition = "technical"
+reason = "Guidance for the project dashboard tree, whose rows are the project's concrete workspaces and worktrees."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "begin_member_form"
+text = "Reveal a workspace or open its team section first"
+disposition = "technical"
+reason = "Names the concrete workspace row that must be revealed before adding a team member."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "fetch_branches"
+text = "workspace-branches-{request_id}"
+disposition = "technical"
+reason = "Correlation request id for the workspace branch listing."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "fetch_branches"
+text = "workspace_branches"
+disposition = "technical"
+reason = "Internal task label for the workspace branch listing."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "fetch_worktrees"
+text = "workspace-worktrees-{request_id}"
+disposition = "technical"
+reason = "Correlation request id for the workspace worktree listing."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "fetch_worktrees"
+text = "workspace_worktrees"
+disposition = "technical"
+reason = "Internal task label for the workspace worktree listing."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "start_project_workspaces_load"
+text = "workspace-project-{view_instance_id}-{request_id}"
+disposition = "technical"
+reason = "Correlation request id for loading a project's concrete workspace list."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "start_project_workspaces_load"
+text = "workspace_project_workspaces"
+disposition = "technical"
+reason = "Internal task label for loading a project's concrete workspace list."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "submit_launch"
+text = "workspace-launch-{request_id}"
+disposition = "technical"
+reason = "Correlation request id for launching a session in a concrete workspace."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "submit_launch"
+text = "workspace_session_launch"
+disposition = "technical"
+reason = "Internal task label for launching a session in a concrete workspace."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "visible_rows"
+text = "loading workspaces..."
+disposition = "technical"
+reason = "Tree row placeholder while the project's concrete workspace records load."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "visible_rows"
+text = "no registered workspaces"
+disposition = "technical"
+reason = "Tree row state when the project has no registered concrete workspace records."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_view.rs"
+symbol = "visible_rows"
+text = "workspaces not loaded - l to load"
+disposition = "technical"
+reason = "Tree row guidance for loading the project's concrete workspace records."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/dialogs/policy_selector.rs"
+symbol = "<module>"
+text = "workspace_write"
+disposition = "technical"
+reason = "Policy selector option label spelling for SandboxProfile::WorkspaceWrite (the workspace-write profile token)."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/dialogs/session.rs"
+symbol = "label"
+text = "this workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"this checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/dialogs/task_schedule.rs"
+symbol = "render_sheet"
+text = "Policy: {} · workspace: {}"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Policy: {} · project: {}\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/dialogs/test_run_history.rs"
+symbol = "render"
+text = "No test runs found for this workspace."
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"No test runs found for this project.\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/dialogs/workspace_dashboard.rs"
+symbol = "render_dashboard"
+text = "Loading workspace…"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Loading projects…\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/editor.rs"
+symbol = "render_lsp_panel"
+text = "Several language servers are running for this workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Several language servers are running for this project\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/editor.rs"
+symbol = "render_lsp_panel"
+text = "outside workspace; display only"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"outside project; display only\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/file_tree.rs"
+symbol = "root_label"
+text = "{scope} · {workspace}"
+disposition = "technical"
+reason = "Rust format template whose {workspace} placeholder holds the root directory name; the word is never rendered."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/status_segments.rs"
+symbol = "sample"
+text = "yolo / workspace-write"
+disposition = "technical"
+reason = "Sample status text for the policy segment using the workspace-write sandbox profile token."
+
+[[literal]]
+path = "crates/codegg-tui/src/editor.rs"
+symbol = "<module>"
+text = "open the workspace diagnostic picker"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"open the project diagnostic picker\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/editor.rs"
+symbol = "<module>"
+text = "open the workspace symbol picker"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"open the project symbol picker\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/editor.rs"
+symbol = "<module>"
+text = "switch to file picker: this build has one workspace root, and `space f` opens it"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"switch to file picker: this build has one project root, and `space f` opens it\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/editor.rs"
+symbol = "<module>"
+text = "workspace diagnostics: no server capability backs a separate request; `space d` opens the panel"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"project diagnostics: no server capability backs a separate request; `space d` opens the panel\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/editor.rs"
+symbol = "help"
+text = "open a workspace-relative path"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"open a project-relative path\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/file_tree.rs"
+symbol = "local_walk_root"
+text = "refusing to list workspace root {}: not a local directory; remote directory listing is unsupported"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"refusing to list project root {}: not a local directory; remote directory listing is unsupported\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/file_tree.rs"
+symbol = "local_walk_root"
+text = "refusing to list workspace root {}: not a readable local directory ({error}); remote directory listing is unsupported"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"refusing to list project root {}: not a readable local directory ({error}); remote directory listing is unsupported\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/file_tree.rs"
+symbol = "local_walk_root"
+text = "refusing to list workspace root {}: not an absolute local path; remote directory listing is unsupported"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"refusing to list project root {}: not an absolute local path; remote directory listing is unsupported\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/file_tree.rs"
+symbol = "local_walk_root"
+text = "refusing to list workspace root {}: the root itself is a symlink"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"refusing to list project root {}: the root itself is a symlink\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/panels/mod.rs"
+symbol = "config_key"
+text = "workspace"
+disposition = "technical"
+reason = "Persisted config spelling of the SidePanelId::Workspace panel key; changing it would orphan existing hotkey bindings."
+
+[[literal]]
+path = "crates/codegg-tui/src/runtime/command_dispatch.rs"
+symbol = "dispatch_tui_command"
+text = "Checkpoint belongs to another workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Checkpoint belongs to another project\"."

@@ -88,7 +88,7 @@ pub fn rebuild(app: &mut App) {
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot list files: the selected project has no canonical workspace binding.");
+            .warning("Cannot list files: the selected project has no canonical checkout binding.");
         return;
     };
     let root = context.workspace_root.clone();

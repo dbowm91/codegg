@@ -121,13 +121,13 @@ pub(crate) async fn load_session_activation(
     let binding = dto
         .binding
         .take()
-        .ok_or_else(|| "session has no resolved workspace binding".to_string())?;
+        .ok_or_else(|| "session has no resolved checkout binding".to_string())?;
     let root = binding
         .compatibility_directory
         .filter(|root| !root.is_empty())
-        .ok_or_else(|| "session workspace binding has no canonical directory".to_string())?;
+        .ok_or_else(|| "session checkout binding has no canonical directory".to_string())?;
     if binding.binding_state.as_deref() != Some("resolved") {
-        return Err("session workspace binding is unavailable".into());
+        return Err("session checkout binding is unavailable".into());
     }
     if dto.project_id != binding.project_id
         || dto.workspace_id.as_deref() != Some(binding.workspace_id.as_str())
@@ -136,7 +136,7 @@ pub(crate) async fn load_session_activation(
     }
     let root = std::path::PathBuf::from(root);
     if !root.is_absolute() {
-        return Err("daemon returned a non-absolute session workspace root".into());
+        return Err("daemon returned a non-absolute session checkout root".into());
     }
     dto.directory = root.to_string_lossy().into_owned();
     let session = codegg::protocol_conversions::dto_to_session(dto)
@@ -252,7 +252,7 @@ pub(crate) fn apply_session_activated(
     let Some(root) = workspace_root.filter(|root| root.is_absolute()) else {
         app.messages_state
             .toasts
-            .error("Could not switch sessions: daemon returned no canonical workspace root");
+            .error("Could not switch sessions: daemon returned no canonical checkout root");
         return;
     };
     app.set_session_with_workspace_root(session, Some(root));
@@ -2283,7 +2283,7 @@ mod tests {
                 ..Default::default()
             }),
             None,
-            Some("session has no resolved workspace binding".into()),
+            Some("session has no resolved checkout binding".into()),
         );
         assert_eq!(
             app.project_execution_context().unwrap().workspace_root,

@@ -593,14 +593,14 @@ impl CommandRegistry {
                 .with_description("Manage MCP servers"),
             Command::new("/tree", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Tree)).with_description("Show session tree"),
             Command::new("/files", CommandCategory::System, CommandAction::Dialog(Dialog::Files))
-                .with_description("Browse workspace files"),
+                .with_description("Browse project files"),
             Command::new("/editor", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Editor)).with_description("Open editor"),
             Command::new(
                 "/open",
                 CommandCategory::Session,
                 CommandAction::Builtin(BuiltinSlashAction::OpenDocument),
             )
-            .with_description("Open a workspace document in the editor view (/open <path>)"),
+            .with_description("Open a project document in the editor view (/open <path>)"),
             Command::new("/keybinds", CommandCategory::System, CommandAction::Dialog(Dialog::Keybind))
                 .with_description("Customize keybindings"),
             Command::new("/context", CommandCategory::Session, CommandAction::Builtin(BuiltinSlashAction::Context))

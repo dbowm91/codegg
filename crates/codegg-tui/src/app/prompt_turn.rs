@@ -307,14 +307,14 @@ impl App {
         {
             self.messages_state
                 .toasts
-                .error("The prompt target changed before submission; select the workspace again");
+                .error("The prompt target changed before submission; select the project again");
             return;
         }
         if workspace_active && self.active_tab_id().as_ref() != Some(&target_tab_id) {
             if !self.switch_active_tab(&target_tab_id) {
-                self.messages_state.toasts.error(
-                    "The prompt target changed before submission; select the workspace again",
-                );
+                self.messages_state
+                    .toasts
+                    .error("The prompt target changed before submission; select the project again");
                 return;
             }
         }
@@ -324,7 +324,7 @@ impl App {
         if (ws_attach || target_context.session_id.is_some()) && !session_matches_selection {
             self.messages_state
                 .toasts
-                .error("The selected session does not match the selected project and workspace; prompt not sent");
+                .error("The selected session does not match the selected project; prompt not sent");
             return;
         }
         // Explicit submit focuses the selected project's tab so the

@@ -15,7 +15,8 @@ entries fail; removed refusals remain as tombstones.
 
 Run without arguments to check, with --report to list the observed constructor
 set and dispositions, with --write --decisions FILE to rewrite the manifest
-from reviewed decisions, or with --self-test to exercise the guard contract.
+from reviewed new/retire/rewrite decisions, or with --self-test to exercise the
+guard contract.
 """
 
 from __future__ import annotations
@@ -705,10 +706,12 @@ def _manifest_preamble(path: Path) -> str:
     return raw[:index].rstrip("\n") + "\n"
 
 
-def _load_writer_decisions(path: Path | None) -> tuple[list[dict], list[dict]]:
-    """Load reviewed new and retire decisions for --write."""
+def _load_writer_decisions(
+    path: Path | None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """Load reviewed new, retire, and rewrite decisions for --write."""
     if path is None:
-        return [], []
+        return [], [], []
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -718,18 +721,35 @@ def _load_writer_decisions(path: Path | None) -> tuple[list[dict], list[dict]]:
     except json.JSONDecodeError as exc:
         raise ManifestError("{} is not valid JSON: {}".format(path, exc)) from exc
     if not isinstance(data, dict):
-        raise ManifestError("{} must be a JSON object with new and retire lists".format(path))
-    extra = set(data) - {"new", "retire"}
+        raise ManifestError(
+            "{} must be a JSON object with new, retire, and rewrite lists".format(path)
+        )
+    extra = set(data) - {"new", "retire", "rewrite"}
     if extra:
         raise ManifestError("decisions has unknown key(s): {}".format(", ".join(sorted(extra))))
     new_items = data.get("new", [])
     retire_items = data.get("retire", [])
-    if not isinstance(new_items, list) or not isinstance(retire_items, list):
-        raise ManifestError("decisions new and retire must be lists")
+    rewrite_items = data.get("rewrite", [])
+    if (
+        not isinstance(new_items, list)
+        or not isinstance(retire_items, list)
+        or not isinstance(rewrite_items, list)
+    ):
+        raise ManifestError("decisions new, retire, and rewrite must be lists")
     new_required = {"path", "symbol", "subject", "messages", "disposition", "rule"}
     retire_required = {"path", "symbol", "subject", "messages", "rule"}
+    rewrite_required = {
+        "path",
+        "symbol",
+        "subject",
+        "old_messages",
+        "messages",
+        "disposition",
+        "rule",
+    }
     new_decisions: list[dict] = []
     retire_decisions: list[dict] = []
+    rewrite_decisions: list[dict] = []
     for index, item in enumerate(new_items):
         if not isinstance(item, dict):
             raise ManifestError("new[{}] must be an object".format(index))
@@ -756,7 +776,37 @@ def _load_writer_decisions(path: Path | None) -> tuple[list[dict], list[dict]]:
             )
         _validate_refusal_decision(item, "retire[{}]".format(index), allow_removed=True)
         retire_decisions.append(item)
-    return new_decisions, retire_decisions
+    for index, item in enumerate(rewrite_items):
+        if not isinstance(item, dict):
+            raise ManifestError("rewrite[{}] must be an object".format(index))
+        missing = rewrite_required - set(item)
+        extra_keys = set(item) - rewrite_required
+        if missing or extra_keys:
+            raise ManifestError(
+                "rewrite[{}] keys mismatch (missing: {}; extra: {})".format(
+                    index, ", ".join(sorted(missing)), ", ".join(sorted(extra_keys))
+                )
+            )
+        old_messages = item["old_messages"]
+        if (
+            not isinstance(old_messages, list)
+            or not old_messages
+            or any(not isinstance(message, str) or not message for message in old_messages)
+        ):
+            raise ManifestError(
+                "rewrite[{}] old_messages must be a non-empty string array".format(index)
+            )
+        if sorted(old_messages) == sorted(item["messages"]):
+            raise ManifestError(
+                "rewrite[{}] does not change the recorded messages".format(index)
+            )
+        _validate_refusal_decision(
+            {key: value for key, value in item.items() if key != "old_messages"},
+            "rewrite[{}]".format(index),
+            allow_removed=False,
+        )
+        rewrite_decisions.append(item)
+    return new_decisions, retire_decisions, rewrite_decisions
 
 
 def _validate_refusal_decision(item: dict, label: str, *, allow_removed: bool) -> None:
@@ -813,8 +863,11 @@ def sync_entries(
     candidates: list[Candidate],
     new_decisions: list[dict],
     retire_decisions: list[dict],
+    rewrite_decisions: list[dict] | None = None,
 ) -> tuple[list[dict], dict]:
     """Reconcile a refusal manifest with observed sites and reviewed decisions."""
+    if rewrite_decisions is None:
+        rewrite_decisions = []
     recorded = {entry_key(entry): entry for entry in entries}
     observed = {candidate.key: candidate for candidate in candidates}
     for entry in entries:
@@ -866,6 +919,69 @@ def sync_entries(
             )
         retire_by_key[key] = decision
 
+    rewrite_replacements: dict[tuple[str, str, str, tuple[str, ...]], dict] = {}
+    rewrite_new_keys: set[tuple[str, str, str, tuple[str, ...]]] = set()
+    for decision in rewrite_decisions:
+        old_key = (
+            decision["path"],
+            decision["symbol"],
+            decision["subject"],
+            tuple(sorted(decision["old_messages"])),
+        )
+        new_key = _decision_key(decision)
+        if old_key == new_key:
+            raise ManifestError(
+                "rewrite decision for {}::{} ({}) does not change the recorded messages".format(
+                    old_key[0], old_key[1], old_key[2]
+                )
+            )
+        if old_key in rewrite_replacements:
+            raise ManifestError(
+                "duplicate rewrite decision for {}::{} ({})".format(
+                    old_key[0], old_key[1], old_key[2]
+                )
+            )
+        recorded_entry = recorded.get(old_key)
+        if recorded_entry is None or recorded_entry["disposition"] == "removed":
+            raise ManifestError(
+                "rewrite decision for {}::{} ({}) names no active recorded entry".format(
+                    old_key[0], old_key[1], old_key[2]
+                )
+            )
+        if old_key in observed:
+            raise ManifestError(
+                "rewrite decision for {}::{} ({}) names an entry that is still emitted".format(
+                    old_key[0], old_key[1], old_key[2]
+                )
+            )
+        if old_key in retire_by_key:
+            raise ManifestError(
+                "rewrite decision for {}::{} ({}) conflicts with a retire decision".format(
+                    old_key[0], old_key[1], old_key[2]
+                )
+            )
+        if new_key in recorded or new_key in new_by_key or new_key in rewrite_new_keys:
+            raise ManifestError(
+                "rewrite decision for {}::{} ({}) targets an already-recorded or newly declared refusal".format(
+                    new_key[0], new_key[1], new_key[2]
+                )
+            )
+        if new_key not in observed:
+            raise ManifestError(
+                "rewrite decision for {}::{} ({}) names no observed replacement refusal".format(
+                    new_key[0], new_key[1], new_key[2]
+                )
+            )
+        rewrite_new_keys.add(new_key)
+        rewrite_replacements[old_key] = {
+            "path": decision["path"],
+            "symbol": decision["symbol"],
+            "subject": decision["subject"],
+            "messages": sorted(decision["messages"]),
+            "disposition": decision["disposition"],
+            "rule": decision["rule"],
+        }
+
     retired_map: dict[tuple[str, str, str, tuple[str, ...]], dict] = {}
     remaining_stale: list[dict] = []
     for entry in entries:
@@ -873,6 +989,8 @@ def sync_entries(
         if entry["disposition"] == "removed":
             continue
         if key in observed:
+            continue
+        if key in rewrite_replacements:
             continue
         if key in retire_by_key:
             replacement = dict(entry)
@@ -885,7 +1003,7 @@ def sync_entries(
     new_entries: list[dict] = []
     unrecorded_keys: list[tuple[str, str, str, tuple[str, ...]]] = []
     for key in sorted(observed):
-        if key in recorded:
+        if key in recorded or key in rewrite_new_keys:
             continue
         if key in new_by_key:
             decision = new_by_key[key]
@@ -965,9 +1083,14 @@ def sync_entries(
             final.append(paired_map[key])
         elif key in retired_map:
             final.append(retired_map[key])
+        elif key in rewrite_replacements:
+            continue
         else:
             final.append(dict(entry))
-    for entry in sorted(new_entries, key=lambda item: (item["path"], item["symbol"], item["subject"], tuple(item["messages"]))):
+    appended = list(new_entries) + [
+        rewrite_replacements[key] for key in sorted(rewrite_replacements)
+    ]
+    for entry in sorted(appended, key=lambda item: (item["path"], item["symbol"], item["subject"], tuple(item["messages"]))):
         _insert_refusal_by_path(final, entry)
     failures = check(final, candidates)
     if failures:
@@ -984,6 +1107,7 @@ def sync_entries(
         "paired": len(paired_map),
         "retired": len(retired_map),
         "added": len(new_entries),
+        "rewritten": len(rewrite_replacements),
     }
 
 
@@ -1009,8 +1133,12 @@ def write_manifest(manifest_path: Path, decisions_path: Path | None) -> dict:
     """Rewrite the manifest as the sanctioned writer; never invent a disposition."""
     entries = load_manifest(manifest_path)
     candidates = scan_tree()
-    new_decisions, retire_decisions = _load_writer_decisions(decisions_path)
-    synced, summary = sync_entries(entries, candidates, new_decisions, retire_decisions)
+    new_decisions, retire_decisions, rewrite_decisions = _load_writer_decisions(
+        decisions_path
+    )
+    synced, summary = sync_entries(
+        entries, candidates, new_decisions, retire_decisions, rewrite_decisions
+    )
     preamble = _manifest_preamble(manifest_path)
     rendered = _render_manifest(preamble, synced)
     temporary = manifest_path.with_name(manifest_path.name + ".tmp")
@@ -1112,7 +1240,7 @@ def _writer_self_test() -> list[str]:
         tomb = lookup.get((path, "tomb", "session", ("The deleted refusal stays deleted.",)))
         if tomb is None or tomb["disposition"] != "removed":
             failures.append("writer dropped an existing tombstone")
-        if summary != {"paired": 1, "retired": 1, "added": 1}:
+        if summary != {"paired": 1, "retired": 1, "added": 1, "rewritten": 0}:
             failures.append("writer summary was {}".format(summary))
     except ManifestError as exc:
         failures.append("writer rejected a clean update: {}".format(exc))
@@ -1234,6 +1362,91 @@ def _writer_self_test() -> list[str]:
             failures.append(
                 "writer incompatible-disposition error was unexpected: {}".format(exc)
             )
+
+    rewrite_entries = [
+        entry("rewrite", "session", ["Old first refusal wording."], "data-state", "old first rule"),
+        entry("rewrite", "session", ["Old second refusal wording."], "data-state", "old second rule"),
+    ]
+    rewrite_candidates = [
+        candidate("rewrite", "session", ["New first refusal wording."]),
+        candidate("rewrite", "session", ["New second refusal wording."]),
+    ]
+    rewrite_decisions = [
+        {
+            "path": path,
+            "symbol": "rewrite",
+            "subject": "session",
+            "old_messages": ["Old first refusal wording."],
+            "messages": ["New first refusal wording."],
+            "disposition": "data-state",
+            "rule": "reworded first refusal",
+        },
+        {
+            "path": path,
+            "symbol": "rewrite",
+            "subject": "session",
+            "old_messages": ["Old second refusal wording."],
+            "messages": ["New second refusal wording."],
+            "disposition": "data-state",
+            "rule": "reworded second refusal",
+        },
+    ]
+    try:
+        rewritten_final, rewritten_summary = sync_entries(
+            rewrite_entries, rewrite_candidates, [], [], rewrite_decisions
+        )
+        rewritten_lookup = {entry_key(item): item for item in rewritten_final}
+        if (
+            len(rewritten_final) != 2
+            or rewritten_summary.get("rewritten") != 2
+            or (path, "rewrite", "session", ("New first refusal wording.",))
+            not in rewritten_lookup
+            or (path, "rewrite", "session", ("Old first refusal wording.",))
+            in rewritten_lookup
+            or rewritten_lookup.get(
+                (path, "rewrite", "session", ("New second refusal wording.",)), {}
+            ).get("rule")
+            != "reworded second refusal"
+        ):
+            failures.append(
+                "writer did not apply reviewed rewrite decisions to a reworded location"
+            )
+    except ManifestError as exc:
+        failures.append(
+            "writer rejected a reworded location with rewrite decisions: {}".format(exc)
+        )
+    try:
+        sync_entries(rewrite_entries, rewrite_candidates, [], [], [])
+        failures.append("writer accepted ambiguous reworded refusals without rewrite decisions")
+    except ManifestError as exc:
+        if "ambiguous refusal drift" not in str(exc):
+            failures.append("writer ambiguous-rewrite error was unexpected: {}".format(exc))
+    try:
+        rewrite_tombstone = rewrite_entries + [
+            entry("gone", "session", ["Old withdrawn refusal."], "removed", "deleted")
+        ]
+        sync_entries(
+            rewrite_tombstone,
+            rewrite_candidates,
+            [],
+            [],
+            rewrite_decisions
+            + [
+                {
+                    "path": path,
+                    "symbol": "gone",
+                    "subject": "session",
+                    "old_messages": ["Old withdrawn refusal."],
+                    "messages": ["New replacement refusal."],
+                    "disposition": "data-state",
+                    "rule": "not allowed",
+                }
+            ],
+        )
+        failures.append("writer rewrote a tombstoned refusal")
+    except ManifestError as exc:
+        if "no active recorded entry" not in str(exc):
+            failures.append("writer tombstone-rewrite error was unexpected: {}".format(exc))
 
     if final:
         preamble = (
@@ -1532,12 +1745,12 @@ def main() -> int:
     parser.add_argument(
         "--write",
         action="store_true",
-        help="rewrite the manifest from the tree using reviewed new/retire decisions",
+        help="rewrite the manifest from the tree using reviewed new/retire/rewrite decisions",
     )
     parser.add_argument(
         "--decisions",
         type=Path,
-        help="JSON object with reviewed new and retire decisions required by --write",
+        help="JSON object with reviewed new, retire, and rewrite decisions required by --write",
     )
     args = parser.parse_args()
     if args.self_test:
@@ -1549,8 +1762,11 @@ def main() -> int:
             print("refusal-disposition: {}".format(exc), file=sys.stderr)
             return 1
         print(
-            "refusal-disposition written: {} paired, {} retired, {} added".format(
-                summary["paired"], summary["retired"], summary["added"]
+            "refusal-disposition written: {} paired, {} retired, {} added, {} rewritten".format(
+                summary["paired"],
+                summary["retired"],
+                summary["added"],
+                summary["rewritten"],
             )
         )
         return 0

@@ -219,7 +219,7 @@ pub enum SessionScope {
 impl SessionScope {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Workspace => "this workspace",
+            Self::Workspace => "this checkout",
             Self::Project => "whole project",
         }
     }

@@ -71,7 +71,7 @@ pub(crate) fn spawn_human_shell(
     let id = app.shell_store.alloc_id();
     app.messages_state
         .messages
-        .add_shell_cell(id.0, &command, "daemon workspace");
+        .add_shell_cell(id.0, &command, "project checkout");
     app.messages_state.messages.update_shell_cell(id.0, |cell| {
         cell.status = Some("submitting".to_string());
     });
@@ -100,7 +100,7 @@ pub(crate) fn spawn_human_shell(
             else {
                 emit!(codegg::shell::ShellEvent::FailedToStart {
                     id,
-                    error: "human shell requires a selected daemon workspace and project".into(),
+                    error: "human shell requires a selected project and checkout".into(),
                 });
                 return;
             };
@@ -479,7 +479,7 @@ pub(crate) fn handle_shell_event(app: &mut app::App, event: codegg::shell::Shell
                     };
                     if !shell_binding_matches_current(app, id.0) {
                         app.messages_state.toasts.warning(
-                            "Shell output stayed private because the active run or workspace changed",
+                            "Shell output stayed private because the active run or checkout changed",
                         );
                         return;
                     }
@@ -578,9 +578,9 @@ fn handle_shell_include_inner(
         return;
     }
     if app.session_state.session.is_none() && !shell_binding_matches_current(app, id) {
-        app.messages_state.toasts.warning(
-            "Shell output cannot be promoted because its run or workspace binding changed",
-        );
+        app.messages_state
+            .toasts
+            .warning("Shell output cannot be promoted because its run or checkout binding changed");
         return;
     }
     if app.session_state.session.is_none() {
@@ -600,7 +600,7 @@ fn handle_shell_include_inner(
                 && shell_binding_matches_deferred_sessionless_run(app, id))
         {
             app.messages_state.toasts.warning(
-                "Shell output cannot be promoted because its run or workspace binding changed",
+                "Shell output cannot be promoted because its run or checkout binding changed",
             );
             return;
         }
@@ -776,7 +776,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
         if app.session_state.session.is_some() && !shell_binding_matches_current(app, id) {
             app.messages_state
                 .toasts
-                .warning("Shell output cannot be submitted from a different run or workspace");
+                .warning("Shell output cannot be submitted from a different run or checkout");
             return;
         }
         submit_shell_ask(app, id, binding.run_id, question);
@@ -790,7 +790,7 @@ pub(crate) fn handle_shell_ask(app: &mut app::App, id: u64, question: String) {
         if app.session_state.session.is_some() && !shell_binding_matches_current(app, id) {
             app.messages_state
                 .toasts
-                .warning("Shell output cannot be submitted from a different run or workspace");
+                .warning("Shell output cannot be submitted from a different run or checkout");
             return;
         }
         if entry.status != codegg::shell::types::ShellStatus::Exited {

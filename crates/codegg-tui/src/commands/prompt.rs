@@ -560,7 +560,7 @@ mod tests {
     }
 
     #[test]
-    fn supplied_prompt_target_must_match_the_live_active_tab() {
+    fn project_vocabulary_prompt_target_must_match_the_live_active_tab() {
         let mut app = App::new_for_testing("/tmp".to_string());
         let tab_id = app.active_tab_id().expect("test app has an active tab");
         let mut untrusted = app
@@ -577,6 +577,13 @@ mod tests {
         assert!(app.session_state.session.is_none());
         assert_eq!(app.prompt_state.prompt.get_text(), "do not retarget");
         assert!(app.messages_state.messages.messages.is_empty());
+        assert!(
+            app.messages_state.toasts.history().any(|toast| {
+                toast.message
+                    == "The prompt target changed before submission; select the project again"
+            }),
+            "a stale prompt target asks the user to select the project again"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

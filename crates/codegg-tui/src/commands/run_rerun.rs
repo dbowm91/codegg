@@ -187,7 +187,7 @@ fn capture_test_run_history_scope(
             .workspace_id
             .as_deref()
             .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| "The Task view has no captured workspace identity".to_string())?;
+            .ok_or_else(|| "The Task view has no captured checkout identity".to_string())?;
         let matching: Vec<_> = app
             .project_tabs
             .ordered()
@@ -207,10 +207,10 @@ fn capture_test_run_history_scope(
         } else if matching.len() == 1 {
             matching[0]
         } else if matching.is_empty() {
-            return Err("The Task project workspace is not available".to_string());
+            return Err("The Task's project checkout is not available".to_string());
         } else {
             return Err(
-                "Task workspace has multiple open tabs; history scope is ambiguous".to_string(),
+                "Task project has multiple open tabs; history scope is ambiguous".to_string(),
             );
         };
         let context = ProjectExecutionContext::from_tab(tab)?;
@@ -218,7 +218,7 @@ fn capture_test_run_history_scope(
             || context.workspace_id.as_deref() != Some(workspace_id)
         {
             return Err(
-                "The Task project workspace does not match its captured identity".to_string(),
+                "The Task's project checkout does not match its captured identity".to_string(),
             );
         }
         let route = UiRouteToken::new(
@@ -238,7 +238,7 @@ fn capture_test_run_history_scope(
         .workspace_id
         .clone()
         .filter(|workspace_id| !workspace_id.trim().is_empty())
-        .ok_or_else(|| "The active project has no canonical workspace binding".to_string())?;
+        .ok_or_else(|| "The active project has no canonical checkout binding".to_string())?;
     let tab_id = crate::commands::workspace_dashboard::composer_tab_id(app)
         .ok_or_else(|| "Test-run history route identity is unavailable".to_string())?;
     let route = UiRouteToken::new(
@@ -283,14 +283,14 @@ fn validate_test_run_history_response(
     runs: Vec<codegg::protocol::dto::RunSummaryDto>,
 ) -> Result<Vec<codegg::protocol::dto::RunSummaryDto>, String> {
     if response_workspace_id != expected_workspace_id {
-        return Err("Run history response belongs to a different workspace".to_string());
+        return Err("Run history response belongs to a different checkout".to_string());
     }
     if runs.iter().any(|run| {
         run.workspace_id
             .as_deref()
             .is_some_and(|workspace_id| workspace_id != expected_workspace_id)
     }) {
-        return Err("Run history contains a run from a different workspace".to_string());
+        return Err("Run history contains a run from a different checkout".to_string());
     }
     Ok(runs.into_iter().filter(|run| run.kind == "test").collect())
 }
@@ -494,7 +494,7 @@ fn resolve_rerun_workspace(app: &App, selected: Option<String>) -> Result<String
     {
         return Ok(workspace_id);
     }
-    Err("The selected run's workspace could not be determined; open its project workspace before rerunning.".to_string())
+    Err("The selected run's checkout could not be determined; open its project checkout before rerunning.".to_string())
 }
 
 fn selected_workspace_context(
@@ -512,7 +512,7 @@ fn selected_workspace_context(
                     return Ok(context);
                 }
                 return Err(
-                    "The selected run's workspace has no project binding; reopen its project before rerunning."
+                    "The selected run's checkout has no project binding; reopen its project before rerunning."
                         .to_string(),
                 );
             }
@@ -535,12 +535,12 @@ fn selected_workspace_context(
     }
     match matching.len() {
         0 => Err(
-            "The selected run's project workspace is not open; open its project before rerunning."
+            "The selected run's checkout is not open; open its project before rerunning."
                 .to_string(),
         ),
         1 => Ok(matching.remove(0)),
         _ => Err(
-            "The selected run's workspace matches multiple project tabs; close one before rerunning."
+            "The selected run's checkout matches multiple project tabs; close one before rerunning."
                 .to_string(),
         ),
     }
@@ -607,7 +607,7 @@ async fn create_locator_and_rerun(
                 parent_run_id: parent_for_result,
                 child_job_id: None,
                 error: Some(format!(
-                    "An action session may remain for workspace {workspace_id}; rerun was not started"
+                    "An action session may remain for project {workspace_id}; rerun was not started"
                 )),
                 clear_in_flight: false,
             };
@@ -625,7 +625,7 @@ async fn create_locator_and_rerun(
             } else {
                 (
                     format!(
-                        "Action session creation failed ({code}: {message}); an action session may remain for workspace {workspace_id}; rerun was not started"
+                        "Action session creation failed ({code}: {message}); an action session may remain for project {workspace_id}; rerun was not started"
                     ),
                     false,
                 )
@@ -642,7 +642,7 @@ async fn create_locator_and_rerun(
                 parent_run_id: parent_for_result,
                 child_job_id: None,
                 error: Some(format!(
-                    "Unexpected response while creating the rerun action session; an action session may remain for workspace {workspace_id}; rerun was not started: {other:?}"
+                    "Unexpected response while creating the rerun action session; an action session may remain for project {workspace_id}; rerun was not started: {other:?}"
                 )),
                 clear_in_flight: false,
             };
@@ -652,7 +652,7 @@ async fn create_locator_and_rerun(
                 parent_run_id: parent_for_result,
                 child_job_id: None,
                 error: Some(format!(
-                    "Action session creation request failed: {error}; an action session may remain for workspace {workspace_id}; rerun was not started"
+                    "Action session creation request failed: {error}; an action session may remain for project {workspace_id}; rerun was not started"
                 )),
                 clear_in_flight: false,
             };
@@ -677,7 +677,7 @@ async fn create_locator_and_rerun(
             parent_run_id: parent_for_result,
             child_job_id: None,
             error: Some(format!(
-                "Rerun refused: {detail}. Retained action session {locator_id} remains for workspace {workspace_id}."
+                "Rerun refused: {detail}. Retained action session {locator_id} remains for project {workspace_id}."
             )),
             clear_in_flight: true,
         },
@@ -685,7 +685,7 @@ async fn create_locator_and_rerun(
             parent_run_id: parent_for_result,
             child_job_id: None,
             error: Some(format!(
-                "Rerun outcome is uncertain; retry is blocked to avoid a duplicate: {detail}. Retained action session {locator_id} remains for workspace {workspace_id}."
+                "Rerun outcome is uncertain; retry is blocked to avoid a duplicate: {detail}. Retained action session {locator_id} remains for project {workspace_id}."
             )),
             clear_in_flight: false,
         },
@@ -1229,7 +1229,7 @@ mod tests {
         assert!(error.contains("Rerun refused"), "got {error}");
         assert!(
             error.contains(
-                "Retained action session action-retained remains for workspace workspace-history"
+                "Retained action session action-retained remains for project workspace-history"
             ),
             "got {error}"
         );
@@ -1312,7 +1312,7 @@ mod tests {
         assert!(error.contains("Rerun outcome is uncertain"), "got {error}");
         assert!(
             error.contains(
-                "Retained action session action-locator-2 remains for workspace workspace-history"
+                "Retained action session action-locator-2 remains for project workspace-history"
             ),
             "got {error}"
         );

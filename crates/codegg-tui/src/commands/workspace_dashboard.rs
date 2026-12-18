@@ -104,18 +104,18 @@ fn find_workspace_target_tab<'a>(app: &'a App, project_id: &str) -> Option<&'a P
 /// this read-only lookup never falls back to another tab, cwd, or hidden session.
 pub(crate) fn workspace_composer_context(app: &App) -> Result<ProjectExecutionContext, String> {
     if app.dialog_state.workspace_dashboard.is_none() {
-        return Err("Workspace view is not open; open /projects first".to_string());
+        return Err("Project view is not open; open /projects first".to_string());
     }
     let selected = workspace_selected_project_id(app)
-        .ok_or_else(|| "No project selected in Workspace; select a project first".to_string())?;
+        .ok_or_else(|| "No project selected; select a project first".to_string())?;
     let tab = find_workspace_target_tab(app, &selected).ok_or_else(|| {
         format!(
-            "Selected project/workspace has no resolved binding for '{selected}'; select the workspace again"
+            "Selected project '{selected}' has no resolved checkout binding; select a checkout before sending"
         )
     })?;
     ProjectExecutionContext::from_tab(tab).map_err(|_| {
         format!(
-            "Selected project '{selected}' has no resolved workspace root; select or restore the workspace before sending"
+            "Selected project '{selected}' has no resolved checkout root; select or restore its checkout before sending"
         )
     })
 }
@@ -167,10 +167,10 @@ impl std::fmt::Display for ComposerRefusal {
                 crate::app::state::project_picker::MAX_OPEN_PROJECT_TABS
             ),
             Self::WorkspaceUnavailable => f.write_str(
-                "No unambiguous registered workspace and root are available for this project.",
+                "No unambiguous registered checkout and root are available for this project.",
             ),
             Self::ResolutionInProgress => {
-                f.write_str("A Workspace project lookup is still awaiting completion.")
+                f.write_str("Project lookup is still awaiting completion.")
             }
         }
     }
@@ -710,7 +710,7 @@ fn open_workspace_dashboard_inner(app: &mut App, announce: bool) {
         app.show_short_or_info(
             crate::components::dialogs::info::InfoType::Usage,
             vec![
-                "Workspace — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"
+                "Project view — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"
                     .to_string(),
             ],
         );

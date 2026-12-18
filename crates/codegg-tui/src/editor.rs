@@ -815,7 +815,7 @@ pub const SPACE_LEAVES: &[PrefixLeaf] = &[
     PrefixLeaf {
         glyph: 'F',
         action: PrefixAction::Effect(EditorPendingEffect::Unavailable(
-            "switch to file picker: this build has one workspace root, and `space f` opens it",
+            "switch to file picker: this build has one project root, and `space f` opens it",
         )),
     },
     // `space b` — the buffer list. One document is attached at a time, so
@@ -839,7 +839,7 @@ pub const SPACE_LEAVES: &[PrefixLeaf] = &[
     PrefixLeaf {
         glyph: 'D',
         action: PrefixAction::Effect(EditorPendingEffect::Unavailable(
-            "workspace diagnostics: no server capability backs a separate request; `space d` opens the panel",
+            "project diagnostics: no server capability backs a separate request; `space d` opens the panel",
         )),
     },
     // `space c` / `space C` — comment toggles. The token comes from the
@@ -872,7 +872,7 @@ pub const SPACE_LEAF_LABELS: &[(char, &str)] = &[
     ('y', "yank the selections to the clipboard"),
     ('k', "show the docs for the item under the cursor"),
     ('s', "open the symbol picker"),
-    ('S', "open the workspace symbol picker"),
+    ('S', "open the project symbol picker"),
     ('d', "open the diagnostic picker"),
     ('h', "select the references of the symbol under the cursor"),
     ('f', "open the file picker"),
@@ -886,7 +886,7 @@ pub const SPACE_LEAF_LABELS: &[(char, &str)] = &[
     ('F', "open a file picker at another directory"),
     ('b', "open the buffer picker"),
     ('j', "open the jumplist picker"),
-    ('D', "open the workspace diagnostic picker"),
+    ('D', "open the project diagnostic picker"),
     ('c', "toggle a line comment"),
     ('C', "toggle a block comment"),
     ('\'', "open the last picker"),
@@ -1697,7 +1697,7 @@ impl EditorCommandName {
             Self::Reload => "reload from disk, discarding the draft",
             Self::WriteAll => "write all open documents",
             Self::New => "create a new file from a template",
-            Self::Open => "open a workspace-relative path",
+            Self::Open => "open a project-relative path",
             Self::Complete => "complete the word at the cursor",
             Self::SplitRegex => "split each selection on regex matches",
             Self::KeepRegex => "keep the selections matching a regex",

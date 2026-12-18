@@ -7625,7 +7625,7 @@ impl App {
         // completion. Stash it on the picker during the apply. Until
         // then, we cannot proceed.
         if let Some(picker) = self.dialog_state.project_picker.as_mut() {
-            picker.last_error = Some("Workspace registration must complete first".to_string());
+            picker.last_error = Some("Checkout registration must complete first".to_string());
             picker.phase = PickerPhase::Error;
         }
     }

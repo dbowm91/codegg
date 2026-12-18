@@ -27,12 +27,12 @@ impl ProjectExecutionContext {
     pub fn from_tab(tab: &ProjectTabState) -> Result<Self, String> {
         let workspace_root = tab.workspace_root.clone().ok_or_else(|| {
             format!(
-                "project '{}' has no resolved workspace root; select or restore the workspace before running this action",
+                "project '{}' has no resolved checkout root; select or restore its checkout before running this action",
                 tab.project_id.as_deref().unwrap_or("active tab")
             )
         })?;
         if workspace_root.as_os_str().is_empty() {
-            return Err("active project has an empty workspace root".to_string());
+            return Err("active project's checkout root is empty".to_string());
         }
         Ok(Self {
             project_id: tab.project_id.clone(),
@@ -106,7 +106,7 @@ mod tests {
             "project".into(),
         ));
         let error = resolve_active(&tabs).unwrap_err();
-        assert!(error.contains("no resolved workspace root"));
+        assert!(error.contains("no resolved checkout root"));
     }
 
     #[test]

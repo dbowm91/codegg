@@ -69,7 +69,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/approval`, `/sandbox` | Select policy settings |
 | `/queue` | View prompts waiting for a later turn |
 | `/retry` | Retry the last failed turn; unavailable while a turn is running |
-| `/files` | Browse workspace files |
+| `/files` | Browse project files |
 | `/terminal` | Open an interactive terminal |
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
@@ -876,9 +876,9 @@ These four say why they cannot run rather than doing nothing:
 
 | Key | Why |
 |---|---|
-| `space F` | this build has one workspace root, and `space f` opens it |
+| `space F` | this build has one project root, and `space f` opens it |
 | `space b` | one document is open at a time, so there is no list to choose from |
-| `space D` | no server capability backs a separate workspace-diagnostics request; `space d` opens the panel that exists |
+| `space D` | no server capability backs a separate project-diagnostics request; `space d` opens the panel that exists |
 | `space '` | the pickers are not fuzzy, so there is no query to recall |
 
 ### The editor command palette
@@ -1104,7 +1104,7 @@ Not bound, because nothing in this codebase can answer them yet:
 - `[a`, `[v`, `[w`, `[e`, quotes and words. A half-built bracket-word gesture
   would be worse than none, since it would look like the capital spelling was
   simply broken.
-- `[D`, `]D`, workspace diagnostics. There is no server capability behind a
+- `[D`, `]D`, project diagnostics. There is no server capability behind a
   separate "all diagnostics" request, so these would only be a second name for
   the diagnostics panel the space menu already opens.
 - `[g`, `[G`, `]g`, `]G`, change navigation. This has no reachable data source:
@@ -1290,6 +1290,8 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 - [Daemon](daemon.md)
 
 ## Source verification
+
+Checked 2026-12-17 the project-vocabulary copy updates: the `/files` description, the `space F` and `space D` unavailable-leaf rows, and the `[D` / `]D` diagnostics row against `crates/codegg-tui/src/command.rs::built_in_commands`, `crates/codegg-core/src/command_catalog.rs`, `crates/codegg-tui/src/editor.rs` (space-leaf refusal hints and key hints), and `crates/codegg-tui/src/commands/editor.rs` (`/open` usage and project-relative path diagnostics).
 
 Checked 2026-12-16 for mid-turn `/approval` and pending-approval behavior against `crates/codegg-tui/src/app/mod.rs` (`show_permission_dialog`, `dismiss_pending_permissions_for_live_policy`, `promote_next_permission`), `crates/codegg-tui/src/commands/policy.rs` (`apply_policy_updated`, `compact_policy_line`), `crates/codegg-tui/src/app/input.rs` (`TuiMsg::SubmitPermission`), and `src/permission/approval.rs` (`ApprovalRouter::request_human_approval`).
 

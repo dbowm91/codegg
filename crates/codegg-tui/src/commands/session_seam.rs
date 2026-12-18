@@ -76,7 +76,7 @@ pub(crate) fn with_session(app: &mut App, action: DeferredAction) -> bool {
     if app.is_ws_attach_transport() {
         app.messages_state
             .toasts
-            .error("The attached session is not bound to the selected project and workspace");
+            .error("The attached session is not bound to the selected project and checkout");
         return false;
     }
 

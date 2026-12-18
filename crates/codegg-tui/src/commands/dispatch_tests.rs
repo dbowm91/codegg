@@ -397,7 +397,7 @@ async fn one_representative_command_per_family_reaches_its_stated_state() {
     let open = dispatch(B::OpenDocument, None);
     assert!(open.queued.is_empty(), "an empty /open issues no open");
     assert!(
-        toast_lines(&open).contains("Usage: /open <workspace-relative path>"),
+        toast_lines(&open).contains("Usage: /open <project-relative path>"),
         "the usage toast is the whole effect: {:?}",
         open.toasts
     );

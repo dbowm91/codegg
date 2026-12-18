@@ -309,7 +309,7 @@ impl AgentRoots {
                 } else {
                     Some(
                         "the project's primary checkout is not known in this session — open the \
-                         project's workspace view so the daemon reports it"
+                         project view so the daemon reports it"
                             .to_string(),
                     )
                 }
@@ -983,7 +983,7 @@ pub fn apply_agent_selection(app: &mut App, selection: AgentSelection, name: &st
         Ok(roots) => roots,
         Err(error) => {
             app.messages_state.toasts.warning(&format!(
-                "Agent actions need a resolved project and workspace ({error})"
+                "Agent actions need a resolved project and checkout ({error})"
             ));
             return;
         }

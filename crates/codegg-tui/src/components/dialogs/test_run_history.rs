@@ -107,7 +107,7 @@ impl Component for TestRunHistoryDialog {
             .draw(area, frame.buffer_mut());
         if self.runs.is_empty() {
             frame.render_widget(
-                Paragraph::new("No test runs found for this workspace."),
+                Paragraph::new("No test runs found for this project."),
                 inner,
             );
             return;

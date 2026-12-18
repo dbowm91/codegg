@@ -57,7 +57,7 @@ pub(crate) fn refresh_assets_for_session(
         if report_unbound {
             app.messages_state
                 .toasts
-                .error("/reload requires a registered project and workspace");
+                .error("/reload requires a registered project and checkout");
         }
         return;
     };

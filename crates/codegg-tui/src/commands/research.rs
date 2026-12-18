@@ -34,7 +34,7 @@ fn resolve_research_root(app: &mut App) -> Option<std::path::PathBuf> {
     match app.active_workspace_root() {
         Some(root) if !root.as_os_str().is_empty() => Some(root),
         _ => {
-            report_section_failure(app, "Research access requires a resolved workspace root");
+            report_section_failure(app, "Research access requires a resolved project root");
             None
         }
     }

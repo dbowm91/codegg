@@ -127,13 +127,13 @@ pub fn normalize_relative_path(input: &str) -> Result<String, String> {
         return Err("path contains a NUL byte".to_string());
     }
     if trimmed.starts_with('/') || trimmed.starts_with('\\') {
-        return Err("path must be workspace-relative, not absolute".to_string());
+        return Err("path must be project-relative, not absolute".to_string());
     }
     // Windows-style drive or UNC prefixes are rejected lexically so the
     // same input is refused on every platform.
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-        return Err("path must be workspace-relative, not drive-qualified".to_string());
+        return Err("path must be project-relative, not drive-qualified".to_string());
     }
     let components: Vec<&str> = trimmed.split('/').collect();
     if components.len() > MAX_EDITOR_PATH_DEPTH {
@@ -146,15 +146,17 @@ pub fn normalize_relative_path(input: &str) -> Result<String, String> {
         match component {
             "" => return Err("path has an empty component".to_string()),
             "." => continue,
-            ".." => return Err(
-                "path escapes the workspace ('..' is not allowed); use a workspace-relative path"
-                    .to_string(),
-            ),
+            ".." => {
+                return Err(
+                    "path escapes the project ('..' is not allowed); use a project-relative path"
+                        .to_string(),
+                )
+            }
             other => normalized.push(other),
         }
     }
     if normalized.is_empty() {
-        return Err("path resolves to the workspace root, not a file".to_string());
+        return Err("path resolves to the project root, not a file".to_string());
     }
     Ok(normalized.join("/"))
 }
@@ -221,8 +223,8 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
     };
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state.toasts.warning(
-            "Cannot open document: the selected project has no bound workspace. \
-             Restore the workspace before opening a document.",
+            "Cannot open document: the selected project has no bound checkout. \
+             Restore the checkout before opening a document.",
         );
         return;
     };
@@ -332,7 +334,7 @@ pub(crate) fn open_editor_via_command(app: &mut App, raw_path: &str) {
     if scope.project_id.is_empty() || scope.workspace_id.is_empty() {
         app.messages_state
             .toasts
-            .warning("Cannot open document: the selected project has no bound workspace.");
+            .warning("Cannot open document: the selected project has no bound checkout.");
         return;
     }
     let Some(core_client) = app.core_client.clone() else {
@@ -454,7 +456,7 @@ pub(crate) fn delete_file_in(app: &mut App, raw_path: &str, scope: DocumentScope
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot delete document: the selected project has no bound workspace.");
+            .warning("Cannot delete document: the selected project has no bound checkout.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -517,7 +519,7 @@ pub(crate) fn create_file_in(app: &mut App, raw_path: &str, content: &str, scope
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot write document: the selected project has no bound workspace.");
+            .warning("Cannot write document: the selected project has no bound checkout.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -597,7 +599,7 @@ pub(crate) fn move_file_in(
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot move document: the selected project has no bound workspace.");
+            .warning("Cannot move document: the selected project has no bound checkout.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -694,7 +696,7 @@ pub(crate) fn open_editor_template_in(
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .warning("Cannot create document: the selected project has no bound workspace.");
+            .warning("Cannot create document: the selected project has no bound checkout.");
         return;
     };
     let Some(core_client) = app.core_client.clone() else {
@@ -4809,15 +4811,14 @@ fn open_editor_file_picker(app: &mut App) {
         Ok(context) => context,
         Err(error) => {
             app.editor_state.set_notice(EditorNotice::Note(format!(
-                "file picker: no usable workspace root ({error})"
+                "file picker: no usable project root ({error})"
             )));
             return;
         }
     };
     if context.project_id.is_none() || context.workspace_id.is_none() {
         app.editor_state.set_notice(EditorNotice::Note(
-            "file picker: the selected project has no canonical project/workspace binding"
-                .to_string(),
+            "file picker: the selected project has no canonical checkout binding".to_string(),
         ));
         return;
     }
@@ -5079,7 +5080,7 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         EditorCommandName::Open => {
             let Some(path) = argument else {
                 app.editor_state.notice = Some(EditorNotice::Note(
-                    "`:open` needs a workspace-relative path".to_string(),
+                    "`:open` needs a project-relative path".to_string(),
                 ));
                 return;
             };
@@ -5375,7 +5376,7 @@ fn open_selected_lsp_target(app: &mut App) {
         });
     let Some(target) = target else {
         app.editor_state.notice = Some(EditorNotice::Note(
-            "This result has no validated workspace-relative target".to_string(),
+            "This result has no validated project-relative target".to_string(),
         ));
         return;
     };
@@ -8066,7 +8067,7 @@ pub(crate) fn dispatch_open_document(app: &mut App, argument: &str) {
     if path.is_empty() {
         app.show_short_or_info(
             crate::components::dialogs::info::InfoType::Usage,
-            vec!["Usage: /open <workspace-relative path> (e.g. /open src/lib.rs)".to_string()],
+            vec!["Usage: /open <project-relative path> (e.g. /open src/lib.rs)".to_string()],
         );
     } else {
         crate::commands::editor::open_editor_via_command(app, path);
@@ -16161,7 +16162,7 @@ mod tests {
         assert_eq!(app.focus_manager.len(), before, "nothing opened");
         let note = notice_on_app(&app).expect("the reason is stated");
         assert!(
-            note.contains("no canonical project/workspace binding"),
+            note.contains("no canonical checkout binding"),
             "the reason names the missing binding: {note}"
         );
     }
@@ -16289,7 +16290,7 @@ mod tests {
         for (glyph, expected) in [
             (
                 'F',
-                "switch to file picker: this build has one workspace root, and `space f` opens it",
+                "switch to file picker: this build has one project root, and `space f` opens it",
             ),
             (
                 'b',
@@ -16297,7 +16298,7 @@ mod tests {
             ),
             (
                 'D',
-                "workspace diagnostics: no server capability backs a separate request; `space d` opens the panel",
+                "project diagnostics: no server capability backs a separate request; `space d` opens the panel",
             ),
             (
                 '\'',

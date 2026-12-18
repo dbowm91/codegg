@@ -16,7 +16,7 @@ pub(crate) fn start_project_init_draft(app: &mut App) {
     let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
         app.messages_state
             .toasts
-            .error("/init requires a registered project and workspace");
+            .error("/init requires a registered project and checkout");
         return;
     };
     let client = app.core_client.clone();

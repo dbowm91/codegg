@@ -189,6 +189,13 @@ is logged. The daemon validates this scope by lookup and refuses unbound or
 unresolvable bindings with a reason rather than registering a path or falling
 back to process cwd.
 
+**Presentation vocabulary follows the same identity boundary.** `project` names the
+logical catalog entity; `workspace` names one concrete checkout and its root or
+binding. Rendered copy must not use one as a synonym for the other. If an action
+can target either, name both or use a neutral phrase such as `prompt target`.
+This rule does not rename durable IDs, protocol/config keys, command tokens, or
+containment terminology.
+
 The local project picker flow (`WorkspaceRegister` -> `ProjectRegister`)
 runs under the implicit/proven LocalOwner principal and continues to work
 locally. Remote/team transports carrying a team principal receive the
@@ -7538,7 +7545,7 @@ both a request id and a generation counter. A completion whose generation
 does not match the current attachment is discarded, so a late result can
 never be applied to a later document.
 
-**Project authority.** `/open <workspace-relative path>` resolves the project
+**Project authority.** `/open <project-relative path>` resolves the project
 and workspace from the active tab's `ProjectExecutionContext` and refuses
 when they are absent. The command performs only a *lexical* path check — no
 filesystem access, no path resolution; containment, `file.read`
@@ -9487,6 +9494,16 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 
 ## Source verification
 
+Checked 2026-12-17 the project/workspace copy boundary against
+`plans/001-terminology-and-domain-model.md` (Workspace),
+`crates/codegg-tui/src/app/prompt_turn.rs::send_prompt_with_target`,
+`crates/codegg-tui/src/commands/workspace_dashboard.rs`
+(`selected_workspace_target`, `workspace_composer_context`),
+`crates/codegg-tui/src/commands/prompt.rs::project_vocabulary_prompt_target_must_match_the_live_active_tab`,
+and `scripts/check_project_vocabulary.py`.
+
+Checked 2026-12-17 the `/open <project-relative path>` project-authority note, the `space F` / `space D` unavailable-leaf rows, and the `editor.rs` key hints against `crates/codegg-tui/src/commands/editor.rs` (`dispatch_open_document`, `normalize_relative_path`, `run_editor_command`), `crates/codegg-tui/src/editor.rs` (`help` and the space-leaf hint tables), and `crates/codegg-tui/src/command.rs::built_in_commands`.
+
 Checked 2026-12-15 the plan-002 display polish against
 `crates/codegg-tui/src/components/status_segments.rs` (`compose`,
 `place_reasoning_after_model`),
@@ -9788,10 +9805,10 @@ pending slot now live in `crates/codegg-tui/src/editor_effect.rs`.)
 | `gi` | implementation |
 | `]d` / `[d` | next / previous diagnostic, cursor moves |
 | `gy` | **unavailable**: no language server implements type definition here |
-| `space F` | **unavailable**: one workspace root, and `space f` opens it |
+| `space F` | **unavailable**: one project root, and `space f` opens it |
 | `space b` | **unavailable**: one document is attached at a time |
 | `space j` | **unavailable**: no visited-position history |
-| `space D` | **unavailable**: no server capability backs a separate workspace-diagnostics request |
+| `space D` | **unavailable**: no server capability backs a separate project-diagnostics request |
 | `space c` / `space C` | toggle the line comment / wrap the range in the block pair, using the edited buffer's own grammar tokens; refused, with the extension named, when the syntax declares no token |
 | `space '` | **unavailable**: the pickers are not fuzzy, so there is no query to recall |
 | `space a` | the **code-action read** — the actions the server would offer at the cursor, each with the diff of its own edit; the panel is the picker |

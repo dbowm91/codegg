@@ -718,7 +718,7 @@ fn render_sheet(
         Line::from(Span::styled(
             truncate_to_width(
                 &format!(
-                    "Policy: {} · workspace: {}",
+                    "Policy: {} · project: {}",
                     seed.policy_summary, seed.workspace_summary
                 ),
                 width,

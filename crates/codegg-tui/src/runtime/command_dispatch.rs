@@ -3551,7 +3551,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         record_completion_message(app, &message);
                     }
                     codegg::protocol::dto::EditRestoreResultDto::WrongWorkspace { .. } => {
-                        let message = "Checkpoint belongs to another workspace";
+                        let message = "Checkpoint belongs to another project";
                         app.messages_state.toasts.error(message);
                         record_completion_message(app, message);
                     }

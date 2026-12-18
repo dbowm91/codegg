@@ -45,7 +45,7 @@ use codegg::protocol::interactive_process::{
 pub(crate) fn resolve_terminal_workspace(app: &App) -> Result<String, String> {
     if let Some(session) = app.session_state.session.as_ref() {
         return session.workspace_id.clone().ok_or_else(|| {
-            "The current session has no canonical workspace binding; cannot create a terminal"
+            "The current session has no canonical checkout binding; cannot create a terminal"
                 .to_string()
         });
     }
@@ -53,7 +53,7 @@ pub(crate) fn resolve_terminal_workspace(app: &App) -> Result<String, String> {
     app.project_execution_context()?
         .workspace_id
         .ok_or_else(|| {
-            "The active project has no canonical workspace binding; cannot create a terminal"
+            "The active project has no canonical checkout binding; cannot create a terminal"
                 .to_string()
         })
 }
@@ -492,7 +492,7 @@ pub(crate) fn apply_terminal_list_finished(
     app.interactive_terminals.apply_list(&processes);
     let lines = app.interactive_terminals.list_lines();
     let lines = if lines.is_empty() {
-        vec!["No interactive terminals in this workspace".to_string()]
+        vec!["No interactive terminals in this project".to_string()]
     } else {
         lines
     };
@@ -2918,7 +2918,7 @@ mod tests {
         tab.workspace_id = None;
 
         let error = resolve_terminal_workspace(&app).expect_err("workspace ID is required");
-        assert!(error.contains("canonical workspace binding"), "{error}");
+        assert!(error.contains("canonical checkout binding"), "{error}");
     }
 
     #[test]

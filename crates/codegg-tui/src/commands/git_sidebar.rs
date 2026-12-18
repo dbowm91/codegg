@@ -28,7 +28,7 @@ pub(crate) fn start_refresh_git_sidebar(app: &mut App) {
                     .apply_refresh(generation, GitSidebarInfo::default());
                 app.session_state.git_sidebar.apply_refresh_error(
                     generation,
-                    "session has no workspace directory".to_string(),
+                    "session has no checkout directory".to_string(),
                 );
                 return;
             }

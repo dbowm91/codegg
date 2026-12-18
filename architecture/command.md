@@ -429,9 +429,9 @@ Representative built-ins:
 |---------|---------|-------------|
 | `/init` | | Preview and explicitly publish bounded root `AGENTS.md` guidance |
 | `/network` | | Set the child network policy: offline or unrestricted (`/network offline` / `/network unrestricted confirm`) |
-| `/files` | | Browse workspace files |
+| `/files` | | Browse project files |
 | `/skill` | | Inspect effective skills and shadowed alternatives (`/skill [name]`); also `promote`, `proposal`, and `proposals` forms |
-| `/open` | | M006-A: open one workspace-relative document in the editor primary view (`/open <path>`) |
+| `/open` | | M006-A: open one project-relative document in the editor primary view (`/open <path>`) |
 | `/terminal` | `/term` | Open an interactive terminal in a box; forms: `attach`, `resume`, `show`, `focus`, `list`, `send`; `Shift+L` docks it into the side panel |
 | `/chat` | | Show project chat; forms: `actions`, `history`, `sync`, `read`, `send` |
 | `/panels` | `/panel`, `/panel-manager` | Side-panel manager: choose which panel the side column holds and bind its `Ctrl+1..Ctrl+0` hotkey. Same box as `⇧S`, but typed — so it also works mid-prompt, where `⇧S` is the letter `S` |
@@ -653,6 +653,8 @@ that the registry-length guard cannot see.
 - [agent.md](agent.md) — Agent execution with command templates
 
 ## Source verification
+
+Checked 2026-12-17 the `/files` (`Browse project files`) and `/open` (`project-relative document`) rows against `crates/codegg-tui/src/command.rs::built_in_commands`, `crates/codegg-core/src/command_catalog.rs` (description and summary parity), and the `/open` usage and containment diagnostics in `crates/codegg-tui/src/commands/editor.rs`.
 
 Verified 2026-10-23 against `crates/codegg-tui/src/command.rs`, `src/command/mod.rs`,
 `crates/codegg-config/src/schema.rs`, `crates/codegg-config/src/paths.rs`

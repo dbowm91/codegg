@@ -200,22 +200,22 @@ pub(crate) fn from_shared_node(
 pub fn local_walk_root(root: &Path) -> Result<(), String> {
     if !root.is_absolute() {
         return Err(format!(
-            "refusing to list workspace root {}: not an absolute local path; remote directory listing is unsupported",
+            "refusing to list project root {}: not an absolute local path; remote directory listing is unsupported",
             root.display()
         ));
     }
     match std::fs::symlink_metadata(root) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(format!(
-            "refusing to list workspace root {}: the root itself is a symlink",
+            "refusing to list project root {}: the root itself is a symlink",
             root.display()
         )),
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err(format!(
-            "refusing to list workspace root {}: not a local directory; remote directory listing is unsupported",
+            "refusing to list project root {}: not a local directory; remote directory listing is unsupported",
             root.display()
         )),
         Err(error) => Err(format!(
-            "refusing to list workspace root {}: not a readable local directory ({error}); remote directory listing is unsupported",
+            "refusing to list project root {}: not a readable local directory ({error}); remote directory listing is unsupported",
             root.display()
         )),
     }

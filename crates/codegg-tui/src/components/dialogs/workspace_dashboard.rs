@@ -243,7 +243,7 @@ fn render_dashboard(
     ))];
     if !snapshot.filter_query.is_empty() || snapshot.loading {
         let filter_line = if snapshot.filter_query.is_empty() {
-            "Loading workspace…".to_string()
+            "Loading projects…".to_string()
         } else {
             format!("Filter: {}", snapshot.filter_query)
         };

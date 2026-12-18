@@ -171,6 +171,8 @@ plain python3 scripts/check_checkout_mediation_authority.py
 plain python3 scripts/check_network_intent_owner_wiring.py  # local-only
 self-test python3 scripts/check_tui_project_authority.py --self-test
 plain python3 scripts/check_tui_project_authority.py
+self-test python3 scripts/check_project_vocabulary.py --self-test
+plain python3 scripts/check_project_vocabulary.py
 self-test python3 scripts/check_tui_editor_text_authority.py --self-test
 plain python3 scripts/check_tui_editor_text_authority.py
 self-test python3 scripts/check_tui_editor_key_authority.py --self-test

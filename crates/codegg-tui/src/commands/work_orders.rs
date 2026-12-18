@@ -723,7 +723,7 @@ fn confirm_task_schedule_captured(
                 None => {
                     sync_sheet_error(
                         app,
-                        "Task workspace has multiple open tabs; close one to continue",
+                        "Task project has multiple open tabs; close one to continue",
                     );
                     return;
                 }
@@ -749,7 +749,7 @@ fn confirm_task_schedule_captured(
         let Some(workspace_id) = target_workspace_id else {
             sync_sheet_error(
                 app,
-                "Selected Task workspace has no registered workspace binding; choose a workspace again",
+                "Selected task has no registered checkout binding; choose a checkout again",
             );
             return;
         };
@@ -760,7 +760,7 @@ fn confirm_task_schedule_captured(
         {
             sync_sheet_error(
                 app,
-                "Task workspace restoration is already in progress; task was not scheduled",
+                "Task project restoration is already in progress; task was not scheduled",
             );
             return;
         }
@@ -2545,7 +2545,7 @@ pub(crate) fn defer_task_view_action_if_needed(
     } else if !candidates.is_empty() {
         app.messages_state
             .toasts
-            .error("Task workspace has multiple open tabs; close one to continue");
+            .error("Task project has multiple open tabs; close one to continue");
         return true;
     } else if app.project_tabs.is_at_capacity() {
         report_task_tab_capacity(app);
@@ -2554,7 +2554,7 @@ pub(crate) fn defer_task_view_action_if_needed(
     let Some(workspace_id) = workspace_id else {
         app.messages_state
             .toasts
-            .error("Task view has no captured workspace identity; refusing to materialize a tab");
+            .error("Task view has no captured checkout identity; refusing to materialize a tab");
         return true;
     };
     if app
@@ -2775,7 +2775,7 @@ pub(crate) fn apply_task_project_materialized(
             fail_task_project_resolution(
                 app,
                 request_id,
-                "Task workspace tab disappeared during materialization".to_string(),
+                "Task project tab disappeared during materialization".to_string(),
             );
             return;
         };
@@ -2786,7 +2786,7 @@ pub(crate) fn apply_task_project_materialized(
         fail_task_project_resolution(
             app,
             request_id,
-            "Task workspace has multiple open tabs; refusing ambiguous materialization".to_string(),
+            "Task project has multiple open tabs; refusing ambiguous materialization".to_string(),
         );
         return;
     } else {
@@ -3080,7 +3080,7 @@ pub(crate) fn apply_task_schedule_project_materialized(
             fail_task_schedule_project_resolution(
                 app,
                 request_id,
-                "Task workspace tab disappeared during materialization".to_string(),
+                "Task project tab disappeared during materialization".to_string(),
             );
             return;
         };
@@ -3091,7 +3091,7 @@ pub(crate) fn apply_task_schedule_project_materialized(
         fail_task_schedule_project_resolution(
             app,
             request_id,
-            "Task workspace has multiple open tabs; refusing ambiguous materialization".to_string(),
+            "Task project has multiple open tabs; refusing ambiguous materialization".to_string(),
         );
         return;
     } else {
@@ -4272,7 +4272,7 @@ fn open_task_by_id(app: &mut App, work_order_id: &str) {
         None => {
             app.messages_state
                 .toasts
-                .error("Task workspace has multiple open tabs; close one to continue");
+                .error("Task project has multiple open tabs; close one to continue");
             return;
         }
     }

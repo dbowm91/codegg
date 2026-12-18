@@ -639,7 +639,7 @@ pub fn attention_label(code: Option<&str>, diagnostic: Option<&str>) -> String {
     let base = match code {
         Some("model_unavailable") => "model unavailable",
         Some("materialization_failed") => "materialization failed",
-        Some("worktree_conflict") => "workspace/worktree conflict",
+        Some("worktree_conflict") => "project/worktree conflict",
         Some("predecessor_failed") => "sequence predecessor failed",
         Some("predecessor_attention") => "sequence predecessor needs attention",
         Some("policy_narrowed") => "policy narrowed — action required",

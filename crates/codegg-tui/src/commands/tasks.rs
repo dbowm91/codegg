@@ -237,7 +237,7 @@ pub(crate) fn start_list_tasks(app: &mut App) {
     let Some(workspace_id) = session.workspace_id.clone() else {
         app.messages_state
             .toasts
-            .warning("Task listing requires a project workspace.");
+            .warning("Task listing requires an active checkout.");
         return;
     };
     let request_id = app.dialog_state.task_list_request.begin();
@@ -358,7 +358,7 @@ pub(crate) fn start_task_schedule(app: &mut App, interval_secs: u64, message: St
     let Some(workspace_id) = session.workspace_id.clone() else {
         app.messages_state
             .toasts
-            .warning("Scheduling a task requires a project workspace.");
+            .warning("Scheduling a task requires an active checkout.");
         return;
     };
     let request_id = app.dialog_state.task_view.schedule_request.begin();
@@ -497,7 +497,7 @@ pub(crate) fn handle_spawn_subagent(app: &mut App, agent_name: String, prompt: S
         Err(_) => {
             app.messages_state
                 .toasts
-                .warning("Spawning a subagent requires an active workspace.");
+                .warning("Spawning a subagent requires an active checkout.");
             return;
         }
     };
@@ -1013,7 +1013,7 @@ mod tests {
     }
 
     #[test]
-    fn task_schedule_reports_a_missing_project_workspace() {
+    fn task_schedule_reports_a_missing_checkout() {
         let mut app = App::new_for_testing("/tmp".to_string());
         app.session_state.session = Some(codegg::session::Session {
             id: "session-1".to_string(),
@@ -1024,10 +1024,11 @@ mod tests {
 
         start_task_schedule(&mut app, 60, "check status".to_string());
 
-        assert!(app.messages_state.toasts.iter().any(|toast| {
-            toast.message.contains("project workspace")
-                && !toast.message.to_ascii_lowercase().contains("session")
-        }));
+        assert!(app
+            .messages_state
+            .toasts
+            .iter()
+            .any(|toast| { toast.message == "Scheduling a task requires an active checkout." }));
     }
 
     #[test]

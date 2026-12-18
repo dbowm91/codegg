@@ -1767,7 +1767,7 @@ impl EditorWidget<'_> {
                         // position, when in fact the daemon declined to
                         // choose between two healthy servers.
                         lines.push(Line::from(
-                            "Several language servers are running for this workspace",
+                            "Several language servers are running for this project",
                         ));
                     }
                     if result.status == LspReadStatus::Unsupported {
@@ -1801,7 +1801,7 @@ impl EditorWidget<'_> {
                                     loc.start_line + 1,
                                     loc.workspace_relative_path
                                         .as_deref()
-                                        .unwrap_or("outside workspace; display only")
+                                        .unwrap_or("outside project; display only")
                                 ))
                             }),
                         ),

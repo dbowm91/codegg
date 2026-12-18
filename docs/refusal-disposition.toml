@@ -68,6 +68,14 @@ disposition = "authorization"
 rule = "Not-found and not-authorized outcomes intentionally share one privacy-preserving response."
 
 [[site]]
+path = "crates/codegg-tui/src/commands/interactive_terminal.rs"
+symbol = "apply_terminal_list_finished"
+subject = "project"
+messages = ["No interactive terminals in this project"]
+disposition = "data-state"
+rule = "The terminal list info box reports no interactive terminal processes exist for the selected project."
+
+[[site]]
 path = "crates/codegg-tui/src/commands/observe.rs"
 symbol = "install_observed_snapshot"
 subject = "session"
@@ -103,7 +111,7 @@ rule = "New-session creation failed; this reports the failed operation rather th
 path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "apply_session_activated"
 subject = "session"
-messages = ["Could not switch sessions: daemon returned no canonical workspace root", "Could not switch sessions: daemon returned no session", "Could not switch sessions: {error}"]
+messages = ["Could not switch sessions: daemon returned no canonical checkout root", "Could not switch sessions: daemon returned no session", "Could not switch sessions: {error}"]
 disposition = "data-state"
 rule = "Activation reports missing canonical session/workspace data or a daemon error; it does not ask for a pre-existing session."
 
@@ -311,7 +319,7 @@ rule = "The standalone path reports a sent question while remote session accepta
 path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
 symbol = "open_workspace_dashboard_inner"
 subject = "session"
-messages = ["Workspace — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"]
+messages = ["Project view — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"]
 disposition = "data-state"
 rule = "This is a workspace-dashboard key guide; the session mention describes the n action."
 
@@ -412,18 +420,10 @@ disposition = "data-state"
 rule = "The project catalog service is unavailable; selection cannot be committed until that state recovers."
 
 [[site]]
-path = "crates/codegg-tui/src/app/prompt_turn.rs"
-symbol = "send_prompt_with_target"
-subject = "project"
-messages = ["Chat target has no project bound — not sending", "The daemon connection has no project route for this prompt", "The selected session does not match the selected project and workspace; prompt not sent"]
-disposition = "data-state"
-rule = "Prompt submission has no usable project route; this reports missing target state and does not require a pre-existing session."
-
-[[site]]
 path = "crates/codegg-tui/src/commands/agent_editor.rs"
 symbol = "apply_agent_selection"
 subject = "project"
-messages = ["Agent actions need a resolved project and workspace ({error})"]
+messages = ["Agent actions need a resolved project and checkout ({error})"]
 disposition = "data-state"
 rule = "The agent operation has no active project-tab context to authorize its target."
 
@@ -431,7 +431,7 @@ rule = "The agent operation has no active project-tab context to authorize its t
 path = "crates/codegg-tui/src/commands/agents.rs"
 symbol = "refresh_assets_for_session"
 subject = "project"
-messages = ["/reload requires a registered project and workspace"]
+messages = ["/reload requires a registered project and checkout"]
 disposition = "data-state"
 rule = "Asset refresh requires a project/workspace binding; the message reports missing target context, not a session requirement."
 
@@ -463,7 +463,7 @@ rule = "No project is selected for chat, so there is no project target to materi
 path = "crates/codegg-tui/src/commands/editor.rs"
 symbol = "create_file_in"
 subject = "project"
-messages = ["Cannot write document: the selected project has no bound workspace."]
+messages = ["Cannot write document: the selected project has no bound checkout."]
 disposition = "data-state"
 rule = "Document creation has no canonical active project/workspace binding; the operation refuses without inventing project authority."
 
@@ -471,7 +471,7 @@ rule = "Document creation has no canonical active project/workspace binding; the
 path = "crates/codegg-tui/src/commands/editor.rs"
 symbol = "delete_file_in"
 subject = "project"
-messages = ["Cannot delete document: the selected project has no bound workspace."]
+messages = ["Cannot delete document: the selected project has no bound checkout."]
 disposition = "data-state"
 rule = "Document deletion has no canonical active project/workspace binding; the operation refuses without inventing project authority."
 
@@ -479,7 +479,7 @@ rule = "Document deletion has no canonical active project/workspace binding; the
 path = "crates/codegg-tui/src/commands/editor.rs"
 symbol = "move_file_in"
 subject = "project"
-messages = ["Cannot move document: the selected project has no bound workspace."]
+messages = ["Cannot move document: the selected project has no bound checkout."]
 disposition = "data-state"
 rule = "Document movement has no canonical active project/workspace binding; the operation refuses without inventing project authority."
 
@@ -487,7 +487,7 @@ rule = "Document movement has no canonical active project/workspace binding; the
 path = "crates/codegg-tui/src/commands/editor.rs"
 symbol = "open_editor_in"
 subject = "project"
-messages = ["Cannot open document: the selected project has no bound workspace. \\\n             Restore the workspace before opening a document."]
+messages = ["Cannot open document: the selected project has no bound checkout. \\\n             Restore the checkout before opening a document."]
 disposition = "data-state"
 rule = "Document navigation has no canonical active project/workspace binding; no project path is inferred."
 
@@ -495,7 +495,7 @@ rule = "Document navigation has no canonical active project/workspace binding; n
 path = "crates/codegg-tui/src/commands/editor.rs"
 symbol = "open_editor_template_in"
 subject = "project"
-messages = ["Cannot create document: the selected project has no bound workspace."]
+messages = ["Cannot create document: the selected project has no bound checkout."]
 disposition = "data-state"
 rule = "Document creation has no canonical active project/workspace binding; no project authority is inferred."
 
@@ -503,7 +503,7 @@ rule = "Document creation has no canonical active project/workspace binding; no 
 path = "crates/codegg-tui/src/commands/editor.rs"
 symbol = "open_editor_via_command"
 subject = "project"
-messages = ["Cannot open document: the selected project has no bound workspace."]
+messages = ["Cannot open document: the selected project has no bound checkout."]
 disposition = "data-state"
 rule = "The editor command has no bound project/workspace target."
 
@@ -524,10 +524,18 @@ disposition = "data-state"
 rule = "The LSP read requires a project document already open; this reports editor state."
 
 [[site]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "dispatch_open_document"
+subject = "project"
+messages = ["Usage: /open <project-relative path> (e.g. /open src/lib.rs)"]
+disposition = "data-state"
+rule = "Usage info box for /open when no argument is supplied; the path is named as project-relative."
+
+[[site]]
 path = "crates/codegg-tui/src/commands/file_tree.rs"
 symbol = "rebuild"
 subject = "project"
-messages = ["Cannot list files: the selected project has no canonical workspace binding."]
+messages = ["Cannot list files: the selected project has no canonical checkout binding."]
 disposition = "data-state"
 rule = "File listing has no canonical project/workspace binding; this reports missing target state."
 
@@ -551,7 +559,7 @@ rule = "Collaborator lookup has no selected project target."
 path = "crates/codegg-tui/src/commands/project_init.rs"
 symbol = "start_project_init_draft"
 subject = "project"
-messages = ["/init requires a registered project and workspace"]
+messages = ["/init requires a registered project and checkout"]
 disposition = "data-state"
 rule = "Project initialization requires an already registered project and workspace; this reports registration state."
 
@@ -600,16 +608,16 @@ path = "crates/codegg-tui/src/commands/tasks.rs"
 symbol = "start_list_tasks"
 subject = "project"
 messages = ["Task listing requires a project workspace."]
-disposition = "data-state"
-rule = "The compatibility Task listing has no project workspace target."
+disposition = "removed"
+rule = "Rewritten to an active-checkout refusal that no longer names the project."
 
 [[site]]
 path = "crates/codegg-tui/src/commands/tasks.rs"
 symbol = "start_task_schedule"
 subject = "project"
 messages = ["Scheduling a task requires a project workspace."]
-disposition = "data-state"
-rule = "Task scheduling has no project workspace target."
+disposition = "removed"
+rule = "Rewritten to an active-checkout refusal that no longer names the project."
 
 [[site]]
 path = "crates/codegg-tui/src/commands/team.rs"
@@ -679,7 +687,7 @@ rule = "The deferred action has no project selection or its captured selection b
 path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
 symbol = "resume_pending_composer_target"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "A deferred target-resolution refusal reports pending or unavailable project/workspace data and does not infer another project."
 
@@ -690,6 +698,14 @@ subject = "project"
 messages = ["Project tab limit reached ({}). Close another tab to open this project."]
 disposition = "TabCapacity"
 rule = "The deferred target could not be materialized because the bounded project-tab collection is full."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/workspace_dashboard.rs"
+symbol = "open_workspace_dashboard_inner"
+subject = "project"
+messages = ["Project view — j/k move, Enter reveal, n new session, i filter, Shift+X leaves"]
+disposition = "data-state"
+rule = "This is the project-dashboard key guide; the project mention names the view being shown, not an existing session."
 
 [[site]]
 path = "crates/codegg-tui/src/runtime/app_events.rs"
@@ -727,7 +743,7 @@ rule = "A Task mutation is rejected when the captured WorkOrder project or lifec
 path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "open_task_by_id"
 subject = "project"
-messages = ["Task open belongs to a different project"]
+messages = ["Task open belongs to a different project", "Task project has multiple open tabs; close one to continue"]
 disposition = "data-state"
 rule = "A Task open is rejected when the WorkOrder does not belong to the captured Task-view project."
 
@@ -759,7 +775,7 @@ rule = "Lane order mutation is rejected when the WorkOrder project differs from 
 path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "defer_task_view_action_if_needed"
 subject = "project"
-messages = ["Task project restoration is already in progress; action was not queued", "Task view has no captured project identity"]
+messages = ["Task project has multiple open tabs; close one to continue", "Task project restoration is already in progress; action was not queued", "Task view has no captured project identity"]
 disposition = "data-state"
 rule = "Task actions are refused for missing project identity, ambiguous tabs, workspace mismatch, or an existing restoration in progress."
 
@@ -775,14 +791,6 @@ rule = "Removed: the capacity refusal now renders the shared ComposerRefusal::Ta
 path = "crates/codegg-tui/src/app/prompt_turn.rs"
 symbol = "send_prompt_with_target"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
-disposition = "data-state"
-rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
-
-[[site]]
-path = "crates/codegg-tui/src/app/prompt_turn.rs"
-symbol = "send_prompt_with_target"
-subject = "project"
 messages = ["Project tab limit reached ({}). Close another tab to open this project."]
 disposition = "TabCapacity"
 rule = "Opening the project tab was refused because the bounded project-tab collection is full."
@@ -791,15 +799,31 @@ rule = "Opening the project tab was refused because the bounded project-tab coll
 path = "crates/codegg-tui/src/app/prompt_turn.rs"
 symbol = "send_prompt_with_target"
 subject = "session"
-messages = ["The selected session does not match the selected project and workspace; prompt not sent"]
+messages = ["The selected session does not match the selected project; prompt not sent"]
 disposition = "data-state"
 rule = "The selected session does not match the selected project and workspace; the prompt is refused from selection state, not by requiring a pre-bound session."
+
+[[site]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+subject = "project"
+messages = ["Chat target has no project bound — not sending", "The daemon connection has no project route for this prompt", "The prompt target changed before submission; select the project again", "The selected session does not match the selected project; prompt not sent"]
+disposition = "data-state"
+rule = "Prompt submission has no usable project route or lost its project before submit; this reports missing or changed target state and does not require a pre-existing session."
+
+[[site]]
+path = "crates/codegg-tui/src/app/prompt_turn.rs"
+symbol = "send_prompt_with_target"
+subject = "project"
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
+disposition = "data-state"
+rule = "The action is awaiting project resolution or lacks a selected, unambiguous project/checkout; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
 [[site]]
 path = "crates/codegg-tui/src/commands/chat.rs"
 symbol = "show_chat"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
@@ -815,7 +839,7 @@ rule = "Opening the project tab was refused because the bounded project-tab coll
 path = "crates/codegg-tui/src/commands/observe.rs"
 symbol = "dispatch_observe"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
@@ -831,7 +855,7 @@ rule = "Opening the project tab was refused because the bounded project-tab coll
 path = "crates/codegg-tui/src/commands/presence.rs"
 symbol = "resolve_collaborator_project"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
@@ -847,7 +871,7 @@ rule = "Opening the project tab was refused because the bounded project-tab coll
 path = "crates/codegg-tui/src/commands/session_seam.rs"
 symbol = "start_pending_session_create"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
@@ -863,7 +887,7 @@ rule = "Opening the project tab was refused because the bounded project-tab coll
 path = "crates/codegg-tui/src/commands/session_seam.rs"
 symbol = "with_session"
 subject = "project"
-messages = ["The attached session is not bound to the selected project and workspace"]
+messages = ["The attached session is not bound to the selected project and checkout"]
 disposition = "data-state"
 rule = "The attached session is not bound to the selected project and workspace; the WebSocket attach path refuses from binding state rather than creating a session on demand."
 
@@ -871,7 +895,7 @@ rule = "The attached session is not bound to the selected project and workspace;
 path = "crates/codegg-tui/src/commands/session_seam.rs"
 symbol = "with_session"
 subject = "session"
-messages = ["The attached session is not bound to the selected project and workspace"]
+messages = ["The attached session is not bound to the selected project and checkout"]
 disposition = "data-state"
 rule = "The attached session is not bound to the selected project and workspace; the WebSocket attach path refuses from binding state rather than creating a session on demand."
 
@@ -879,7 +903,7 @@ rule = "The attached session is not bound to the selected project and workspace;
 path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "start_activate_session"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
@@ -911,7 +935,7 @@ rule = "Removed: captured-task confirmation now reports tab capacity through syn
 path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "open_task_sheet_for_prompt"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
@@ -927,7 +951,7 @@ rule = "Opening the project tab was refused because the bounded project-tab coll
 path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "open_task_view"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 
@@ -943,7 +967,7 @@ rule = "Opening the project tab was refused because the bounded project-tab coll
 path = "crates/codegg-tui/src/commands/work_orders.rs"
 symbol = "start_tasks_command"
 subject = "project"
-messages = ["A Workspace project lookup is still awaiting completion.", "No project selected; choose a project first.", "No unambiguous registered workspace and root are available for this project."]
+messages = ["No project selected; choose a project first.", "No unambiguous registered checkout and root are available for this project.", "Project lookup is still awaiting completion."]
 disposition = "data-state"
 rule = "The action is awaiting Workspace resolution or lacks a selected, unambiguous project/root; an in-progress lookup preserves its continuation and is data-state, not tab capacity."
 

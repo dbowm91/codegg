@@ -18,7 +18,7 @@ impl App {
     ) -> Result<crate::app::state::ProjectExecutionContext, String> {
         if self.dialog_state.session_activation_request.is_loading() {
             return Err(
-                "session workspace is being resolved; wait before starting new work".into(),
+                "The session's project and checkout are still being resolved; wait before starting new work".into(),
             );
         }
         crate::app::state::resolve_active_execution_context(&self.project_tabs)
