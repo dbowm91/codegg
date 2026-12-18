@@ -366,6 +366,8 @@ message, newest last. `/logs` shows the same records after the daemon log tail. 
 in the running TUI — 50 records, most recent kept — so it starts empty when the TUI starts and is
 never written to disk.
 
+While you are attached to one session, an agent question, stop, failure or subagent stop in another session shows a toast naming the class and the origin's project and session (for example `Agent question: Project / Session`); it never switches the session you are viewing, and your own session's event is not duplicated as a crossing toast. Set `notifications.cross_session` to `false` to suppress these toasts; it defaults to `true`, is read when each notification arrives, and nothing is replayed when you turn it back on.
+
 ## Prompt queue
 
 Open `/queue` to manage prompts submitted while a turn is running. Use `j` and `k` to move, `a` to add, `e` to edit, `[` and `]` to reorder, `d` to delete, and `s` to send a selected prompt to the running turn when possible. If no turn is running, the prompt remains queued for the next turn.
@@ -1294,6 +1296,8 @@ Use `/theme` to choose a theme. Theme files and customization are described in [
 - [Daemon](daemon.md)
 
 ## Source verification
+
+Checked 2026-12-18 the cross-session notification wording and the `notifications.cross_session` default against `crates/codegg-tui/src/app/mod.rs::{apply_config_notifications,apply_core_event}`, `crates/codegg-config/src/schema.rs::NotificationConfig`, and `src/core/attention.rs`.
 
 Checked 2026-12-18 the command-output and prompt-affordance notification wording against
 `crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`,

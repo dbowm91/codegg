@@ -358,7 +358,7 @@ connection projection.
 
 ### CoreEvent (`core.rs:4162`)
 
-Tagged enum with 92 variants. Major groups:
+Tagged enum (variant count in [overview.md](overview.md#verified-counts)). Major groups:
 
 **Snapshot (6)**: `SnapshotSession`, `SnapshotWorkspace`, `SnapshotModels`,
 `AssetRefreshCompleted`, `ConnectionRotated`, `ConnectionStateChanged`
@@ -427,6 +427,8 @@ see `architecture/agent.md`
 **Work Order (4)**: `WorkOrderChanged`, `WorkOrderLaneChanged`,
 `WorkOrderOccurrenceChanged`, `WorkOrderTriggerChanged`
 
+**Attention (1)**: `AttentionNotification` (identity, four-class `AttentionClass` and bounded label; raw live-only — see below)
+
 **Background Job (1)**: `BackgroundJobCompleted`
 
 **User Prompt Queue (1)**: `UserPromptQueue`
@@ -450,6 +452,15 @@ The daemon bridge (`src/core/daemon_bootstrap.rs::workspace_id_for_file_changed_
 resolves a tool-driven change against the daemon's registered workspaces and
 leaves the identity unset when the changed path is not under one, so an
 unregistered change is refused rather than broadcast.
+
+`AttentionNotification` carries `session_id`, `project_id`, `class` and a
+bounded label, never transcript, question, tool or error content. Its class is
+the closed snake_case enum `AttentionClass`: `agent_question`, `agent_stopped`,
+`agent_failed`, `subagent_stopped`. The daemon publishes it live from
+classified source events; `event_matches_raw_filter` admits it to any non-empty
+connection subscription filter regardless of subscribed session, while
+`event_matches_filter` and replay return it to none; it is not persisted and
+has no projection mapping.
 
 ### TuiMessage (`tui.rs:19`)
 
@@ -791,6 +802,19 @@ uncertain retries and uses `DocumentStatusGet` only for observer metadata;
 status revision changes require an explicit authoritative snapshot request.
 
 ## Source verification
+
+Verified 2026-12-18 the additive `CoreEvent::AttentionNotification` variant,
+the four-name `AttentionClass` enum, and the raw live-only filter contract
+against `crates/codegg-protocol/src/core.rs::{AttentionClass,CoreEvent}`,
+`src/core/attention.rs::attention_source`,
+`src/core/event_log.rs::{event_matches_filter,event_matches_raw_filter}`,
+`src/core/mod.rs::{core_event_type,core_event_metadata}`,
+`crates/codegg-core/src/projection_replay/safe_publication.rs`,
+`crates/codegg-core/src/projection_replay/publication.rs`, and the tests
+`attention_notification_round_trips_with_only_identity_class_and_label`,
+`attention_notifications_are_raw_live_only_and_never_persisted`,
+`attention_notification_is_internal_and_requires_a_session_origin`, and
+`attention_notification_has_no_projection_mapping`.
 
 Verified 2026-10-23 against `crates/codegg-protocol/src/lib.rs`,
 `core.rs`, `frames.rs`, `tui.rs`, `document.rs`, `human_shell.rs`,

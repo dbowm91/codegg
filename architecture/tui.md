@@ -2321,6 +2321,32 @@ its condition: guidance, key and usage tails are removed, except value enumerati
 stderr, or combined`; `Use the task id so the address is exact`) and the documented `/doctor`
 diagnostic pointer.
 
+Cross-session attention is one recorded `alert` site:
+`apply_core_event` in `crates/codegg-tui/src/app/mod.rs` renders a warning
+toast `"{class phrase}: {label}"` and never switches sessions. The
+daemon-owned forwarder (`src/core/attention.rs`, started beside
+`start_event_bridge` with its `EventLog` subscription created before spawn)
+maps live `QuestionPending` to `agent_question`, `TurnFailed` to
+`agent_failed`, `TurnCompleted` with stop reason `error` to `agent_failed`
+and every other completion to `agent_stopped`, and
+`SubagentCompleted`/`SubagentFailed` to `subagent_stopped`; it ignores its
+own attention events and unclassified events. The additive
+`CoreEvent::AttentionNotification { session_id, project_id, class, label }`
+carries identity, class and a single-line control-free label bounded to 80
+characters (project display name or bounded project-id fallback, `/`, session
+title or bounded id fallback); it never carries error text, question text, tool
+arguments or output. Delivery is raw and live-only: `event_matches_raw_filter`
+admits the event to any non-empty connection subscription filter, while
+`event_matches_filter` and replay exclude it; it is neither persisted in
+SQLite nor mapped into the projection. The receiving frontend skips the event
+when its session id is the active session (the origin's own dialog/status path
+handles it once) and when `notifications.cross_session` is false; the gate
+defaults to true, is stored on `App::cross_session_notifications` and
+refreshed on every config reload, and is read when the event arrives, so
+nothing is queued or replayed when it is later enabled. A burst from one origin
+collapses to one live toast via the message+callsite dedupe while every
+occurrence remains in history.
+
 The retained history is one body with two views.
  `/logs` shows the daemon log tail followed by the
 notifications; `/toast` shows the notifications alone. `App::open_logs_window` takes a
@@ -9510,6 +9536,20 @@ does not add editor widgets, keybindings, or a second TUI text buffer.
 - [session.md](session.md) — Session storage
 
 ## Source verification
+
+Checked 2026-12-18 the WP-D cross-session attention contract against
+`crates/codegg-protocol/src/core.rs::{AttentionClass,CoreEvent::AttentionNotification}`,
+`src/core/attention.rs::{attention_source,compose_attention_label,CoreDaemon::start_attention_forwarder}`,
+`src/core/event_log.rs::{event_matches_filter,event_matches_raw_filter,should_persist}`,
+`crates/codegg-config/src/schema.rs::NotificationConfig::cross_session`,
+`crates/codegg-tui/src/app/mod.rs::{apply_config_notifications,apply_core_event}`,
+and the tests `attention_notification_renders_origin_label_and_never_switches_session`,
+`attention_notification_for_the_active_session_does_not_double_render`,
+`cross_session_gate_off_suppresses_attention_and_does_not_queue_it`,
+`attention_notification_reaches_foreign_live_subscriber_without_replay`,
+`attention_notifications_are_raw_live_only_and_never_persisted`,
+`attention_notification_has_no_projection_mapping`, and
+`crossing_attention_toast_renders_class_phrase_and_origin_label`.
 
 Checked 2026-12-18 the WP-C notification-surface contract against
 `crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`

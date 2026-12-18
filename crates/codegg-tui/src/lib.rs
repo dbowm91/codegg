@@ -1258,6 +1258,7 @@ mod async_cmd_tests {
         apply_sessions_reloaded, apply_template_session_created,
     };
     use crate::commands::tasks::{apply_task_operation_finished, apply_tasks_listed};
+    use codegg::protocol::core::AttentionClass;
     use codegg::protocol::core::CoreEvent;
     use std::collections::HashMap;
 
@@ -3417,6 +3418,179 @@ mod async_cmd_tests {
             project_id: "p1".into(),
         });
         assert!(!changed);
+        assert_eq!(app.session_state.session_status, SessionStatus::Working);
+    }
+
+    fn attention_event(session_id: &str, class: AttentionClass, label: &str) -> CoreEvent {
+        CoreEvent::AttentionNotification {
+            session_id: session_id.into(),
+            project_id: "project-beta".into(),
+            class,
+            label: label.into(),
+        }
+    }
+
+    fn attention_toast_messages(app: &App) -> Vec<String> {
+        app.messages_state
+            .toasts
+            .iter()
+            .map(|toast| toast.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn attention_notification_renders_origin_label_and_never_switches_session() {
+        for (class, phrase) in [
+            (AttentionClass::AgentQuestion, "Agent question"),
+            (AttentionClass::AgentStopped, "Agent stopped"),
+            (AttentionClass::AgentFailed, "Agent failed"),
+            (AttentionClass::SubagentStopped, "Subagent stopped"),
+        ] {
+            let mut app = make_test_app();
+            app.session_state.session = Some(test_session());
+            let changed = app.apply_core_event(attention_event(
+                "foreign-session",
+                class,
+                "Beta Project / Beta Session",
+            ));
+            assert!(changed, "{class:?} must request a redraw");
+            assert_eq!(
+                app.session_state.session.as_ref().map(|s| s.id.as_str()),
+                Some("test-session-1"),
+                "crossing attention must not switch the active session"
+            );
+            assert_eq!(
+                attention_toast_messages(&app),
+                vec![format!("{phrase}: Beta Project / Beta Session")]
+            );
+            assert_eq!(
+                app.messages_state
+                    .toasts
+                    .iter()
+                    .next()
+                    .expect("live toast")
+                    .level,
+                crate::components::toast::ToastLevel::Warning
+            );
+        }
+    }
+
+    #[test]
+    fn attention_notification_for_the_active_session_does_not_double_render() {
+        let mut app = make_test_app();
+        app.session_state.session = Some(test_session());
+        let changed = app.apply_core_event(attention_event(
+            "test-session-1",
+            AttentionClass::AgentFailed,
+            "Test Project / Test Session",
+        ));
+        assert!(!changed);
+        assert!(app.messages_state.toasts.is_empty());
+        assert_eq!(app.messages_state.toasts.history_len(), 0);
+    }
+
+    #[test]
+    fn cross_session_gate_off_suppresses_attention_and_does_not_queue_it() {
+        let mut app = make_test_app();
+        assert!(app.cross_session_notifications);
+        let disabled: codegg::config::schema::Config =
+            serde_json::from_str(r#"{"notifications":{"cross_session":false}}"#)
+                .expect("disabled config parses");
+        app.apply_config_notifications(&disabled);
+        assert!(!app.cross_session_notifications);
+        assert!(!app.apply_core_event(attention_event(
+            "foreign-session",
+            AttentionClass::AgentQuestion,
+            "Beta Project / Beta Session",
+        )));
+        assert!(app.messages_state.toasts.is_empty());
+        assert_eq!(app.messages_state.toasts.history_len(), 0);
+
+        app.apply_config_notifications(&codegg::config::schema::Config::default());
+        assert!(app.cross_session_notifications);
+        assert!(
+            app.messages_state.toasts.is_empty(),
+            "enabling the gate later must not replay suppressed attention"
+        );
+        assert!(app.apply_core_event(attention_event(
+            "foreign-session",
+            AttentionClass::AgentQuestion,
+            "Beta Project / Beta Session",
+        )));
+        assert_eq!(app.messages_state.toasts.len(), 1);
+    }
+
+    #[test]
+    fn cross_session_gate_reads_config_defaulting_to_on() {
+        let mut app = make_test_app();
+        app.apply_config_notifications(&codegg::config::schema::Config::default());
+        assert!(app.cross_session_notifications);
+        let disabled: codegg::config::schema::Config =
+            serde_json::from_str(r#"{"notifications":{"cross_session":false}}"#)
+                .expect("config parses");
+        app.apply_config_notifications(&disabled);
+        assert!(!app.cross_session_notifications);
+        let enabled: codegg::config::schema::Config =
+            serde_json::from_str(r#"{"notifications":{"cross_session":true}}"#)
+                .expect("config parses");
+        app.apply_config_notifications(&enabled);
+        assert!(app.cross_session_notifications);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn app_with_config_initializes_cross_session_gate() {
+        let mut disabled = codegg::config::schema::Config::default();
+        disabled.notifications = Some(codegg::config::schema::NotificationConfig {
+            cross_session: Some(false),
+            ..Default::default()
+        });
+        let app = App::with_config("/tmp".into(), Some(&disabled));
+        assert!(!app.cross_session_notifications);
+        let app = App::with_config(
+            "/tmp".into(),
+            Some(&codegg::config::schema::Config::default()),
+        );
+        assert!(app.cross_session_notifications);
+    }
+
+    #[test]
+    fn attention_burst_collapses_to_one_live_toast_and_keeps_history() {
+        let mut app = make_test_app();
+        for _ in 0..3 {
+            assert!(app.apply_core_event(attention_event(
+                "foreign-session",
+                AttentionClass::AgentStopped,
+                "Beta Project / Beta Session",
+            )));
+        }
+        assert_eq!(
+            app.messages_state.toasts.len(),
+            1,
+            "same class and origin must occupy one live toast"
+        );
+        assert_eq!(
+            app.messages_state.toasts.history_len(),
+            3,
+            "every occurrence must remain in history"
+        );
+        assert_eq!(
+            attention_toast_messages(&app),
+            vec!["Agent stopped: Beta Project / Beta Session"]
+        );
+    }
+
+    #[test]
+    fn attention_notification_does_not_rearm_the_working_watchdog() {
+        let mut app = make_test_app();
+        app.session_state.session_status = SessionStatus::Working;
+        let before = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        app.session_state.working_since = Some(before);
+        assert!(app.apply_core_event(attention_event(
+            "foreign-session",
+            AttentionClass::AgentQuestion,
+            "Beta Project / Beta Session",
+        )));
+        assert_eq!(app.session_state.working_since, Some(before));
         assert_eq!(app.session_state.session_status, SessionStatus::Working);
     }
 

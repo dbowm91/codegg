@@ -5096,6 +5096,16 @@ pub struct TurnUsage {
     pub availability: UsageAvailability,
 }
 
+/// Closed class of a content-free cross-session attention notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionClass {
+    AgentQuestion,
+    AgentStopped,
+    AgentFailed,
+    SubagentStopped,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -5928,6 +5938,16 @@ pub enum CoreEvent {
         status: String,
         summary: String,
     },
+    /// A content-free attention signal for another frontend.
+    ///
+    /// Delivery is live-only and carries identity, class and a bounded
+    /// origin label — never message, transcript, tool or error content.
+    AttentionNotification {
+        session_id: String,
+        project_id: String,
+        class: AttentionClass,
+        label: String,
+    },
 }
 
 #[cfg(test)]
@@ -5943,6 +5963,55 @@ mod tests {
     #[test]
     fn protocol_version_is_set() {
         assert_eq!(PROTOCOL_VERSION, 2);
+    }
+
+    #[test]
+    fn attention_class_serializes_to_the_closed_four_names() {
+        for (class, expected) in [
+            (AttentionClass::AgentQuestion, "agent_question"),
+            (AttentionClass::AgentStopped, "agent_stopped"),
+            (AttentionClass::AgentFailed, "agent_failed"),
+            (AttentionClass::SubagentStopped, "subagent_stopped"),
+        ] {
+            let encoded = serde_json::to_value(class).expect("class encodes");
+            assert_eq!(encoded, serde_json::Value::String(expected.to_string()));
+        }
+    }
+
+    #[test]
+    fn attention_notification_round_trips_with_only_identity_class_and_label() {
+        let event = CoreEvent::AttentionNotification {
+            session_id: "session-beta".to_owned(),
+            project_id: "project-beta".to_owned(),
+            class: AttentionClass::AgentQuestion,
+            label: "Beta Project / Beta Session".to_owned(),
+        };
+        let encoded = serde_json::to_value(&event).expect("event encodes");
+        let object = encoded.as_object().expect("encoded event is an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["class", "label", "project_id", "session_id", "type"]);
+        assert_eq!(encoded["type"], "attention_notification");
+        assert_eq!(encoded["session_id"], "session-beta");
+        assert_eq!(encoded["project_id"], "project-beta");
+        assert_eq!(encoded["class"], "agent_question");
+        assert_eq!(encoded["label"], "Beta Project / Beta Session");
+
+        let decoded: CoreEvent = serde_json::from_value(encoded).expect("event decodes");
+        match decoded {
+            CoreEvent::AttentionNotification {
+                session_id,
+                project_id,
+                class,
+                label,
+            } => {
+                assert_eq!(session_id, "session-beta");
+                assert_eq!(project_id, "project-beta");
+                assert_eq!(class, AttentionClass::AgentQuestion);
+                assert_eq!(label, "Beta Project / Beta Session");
+            }
+            other => panic!("expected AttentionNotification, got {other:?}"),
+        }
     }
 
     #[test]

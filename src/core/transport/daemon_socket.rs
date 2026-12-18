@@ -2081,6 +2081,244 @@ mod tests {
         assert!(!event_matches_filter(&filter, &ev_global));
     }
 
+    async fn spawn_forwarder_for_filter(
+        rx: broadcast::Receiver<EventEnvelope<CoreEvent>>,
+        filter: Option<EventFilter>,
+    ) -> (
+        tokio::net::UnixStream,
+        CancellationToken,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (writer_stream, peer_stream) = tokio::net::UnixStream::pair().expect("socket pair");
+        let (_, writer_half) = tokio::io::split(Box::new(writer_stream) as BoxCoreSocketIo);
+        let writer = Arc::new(Mutex::new(writer_half));
+        let filters = Arc::new(RwLock::new(filter.into_iter().collect::<Vec<_>>()));
+        let cancellation = CancellationToken::new();
+        let handle = tokio::spawn(forward_events(rx, writer, filters, cancellation.clone()));
+        (peer_stream, cancellation, handle)
+    }
+
+    async fn collect_forwarded_frames(
+        reader: &mut tokio::io::BufReader<tokio::net::UnixStream>,
+        idle: Duration,
+    ) -> Vec<CoreEvent> {
+        use tokio::io::AsyncBufReadExt;
+
+        let mut events = Vec::new();
+        loop {
+            let mut line = String::new();
+            match tokio::time::timeout(idle, reader.read_line(&mut line)).await {
+                Ok(Ok(0)) => break,
+                Ok(Ok(_)) => {
+                    if let Ok(CoreFrame::Event(envelope)) =
+                        serde_json::from_str::<CoreFrame>(line.trim())
+                    {
+                        events.push(envelope.payload);
+                    }
+                }
+                Ok(Err(_)) => break,
+                Err(_) => break,
+            }
+        }
+        events
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn attention_notification_reaches_foreign_live_subscriber_without_replay() {
+        use crate::core::daemon::CoreDaemon;
+        use crate::core::event_log::EventFilter;
+        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+        use std::str::FromStr;
+
+        let url = format!(
+            "file:attention_socket_{}?mode=memory&cache=shared",
+            uuid::Uuid::new_v4().simple()
+        );
+        let opts = SqliteConnectOptions::from_str(&url)
+            .expect("valid sqlite options")
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(opts)
+            .await
+            .expect("connect in-memory sqlite");
+        crate::session::schema::migrate(&pool)
+            .await
+            .expect("migrate");
+        let now = chrono::Utc::now().timestamp_millis();
+        sqlx::query(
+            "INSERT INTO project (id, worktree, sandboxes, time_created, time_updated) \
+             VALUES ('project-beta', '/tmp/beta', '[]', ?, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("project row");
+        sqlx::query(
+            "INSERT INTO logical_project (id, display_name, lifecycle, time_created, time_updated) \
+             VALUES ('project-beta', 'Beta Project', 'active', ?, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("logical project row");
+        sqlx::query(
+            "INSERT INTO session (id, project_id, slug, directory, title, version, time_created, time_updated) \
+             VALUES ('session-beta', 'project-beta', 'beta', '/tmp/beta', 'Beta Session', '1', ?, ?)",
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .expect("session row");
+
+        let daemon = Arc::new(CoreDaemon::new(Some(pool), None, None));
+        daemon.start_attention_forwarder();
+        let filter_alpha = EventFilter {
+            session_id: Some("session-alpha".into()),
+            client_id: None,
+            include_global: true,
+        };
+        let filter_beta = EventFilter {
+            session_id: Some("session-beta".into()),
+            client_id: None,
+            include_global: true,
+        };
+        let (peer1, cancel1, handle1) =
+            spawn_forwarder_for_filter(daemon.event_log.subscribe(), Some(filter_alpha.clone()))
+                .await;
+        let (peer2, cancel2, handle2) =
+            spawn_forwarder_for_filter(daemon.event_log.subscribe(), Some(filter_beta.clone()))
+                .await;
+
+        daemon
+            .event_log
+            .publish(
+                Some("session-beta".into()),
+                None,
+                CoreEvent::QuestionPending {
+                    id: "q-1".into(),
+                    session_id: "session-beta".into(),
+                    turn_id: None,
+                    questions: serde_json::json!([]),
+                },
+            )
+            .await;
+
+        let mut reader1 = tokio::io::BufReader::new(peer1);
+        let mut reader2 = tokio::io::BufReader::new(peer2);
+        let (events1, events2) = tokio::join!(
+            collect_forwarded_frames(&mut reader1, Duration::from_millis(250)),
+            collect_forwarded_frames(&mut reader2, Duration::from_millis(250))
+        );
+
+        assert_eq!(
+            events1.len(),
+            1,
+            "foreign subscriber must receive exactly one attention event: {events1:?}"
+        );
+        assert!(
+            matches!(
+                &events1[0],
+                CoreEvent::AttentionNotification {
+                    session_id,
+                    project_id,
+                    class,
+                    label,
+                } if session_id == "session-beta"
+                    && project_id == "project-beta"
+                    && *class == crate::protocol::core::AttentionClass::AgentQuestion
+                    && label == "Beta Project / Beta Session"
+            ),
+            "unexpected attention event: {:?}",
+            events1[0]
+        );
+        assert_eq!(
+            events2.len(),
+            2,
+            "origin session must receive its source event and the attention event: {events2:?}"
+        );
+        assert!(events2.iter().any(
+            |event| matches!(event, CoreEvent::QuestionPending { session_id, .. } if session_id == "session-beta")
+        ));
+        assert!(events2.iter().any(
+            |event| matches!(event, CoreEvent::AttentionNotification { label, .. } if label == "Beta Project / Beta Session")
+        ));
+
+        let replayed_alpha = daemon.replay_from(0, &filter_alpha).await;
+        assert!(
+            replayed_alpha
+                .iter()
+                .all(|event| !matches!(&event.payload, CoreEvent::AttentionNotification { .. })),
+            "reconnecting foreign subscriber must not get attention replay"
+        );
+        let replayed_beta = daemon.replay_from(0, &filter_beta).await;
+        assert!(
+            replayed_beta.iter().any(
+                |event| matches!(&event.payload, CoreEvent::QuestionPending { session_id, .. } if session_id == "session-beta")
+            ),
+            "origin replay must still carry its persisted source event"
+        );
+        assert!(
+            replayed_beta
+                .iter()
+                .all(|event| !matches!(&event.payload, CoreEvent::AttentionNotification { .. })),
+            "attention events are live-only and never replayed"
+        );
+
+        cancel1.cancel();
+        cancel2.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle1).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle2).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unsubscribed_connection_receives_no_attention_event() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let (event_tx, event_rx) = broadcast::channel(4);
+        let (writer_stream, peer_stream) = tokio::net::UnixStream::pair().expect("socket pair");
+        let (_, writer_half) = tokio::io::split(Box::new(writer_stream) as BoxCoreSocketIo);
+        let writer = Arc::new(Mutex::new(writer_half));
+        let filters = Arc::new(RwLock::new(Vec::<EventFilter>::new()));
+        let cancellation = CancellationToken::new();
+        let handle = tokio::spawn(forward_events(
+            event_rx,
+            Arc::clone(&writer),
+            Arc::clone(&filters),
+            cancellation.clone(),
+        ));
+
+        event_tx
+            .send(EventEnvelope {
+                protocol_version: PROTOCOL_VERSION,
+                event_seq: 9,
+                timestamp_ms: 0,
+                session_id: Some("session-beta".into()),
+                turn_id: None,
+                payload: CoreEvent::AttentionNotification {
+                    session_id: "session-beta".into(),
+                    project_id: "project-beta".into(),
+                    class: crate::protocol::core::AttentionClass::AgentQuestion,
+                    label: "Beta Project / Beta Session".into(),
+                },
+            })
+            .expect("send attention envelope");
+
+        let mut reader = BufReader::new(peer_stream);
+        let mut line = String::new();
+        let read =
+            tokio::time::timeout(Duration::from_millis(200), reader.read_line(&mut line)).await;
+        cancellation.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        assert!(
+            read.is_err(),
+            "an unsubscribed connection must not receive attention: {line:?}"
+        );
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn send_frame_reports_closed_unix_writer() {
         let (server, client) = tokio::net::UnixStream::pair().expect("UnixStream pair");

@@ -1308,6 +1308,7 @@ connections:
                 on_error: Some(false),
                 audio: None,
                 quiet_hours: None,
+                cross_session: None,
             }),
             catalog: Some(crate::schema::CatalogConfig {
                 enabled: Some(true),

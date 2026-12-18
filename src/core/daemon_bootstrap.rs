@@ -604,6 +604,7 @@ impl CoreDaemon {
     }
 
     pub fn start_event_bridge(self: &Arc<Self>) {
+        self.start_attention_forwarder();
         let daemon = Arc::clone(self);
         tokio::spawn(async move {
             let mut bus_rx = crate::bus::global::GlobalEventBus::subscribe();

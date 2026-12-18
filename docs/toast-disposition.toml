@@ -5858,6 +5858,15 @@ rule = "The message reported an ordering artifact: the catalog refresh was reque
 messages = ["\"Core client or command channel not available for refresh\""]
 
 [[site]]
+path = "crates/codegg-tui/src/app/mod.rs"
+symbol = "apply_core_event"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "A cross-session agent question, stop, failure or subagent stop arrives while another session is active; the toast carries the class and bounded origin label from a live-only, content-free attention event and never switches the active session."
+messages = ["&format!(\"{phrase}: {label}\")"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/policy.rs"
 symbol = "apply_snapshot_loaded"
 constructor = "info"

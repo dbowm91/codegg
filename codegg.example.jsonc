@@ -504,6 +504,15 @@
     "sections": ["vitals", "session", "todos"]
   },
 
+  // Cross-session attention notifications. While you are attached to one
+  // session, an agent question, stop, failure or subagent stop in another
+  // session renders a toast naming its class and origin project/session
+  // without switching the active session. Defaults to true when omitted;
+  // set to false to suppress these toasts. Read at render time.
+  "notifications": {
+    "cross_session": true
+  },
+
   "instructions": [
     "Always write tests before committing code",
     "Use meaningful commit messages"

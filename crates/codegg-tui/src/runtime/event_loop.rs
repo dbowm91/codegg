@@ -466,6 +466,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                             .as_ref()
                             .and_then(|s| s.output.clone())
                             .unwrap_or_default();
+                        app.apply_config_notifications(&config);
                         tracing::info!("Configuration changed, reloading...");
                         GlobalEventBus::publish(AppEvent::ConfigChanged);
                         app.messages_state.toasts.add(crate::components::toast::Toast::info("Configuration reloaded"));

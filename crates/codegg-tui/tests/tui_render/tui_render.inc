@@ -810,6 +810,29 @@ fn render_toasts_contain_text() {
     );
 }
 
+#[test]
+fn crossing_attention_toast_renders_class_phrase_and_origin_label() {
+    use codegg::protocol::core::{AttentionClass, CoreEvent};
+
+    let mut app = test_app();
+    assert!(app.apply_core_event(CoreEvent::AttentionNotification {
+        session_id: "foreign-session".into(),
+        project_id: "project-beta".into(),
+        class: AttentionClass::AgentQuestion,
+        label: "Beta Project / Beta Session".into(),
+    }));
+    let buf = assert_render_ok(&mut app, 100, 32);
+    let text = text_in_buffer(&buf);
+    assert!(
+        text.contains("Agent question"),
+        "crossing toast must paint its class phrase:\n{text}"
+    );
+    assert!(
+        text.contains("Beta Project / Beta Session"),
+        "crossing toast must paint its origin label:\n{text}"
+    );
+}
+
 /// A toast is a planned overlay; check its box from the rendered message row.
 fn assert_toast_shape(buffer: &Buffer, overlay: ratatui::layout::Rect, message: &str) {
     let message_y = (overlay.y..overlay.y.saturating_add(overlay.height))

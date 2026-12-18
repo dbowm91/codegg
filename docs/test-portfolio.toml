@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19589
+ceiling = 19613
 banked_on = "2026-12-18"
-banked_at = "718753179b1719db2c71ccee1d8580718a108a0f"
-reason = "S008 WP-C adds required toast-audit, prompt-affordance and InfoDialog tests; +3 functions net"
+banked_at = "52fe2c4eb955a4432a71f90e365065ed11343c69"
+reason = "S008 WP-D adds attention event, forwarder, transport, config, and TUI crossing-notification tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

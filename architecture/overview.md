@@ -716,7 +716,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | `AppEvent` variants | 61 | `crates/codegg-core/src/bus/events.rs` |
 | `CoreRequest` variants | 303 (274 struct + 29 unit) | `crates/codegg-protocol/src/core.rs` |
 | `CoreResponse` variants | 204 (203 struct + 1 unit) | `crates/codegg-protocol/src/core.rs` |
-| `CoreEvent` variants | 99 | `crates/codegg-protocol/src/core.rs` |
+| `CoreEvent` variants | 100 | `crates/codegg-protocol/src/core.rs` |
 | `ProjectionEvent` variants | 54 | `crates/codegg-protocol/src/projection/event.rs` |
 | Authorized operations | 298 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`); the exhaustive request classification is the inventory. `representative_requests()` is a test sample, not the operation set |
 | Identity newtypes | 19 | `typed_identity!` (`crates/codegg-core/src/identity.rs`) |

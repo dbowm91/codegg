@@ -22,7 +22,12 @@ struct PendingProjectionEnvelope {
 }
 
 /// Apply the event-log session and include-global filter to one event.
+///
+/// Attention notifications are live-only: they never pass the replay filter.
 pub fn event_matches_filter(filter: &EventFilter, event: &EventEnvelope<CoreEvent>) -> bool {
+    if matches!(&event.payload, CoreEvent::AttentionNotification { .. }) {
+        return false;
+    }
     match (&filter.session_id, filter.include_global) {
         (Some(sid), true) => {
             event.session_id.as_deref() == Some(sid.as_str()) || event.session_id.is_none()
@@ -34,6 +39,9 @@ pub fn event_matches_filter(filter: &EventFilter, event: &EventEnvelope<CoreEven
 
 /// Filter raw transport delivery, including its sessionless-event allowlist.
 pub fn event_matches_raw_filter(filter: &EventFilter, event: &EventEnvelope<CoreEvent>) -> bool {
+    if matches!(&event.payload, CoreEvent::AttentionNotification { .. }) {
+        return true;
+    }
     event_matches_filter(filter, event)
         && match event.session_id.as_deref() {
             Some(_) => true,
@@ -951,6 +959,62 @@ mod tests {
             !event_matches_raw_filter(&filter, &unscoped),
             "a sessionless change with no workspace identity is never broadcast"
         );
+    }
+
+    #[tokio::test]
+    async fn attention_notifications_are_raw_live_only_and_never_persisted() {
+        let attention = CoreEvent::AttentionNotification {
+            session_id: "session-beta".into(),
+            project_id: "project-beta".into(),
+            class: crate::protocol::core::AttentionClass::AgentQuestion,
+            label: "Beta Project / Beta Session".into(),
+        };
+        assert!(!should_persist(&attention));
+
+        let log = EventLog::new(10);
+        let mut rx = log.subscribe();
+        log.publish(Some("session-beta".into()), None, attention.clone())
+            .await;
+        let envelope = rx.recv().await.expect("live attention envelope");
+        let foreign = EventFilter {
+            session_id: Some("session-alpha".into()),
+            client_id: None,
+            include_global: true,
+        };
+        let global_only = EventFilter {
+            session_id: None,
+            client_id: None,
+            include_global: false,
+        };
+        let origin = EventFilter {
+            session_id: Some("session-beta".into()),
+            client_id: None,
+            include_global: true,
+        };
+
+        assert!(event_matches_raw_filter(&foreign, &envelope));
+        assert!(event_matches_raw_filter(&global_only, &envelope));
+        assert!(!event_matches_filter(&foreign, &envelope));
+        assert!(!event_matches_filter(&global_only, &envelope));
+        assert!(!event_matches_filter(&origin, &envelope));
+        assert!(log.replay_from(0, &origin).await.is_empty());
+        assert!(log
+            .replay_ring_from_any(0, &[origin.clone(), foreign.clone()])
+            .await
+            .is_empty());
+
+        let pool = in_memory_pool().await;
+        let persistent = EventLog::new_with_pool(10, pool.clone());
+        persistent
+            .publish(Some("session-beta".into()), None, attention)
+            .await;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM core_event_log WHERE event_type = 'attention_notification'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("count query");
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]

@@ -182,6 +182,9 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         // on doubt; the event itself never carries stdout, credentials,
         // raw CI logs, or remote instructions.
         CoreEvent::BackgroundJobCompleted { .. } => SafePublicationClass::Safe,
+        // Attention notifications carry identity, class and a bounded label
+        // only, and are delivered live over raw transport — never projected.
+        CoreEvent::AttentionNotification { .. } => SafePublicationClass::Internal,
     }
 }
 
@@ -243,6 +246,7 @@ pub fn has_safe_origin(event: &CoreEvent) -> bool {
         CoreEvent::SessionControlChanged { session_id, .. } => !session_id.is_empty(),
         CoreEvent::SessionControlRequested { session_id, .. } => !session_id.is_empty(),
         CoreEvent::BackgroundJobCompleted { session_id, .. } => !session_id.is_empty(),
+        CoreEvent::AttentionNotification { session_id, .. } => !session_id.is_empty(),
         _ => false,
     }
 }
@@ -691,6 +695,12 @@ mod tests {
                 ordinal: 12,
                 recording_stopped: false,
             },
+            CoreEvent::AttentionNotification {
+                session_id: "s".into(),
+                project_id: "p".into(),
+                class: codegg_protocol::core::AttentionClass::AgentQuestion,
+                label: "Project / Session".into(),
+            },
         ];
 
         for event in &events {
@@ -707,6 +717,31 @@ mod tests {
                 event
             );
         }
+    }
+
+    #[test]
+    fn attention_notification_is_internal_and_requires_a_session_origin() {
+        let event = CoreEvent::AttentionNotification {
+            session_id: "s".into(),
+            project_id: "p".into(),
+            class: codegg_protocol::core::AttentionClass::AgentQuestion,
+            label: "Project / Session".into(),
+        };
+        assert_eq!(classify(&event), SafePublicationClass::Internal);
+        assert!(!is_persistent(classify(&event)));
+        assert_eq!(
+            visibility_for_class(classify(&event)),
+            VisibilityClass::Internal
+        );
+        assert!(has_safe_origin(&event));
+
+        let empty_origin = CoreEvent::AttentionNotification {
+            session_id: String::new(),
+            project_id: "p".into(),
+            class: codegg_protocol::core::AttentionClass::AgentFailed,
+            label: "Project / Session".into(),
+        };
+        assert!(!has_safe_origin(&empty_origin));
     }
 
     #[test]

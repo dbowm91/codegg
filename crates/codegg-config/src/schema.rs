@@ -2825,6 +2825,8 @@ pub struct NotificationConfig {
     pub on_error: Option<bool>,
     pub audio: Option<NotificationAudioConfig>,
     pub quiet_hours: Option<QuietHoursConfig>,
+    /// Whether attention notifications from other sessions are rendered.
+    pub cross_session: Option<bool>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
@@ -5339,6 +5341,33 @@ pub(crate) fn write_atomic(path: &std::path::Path, content: &str) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifications_cross_session_is_additive_and_defaults_absent() {
+        let absent: Config = serde_json::from_str("{}").expect("empty config parses");
+        assert!(absent.notifications.is_none());
+
+        let empty_block: Config =
+            serde_json::from_str(r#"{"notifications":{}}"#).expect("empty block parses");
+        assert_eq!(
+            empty_block.notifications.and_then(|n| n.cross_session),
+            None
+        );
+
+        let disabled: Config = serde_json::from_str(r#"{"notifications":{"cross_session":false}}"#)
+            .expect("cross_session false parses");
+        assert_eq!(
+            disabled.notifications.and_then(|n| n.cross_session),
+            Some(false)
+        );
+
+        let enabled: Config = serde_json::from_str(r#"{"notifications":{"cross_session":true}}"#)
+            .expect("cross_session true parses");
+        assert_eq!(
+            enabled.notifications.and_then(|n| n.cross_session),
+            Some(true)
+        );
+    }
 
     #[test]
     fn advisor_config_is_additive_and_distinct_from_tool_advisor() {

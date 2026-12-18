@@ -578,6 +578,7 @@ impl App {
                 }
                 if let Some(config_watcher) = self.config_watcher.as_ref() {
                     if let Ok(config) = config_watcher.reload_now() {
+                        self.apply_config_notifications(&config);
                         if let Some(templates) = config.templates.as_ref() {
                             let template_list: Vec<(String, SessionTemplate)> = templates
                                 .iter()

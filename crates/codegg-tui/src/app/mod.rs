@@ -554,6 +554,7 @@ pub struct App {
     pub streaming_active: bool,
     pub undo_until: Option<Instant>,
     pub notification_manager: Option<crate::components::notification::NotificationManager>,
+    pub cross_session_notifications: bool,
     pub focus_manager: crate::components::component::FocusManager,
     pub session_state_derived: codegg::session::state::TuiSessionState,
     /// Active goal for the current session, kept in sync with the goal
@@ -1058,6 +1059,11 @@ impl App {
         let loaded_shell_cfg = cfg
             .cloned()
             .or_else(|| codegg::config::schema::Config::load().ok());
+        let cross_session_notifications = loaded_shell_cfg
+            .as_ref()
+            .and_then(|config| config.notifications.as_ref())
+            .and_then(|notifications| notifications.cross_session)
+            .unwrap_or(true);
         let theme_registry = Arc::new(codegg::theme::ThemeRegistry::load_with_config(
             cfg.and_then(|c| c.theme.as_ref()),
         ));
@@ -1384,6 +1390,7 @@ impl App {
             undo_session_id: None,
             undo_until: None,
             notification_manager: None,
+            cross_session_notifications,
             focus_manager,
             streaming_active: false,
             session_state_derived: codegg::session::state::TuiSessionState::default(),
@@ -1998,6 +2005,7 @@ impl App {
             undo_session_id: None,
             undo_until: None,
             notification_manager: None,
+            cross_session_notifications: true,
             focus_manager,
             streaming_active: false,
             session_state_derived: codegg::session::state::TuiSessionState::default(),
@@ -2317,12 +2325,22 @@ impl App {
     ///
     /// Returns `true` when the event changed visible state, so the caller can
     /// request a redraw.
+    pub fn apply_config_notifications(&mut self, config: &codegg::config::schema::Config) {
+        self.cross_session_notifications = config
+            .notifications
+            .as_ref()
+            .and_then(|notifications| notifications.cross_session)
+            .unwrap_or(true);
+    }
+
     pub fn apply_core_event(&mut self, event: codegg::protocol::core::CoreEvent) -> bool {
+        use codegg::protocol::core::CoreEvent as E;
         // Any turn event is proof the turn is alive, so it rearms the watchdog.
-        if matches!(self.session_state.session_status, SessionStatus::Working) {
+        if !matches!(&event, E::AttentionNotification { .. })
+            && matches!(self.session_state.session_status, SessionStatus::Working)
+        {
             self.session_state.working_since = Some(Instant::now());
         }
-        use codegg::protocol::core::CoreEvent as E;
         match event {
             E::ProjectionStreamEvent {
                 subscription_id,
@@ -2911,6 +2929,32 @@ impl App {
                 None,
                 workspace_id.as_deref(),
             ),
+            E::AttentionNotification {
+                session_id,
+                project_id: _,
+                class,
+                label,
+            } => {
+                let is_origin = self
+                    .session_state
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.id == session_id)
+                    || self.active_session_id() == Some(session_id.as_str());
+                if is_origin || !self.cross_session_notifications {
+                    return false;
+                }
+                let phrase = match class {
+                    codegg::protocol::core::AttentionClass::AgentQuestion => "Agent question",
+                    codegg::protocol::core::AttentionClass::AgentStopped => "Agent stopped",
+                    codegg::protocol::core::AttentionClass::AgentFailed => "Agent failed",
+                    codegg::protocol::core::AttentionClass::SubagentStopped => "Subagent stopped",
+                };
+                self.messages_state
+                    .toasts
+                    .warning(&format!("{phrase}: {label}"));
+                true
+            }
             _ => false,
         }
     }
@@ -7694,6 +7738,7 @@ impl App {
     pub(crate) fn new_session(&mut self) {
         if let Some(config_watcher) = self.config_watcher.as_ref() {
             if let Ok(config) = config_watcher.reload_now() {
+                self.apply_config_notifications(&config);
                 if let Some(templates) = config.templates.as_ref() {
                     if !templates.is_empty() {
                         self.open_dialog(Dialog::Template);

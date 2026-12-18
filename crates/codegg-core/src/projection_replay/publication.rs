@@ -1167,4 +1167,22 @@ mod tests {
             .expect("a ModelSelected projection event");
         assert_eq!(published, "anthropic/claude");
     }
+
+    #[test]
+    fn attention_notification_has_no_projection_mapping() {
+        let envelope = EventEnvelope {
+            protocol_version: 1,
+            event_seq: 13,
+            timestamp_ms: 1_700_000_000_003,
+            session_id: Some("session-beta".into()),
+            turn_id: None,
+            payload: CoreEvent::AttentionNotification {
+                session_id: "session-beta".into(),
+                project_id: "project-beta".into(),
+                class: codegg_protocol::core::AttentionClass::AgentQuestion,
+                label: "Beta Project / Beta Session".into(),
+            },
+        };
+        assert!(projection_events_from_core(&envelope).is_empty());
+    }
 }

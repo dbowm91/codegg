@@ -9,6 +9,7 @@ use crate::protocol::core::{
     SnippetImportReportDto, SnippetUpsertDto, PROTOCOL_VERSION,
 };
 
+pub mod attention;
 pub mod checkout_mediation;
 pub mod client_registry;
 pub mod daemon;
@@ -566,6 +567,7 @@ pub(crate) fn core_event_metadata(
         // The published plan is session-scoped, so the event
         // log attributes it to the session that owns it.
         CoreEvent::WorkPlanUpdated { session_id, .. } => (Some(session_id.clone()), None),
+        CoreEvent::AttentionNotification { session_id, .. } => (Some(session_id.clone()), None),
         CoreEvent::PluginUiEffect { envelope } => (envelope.session_id.clone(), None),
         CoreEvent::ToolProgramCompleted { session_id, .. }
         | CoreEvent::ToolProgramFailed { session_id, .. }
@@ -699,6 +701,7 @@ pub fn core_event_type(event: &crate::protocol::core::CoreEvent) -> &'static str
         CoreEvent::ToolProgramFailed { .. } => "tool_program_failed",
         CoreEvent::ToolProgramUpdated { .. } => "tool_program_updated",
         CoreEvent::BackgroundJobCompleted { .. } => "background_job_completed",
+        CoreEvent::AttentionNotification { .. } => "attention_notification",
         CoreEvent::Error { .. } => "error",
         _ => "other",
     }
