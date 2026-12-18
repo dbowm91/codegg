@@ -314,6 +314,8 @@ pub const UNREADABLE_SPELLINGS: &[&str] = &[
     "PgDn",
     "Backspace",
     "⌫",
+    "Delete",
+    "⇧Delete",
     "[",
     "]",
 ];

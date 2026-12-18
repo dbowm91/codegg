@@ -353,7 +353,7 @@ fn panel_hints() -> Vec<(&'static str, String, bool)> {
 /// "a verb disappeared", and a surface that stops advertising is a failure.
 const RECORDED: &[(&str, &str)] = &[
     ("Tree", "j/k move · e expand · f fork · enter select"),
-    ("Files", "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · n new file · d new dir · r rename · u undo · ⇧U redo · ^r refresh · q/⇧Q close"),
+    ("Files", "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · n new file · d new dir · r rename · u undo · ⇧U redo · ⇧D duplicate · ⇧C copy name · ⇧P paste · Delete trash · ⇧Delete delete permanently · ^r refresh · q/⇧Q close"),
     ("Agents", "a new · q close"),
     ("Theme", "j/k navigate · enter apply"),
     ("Mcp", "j/k move · enter actions"),
