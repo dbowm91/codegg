@@ -267,6 +267,16 @@ pub enum TuiCommand {
         result: Option<codegg::protocol::workspace_files::WorkspaceFileMutationResultDto>,
         error: Option<String>,
     },
+    /// Completion of a daemon-owned workspace change projection read.
+    /// Carries the generation and workspace key the request was issued for,
+    /// so a stale answer or one for a workspace the user has left is dropped.
+    WorkspaceChangesLoaded {
+        generation: u64,
+        project_id: String,
+        workspace_id: String,
+        result: Option<codegg::protocol::git::GitWorkspaceChangesDto>,
+        error: Option<String>,
+    },
     /// Completion of an change-review accept. Carries the request id
     /// and review generation so a completion for a rejected or superseded
     /// review is discarded. `error` carries the daemon's own refusal text

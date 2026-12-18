@@ -48,6 +48,10 @@ pub struct Theme {
     pub secondary: Color,
     pub success: Color,
     pub warning: Color,
+    /// Foreground for uncommitted-change highlights in the files panel and
+    /// editor gutter. Projected from the semantic theme's `diff.modified`;
+    /// legacy palettes derive it from their warning amber.
+    pub changed: Color,
     pub error: Color,
     pub muted: Color,
     pub border: Color,
@@ -116,6 +120,7 @@ impl ThemeData {
             secondary: Color::Rgb(self.secondary.0, self.secondary.1, self.secondary.2),
             success: Color::Rgb(self.success.0, self.success.1, self.success.2),
             warning: Color::Rgb(self.warning.0, self.warning.1, self.warning.2),
+            changed: Color::Rgb(self.warning.0, self.warning.1, self.warning.2),
             error: Color::Rgb(self.error.0, self.error.1, self.error.2),
             muted: Color::Rgb(self.muted.0, self.muted.1, self.muted.2),
             border: Color::Rgb(self.border.0, self.border.1, self.border.2),

@@ -79,6 +79,8 @@ pub struct FileTreeView<'a> {
     pub state: &'a FileTreeState,
     pub focused: bool,
     pub theme: Arc<Theme>,
+    /// Daemon-owned uncommitted-change projection, when available.
+    pub changes: Option<&'a crate::app::state::workspace_changes::WorkspaceChangesState>,
 }
 
 /// What the pane measured while drawing itself.
@@ -325,7 +327,17 @@ impl<'a> FileTreeView<'a> {
             state,
             focused,
             theme,
+            changes: None,
         }
+    }
+
+    /// Attach the daemon-owned workspace change projection for highlighting.
+    pub fn with_changes(
+        mut self,
+        changes: &'a crate::app::state::workspace_changes::WorkspaceChangesState,
+    ) -> Self {
+        self.changes = Some(changes);
+        self
     }
 
     /// Draw the pane, returning how many rows the listing area could show.
@@ -502,11 +514,22 @@ impl<'a> FileTreeView<'a> {
         // colour is the only thing distinguishing a `.rs` from a `.md` at a
         // glance, and dropping it on the row the cursor is standing on would
         // hide it exactly when the user is deciding.
+        let changed = self.changes.is_some_and(|changes| {
+            changes.is_changed_file(&row.path) || changes.is_changed_directory(&row.path)
+        });
+        // Selection still owns the row background; the change highlight only
+        // replaces the foreground of the name cell.
         let name_style = if selected {
             Style::default()
                 .bg(theme.selection)
-                .fg(theme.foreground)
+                .fg(if changed {
+                    theme.changed
+                } else {
+                    theme.foreground
+                })
                 .add_modifier(Modifier::BOLD)
+        } else if changed {
+            icon_style.fg(theme.changed)
         } else {
             icon_style
         };
@@ -557,6 +580,7 @@ impl<'a> FileTreeView<'a> {
 mod tests {
     use super::*;
     use crate::app::state::file_tree::FileTreeState;
+    use crate::app::state::workspace_changes::WorkspaceChangesState;
     use crate::file_tree::{build_tree, TreeNodeKind};
     use crate::theme::Theme;
     use ratatui::backend::TestBackend;
@@ -954,5 +978,180 @@ mod tests {
             12,
             "a visible field is not scrolled away"
         );
+    }
+
+    fn apply_changes(state: &mut WorkspaceChangesState, files: &[(&str, &[(u32, u32)])]) {
+        use codegg_protocol::git::{
+            GitChangeKindDto, GitLineRangeDto, GitReadConsistencyDto, GitWorkspaceChangedFileDto,
+            GitWorkspaceChangesDto,
+        };
+        let key = ("project-test".to_string(), "workspace-test".to_string());
+        let generation = state
+            .begin_request(key.clone(), std::time::Instant::now())
+            .expect("no request in flight");
+        let dto = GitWorkspaceChangesDto {
+            files: files
+                .iter()
+                .map(|(path, ranges)| GitWorkspaceChangedFileDto {
+                    path: (*path).to_string(),
+                    kind: GitChangeKindDto::Modified,
+                    line_ranges: ranges
+                        .iter()
+                        .map(|(start, end)| GitLineRangeDto {
+                            start: *start,
+                            end: *end,
+                        })
+                        .collect(),
+                    line_ranges_total: ranges.len(),
+                    line_ranges_truncated: false,
+                })
+                .collect(),
+            total_files: files.len(),
+            truncated: false,
+            consistency: GitReadConsistencyDto::ImmutableGeneration,
+        };
+        assert!(state.apply_response(generation, &key, Some(dto), None));
+    }
+
+    fn changes_with(files: &[(&str, &[(u32, u32)])]) -> WorkspaceChangesState {
+        let mut state = WorkspaceChangesState::new();
+        apply_changes(&mut state, files);
+        state
+    }
+
+    fn render_buffer_with_changes(
+        state: &FileTreeState,
+        changes: Option<&WorkspaceChangesState>,
+        focused: bool,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let mut view = FileTreeView::new(state, focused, theme());
+                if let Some(changes) = changes {
+                    view = view.with_changes(changes);
+                }
+                view.render(frame, frame.area());
+            })
+            .expect("draw");
+        terminal.backend().buffer().clone()
+    }
+
+    fn find_text(buffer: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+        let chars: Vec<char> = needle.chars().collect();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                let fits = (0..chars.len()).all(|offset| {
+                    let column = usize::from(x) + offset;
+                    let Ok(column) = u16::try_from(column) else {
+                        return false;
+                    };
+                    column < buffer.area.width
+                        && buffer[(column, y)].symbol() == chars[offset].to_string()
+                });
+                if fits {
+                    return (x, y);
+                }
+            }
+        }
+        panic!("{needle:?} is not on screen");
+    }
+
+    #[test]
+    fn changed_files_and_ancestor_directories_are_highlighted_and_clean_rows_are_not() {
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(root.path().join("src")).expect("mkdir");
+        std::fs::write(root.path().join("src/lib.rs"), b"x").expect("write");
+        std::fs::write(root.path().join("README.md"), b"x").expect("write");
+        std::fs::write(root.path().join("notes.txt"), b"x").expect("write");
+        let mut state = FileTreeState {
+            visible: true,
+            ..FileTreeState::default()
+        };
+        let (generation, request_id) = state.begin_rebuild(root.path().to_path_buf());
+        state.apply_listing(
+            generation,
+            request_id,
+            root.path().to_path_buf(),
+            build_tree(root.path()),
+        );
+
+        let changes = changes_with(&[("src/lib.rs", &[(2, 2)]), ("README.md", &[(1, 1)])]);
+        let highlighted = render_buffer_with_changes(&state, Some(&changes), true, 48, 20);
+        let clean = render_buffer_with_changes(&state, None, true, 48, 20);
+        let theme = Theme::default();
+
+        let (readme_x, readme_y) = find_text(&highlighted, "README.md");
+        assert_eq!(
+            highlighted[(readme_x, readme_y)].fg,
+            theme.changed,
+            "a changed file name uses the changed token"
+        );
+        let (clean_readme_x, clean_readme_y) = find_text(&clean, "README.md");
+        assert_ne!(clean[(clean_readme_x, clean_readme_y)].fg, theme.changed);
+
+        let (src_x, src_y) = find_text(&highlighted, "src");
+        assert_eq!(
+            highlighted[(src_x, src_y)].fg,
+            theme.changed,
+            "the ancestor directory row uses the changed token"
+        );
+
+        let (notes_x, notes_y) = find_text(&highlighted, "notes.txt");
+        let (clean_notes_x, clean_notes_y) = find_text(&clean, "notes.txt");
+        assert_ne!(highlighted[(notes_x, notes_y)].fg, theme.changed);
+        assert_eq!(
+            (
+                highlighted[(notes_x, notes_y)].fg,
+                highlighted[(notes_x, notes_y)].bg,
+                highlighted[(notes_x, notes_y)].modifier,
+            ),
+            (
+                clean[(clean_notes_x, clean_notes_y)].fg,
+                clean[(clean_notes_x, clean_notes_y)].bg,
+                clean[(clean_notes_x, clean_notes_y)].modifier,
+            ),
+            "a clean file row keeps its normal style"
+        );
+
+        state.selected = Some("README.md".to_string());
+        let selected_clean = render_buffer_with_changes(&state, None, true, 48, 20);
+        let selected_changed = render_buffer_with_changes(&state, Some(&changes), true, 48, 20);
+        let (x, y) = find_text(&selected_changed, "README.md");
+        assert_eq!(selected_changed[(x, y)].fg, theme.changed);
+        assert_eq!(
+            selected_changed[(x, y)].bg,
+            theme.selection,
+            "selection keeps its background on a changed row"
+        );
+        assert!(selected_changed[(x, y)]
+            .modifier
+            .contains(ratatui::style::Modifier::BOLD));
+        let (cx, cy) = find_text(&selected_clean, "README.md");
+        assert_eq!(selected_clean[(cx, cy)].bg, theme.selection);
+        assert_ne!(selected_clean[(cx, cy)].fg, theme.changed);
+
+        let empty = changes_with(&[]);
+        let clean_projection = render_buffer_with_changes(&state, Some(&empty), true, 48, 20);
+        let clean_plain = render_buffer_with_changes(&state, None, true, 48, 20);
+        for y in 0..clean_projection.area.height {
+            for x in 0..clean_projection.area.width {
+                let projected = &clean_projection[(x, y)];
+                let plain = &clean_plain[(x, y)];
+                assert_eq!(
+                    (
+                        projected.symbol(),
+                        projected.fg,
+                        projected.bg,
+                        projected.modifier,
+                    ),
+                    (plain.symbol(), plain.fg, plain.bg, plain.modifier),
+                    "an empty projection is byte-identical to no projection at ({x}, {y})"
+                );
+            }
+        }
     }
 }

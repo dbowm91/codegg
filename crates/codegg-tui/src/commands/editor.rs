@@ -875,6 +875,7 @@ pub(crate) fn apply_editor_opened(
         .and_then(|session| session.controller().try_lsp_sync());
     start_editor_lsp_sync_settlement(app, generation);
     request_editor_semantic_tokens(app);
+    crate::commands::workspace_changes::refresh(app);
 }
 
 /// Schedule at most one existing snapshot read to settle a Pending interactive
@@ -2848,6 +2849,7 @@ pub(crate) fn apply_editor_operation_finished(
         app.editor_state.provisional_create = false;
         refresh_editor_diagnostics(app);
         request_editor_semantic_tokens(app);
+        crate::commands::workspace_changes::refresh(app);
         // A saved agent config must become visible in `/agents` without a
         // second command, or `:wq` would not do what the user asked. This is
         // the daemon-owned refresh every `/reload` already uses.

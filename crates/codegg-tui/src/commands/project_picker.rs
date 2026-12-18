@@ -148,6 +148,7 @@ pub(crate) fn switch_active_tab(app: &mut App, target_tab_id: &crate::app::state
 
     // Set the tab active
     app.project_tabs.set_active(target_tab_id);
+    app.workspace_changes_state.reset();
     let project_scope = app.active_project_id().map(str::to_string);
     app.sidebar.set_project_scope(project_scope.as_deref());
     // Project-local command discovery follows the newly active tab. This

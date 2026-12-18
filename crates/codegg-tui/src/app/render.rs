@@ -1660,9 +1660,11 @@ impl App {
         let writable = self.editor_state.is_writer();
         let busy = self.editor_state.is_busy();
         self.render_file_tree_pane(frame, tree_area);
+        let changed_lines = self.workspace_changes_state.ranges_for(&path);
         if let Some(session) = self.editor_state.session.as_mut() {
             crate::components::editor::EditorWidget {
                 path: &path,
+                changed_lines,
                 status: status.label(),
                 status_caveat: status.is_caveat(),
                 notice: notice.as_deref(),
@@ -1712,6 +1714,7 @@ impl App {
             self.ui_state.tree_focused,
             Arc::clone(&self.ui_state.theme),
         )
+        .with_changes(&self.workspace_changes_state)
         .render(frame, area);
         self.file_tree_state.set_viewport_rows(layout.viewport_rows);
     }
@@ -1729,13 +1732,17 @@ impl App {
         let authority = &self.file_tree_state;
         let revision = authority.revision;
         let build = || authority.structure();
+        let changes = &self.workspace_changes_state;
+        let changes_revision = changes.revision();
         self.focus_manager
             .with_dialog_mut::<FilesDialog, ()>(DialogType::Files, |dialog| {
                 dialog.adopt_structure(revision, &build);
+                dialog.adopt_changes(changes_revision, changes);
             });
         self.panel_host
             .with_hosted_mut::<FilesDialog, ()>(SidePanelId::Files, |dialog| {
                 dialog.adopt_structure(revision, &build);
+                dialog.adopt_changes(changes_revision, changes);
             });
     }
 

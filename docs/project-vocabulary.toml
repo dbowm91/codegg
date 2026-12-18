@@ -1219,3 +1219,53 @@ symbol = "request_workspace_file_request"
 text = "workspace_file_mutation"
 disposition = "technical"
 reason = "Registered background-task name for a daemon workspace file mutation; an internal task identifier, not display copy."
+
+
+[[literal]]
+path = "crates/codegg-tui/src/app/state/workspace_changes.rs"
+symbol = "apply_response"
+text = "workspace changes read failed"
+disposition = "technical"
+reason = "Internal fallback error stored when a daemon workspace change read fails; the workspace is the concrete checkout-scoped projection name, and the text is never shown to the user."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_changes.rs"
+symbol = "apply_loaded"
+text = "codegg::tui::workspace_changes"
+disposition = "technical"
+reason = "Tracing target module path for the daemon-owned workspace change projection; an internal diagnostic identifier, not display copy."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_changes.rs"
+symbol = "apply_loaded"
+text = "workspace change projection read failed; keeping previous projection"
+disposition = "technical"
+reason = "Internal debug log for a failed daemon workspace change projection read; names the workspace-scoped projection, not user guidance."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_changes.rs"
+symbol = "refresh_at"
+text = "the workspace change read returned another shape"
+disposition = "technical"
+reason = "Internal completion error when the daemon answers the workspace change read with another result variant; names the workspace-scoped projection read."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_changes.rs"
+symbol = "refresh_at"
+text = "unexpected daemon response; workspace changes are daemon-owned"
+disposition = "technical"
+reason = "Internal completion error for an unexpected response to the daemon-owned workspace change read; states the workspace-scoped projection authority."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_changes.rs"
+symbol = "refresh_at"
+text = "workspace-changes-{generation}"
+disposition = "technical"
+reason = "Request-id token for a daemon workspace change read; an internal identifier, not display copy."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/workspace_changes.rs"
+symbol = "refresh_at"
+text = "workspace_changes"
+disposition = "technical"
+reason = "Registered background-task name for the daemon workspace change read; an internal task identifier, not display copy."

@@ -358,6 +358,11 @@ impl App {
         let revision = self.file_tree_state.revision;
         let structure = self.file_tree_state.structure();
         dialog.adopt_structure(revision, &|| structure.clone());
+        dialog.adopt_changes(
+            self.workspace_changes_state.revision(),
+            &self.workspace_changes_state,
+        );
+        crate::commands::workspace_changes::refresh(self);
         self.focus_manager.push(Box::new(dialog));
     }
 

@@ -62,6 +62,7 @@ pub fn toggle_tree(app: &mut App) {
         app.file_tree_state.cancel_inline_edit();
         return;
     }
+    crate::commands::workspace_changes::refresh(app);
     if app.file_tree_state.rows().is_empty() {
         rebuild(app);
     }
@@ -1044,6 +1045,7 @@ pub fn apply_workspace_file_mutation(
         }
         report_workspace_file_completion(app, requested_operation.as_ref(), &result);
         rebuild(app);
+        crate::commands::workspace_changes::refresh(app);
         return;
     }
     let detail = result
@@ -1280,6 +1282,9 @@ pub fn set_focus(app: &mut App, focused: bool) {
         if let Some(session) = app.editor_state.session.as_mut() {
             session.presentation_mut().mode = crate::editor::EditorMode::Normal;
         }
+        crate::commands::workspace_changes::refresh(app);
+    } else if super::editor::is_editor_view_active(app) {
+        crate::commands::workspace_changes::refresh(app);
     }
 }
 
@@ -1742,24 +1747,46 @@ mod tests {
         app: &mut App,
         rx: &mut tokio::sync::mpsc::Receiver<crate::app::TuiCommand>,
     ) {
-        let completion = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
-            .await
-            .expect("the listing round-trip completes")
-            .expect("channel open");
-        match completion {
-            crate::app::TuiCommand::FileTreeListed {
-                request_id,
-                generation,
-                root,
-                listing,
-            } => apply_listing(app, request_id, generation, root, listing),
-            crate::app::TuiCommand::FileTreeFailed {
-                request_id,
-                generation,
-                root,
-                message,
-            } => apply_failure(app, request_id, generation, root, message),
-            other => panic!("expected a file-tree completion, got {other:?}"),
+        loop {
+            let completion = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+                .await
+                .expect("the listing round-trip completes")
+                .expect("channel open");
+            match completion {
+                crate::app::TuiCommand::WorkspaceChangesLoaded {
+                    generation,
+                    project_id,
+                    workspace_id,
+                    result,
+                    error,
+                } => crate::commands::workspace_changes::apply_loaded(
+                    app,
+                    generation,
+                    project_id,
+                    workspace_id,
+                    result,
+                    error,
+                ),
+                crate::app::TuiCommand::FileTreeListed {
+                    request_id,
+                    generation,
+                    root,
+                    listing,
+                } => {
+                    apply_listing(app, request_id, generation, root, listing);
+                    return;
+                }
+                crate::app::TuiCommand::FileTreeFailed {
+                    request_id,
+                    generation,
+                    root,
+                    message,
+                } => {
+                    apply_failure(app, request_id, generation, root, message);
+                    return;
+                }
+                other => panic!("expected a file-tree completion, got {other:?}"),
+            }
         }
     }
 
@@ -3492,19 +3519,38 @@ mod tests {
         app: &mut App,
         rx: &mut tokio::sync::mpsc::Receiver<crate::app::TuiCommand>,
     ) {
-        let completion = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
-            .await
-            .expect("the mutation round-trip completes")
-            .expect("channel open");
-        match completion {
-            crate::app::TuiCommand::WorkspaceFileMutationFinished {
-                request_id,
-                serial,
-                root,
-                result,
-                error,
-            } => apply_workspace_file_mutation(app, request_id, serial, root, result, error),
-            other => panic!("expected a workspace file completion, got {other:?}"),
+        loop {
+            let completion = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+                .await
+                .expect("the mutation round-trip completes")
+                .expect("channel open");
+            match completion {
+                crate::app::TuiCommand::WorkspaceChangesLoaded {
+                    generation,
+                    project_id,
+                    workspace_id,
+                    result,
+                    error,
+                } => crate::commands::workspace_changes::apply_loaded(
+                    app,
+                    generation,
+                    project_id,
+                    workspace_id,
+                    result,
+                    error,
+                ),
+                crate::app::TuiCommand::WorkspaceFileMutationFinished {
+                    request_id,
+                    serial,
+                    root,
+                    result,
+                    error,
+                } => {
+                    apply_workspace_file_mutation(app, request_id, serial, root, result, error);
+                    return;
+                }
+                other => panic!("expected a workspace file completion, got {other:?}"),
+            }
         }
     }
 
@@ -4211,8 +4257,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn duplicate_paste_and_delete_without_a_selection_are_no_ops() {
+    #[tokio::test]
+    async fn duplicate_paste_and_delete_without_a_selection_are_no_ops() {
         let root = tempfile::tempdir().expect("tempdir");
         let (mut app, client, _rx) = app_with_mutation_client(
             root.path(),

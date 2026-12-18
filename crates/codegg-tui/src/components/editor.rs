@@ -161,6 +161,9 @@ fn cut_group<'a>(group: &ClusterGroup<'a>, budget: usize) -> Vec<Span<'a>> {
 pub struct EditorWidget<'a> {
     /// Workspace-relative path shown in the title.
     pub path: &'a str,
+    /// Inclusive 1-based changed-line ranges from the daemon projection.
+    /// Only the numeric gutter cell of covered lines is recoloured.
+    pub changed_lines: &'a [codegg_protocol::git::GitLineRangeDto],
     /// Controller state label.
     pub status: &'a str,
     /// Whether `status` is a safety caveat (`EditorStatus::is_caveat`).
@@ -1085,14 +1088,25 @@ impl EditorWidget<'_> {
                 Some(_) => "·",
                 None => " ",
             };
-            let mut spans = vec![Span::styled(
-                format!("{number}{marker}"),
-                if is_current {
-                    current_gutter
-                } else {
-                    gutter_style
-                },
-            )];
+            let gutter_base = if is_current {
+                current_gutter
+            } else {
+                gutter_style
+            };
+            let line_number = line_index + 1;
+            let changed_line = self.changed_lines.iter().any(|range| {
+                let start = range.start.max(1) as usize;
+                let end = range.end as usize;
+                line_number >= start && line_number <= end
+            });
+            let mut spans = if changed_line {
+                vec![
+                    Span::styled(number, gutter_base.fg(theme.changed)),
+                    Span::styled(marker, gutter_base),
+                ]
+            } else {
+                vec![Span::styled(format!("{number}{marker}"), gutter_base)]
+            };
             let text_style = if is_current {
                 current_style
             } else {
@@ -3269,6 +3283,8 @@ mod tests {
         /// Owned for the same reason `lsp` is: a test seeds the store through
         /// its real API rather than hand-setting a private field.
         jumplist: crate::document_session::Jumplist,
+        /// Daemon-reported changed line ranges for the rendered path.
+        changed_lines: &'a [codegg_protocol::git::GitLineRangeDto],
     }
 
     fn defaults<'a>() -> Options<'a> {
@@ -3297,6 +3313,7 @@ mod tests {
             scope: codegg_protocol::document::DocumentScope::Workspace,
             lsp: crate::editor_lsp::EditorLspState::default(),
             jumplist: crate::document_session::Jumplist::default(),
+            changed_lines: &[],
         }
     }
 
@@ -3351,6 +3368,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 EditorWidget {
+                    changed_lines: options.changed_lines,
                     path: "src/lib.rs",
                     status: options.status,
                     status_caveat: options.status_caveat,
@@ -3435,6 +3453,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 EditorWidget {
+                    changed_lines: &[],
                     path: "src/lib.rs",
                     status: "synced",
                     status_caveat: false,
@@ -3556,6 +3575,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 EditorWidget {
+                    changed_lines: options.changed_lines,
                     path: "src/lib.rs",
                     status: options.status,
                     status_caveat: options.status_caveat,
@@ -4919,6 +4939,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 EditorWidget {
+                    changed_lines: &[],
                     path: "src/lib.rs",
                     status: options.status,
                     status_caveat: options.status_caveat,
@@ -5074,12 +5095,14 @@ mod tests {
             busy: false,
             lsp: crate::editor_lsp::EditorLspState::default(),
             jumplist: crate::document_session::Jumplist::default(),
+            changed_lines: &[],
         };
         let mut highlight = crate::editor_highlight::EditorHighlight::default();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| {
                 EditorWidget {
+                    changed_lines: &[],
                     path: "src/lib.rs",
                     status: options.status,
                     status_caveat: options.status_caveat,
@@ -5410,6 +5433,7 @@ mod tests {
             visible_lines: 5,
         };
         let mut widget = EditorWidget {
+            changed_lines: &[],
             path: "src/lib.rs",
             status: "synced",
             notice: None,
@@ -5548,6 +5572,7 @@ mod tests {
             visible_lines: 4,
         };
         let mut widget = EditorWidget {
+            changed_lines: &[],
             path: "src/lib.rs",
             status: "synced",
             notice: None,
@@ -5820,6 +5845,7 @@ mod tests {
         let completion = crate::editor_completion::EditorCompletionState::default();
         let mut highlight = crate::editor_highlight::EditorHighlight::default();
         let widget = EditorWidget {
+            changed_lines: &[],
             path: "src/lib.rs",
             status: "synced",
             notice: None,
@@ -6727,6 +6753,152 @@ mod tests {
         assert!(
             !painted.contains("ready to apply"),
             "and must not offer itself as applicable, got:\n{painted}"
+        );
+    }
+
+    #[test]
+    fn changed_line_numbers_use_the_changed_token_without_touching_text_or_clean_rows() {
+        use codegg_protocol::git::GitLineRangeDto;
+        let text = "alpha\nbeta\ngamma\ndelta";
+        let theme = Theme::default();
+        let clean = render_buffer(text, 36, 10, 0, defaults());
+        let changed_lines = [GitLineRangeDto { start: 2, end: 3 }];
+        let highlighted = render_buffer(
+            text,
+            36,
+            10,
+            0,
+            Options {
+                changed_lines: &changed_lines,
+                ..defaults()
+            },
+        );
+        let clean_rows = lines_of(&clean);
+        let highlighted_rows = lines_of(&highlighted);
+        assert_eq!(
+            highlighted_rows, clean_rows,
+            "highlighting changes no glyph, marker or column"
+        );
+        let mut highlighted_rows_seen = 0usize;
+        let mut changed_cells = 0usize;
+        for y in 0..highlighted.area.height {
+            let row = &highlighted_rows[y as usize];
+            let line = if row.contains("beta") {
+                Some(2usize)
+            } else if row.contains("gamma") {
+                Some(3usize)
+            } else if row.contains("alpha") {
+                Some(1usize)
+            } else if row.contains("delta") {
+                Some(4usize)
+            } else {
+                None
+            };
+            let mut row_has_changed_digit = false;
+            for x in 0..highlighted.area.width {
+                let before = &clean[(x, y)];
+                let after = &highlighted[(x, y)];
+                let symbol = after.symbol();
+                let differs = before.symbol() != symbol
+                    || before.fg != after.fg
+                    || before.bg != after.bg
+                    || before.modifier != after.modifier;
+                if differs {
+                    assert!(
+                        symbol.chars().all(|ch| ch.is_ascii_digit() || ch == ' '),
+                        "only gutter number cells may change, got {symbol:?} at ({x}, {y}) in {row:?}"
+                    );
+                    assert!(
+                        matches!(line, Some(2 | 3)),
+                        "only changed line rows may be styled, got {row:?}"
+                    );
+                    assert_eq!(
+                        after.fg, theme.changed,
+                        "changed line numbers use the changed token"
+                    );
+                    assert_eq!(after.bg, before.bg, "the changed line keeps its background");
+                    assert_eq!(
+                        after.modifier, before.modifier,
+                        "the changed line keeps its weight"
+                    );
+                    changed_cells += 1;
+                    if symbol.chars().any(|ch| ch.is_ascii_digit()) {
+                        row_has_changed_digit = true;
+                    }
+                }
+            }
+            if matches!(line, Some(1 | 4)) {
+                assert!(
+                    !row_has_changed_digit,
+                    "a clean line row keeps its gutter style: {row:?}"
+                );
+            }
+            if matches!(line, Some(2 | 3)) {
+                assert!(
+                    row_has_changed_digit,
+                    "a changed row highlights its line number: {row:?}"
+                );
+                highlighted_rows_seen += 1;
+            }
+        }
+        assert_eq!(highlighted_rows_seen, 2, "both changed rows are visible");
+        assert!(changed_cells > 0, "changed gutter cells carry the token");
+
+        let empty = render_buffer(
+            text,
+            36,
+            10,
+            0,
+            Options {
+                changed_lines: &[],
+                ..defaults()
+            },
+        );
+        let plain = render_buffer(text, 36, 10, 0, defaults());
+        for y in 0..empty.area.height {
+            for x in 0..empty.area.width {
+                let a = &empty[(x, y)];
+                let b = &plain[(x, y)];
+                assert_eq!(
+                    (a.symbol(), a.fg, a.bg, a.modifier),
+                    (b.symbol(), b.fg, b.bg, b.modifier),
+                    "an empty projection is byte-identical at ({x}, {y})"
+                );
+            }
+        }
+
+        let first = render_buffer(
+            text,
+            36,
+            10,
+            0,
+            Options {
+                changed_lines: &[GitLineRangeDto { start: 1, end: 1 }],
+                ..defaults()
+            },
+        );
+        let first_rows = lines_of(&first);
+        let y = first_rows
+            .iter()
+            .position(|row| row.contains("alpha"))
+            .expect("the first line row") as u16;
+        let x = (0..first.area.width)
+            .find(|x| first[(*x, y)].symbol() == "1")
+            .expect("the first line number cell");
+        assert_eq!(
+            first[(x, y)].fg,
+            theme.changed,
+            "the current line number is also highlighted when changed"
+        );
+        assert_eq!(
+            first[(x, y)].bg,
+            clean[(x, y)].bg,
+            "the gutter background stays"
+        );
+        assert_eq!(
+            first[(x, y)].modifier,
+            clean[(x, y)].modifier,
+            "the current-line gutter weight stays"
         );
     }
 }

@@ -2369,6 +2369,22 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app, request_id, generation, root, message,
             );
         }
+        TuiCommand::WorkspaceChangesLoaded {
+            generation,
+            project_id,
+            workspace_id,
+            result,
+            error,
+        } => {
+            super::super::commands::workspace_changes::apply_loaded(
+                app,
+                generation,
+                project_id,
+                workspace_id,
+                result,
+                error,
+            );
+        }
         TuiCommand::WorkspaceFileMutationFinished {
             request_id,
             serial,

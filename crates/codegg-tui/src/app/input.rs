@@ -1068,6 +1068,7 @@ impl App {
             }
             TuiMsg::FilesRefresh => {
                 crate::commands::file_tree::rebuild(self);
+                crate::commands::workspace_changes::refresh(self);
             }
             TuiMsg::FilesNewFile => {
                 crate::commands::file_tree::start_new_file(self);

@@ -784,6 +784,10 @@ pub struct App {
     /// default so the surface is unchanged until the user asks for it.
     pub file_tree_state: crate::app::state::file_tree::FileTreeState,
 
+    /// Daemon-owned uncommitted-change projection for the active workspace.
+    /// Painting in the files panel and editor gutter reads only this cache.
+    pub workspace_changes_state: crate::app::state::workspace_changes::WorkspaceChangesState,
+
     /// A pending agent change awaiting accept or reject.
     ///
     /// Closed by `Default`, so the whole TUI surface is unchanged until a user
@@ -1476,6 +1480,8 @@ impl App {
                 ..Default::default()
             },
             file_tree_state: crate::app::state::file_tree::FileTreeState::default(),
+            workspace_changes_state:
+                crate::app::state::workspace_changes::WorkspaceChangesState::default(),
             change_review_state: crate::app::state::change_review::ChangeReviewState::default(),
         };
         crate::commands::appearance::seed_session_panel_sections(
@@ -2063,6 +2069,8 @@ impl App {
             workspace_focus: crate::app::state::WorkspaceFocus::default(),
             editor_state: crate::app::state::EditorState::default(),
             file_tree_state: crate::app::state::file_tree::FileTreeState::default(),
+            workspace_changes_state:
+                crate::app::state::workspace_changes::WorkspaceChangesState::default(),
             change_review_state: crate::app::state::change_review::ChangeReviewState::default(),
         }
     }
@@ -4332,6 +4340,7 @@ impl App {
     pub fn prepare_shutdown(&mut self) {
         self.invalidate_pending_session_submit(false);
         self.change_review_state.reject();
+        self.workspace_changes_state.reset();
         // Bounded shutdown policy: signal the in-flight blocking scan
         // cooperatively (it exits at its next entry, within the examined
         // budget), drop any queued latest intent, and abort waiters. A worker
@@ -4377,6 +4386,7 @@ impl App {
     }
 
     pub fn reset_state(&mut self) {
+        self.workspace_changes_state.reset();
         self.close_space_menu();
         self.ui_state.dialog = Dialog::None;
         self.ui_state.command_mode = false;
@@ -11612,6 +11622,7 @@ impl App {
             Some(workspace_id.clone()),
             session_id,
         );
+        self.workspace_changes_state.reset();
         crate::commands::agent_trust::request_project_agent_trust_read(self);
 
         Ok(LaunchProjectContext {

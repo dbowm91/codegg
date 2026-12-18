@@ -32,6 +32,7 @@ pub mod transcript_cache;
 pub mod ui;
 pub mod view_switch;
 pub mod work_orders;
+pub mod workspace_changes;
 pub mod workspace_dashboard;
 pub mod workspace_view;
 pub mod worktree_picker;
@@ -109,6 +110,9 @@ pub use work_orders::{
     TaskSheetField, TaskViewRow, TaskViewSection, TaskViewState, TriggerSetupStatus,
     ValidatedSchedule, HUMAN_TRIGGER_REF, MAX_DELAY_SECS, MAX_REPEAT_COUNT, MAX_SECTION_ROWS,
     MAX_TASK_VIEW_ROWS, MAX_TRIGGER_BEARER_CHARS, MAX_TRIGGER_ID_CHARS,
+};
+pub use workspace_changes::{
+    WorkspaceChangedFile, WorkspaceChangesState, WORKSPACE_CHANGES_REFRESH_INTERVAL,
 };
 pub use workspace_dashboard::{
     dashboard_row_badge, WorkspaceDashboardRow, WorkspaceDashboardState, WorkspaceFocus,

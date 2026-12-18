@@ -173,6 +173,7 @@ impl App {
     pub fn switch_active_tab(&mut self, tab_id: &ProjectTabId) -> bool {
         let switched = self.project_tabs.set_active(tab_id);
         if switched {
+            self.workspace_changes_state.reset();
             self.cancel_lsp_diagnostics_stream();
             // A tab switch moves the project context out from under
             // the popup's scope binding, so the popup closes even though

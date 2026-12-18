@@ -91,6 +91,11 @@ pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
         // the daemon's ring; the panel just showed them when the user next
         // pressed something. Same tick, no timer of its own (I4).
         Some(crate::commands::interactive_terminal::TERMINAL_PULL_RENDER_INTERVAL)
+    } else if let Some(interval) = crate::commands::workspace_changes::tick_interval(app) {
+        // The change projection refreshes on the existing tick while a
+        // workspace and a surface that paints it are open; no second timer is
+        // created for it.
+        Some(interval)
     } else if crate::commands::exit_control::exit_armed(app).is_some() {
         // An armed exit confirmation is a **promise about time**: the row
         // above the input says "press ctrl+c again to exit", and it has to
@@ -527,6 +532,12 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                 // be a second cadence for one subsystem.
                 if crate::commands::interactive_terminal::service_terminal_output_pull(app)
                 {
+                    needs_render = true;
+                }
+                if crate::commands::workspace_changes::service_refresh(
+                    app,
+                    std::time::Instant::now(),
+                ) {
                     needs_render = true;
                 }
                 if app.streaming_active

@@ -718,6 +718,9 @@ pub(crate) fn focus_panel(app: &mut App) -> bool {
             .get_or_insert(app.ui_state.input_mode);
         app.park_composer_at_normal();
         load_visible_panel(app);
+        if app.panel_host.active() == crate::panels::SidePanelId::Files {
+            crate::commands::workspace_changes::refresh(app);
+        }
     }
     sync_workspace_focus(app);
     focused
@@ -733,6 +736,9 @@ pub(crate) fn blur_panel(app: &mut App) {
     app.panel_host.blur();
     restore_composer_mode_if_unfocused(app);
     sync_workspace_focus(app);
+    if super::editor::is_editor_view_active(app) {
+        crate::commands::workspace_changes::refresh(app);
+    }
 }
 
 /// Focus the panel docked at `placement` — the pointer's answer to
@@ -748,6 +754,9 @@ pub(crate) fn focus_panel_at(app: &mut App, placement: PanelPlacement) {
             .get_or_insert(app.ui_state.input_mode);
         app.park_composer_at_normal();
         load_visible_panel(app);
+        if app.panel_host.active() == crate::panels::SidePanelId::Files {
+            crate::commands::workspace_changes::refresh(app);
+        }
     }
     sync_workspace_focus(app);
 }

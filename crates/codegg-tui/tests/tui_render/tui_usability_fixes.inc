@@ -203,6 +203,7 @@ fn selected_completion_row_is_readable_on_the_selection_fill() {
         secondary: ratatui::style::Color::Rgb(26, 30, 37),
         success: ratatui::style::Color::Rgb(0, 255, 0),
         warning: ratatui::style::Color::Rgb(255, 255, 0),
+        changed: ratatui::style::Color::Rgb(255, 255, 0),
         error: ratatui::style::Color::Rgb(255, 0, 0),
         muted: ratatui::style::Color::Rgb(26, 30, 37),
         border: ratatui::style::Color::Rgb(46, 60, 73),

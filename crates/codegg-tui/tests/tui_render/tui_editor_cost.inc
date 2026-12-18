@@ -87,6 +87,7 @@ fn draw(fixture: &mut Fixture, snapshot: &DocumentSnapshot, width: u16, height: 
     terminal
         .draw(|frame| {
             EditorWidget {
+                changed_lines: &[],
                 path: "src/lib.rs",
                 status: "synced",
                 status_caveat: false,
