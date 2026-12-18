@@ -2954,6 +2954,7 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
                 project_id: String::new(),
                 operation: codegg_protocol::git::GitReadOperationDto::Status,
                 max_rows: None,
+                workspace_id: None,
             },
         },
         R::SkillCatalogueList {
@@ -3218,6 +3219,7 @@ mod tests {
                 project_id: "project-1".to_string(),
                 operation: codegg_protocol::git::GitReadOperationDto::Status,
                 max_rows: None,
+                workspace_id: None,
             },
         });
         assert_eq!(descriptor.operation, "git_read");

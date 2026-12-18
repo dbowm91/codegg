@@ -17,13 +17,15 @@
 //! Neither read emits a `CoreEvent`: a read answers the caller that asked
 //! and changes nothing.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use codegg_protocol::core::{CoreRequest, CoreResponse};
 use codegg_protocol::git::{
     GitBranchDto, GitBranchListDto, GitChangeKindDto, GitChangedFileDto, GitDiffSummaryDto,
-    GitReadConsistencyDto, GitReadOperationDto, GitReadResultDto, GitRepoStatusDto,
-    MAX_GIT_READ_ROWS,
+    GitLineRangeDto, GitReadConsistencyDto, GitReadOperationDto, GitReadResultDto,
+    GitRepoStatusDto, GitWorkspaceChangedFileDto, GitWorkspaceChangesDto,
+    MAX_GIT_CHANGED_LINE_RANGES, MAX_GIT_CHANGED_LINE_RANGES_PER_FILE, MAX_GIT_READ_ROWS,
 };
 use codegg_protocol::skill::{
     SkillCatalogueDto, SkillSourceDto, SkillSummaryDto, MAX_SKILL_CATALOGUE_ENTRIES,
@@ -57,6 +59,31 @@ impl CoreDaemon {
                 "unsupported git read request",
             ));
         };
+        // A client may narrow the row bound; it can never widen it.
+        let max_rows = request
+            .max_rows
+            .unwrap_or(MAX_GIT_READ_ROWS)
+            .min(MAX_GIT_READ_ROWS);
+        // The workspace-scoped projection resolves the named workspace from
+        // the project's own binding before the project-first fallback below:
+        // an absent, unknown or wrong-project workspace is refused rather
+        // than quietly answered from another workspace's checkout.
+        if matches!(request.operation, GitReadOperationDto::WorkspaceChanges) {
+            let Some(workspace_id) = request.workspace_id.as_deref() else {
+                return Ok(read_error(
+                    "git_read_workspace_required",
+                    "workspace changes require a workspace",
+                ));
+            };
+            let result = match self
+                .workspace_change_facts(&request.project_id, workspace_id, max_rows)
+                .await
+            {
+                Ok(result) => result,
+                Err(code) => return Ok(read_error(code, "workspace changes are unavailable")),
+            };
+            return Ok(CoreResponse::GitRead { result });
+        }
         let root = match self
             .resolve_project_repository_root(&request.project_id)
             .await
@@ -64,11 +91,6 @@ impl CoreDaemon {
             Ok(root) => root,
             Err(code) => return Ok(read_error(code, "project repository is unavailable")),
         };
-        // A client may narrow the row bound; it can never widen it.
-        let max_rows = request
-            .max_rows
-            .unwrap_or(MAX_GIT_READ_ROWS)
-            .min(MAX_GIT_READ_ROWS);
         let result = match git_read_facts(&root, request.operation, max_rows).await {
             Ok(result) => result,
             Err(code) => return Ok(read_error(code, "git facts are unavailable")),
@@ -195,6 +217,316 @@ impl CoreDaemon {
         }
         Some(workspace.canonical_root)
     }
+
+    /// Resolve the named workspace's root and the Git worktree that holds
+    /// it, from the daemon's durable project binding.
+    ///
+    /// The workspace identity comes from the request but must belong to the
+    /// named project's catalog rows. An absent, malformed, unknown or
+    /// wrong-project workspace unit is refused with a typed code and never
+    /// falls back to another workspace.
+    async fn resolve_workspace_git_root(
+        &self,
+        project_id: &str,
+        workspace_id: &str,
+    ) -> Result<(PathBuf, PathBuf), &'static str> {
+        let Some(_pool) = &self.pool else {
+            return Err("git_read_unavailable");
+        };
+        let Ok(workspace_id_parsed) = codegg_core::workspace::WorkspaceId::parse(workspace_id)
+        else {
+            return Err("git_read_not_found");
+        };
+        self.verify_project_workspace(project_id, &workspace_id_parsed)
+            .await
+            .map_err(|_| "git_read_not_found")?;
+        let Some(workspace) = self.workspaces.resolve(&workspace_id_parsed).await else {
+            return Err("git_read_not_found");
+        };
+        let workspace_root =
+            std::fs::canonicalize(&workspace.canonical_root).map_err(|_| "git_read_not_found")?;
+        if !workspace_root.is_dir() {
+            return Err("git_read_not_found");
+        }
+        // The read-only worktree helper walks ancestors of the durable
+        // workspace root; the trusted Git runner pins its cwd as the
+        // worktree, so git itself must be asked at the enclosing root.
+        let Some(git_root) = egggit::worktree::find_git_root(&workspace_root) else {
+            return Err("git_read_failed");
+        };
+        let git_root = std::fs::canonicalize(git_root).map_err(|_| "git_read_failed")?;
+        Ok((workspace_root, git_root))
+    }
+
+    /// Compute the bounded uncommitted-change projection for one named
+    /// workspace: merged working-tree status paths plus changed line
+    /// ranges, converted to workspace-root-relative paths.
+    async fn workspace_change_facts(
+        &self,
+        project_id: &str,
+        workspace_id: &str,
+        max_rows: usize,
+    ) -> Result<GitReadResultDto, &'static str> {
+        let (workspace_root, git_root) = self
+            .resolve_workspace_git_root(project_id, workspace_id)
+            .await?;
+        let workspace_rel = workspace_root
+            .strip_prefix(&git_root)
+            .map_err(|_| "git_read_failed")?
+            .to_str()
+            .ok_or("git_read_failed")?
+            .to_string();
+
+        let status_fact = egggit::status_v2::rich_repo_status(&git_root)
+            .await
+            .map_err(|_| "git_read_failed")?;
+        let status_class = status_fact.class();
+        let status = status_fact.into_value();
+
+        let lines_fact = egggit::diff::changed_line_ranges(
+            &git_root,
+            max_rows,
+            MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,
+            MAX_GIT_CHANGED_LINE_RANGES,
+        )
+        .await
+        .map_err(|_| "git_read_failed")?;
+        let lines_class = lines_fact.class();
+        let lines = lines_fact.into_value();
+
+        let mut changed: BTreeMap<String, ChangedPathEntry> = BTreeMap::new();
+        for (entries, untracked) in [
+            (&status.staged, false),
+            (&status.unstaged, false),
+            (&status.untracked, true),
+            (&status.conflicted, false),
+        ] {
+            for entry in entries {
+                let Some(relative) = workspace_relative_path(&entry.path, &workspace_rel) else {
+                    continue;
+                };
+                let kind = status_change_kind(&entry.xy_status, untracked);
+                match changed.get_mut(&relative) {
+                    Some(existing) => {
+                        if change_kind_rank(kind) > change_kind_rank(existing.kind) {
+                            existing.kind = kind;
+                        }
+                        existing.untracked |= untracked;
+                    }
+                    None => {
+                        changed.insert(
+                            relative,
+                            ChangedPathEntry {
+                                kind,
+                                untracked,
+                                line_ranges: Vec::new(),
+                                line_ranges_total: 0,
+                                line_ranges_truncated: false,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let diff_truncated = lines.truncated;
+        let mut ranges_by_path = BTreeMap::new();
+        for file in lines.files {
+            if let Some(relative) = workspace_relative_path(&file.path, &workspace_rel) {
+                ranges_by_path.insert(relative, file);
+            }
+        }
+
+        let mut ordered: Vec<(String, ChangedPathEntry)> = Vec::with_capacity(changed.len());
+        for (relative, mut entry) in changed {
+            if let Some(diff_file) = ranges_by_path.remove(&relative) {
+                entry.line_ranges = diff_file
+                    .ranges
+                    .into_iter()
+                    .map(|range| GitLineRangeDto {
+                        start: range.start,
+                        end: range.end,
+                    })
+                    .collect();
+                entry.line_ranges_total = diff_file.total_ranges;
+                entry.line_ranges_truncated = diff_file.truncated;
+            } else if entry.untracked {
+                let scan = scan_untracked_lines(&workspace_root, &relative);
+                entry.line_ranges = scan.ranges;
+                entry.line_ranges_total = scan.total;
+                entry.line_ranges_truncated = scan.truncated;
+            } else if diff_truncated && entry.kind != GitChangeKindDto::Deleted {
+                // The diff read hit its file bound before reaching this
+                // path, so its line coverage is unknown rather than empty.
+                entry.line_ranges_truncated = true;
+            }
+            ordered.push((relative, entry));
+        }
+
+        let total_files = ordered.len();
+        let files = ordered
+            .into_iter()
+            .take(max_rows)
+            .map(|(path, entry)| GitWorkspaceChangedFileDto {
+                path,
+                kind: entry.kind,
+                line_ranges: entry.line_ranges,
+                line_ranges_total: entry.line_ranges_total,
+                line_ranges_truncated: entry.line_ranges_truncated,
+            })
+            .collect();
+
+        Ok(GitReadResultDto::WorkspaceChanges(GitWorkspaceChangesDto {
+            files,
+            total_files,
+            truncated: total_files > max_rows,
+            consistency: consistency_dto(status_class.weaker(lines_class)),
+        }))
+    }
+}
+
+/// One changed path collected from working-tree status.
+struct ChangedPathEntry {
+    kind: GitChangeKindDto,
+    untracked: bool,
+    line_ranges: Vec<GitLineRangeDto>,
+    line_ranges_total: usize,
+    line_ranges_truncated: bool,
+}
+
+/// Bounded line scan result for an untracked text file.
+struct UntrackedLineScan {
+    ranges: Vec<GitLineRangeDto>,
+    total: usize,
+    truncated: bool,
+}
+
+/// Per-file byte prefix bound for an untracked text line count.
+const MAX_UNTRACKED_SCAN_BYTES: u64 = 64 * 1024;
+/// Per-file line-count bound for an untracked text line count.
+const MAX_UNTRACKED_SCAN_LINES: usize = 4096;
+
+/// Convert a repository-relative status/diff path into a
+/// workspace-relative path.
+///
+/// Paths outside the workspace are excluded, and traversal or absolute
+/// forms are refused rather than interpreted.
+fn workspace_relative_path(path: &str, workspace_rel: &str) -> Option<String> {
+    if path.is_empty() || path.starts_with('/') {
+        return None;
+    }
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    let relative = if workspace_rel.is_empty() {
+        path
+    } else {
+        path.strip_prefix(workspace_rel)?.strip_prefix('/')?
+    };
+    if relative.is_empty() {
+        return None;
+    }
+    Some(relative.to_string())
+}
+
+/// Classify one porcelain-v2 entry by its precedence among change kinds.
+fn status_change_kind(xy: &str, untracked: bool) -> GitChangeKindDto {
+    if untracked {
+        return GitChangeKindDto::Added;
+    }
+    // Unmerged entries are stored with an explicit `u` prefix and their
+    // two-character conflict code.
+    let codes: String = if xy.len() == 3 && xy.starts_with('u') {
+        xy[1..].to_string()
+    } else {
+        xy.to_string()
+    };
+    let mut chars = codes.chars();
+    let x = chars.next().unwrap_or(' ');
+    let y = chars.next().unwrap_or(' ');
+    if x == 'D' || y == 'D' {
+        GitChangeKindDto::Deleted
+    } else if x == 'R' || y == 'R' {
+        GitChangeKindDto::Renamed
+    } else if x == 'C' || y == 'C' {
+        GitChangeKindDto::Copied
+    } else if x == 'A' || y == 'A' {
+        GitChangeKindDto::Added
+    } else if x == 'M' || y == 'M' || x == 'U' || y == 'U' {
+        GitChangeKindDto::Modified
+    } else {
+        GitChangeKindDto::Other
+    }
+}
+
+/// Larger rank wins when one path carries several status entries.
+///
+/// Deleted beats renamed/copied beats modified beats added/untracked.
+fn change_kind_rank(kind: GitChangeKindDto) -> u8 {
+    match kind {
+        GitChangeKindDto::Deleted => 4,
+        GitChangeKindDto::Renamed | GitChangeKindDto::Copied => 3,
+        GitChangeKindDto::Modified => 2,
+        GitChangeKindDto::Added => 1,
+        GitChangeKindDto::Other => 0,
+    }
+}
+
+/// Read a bounded prefix of one untracked file and derive its line range.
+///
+/// Binary content (a NUL byte), oversized content or a non-regular file
+/// carries no ranges and sets truncation, so the path still highlights in
+/// the files panel without the read becoming unbounded.
+fn scan_untracked_lines(workspace_root: &Path, relative: &str) -> UntrackedLineScan {
+    let truncated = || UntrackedLineScan {
+        ranges: Vec::new(),
+        total: 0,
+        truncated: true,
+    };
+    let path = workspace_root.join(relative);
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return truncated();
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return truncated();
+    }
+    let Ok(file) = std::fs::File::open(&path) else {
+        return truncated();
+    };
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let mut prefix = file.take(MAX_UNTRACKED_SCAN_BYTES.saturating_add(1));
+    if prefix.read_to_end(&mut bytes).is_err() {
+        return truncated();
+    }
+    if bytes.len() as u64 > MAX_UNTRACKED_SCAN_BYTES || bytes.contains(&0) {
+        return truncated();
+    }
+    let mut lines = bytes.iter().filter(|byte| **byte == b'\n').count();
+    if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
+        lines += 1;
+    }
+    if lines > MAX_UNTRACKED_SCAN_LINES {
+        return truncated();
+    }
+    if lines == 0 {
+        return UntrackedLineScan {
+            ranges: Vec::new(),
+            total: 0,
+            truncated: false,
+        };
+    }
+    UntrackedLineScan {
+        ranges: vec![GitLineRangeDto {
+            start: 1,
+            end: lines as u32,
+        }],
+        total: 1,
+        truncated: false,
+    }
 }
 
 /// Read one git fact set from the read-only git fact layer.
@@ -289,6 +621,10 @@ async fn git_read_facts(
                 consistency: consistency_dto(consistency),
             }))
         }
+        // The handler intercepts this operation before the project-first
+        // root is resolved; reaching here without a workspace binding is
+        // still a typed refusal rather than a fallback.
+        GitReadOperationDto::WorkspaceChanges => Err("git_read_workspace_required"),
     }
 }
 
@@ -422,6 +758,12 @@ mod tests {
     /// project identity the read later resolves comes from the catalog's
     /// durable binding.
     async fn register_project(pool: &SqlitePool, root: &Path) -> String {
+        register_project_workspace(pool, root).await.0
+    }
+
+    /// Reconcile one workspace bound to `root` and return the project and
+    /// workspace identities the catalog bound it to.
+    async fn register_project_workspace(pool: &SqlitePool, root: &Path) -> (String, String) {
         let storage = codegg_core::project_storage::ProjectStorage::new(pool.clone());
         let workspace = codegg_core::workspace::WorkspaceRecord {
             id: codegg_core::workspace::WorkspaceId::new(),
@@ -432,11 +774,15 @@ mod tests {
             last_opened_at: Utc::now(),
             archived_at: None,
         };
+        let workspace_id = workspace.id.as_str().to_string();
         let reconciliation = storage
             .reconcile_workspace_path(&workspace, "test")
             .await
             .expect("the workspace reconciles against the catalog");
-        reconciliation.binding.project_id.as_str().to_string()
+        (
+            reconciliation.binding.project_id.as_str().to_string(),
+            workspace_id,
+        )
     }
 
     /// Ask the daemon for one git fact set and return the status facts.
@@ -449,6 +795,7 @@ mod tests {
                         project_id: project_id.to_string(),
                         operation: GitReadOperationDto::Status,
                         max_rows: None,
+                        workspace_id: None,
                     },
                 },
             ))
@@ -542,6 +889,7 @@ mod tests {
                         project_id: project_id.to_string(),
                         operation,
                         max_rows: None,
+                        workspace_id: None,
                     },
                 },
             ))
@@ -554,6 +902,7 @@ mod tests {
             GitReadResultDto::Status(status) => status.consistency,
             GitReadResultDto::Diff(diff) => diff.consistency,
             GitReadResultDto::Branches(branches) => branches.consistency,
+            GitReadResultDto::WorkspaceChanges(changes) => changes.consistency,
         }
     }
 
@@ -621,6 +970,7 @@ mod tests {
                         project_id,
                         operation: GitReadOperationDto::Diff,
                         max_rows: Some(2),
+                        workspace_id: None,
                     },
                 },
             ))
@@ -661,6 +1011,7 @@ mod tests {
                         project_id: "project-absent".to_string(),
                         operation: GitReadOperationDto::Status,
                         max_rows: None,
+                        workspace_id: None,
                     },
                 },
             ))
@@ -792,6 +1143,266 @@ mod tests {
                 .iter()
                 .all(|skill| skill.name != "stray-skill"),
             "a document outside the discovery roots is not a skill"
+        );
+    }
+
+    async fn request_workspace_changes(
+        daemon: &CoreDaemon,
+        project_id: &str,
+        workspace_id: Option<&str>,
+        max_rows: Option<usize>,
+    ) -> CoreResponse {
+        daemon
+            .handle_request(crate::core::new_request(
+                "workspace-changes".to_string(),
+                CoreRequest::GitRead {
+                    request: GitReadRequestDto {
+                        project_id: project_id.to_string(),
+                        operation: GitReadOperationDto::WorkspaceChanges,
+                        max_rows,
+                        workspace_id: workspace_id.map(str::to_string),
+                    },
+                },
+            ))
+            .await
+            .expect("the daemon answers the git read")
+    }
+
+    fn expect_workspace_changes(response: CoreResponse) -> GitWorkspaceChangesDto {
+        let CoreResponse::GitRead { result } = response else {
+            panic!("a workspace change read answers with git facts");
+        };
+        let GitReadResultDto::WorkspaceChanges(changes) = result else {
+            panic!("the workspace-changes operation answers with workspace change facts");
+        };
+        changes
+    }
+
+    #[tokio::test]
+    async fn workspace_changes_reports_uncommitted_files_and_clears_after_commit() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-changes");
+        std::fs::write(root.join("README.md"), "fixture\nsecond\n").expect("modify tracked file");
+        std::fs::write(root.join("draft.txt"), "one\ntwo\nthree\n").expect("write untracked text");
+        std::fs::write(root.join("blob.bin"), [0u8, b'b', 0]).expect("write untracked binary");
+        let mut big = vec![b'a'; 70_000];
+        big.push(b'\n');
+        std::fs::write(root.join("big.txt"), &big).expect("write oversized untracked file");
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let changes = expect_workspace_changes(
+            request_workspace_changes(&daemon, &project_id, Some(&workspace_id), None).await,
+        );
+
+        assert_eq!(
+            changes.total_files, 7,
+            "three staged, one tracked and three untracked files changed"
+        );
+        assert!(!changes.truncated);
+        assert!(
+            matches!(
+                changes.consistency,
+                GitReadConsistencyDto::ImmutableGeneration
+                    | GitReadConsistencyDto::CapturedNotCurrent
+            ),
+            "the projection carries the weakest generation-consistent class of its contributing reads, got {:?}",
+            changes.consistency
+        );
+        assert_eq!(
+            changes
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "CHANGELOG.md",
+                "NOTES.md",
+                "README.md",
+                "TODO.md",
+                "big.txt",
+                "blob.bin",
+                "draft.txt",
+            ],
+            "paths are workspace-relative and sorted, with no patch text or absolute path"
+        );
+        let find = |path: &str| {
+            changes
+                .files
+                .iter()
+                .find(|file| file.path == path)
+                .unwrap_or_else(|| panic!("{path} is listed"))
+        };
+        let readme = find("README.md");
+        assert_eq!(readme.kind, GitChangeKindDto::Modified);
+        assert_eq!(
+            readme.line_ranges,
+            vec![GitLineRangeDto { start: 2, end: 2 }]
+        );
+        assert_eq!(readme.line_ranges_total, 1);
+        assert!(!readme.line_ranges_truncated);
+        let staged = find("CHANGELOG.md");
+        assert_eq!(staged.kind, GitChangeKindDto::Added);
+        assert_eq!(
+            staged.line_ranges,
+            vec![GitLineRangeDto { start: 1, end: 1 }]
+        );
+        let draft = find("draft.txt");
+        assert_eq!(draft.kind, GitChangeKindDto::Added);
+        assert_eq!(
+            draft.line_ranges,
+            vec![GitLineRangeDto { start: 1, end: 3 }],
+            "an untracked text file reports its bounded whole-file line range"
+        );
+        assert_eq!(draft.line_ranges_total, 1);
+        assert!(!draft.line_ranges_truncated);
+        for truncated in [find("blob.bin"), find("big.txt")] {
+            assert_eq!(truncated.kind, GitChangeKindDto::Added);
+            assert!(truncated.line_ranges.is_empty());
+            assert_eq!(truncated.line_ranges_total, 0);
+            assert!(
+                truncated.line_ranges_truncated,
+                "a binary or over-bound untracked file reports its missing ranges"
+            );
+        }
+        let rendered = serde_json::to_string(&changes).expect("the projection renders");
+        assert!(
+            !rendered.contains(&root.to_string_lossy().to_string()),
+            "the response never carries an absolute daemon path"
+        );
+
+        git_fixture::run_git(&root, &["add", "-A"]);
+        git_fixture::run_git(&root, &["commit", "--quiet", "-m", "commit all changes"]);
+        let cleared = expect_workspace_changes(
+            request_workspace_changes(&daemon, &project_id, Some(&workspace_id), None).await,
+        );
+        assert_eq!(cleared.total_files, 0, "a commit clears every changed path");
+        assert!(cleared.files.is_empty());
+        assert!(!cleared.truncated);
+    }
+
+    #[tokio::test]
+    async fn workspace_changes_refuses_absent_unknown_and_wrong_project_workspaces() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-refusals");
+        let (_other_dir, other_root) = git_fixture::temp_git_repo("feature-other");
+        git_fixture::run_git(
+            &other_root,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://example.invalid/org/other.git",
+            ],
+        );
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let (other_project_id, _) = register_project_workspace(&pool, &other_root).await;
+        assert_ne!(
+            project_id, other_project_id,
+            "the fixtures are distinct projects"
+        );
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        for (project, workspace, expected) in [
+            (project_id.as_str(), None, "git_read_workspace_required"),
+            (
+                project_id.as_str(),
+                Some("workspace-unknown"),
+                "git_read_not_found",
+            ),
+            (project_id.as_str(), Some("../escape"), "git_read_not_found"),
+            (
+                other_project_id.as_str(),
+                Some(workspace_id.as_str()),
+                "git_read_not_found",
+            ),
+        ] {
+            let response = request_workspace_changes(&daemon, project, workspace, None).await;
+            let CoreResponse::Error { code, .. } = response else {
+                panic!("a missing or foreign workspace is refused, not answered");
+            };
+            assert_eq!(code, expected, "the refusal names the workspace condition");
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_changes_converts_paths_for_a_nested_workspace_and_excludes_outside_paths() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-nested");
+        git_fixture::run_git(&root, &["commit", "--quiet", "-m", "fixture base"]);
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("create nested workspace");
+        std::fs::write(nested.join("inner.txt"), "alpha\nbeta\n").expect("write inner file");
+        git_fixture::run_git(&root, &["add", "nested/inner.txt"]);
+        git_fixture::run_git(&root, &["commit", "--quiet", "-m", "nested base"]);
+
+        std::fs::write(nested.join("inner.txt"), "alpha\nbeta\ngamma\n")
+            .expect("extend inner file");
+        std::fs::write(nested.join("untracked.txt"), "new\n").expect("write nested untracked");
+        std::fs::write(root.join("outside.txt"), "outside\n").expect("write outside untracked");
+        std::fs::write(root.join("README.md"), "fixture\noutside change\n")
+            .expect("modify outside file");
+
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &nested).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let changes = expect_workspace_changes(
+            request_workspace_changes(&daemon, &project_id, Some(&workspace_id), None).await,
+        );
+        assert_eq!(
+            changes.total_files, 2,
+            "only changes inside the nested workspace are listed"
+        );
+        assert_eq!(
+            changes
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["inner.txt", "untracked.txt"],
+            "paths appear relative to the workspace root, not the repository root"
+        );
+        let inner = &changes.files[0];
+        assert_eq!(inner.kind, GitChangeKindDto::Modified);
+        assert_eq!(
+            inner.line_ranges,
+            vec![GitLineRangeDto { start: 3, end: 3 }]
+        );
+        let untracked = &changes.files[1];
+        assert_eq!(untracked.kind, GitChangeKindDto::Added);
+        assert_eq!(
+            untracked.line_ranges,
+            vec![GitLineRangeDto { start: 1, end: 1 }]
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_changes_caps_rows_and_reports_truncation() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-bounds");
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let changes = expect_workspace_changes(
+            request_workspace_changes(&daemon, &project_id, Some(&workspace_id), Some(2)).await,
+        );
+        assert_eq!(
+            changes.total_files, 3,
+            "the total describes the whole change set"
+        );
+        assert_eq!(
+            changes.files.len(),
+            2,
+            "only the requested rows are carried"
+        );
+        assert!(changes.truncated, "a shortened projection says so");
+        assert_eq!(
+            changes
+                .files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["CHANGELOG.md", "NOTES.md"]
         );
     }
 }

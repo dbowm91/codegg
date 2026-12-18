@@ -18,6 +18,13 @@ use serde::{Deserialize, Serialize};
 /// can narrow the bound but never widen it.
 pub const MAX_GIT_READ_ROWS: usize = 500;
 
+/// Maximum number of inclusive line ranges carried for one changed file.
+pub const MAX_GIT_CHANGED_LINE_RANGES_PER_FILE: usize = 256;
+
+/// Maximum number of inclusive line ranges carried across one workspace
+/// change response.
+pub const MAX_GIT_CHANGED_LINE_RANGES: usize = 4096;
+
 /// Which read-only fact set a git read asks for.
 ///
 /// The set is closed on purpose: every variant names a fact the daemon
@@ -35,6 +42,8 @@ pub enum GitReadOperationDto {
     Diff,
     /// The local branches with their upstream tracking information.
     Branches,
+    /// The bounded working-tree change projection for one named workspace.
+    WorkspaceChanges,
 }
 
 /// One read-only git request, scoped to a project.
@@ -53,6 +62,14 @@ pub struct GitReadRequestDto {
     /// daemon's cap".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rows: Option<usize>,
+    /// The workspace whose checkout the read is scoped to.
+    ///
+    /// Existing operations ignore it and keep their project-scoped
+    /// behaviour. `WorkspaceChanges` requires it: the daemon resolves the
+    /// workspace root from its durable project binding and refuses an
+    /// absent or unknown workspace rather than falling back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
 }
 
 /// The result of a git read.
@@ -69,6 +86,8 @@ pub enum GitReadResultDto {
     Diff(GitDiffSummaryDto),
     /// The repository's local branch list.
     Branches(GitBranchListDto),
+    /// The bounded working-tree change projection for the named workspace.
+    WorkspaceChanges(GitWorkspaceChangesDto),
 }
 
 /// The daemon's git revert request.
@@ -274,6 +293,50 @@ pub enum GitChangeKindDto {
     Other,
 }
 
+/// A bounded working-tree change projection for one workspace.
+///
+/// Paths are workspace-root-relative and line ranges are inclusive 1-based
+/// numbers in the current on-disk file, sorted and non-overlapping. The
+/// projection never carries patch text or absolute daemon paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitWorkspaceChangesDto {
+    /// The changed files, capped at the daemon's row bound.
+    pub files: Vec<GitWorkspaceChangedFileDto>,
+    /// How many files changed before the cap was applied.
+    pub total_files: usize,
+    /// Whether `files` was shortened by the cap.
+    pub truncated: bool,
+    /// The consistency class the read was obtained under.
+    pub consistency: GitReadConsistencyDto,
+}
+
+/// One changed file in a workspace change projection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitWorkspaceChangedFileDto {
+    /// The workspace-root-relative path of the changed file.
+    pub path: String,
+    /// What happened to the file.
+    pub kind: GitChangeKindDto,
+    /// Inclusive 1-based line ranges in the current on-disk file.
+    #[serde(default)]
+    pub line_ranges: Vec<GitLineRangeDto>,
+    /// How many line ranges there were before the cap was applied.
+    pub line_ranges_total: usize,
+    /// Whether `line_ranges` was shortened or could not be derived within
+    /// the bounded read.
+    #[serde(default)]
+    pub line_ranges_truncated: bool,
+}
+
+/// One inclusive 1-based line range in a changed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitLineRangeDto {
+    /// The first changed line, at least 1.
+    pub start: u32,
+    /// The last changed line, at least `start`.
+    pub end: u32,
+}
+
 /// A bounded list of the repository's local branches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitBranchListDto {
@@ -332,6 +395,71 @@ mod tests {
             "a client-supplied path must not survive into the request"
         );
         assert!(rendered.get("repository_root").is_none());
+        assert!(
+            rendered.get("workspace_id").is_none(),
+            "an absent workspace id stays off the wire so existing reads are unchanged"
+        );
+    }
+
+    #[test]
+    fn workspace_changes_request_round_trips_its_workspace_id() {
+        let request = GitReadRequestDto {
+            project_id: "project-1".into(),
+            operation: GitReadOperationDto::WorkspaceChanges,
+            max_rows: None,
+            workspace_id: Some("workspace-7".into()),
+        };
+        let json = serde_json::to_value(&request).expect("the request renders");
+        assert_eq!(
+            json.get("operation").and_then(|value| value.as_str()),
+            Some("workspace_changes")
+        );
+        assert_eq!(
+            json.get("workspace_id").and_then(|value| value.as_str()),
+            Some("workspace-7")
+        );
+        assert!(json.get("max_rows").is_none());
+        let decoded: GitReadRequestDto =
+            serde_json::from_value(json).expect("the request decodes back");
+        assert_eq!(decoded, request);
+    }
+
+    #[test]
+    fn workspace_changes_result_round_trips_ranges_and_flags() {
+        let result = GitReadResultDto::WorkspaceChanges(GitWorkspaceChangesDto {
+            files: vec![GitWorkspaceChangedFileDto {
+                path: "src/lib.rs".into(),
+                kind: GitChangeKindDto::Modified,
+                line_ranges: vec![
+                    GitLineRangeDto { start: 2, end: 4 },
+                    GitLineRangeDto { start: 9, end: 9 },
+                ],
+                line_ranges_total: 3,
+                line_ranges_truncated: true,
+            }],
+            total_files: 7,
+            truncated: true,
+            consistency: GitReadConsistencyDto::ImmutableGeneration,
+        });
+        let json = serde_json::to_value(&result).expect("the result renders");
+        assert_eq!(
+            json.get("kind").and_then(|value| value.as_str()),
+            Some("workspace_changes")
+        );
+        assert_eq!(
+            json.get("total_files").and_then(|value| value.as_u64()),
+            Some(7)
+        );
+        let decoded: GitReadResultDto =
+            serde_json::from_value(json).expect("the result decodes back");
+        assert_eq!(decoded, result);
+    }
+
+    #[test]
+    fn workspace_changes_bounds_are_positive() {
+        assert_eq!(MAX_GIT_CHANGED_LINE_RANGES_PER_FILE, 256);
+        assert_eq!(MAX_GIT_CHANGED_LINE_RANGES, 4096);
+        assert!(MAX_GIT_READ_ROWS > 0);
     }
 
     #[test]
@@ -343,6 +471,7 @@ mod tests {
             project_id: "project-1".into(),
             operation: GitReadOperationDto::Diff,
             max_rows: Some(10),
+            workspace_id: None,
         };
         let json = serde_json::to_value(&request).expect("the request renders");
         assert_eq!(

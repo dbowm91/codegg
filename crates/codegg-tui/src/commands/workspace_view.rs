@@ -608,6 +608,7 @@ fn fetch_branches(app: &mut App, project_id: String) {
                         project_id,
                         operation: codegg::protocol::git::GitReadOperationDto::Branches,
                         max_rows: Some(64),
+                        workspace_id: None,
                     },
                 },
             );

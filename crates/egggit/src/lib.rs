@@ -35,8 +35,9 @@ pub use consistency::{
     GitReadFact, LiveReadCapability,
 };
 pub use diff::{
-    changed_files, diff_summary, diff_text, file_diff, validate_patch, ChangedFile, DiffMode,
-    DiffSummary, FileDiff, PatchValidation,
+    changed_files, changed_line_ranges, diff_summary, diff_text, file_diff, validate_patch,
+    ChangedFile, ChangedFileLines, ChangedLinesSummary, DiffMode, DiffSummary, FileDiff, LineRange,
+    PatchValidation,
 };
 pub use log::{log_commits, CommitInfo};
 pub use operation_state::{

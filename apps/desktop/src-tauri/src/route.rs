@@ -577,6 +577,7 @@ impl HostState {
                         project_id: project_id.clone(),
                         operation: git_read_operation(operation),
                         max_rows: None,
+                        workspace_id: None,
                     },
                 },
             })
