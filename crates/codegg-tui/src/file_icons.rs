@@ -243,6 +243,18 @@ pub fn tree_indent(rows: &[TreeRow], index: usize, inner_width: usize) -> String
     )
 }
 
+/// The guide for an inline name field at `depth`.
+///
+/// Same budget rule as [`tree_indent`]: the icon and the typed name are what
+/// must survive a narrow column, so the guide gives way first.
+pub fn inline_indent(depth: usize, last: bool, name_cols: usize, inner_width: usize) -> String {
+    indent_prefix(
+        depth,
+        last,
+        inner_width.saturating_sub(name_cols + ICON_COLS),
+    )
+}
+
 /// The guide for a row at `depth`, narrowed to `budget` columns.
 ///
 /// `depth == 0` draws nothing: a top-level row has no parent to connect to.

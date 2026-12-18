@@ -582,6 +582,9 @@ fn seeded_files(theme: &Arc<Theme>) -> Box<dyn Component> {
         scope: String::new(),
         truncated: None,
         status: FileTreeStatus::Ready,
+        inline_edit: None,
+        undo_available: false,
+        redo_available: false,
     };
     let mut dialog = FilesDialog::new(Arc::clone(theme));
     dialog.adopt_structure(1, &|| structure.clone());

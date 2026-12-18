@@ -742,6 +742,14 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     // the workspace, so both carry the same structural action.
     ("document_create", "file_mutate"),
     ("document_delete", "file_mutate"),
+    // File-panel mutation, undo and redo are workspace file mutations for
+    // the same reason document create/delete are: they add, rename or
+    // restore paths inside the workspace. The daemon emits the structural
+    // `file_mutate` action through the generic pre-side-effect seam with a
+    // path digest only, never a body or absolute path.
+    ("workspace_file_mutation", "file_mutate"),
+    ("workspace_file_undo", "file_mutate"),
+    ("workspace_file_redo", "file_mutate"),
     ("project_init_publish", "file_mutate"),
     // The mutating plugin forms are file mutations.
     ("plugin_manage", "file_mutate"),

@@ -1205,3 +1205,17 @@ symbol = "dispatch_tui_command"
 text = "Checkpoint belongs to another workspace"
 disposition = "removed"
 reason = "Rewritten to project/checkout vocabulary; new copy: \"Checkpoint belongs to another project\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/app/state/file_tree.rs"
+symbol = "begin_pending_mutation"
+text = "workspace-file-{serial}"
+disposition = "technical"
+reason = "Request-id token for a daemon workspace file mutation; an internal identifier, not display copy."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "request_workspace_file_request"
+text = "workspace_file_mutation"
+disposition = "technical"
+reason = "Registered background-task name for a daemon workspace file mutation; an internal task identifier, not display copy."

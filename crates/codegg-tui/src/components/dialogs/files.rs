@@ -39,6 +39,10 @@ use crate::app::state::file_tree::{
     filter_rows, FileTreeStatus, FileTreeStructure, TreePanelMode, FALLBACK_PAGE_ROWS,
 };
 use crate::app::TuiMsg;
+use crate::components::file_tree::{
+    effective_row_count, inline_edit_line, inline_row_at, inline_row_placement,
+    inline_visible_scroll, row_index_at,
+};
 use crate::components::hint_line::HintLine;
 use crate::file_icons::{self, FileIconStyle};
 use crate::file_tree::{TreeFilterField, TreeNodeKind, TreeRow};
@@ -49,7 +53,7 @@ use crate::file_tree::{TreeFilterField, TreeNodeKind, TreeRow};
 /// [`Component::keymap_hint`] hands the builder's rendering to the panel host.
 /// The panel chrome owns the word **back**, so `h` is **up** one level here.
 pub const HINT: &str =
-    "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · r refresh · q/⇧Q close";
+    "j/k move · ^d/^u page · l/→ peek · h/← up · enter toggle · i filter · n new file · d new dir · r rename · u undo · ⇧U redo · ^r refresh · q/⇧Q close";
 
 fn hint() -> HintLine {
     let mut hint = HintLine::new();
@@ -59,7 +63,12 @@ fn hint() -> HintLine {
         .push("h/←", "up")
         .push("enter", "toggle")
         .push("i", "filter")
-        .push("r", "refresh")
+        .push("n", "new file")
+        .push("d", "new dir")
+        .push("r", "rename")
+        .push("u", "undo")
+        .push("⇧U", "redo")
+        .push("^r", "refresh")
         .push("q/⇧Q", "close");
     hint
 }
@@ -127,6 +136,9 @@ impl FilesDialog {
                 scope: String::new(),
                 truncated: None,
                 status: FileTreeStatus::Idle,
+                inline_edit: None,
+                undo_available: false,
+                redo_available: false,
             },
             view_revision: NO_REVISION,
             filter: String::new(),
@@ -292,13 +304,18 @@ impl FilesDialog {
         let field = TreeFilterField::new(&self.filter, self.panel_mode == TreePanelMode::Insert);
         let field_rows = u16::from(field.is_visible());
         let list_height = area.height.saturating_sub(field_rows);
+        let inline_placement = self
+            .view
+            .inline_edit
+            .as_ref()
+            .and_then(|edit| inline_row_placement(rows, &self.view.scope, edit));
 
         if let Some(message) = self.error_line() {
             lines.push(Line::from(Span::styled(
                 message,
                 Style::default().fg(theme.error),
             )));
-        } else if rows.is_empty() {
+        } else if rows.is_empty() && inline_placement.is_none() {
             lines.push(Line::from(Span::styled(
                 if self.view.status == FileTreeStatus::Loading
                     || self.view.status == FileTreeStatus::Waiting
@@ -311,18 +328,43 @@ impl FilesDialog {
             )));
         } else {
             let selected_path = self.view.selected.clone();
-            for (offset, row) in rows
-                .iter()
-                .skip(self.scroll.get())
-                .take(list_height as usize)
-                .enumerate()
-            {
-                let is_selected = selected == Some(self.scroll.get() + offset);
+            let total = rows.len();
+            let effective_total = effective_row_count(inline_placement, total);
+            let height = list_height as usize;
+            let scroll = inline_visible_scroll(inline_placement, total, height, self.scroll.get());
+            for offset in 0..height {
+                let effective = scroll + offset;
+                if effective >= effective_total {
+                    break;
+                }
+                if inline_row_at(inline_placement, effective, total) {
+                    if let (Some(placement), Some(edit)) =
+                        (inline_placement, self.view.inline_edit.as_ref())
+                    {
+                        let selected = edit
+                            .original
+                            .as_deref()
+                            .is_some_and(|original| selected_path.as_deref() == Some(original));
+                        lines.push(inline_edit_line(
+                            rows,
+                            placement,
+                            edit,
+                            area.width as usize,
+                            theme.as_ref(),
+                            selected,
+                        ));
+                    }
+                    continue;
+                }
+                let Some(row_index) = row_index_at(inline_placement, effective, total) else {
+                    continue;
+                };
+                let row = &rows[row_index];
+                let is_selected = selected == Some(row_index);
                 // Depth, last-ness and the guide glyph come from one shared
                 // calculation, so a row nested one level in looks the same in
                 // this box and in the Ctrl+T pane.
-                let indent =
-                    file_icons::tree_indent(rows, self.scroll.get() + offset, area.width as usize);
+                let indent = file_icons::tree_indent(rows, row_index, area.width as usize);
                 let (glyph, icon_style) = file_icons::icon_style(
                     row.kind,
                     &row.name,
@@ -460,11 +502,32 @@ impl FilesDialog {
             _ => None,
         }
     }
+
+    /// Route one key while an inline name field is open.
+    ///
+    /// Every key is consumed here, before paging, the filter and the normal
+    /// verbs: printable characters (a space included) type the name,
+    /// `Backspace` deletes, `Enter` submits a non-blank name, and `Esc`
+    /// cancels. The field lives on the shared authority; this box only names
+    /// the intent, so both surfaces submit through one command path.
+    fn handle_inline_edit_key(&self, key: KeyEvent) -> Option<TuiMsg> {
+        match key.code {
+            KeyCode::Esc => Some(TuiMsg::FilesInlineCancel),
+            KeyCode::Enter => Some(TuiMsg::FilesInlineSubmit),
+            KeyCode::Backspace => Some(TuiMsg::FilesInlineBackspace),
+            KeyCode::Char(character)
+                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+            {
+                Some(TuiMsg::FilesInlineChar { ch: character })
+            }
+            _ => None,
+        }
+    }
 }
 
 impl Component for FilesDialog {
     fn dialog_esc_disposition(&self) -> crate::components::component::DialogEscDisposition {
-        if self.panel_mode == TreePanelMode::Insert {
+        if self.panel_mode == TreePanelMode::Insert || self.view.inline_edit.is_some() {
             crate::components::component::DialogEscDisposition::PreserveInsert
         } else {
             crate::components::component::DialogEscDisposition::CloseInNormal
@@ -499,12 +562,19 @@ impl Component for FilesDialog {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        // An inline name field owns every key before paging, the filter and
+        // the normal verbs: a `d` typed into a name is text, not a chord.
+        if self.view.inline_edit.is_some() {
+            return self.handle_inline_edit_key(key);
+        }
         // Checked before the insert mode and the character arms: the filter
         // must not swallow a chord the hint advertises.
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('d') => return self.page(1),
                 KeyCode::Char('u') => return self.page(-1),
+                // `Ctrl+r` is the refresh now that `r` renames.
+                KeyCode::Char('r') => return Some(TuiMsg::FilesRefresh),
                 _ => {}
             }
         }
@@ -542,9 +612,19 @@ impl Component for FilesDialog {
                 Some(TuiMsg::FilesAscend { path: row.path })
             }
             KeyCode::Enter => self.activate(),
-            // `r` re-walks the workspace. It is an intent, not a walk: the
-            // command layer owns the async read.
-            KeyCode::Char('r') => Some(TuiMsg::FilesRefresh),
+            // `d`/`n`/`r` open the shared inline name field. They are intents:
+            // the authority owns the field and the command layer owns the
+            // daemon request.
+            KeyCode::Char('d') if key.modifiers.is_empty() => Some(TuiMsg::FilesNewDirectory),
+            KeyCode::Char('n') if key.modifiers.is_empty() => Some(TuiMsg::FilesNewFile),
+            KeyCode::Char('r') if key.modifiers.is_empty() => Some(TuiMsg::FilesRename),
+            // `u`/`Shift+U` undo and redo through the daemon's bounded
+            // journal. They are always sent: availability is the daemon's
+            // answer, never inferred by the box.
+            KeyCode::Char('u') if key.modifiers.is_empty() => Some(TuiMsg::FilesUndo),
+            KeyCode::Char('U') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(TuiMsg::FilesRedo)
+            }
             _ => None,
         }
     }
@@ -884,9 +964,14 @@ mod tests {
 
         let mut fixture = Fixture::new(root.path());
         assert_eq!(
-            fixture.dialog.handle_key(key(KeyCode::Char('r'))),
+            fixture.dialog.handle_key(ctrl('r')),
             Some(TuiMsg::FilesRefresh),
             "the daemon-side walk belongs to the command layer, not the widget"
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char('r'))),
+            Some(TuiMsg::FilesRename),
+            "`r` now opens the shared inline rename field; `Ctrl+r` keeps refresh"
         );
     }
 
@@ -1542,5 +1627,177 @@ mod tests {
             },
             "a tall box pages two thirds of its own thirty rows"
         );
+    }
+
+    #[test]
+    fn d_n_r_u_shift_u_emit_the_inline_and_history_intents() {
+        let root = temp();
+        write(root.path(), "alpha.rs");
+        let mut fixture = Fixture::new(root.path());
+
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char('d'))),
+            Some(TuiMsg::FilesNewDirectory)
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char('n'))),
+            Some(TuiMsg::FilesNewFile)
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char('r'))),
+            Some(TuiMsg::FilesRename)
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char('u'))),
+            Some(TuiMsg::FilesUndo)
+        );
+        assert_eq!(
+            fixture
+                .dialog
+                .handle_key(KeyEvent::new(KeyCode::Char('U'), KeyModifiers::SHIFT)),
+            Some(TuiMsg::FilesRedo)
+        );
+    }
+
+    #[test]
+    fn inline_edit_owns_keys_and_preserves_insert_disposition() {
+        use crate::app::state::file_tree::InlineEditKind;
+
+        let root = temp();
+        write(root.path(), "alpha.rs");
+        let mut fixture = Fixture::new(root.path());
+        assert!(fixture.state.begin_inline_create(InlineEditKind::NewFile));
+        fixture.refresh();
+        assert_eq!(
+            fixture.dialog.dialog_esc_disposition(),
+            crate::components::component::DialogEscDisposition::PreserveInsert,
+            "Esc cancels the inline field instead of closing the whole box"
+        );
+        assert!(fixture.dialog.claims_space_text());
+
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char(' '))),
+            Some(TuiMsg::FilesInlineChar { ch: ' ' })
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char('d'))),
+            Some(TuiMsg::FilesInlineChar { ch: 'd' })
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Char('u'))),
+            Some(TuiMsg::FilesInlineChar { ch: 'u' })
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Backspace)),
+            Some(TuiMsg::FilesInlineBackspace)
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::FilesInlineSubmit)
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(ctrl('r')),
+            None,
+            "a chord is consumed while naming, never refresh"
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(ctrl('d')),
+            None,
+            "a chord does not page while naming"
+        );
+        assert_eq!(
+            fixture.dialog.handle_key(key(KeyCode::Esc)),
+            Some(TuiMsg::FilesInlineCancel)
+        );
+    }
+
+    #[test]
+    fn inline_row_renders_by_the_icon_and_removes_on_cancel() {
+        use crate::app::state::file_tree::InlineEditKind;
+        use crate::file_icons::{self, FileIconStyle};
+        use crate::file_tree::TreeNodeKind;
+
+        let root = temp();
+        write(root.path(), "alpha.rs");
+        let mut fixture = Fixture::new(root.path());
+        let before_rows = fixture.dialog.visible_row_count();
+
+        assert!(fixture.state.begin_inline_create(InlineEditKind::NewFile));
+        for ch in "draft.rs".chars() {
+            fixture.state.inline_push(ch);
+        }
+        fixture.refresh();
+        let text = render_text(&mut fixture.dialog, 60, 14);
+        let icon = file_icons::glyph(
+            TreeNodeKind::File,
+            "draft.rs",
+            false,
+            FileIconStyle::active(),
+        );
+        let line = text
+            .lines()
+            .find(|line| line.contains("draft.rs"))
+            .unwrap_or_else(|| panic!("the inline name should render, got:\n{text}"));
+        assert!(
+            line.contains(icon),
+            "the name sits by its file icon {icon:?}, got:\n{text}"
+        );
+        assert!(
+            line.contains('█'),
+            "the field shows its caret, got:\n{text}"
+        );
+
+        assert!(fixture.state.cancel_inline_edit());
+        fixture.refresh();
+        assert_eq!(fixture.dialog.visible_row_count(), before_rows);
+        let after = render_text(&mut fixture.dialog, 60, 14);
+        assert!(
+            !after.contains("draft.rs"),
+            "cancelling removes the row and icon, got:\n{after}"
+        );
+        assert!(!after.contains('█'));
+    }
+
+    #[test]
+    fn inline_rename_replaces_the_row_in_place_and_cancel_restores_it() {
+        let root = temp();
+        write(root.path(), "alpha.rs");
+        let mut fixture = Fixture::new(root.path());
+        let before_rows = fixture.dialog.visible_row_count();
+        assert_eq!(fixture.state.selected.as_deref(), Some("alpha.rs"));
+
+        assert!(fixture.state.begin_inline_rename());
+        for _ in 0.."alpha.rs".len() {
+            fixture.state.inline_backspace();
+        }
+        for ch in "renamed.rs".chars() {
+            fixture.state.inline_push(ch);
+        }
+        fixture.refresh();
+        assert_eq!(
+            fixture.dialog.visible_row_count(),
+            before_rows,
+            "rename replaces the row rather than adding one"
+        );
+        let text = render_text(&mut fixture.dialog, 60, 14);
+        let line = text
+            .lines()
+            .find(|line| line.contains("renamed.rs"))
+            .unwrap_or_else(|| panic!("the inline rename should render, got:\n{text}"));
+        assert!(
+            line.contains('█'),
+            "the rename field shows its caret: {line:?}"
+        );
+        assert!(
+            !text.contains("alpha.rs"),
+            "the original name is replaced: {text:?}"
+        );
+
+        assert!(fixture.state.cancel_inline_edit());
+        fixture.refresh();
+        let restored = render_text(&mut fixture.dialog, 60, 14);
+        assert!(restored.contains("alpha.rs"));
+        assert!(!restored.contains("renamed.rs"));
+        assert!(!restored.contains('█'));
     }
 }

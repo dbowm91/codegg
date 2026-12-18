@@ -824,9 +824,13 @@ impl CoreDaemon {
                 }
             }
             CoreRequest::WorkspaceArchive { workspace_id } => {
+                let journal_key = workspace_id.clone();
                 let id = codegg_core::workspace::WorkspaceId::new_unchecked(workspace_id);
                 match self.workspaces.archive(&id).await {
-                    Ok(()) => Ok(CoreResponse::Ack),
+                    Ok(()) => {
+                        self.clear_workspace_file_journal(&journal_key);
+                        Ok(CoreResponse::Ack)
+                    }
                     Err(e) => Ok(CoreResponse::Error {
                         code: "workspace_archive_failed".to_string(),
                         message: e.to_string(),

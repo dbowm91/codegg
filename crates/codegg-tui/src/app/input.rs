@@ -1064,6 +1064,33 @@ impl App {
             TuiMsg::FilesRefresh => {
                 crate::commands::file_tree::rebuild(self);
             }
+            TuiMsg::FilesNewFile => {
+                crate::commands::file_tree::start_new_file(self);
+            }
+            TuiMsg::FilesNewDirectory => {
+                crate::commands::file_tree::start_new_directory(self);
+            }
+            TuiMsg::FilesRename => {
+                crate::commands::file_tree::start_rename(self);
+            }
+            TuiMsg::FilesUndo => {
+                crate::commands::file_tree::undo_file_change(self);
+            }
+            TuiMsg::FilesRedo => {
+                crate::commands::file_tree::redo_file_change(self);
+            }
+            TuiMsg::FilesInlineChar { ch } => {
+                crate::commands::file_tree::inline_edit_push(self, ch);
+            }
+            TuiMsg::FilesInlineBackspace => {
+                crate::commands::file_tree::inline_edit_backspace(self);
+            }
+            TuiMsg::FilesInlineSubmit => {
+                crate::commands::file_tree::submit_inline_edit(self);
+            }
+            TuiMsg::FilesInlineCancel => {
+                crate::commands::file_tree::cancel_inline_edit(self);
+            }
             TuiMsg::FilesToggle { path } => {
                 crate::commands::file_tree::toggle_path(self, &path);
             }

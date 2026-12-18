@@ -70,6 +70,10 @@ pub enum CheckoutWriterSink {
     /// Publish a validated skill proposal into a skill root
     /// (`CoreRequest::SkillPromotion` with the publish action).
     SkillPublish,
+    /// Mutate a workspace file entry from the files panel
+    /// (`CoreRequest::WorkspaceFileMutation`, `WorkspaceFileUndo`,
+    /// `WorkspaceFileRedo`).
+    WorkspaceFileMutation,
 }
 
 impl CheckoutWriterSink {
@@ -92,6 +96,7 @@ impl CheckoutWriterSink {
             Self::HttpFileDelete => "http_file_delete",
             Self::HttpWorkspaceCreate => "http_workspace_create",
             Self::SkillPublish => "skill_publish",
+            Self::WorkspaceFileMutation => "workspace_file_mutation",
         }
     }
 }

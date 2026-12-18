@@ -116,7 +116,12 @@ KNOWN_KEYS = frozenset(
         "←",
         "enter",
         "i",
+        "n",
+        "d",
         "r",
+        "u",
+        "shift+u",
+        "ctrl+r",
         "q",
         "shift+q",
         "esc",
@@ -137,7 +142,13 @@ CHROME_OWNED_WORDS = frozenset({"back"})
 
 # The compact spellings the hint uses, and the readable ones the tables use,
 # for the same key.
-CANONICAL_SPELLINGS = {"^d": "ctrl+d", "^u": "ctrl+u", "⇧q": "shift+q"}
+CANONICAL_SPELLINGS = {
+    "^d": "ctrl+d",
+    "^u": "ctrl+u",
+    "^r": "ctrl+r",
+    "⇧q": "shift+q",
+    "⇧u": "shift+u",
+}
 
 # The separator the hint and the quoted status line use between verbs.
 VERB_SEPARATOR = "·"
@@ -252,19 +263,24 @@ def unescape(body: str) -> str:
 
 
 def parse_hint(hint: str) -> list[Verb]:
-    """The hint's verbs: each segment is `<keys> <word>`."""
+    """The hint's verbs: each segment is `<keys> <word...>`.
+
+    A verb may be a phrase (`new file`), so every token after the key cell
+    belongs to the word and rule 5 compares the phrase as a whole.
+    """
     verbs: list[Verb] = []
     for segment in hint.split(VERB_SEPARATOR):
         segment = segment.strip()
         if not segment:
             continue
         parts = segment.split()
-        if len(parts) != 2:
+        if len(parts) < 2:
             raise ParseError(
                 f"the hint's segment {segment!r} is not `<keys> <word>`; the "
                 "guard cannot tell which keys it names"
             )
-        keys_text, word = parts
+        keys_text, *word_parts = parts
+        word = " ".join(word_parts)
         keys = frozenset(
             canonical(key) for key in keys_text.split("/") if key.strip()
         )
@@ -531,7 +547,8 @@ def build_model() -> Model:
 
 CLEAN_HINT = (
     "j/k move · ^d/^u page · l/→ peek · h/← up · enter open · i filter · "
-    "r refresh · q/⇧Q close"
+    "n new file · d new dir · r rename · u undo · ⇧U redo · ^r refresh · "
+    "q/⇧Q close"
 )
 
 CLEAN_ARCHITECTURE = """## Key Types & APIs
@@ -546,7 +563,12 @@ CLEAN_ARCHITECTURE = """## Key Types & APIs
 | `l` / `→` | **peek into** that directory: it opens in place |
 | `h` / `←` | **up one level** |
 | `i` | type a **filter** into the pane |
-| `r` | **refresh**: re-walk the current root |
+| `n` | **new file** in the selected directory |
+| `d` | **new directory** in the selected directory |
+| `r` | **rename** the selected row inline |
+| `u` | **undo** the last rename |
+| `Shift+U` | **redo** the last undone rename |
+| `Ctrl+r` | **refresh**: re-walk the current root |
 | `Esc` | leave insert mode, **keeping the filter** |
 | `q` | close the **box** — in the side panel it does **nothing** |
 | `Shift+Q` | close the box; **leave** the side panel |
@@ -562,7 +584,12 @@ CLEAN_DOCS = """## Browsing files
 | `l` / `→` | **peek into** that directory: it opens in place |
 | `h` / `←` | go up one level |
 | `i` | type a filter into the pane |
-| `r` | **refresh**: re-list the current directory |
+| `n` | **new file** in the selected directory |
+| `d` | **new directory** in the selected directory |
+| `r` | **rename** the selected row inline |
+| `u` | **undo** the last rename |
+| `Shift+U` | **redo** the last undone rename |
+| `Ctrl+r` | **refresh**: re-list the current directory |
 | `Esc` | leave the filter mode, keeping the filter |
 | `q` | close the **box** — in the docked panel it does **nothing** |
 | `Shift+Q` | close the box / **leave** the pane |
@@ -666,6 +693,18 @@ SELF_TEST_CASES: list[tuple[str, Model, Expectation]] = [
             )
         ),
         Expectation((5,), "the hint calls `l` a peek and the table does not"),
+    ),
+    (
+        "a phrase verb described differently is rule 5",
+        _model(
+            architecture=CLEAN_ARCHITECTURE.replace(
+                "| `n` | **new file** in the selected directory |",
+                "| `n` | **new directory** in the selected directory |",
+            )
+        ),
+        Expectation(
+            (5,), "the hint calls `n` a *new file* and the table does not"
+        ),
     ),
     (
         "a `q` row that does not name the box is rule 6",

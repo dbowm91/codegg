@@ -985,6 +985,7 @@ impl CoreDaemon {
                 codegg_core::collaboration::CollaborationService::with_defaults(deps.pool.clone()),
             ),
             documents: Arc::new(crate::document_service::DocumentService::new()),
+            workspace_file_journal: parking_lot::Mutex::new(std::collections::HashMap::new()),
             run_store: deps.run_store.clone(),
             directory_listing_permits: Arc::new(tokio::sync::Semaphore::new(1)),
             directory_listing_probe: Arc::new(super::daemon_documents::DirectoryListingProbe::new()),

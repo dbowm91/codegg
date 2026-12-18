@@ -32,9 +32,14 @@
 
 use std::path::PathBuf;
 
-use crate::app::state::file_tree::{PeekStep, PeekUp, TreePanelMode};
+use crate::app::state::file_tree::{InlineEditKind, PeekStep, PeekUp, TreePanelMode};
 use crate::app::App;
 use crate::task_lifecycle::TuiTaskKind;
+use codegg_protocol::workspace_files::{
+    WorkspaceFileMutationOutcomeDto, WorkspaceFileMutationRequestDto,
+    WorkspaceFileMutationResultDto, WorkspaceFileOperationDto, WorkspaceFileRedoRequestDto,
+    WorkspaceFileUndoRequestDto,
+};
 
 use super::editor::open_editor;
 
@@ -52,6 +57,7 @@ pub fn toggle_tree(app: &mut App) {
     app.editor_state.disarm_prefix();
     if !visible {
         app.file_tree_state.selected = None;
+        app.file_tree_state.cancel_inline_edit();
         return;
     }
     if app.file_tree_state.rows().is_empty() {
@@ -287,7 +293,9 @@ fn listing_from_daemon(
         },
         WorkspaceDirectoryListStatusDto::Busy => crate::file_tree::TreeListing {
             truncated: true,
-            truncated_reason: Some("daemon directory scan is busy; press r to retry".to_string()),
+            truncated_reason: Some(
+                "daemon directory scan is busy; press Ctrl+r to retry".to_string(),
+            ),
             ..Default::default()
         },
         WorkspaceDirectoryListStatusDto::Unavailable => crate::file_tree::TreeListing {
@@ -431,6 +439,329 @@ pub fn apply_failure(
     app.file_tree_state
         .apply_error(generation, request_id, &root, message);
     release_after_completion(app, generation, request_id);
+}
+
+/// Open the inline name field for a new file (`n`).
+pub fn start_new_file(app: &mut App) {
+    start_inline_create(app, InlineEditKind::NewFile);
+}
+
+/// Open the inline name field for a new directory (`d`).
+pub fn start_new_directory(app: &mut App) {
+    start_inline_create(app, InlineEditKind::NewDirectory);
+}
+
+fn start_inline_create(app: &mut App, kind: InlineEditKind) {
+    if app.file_tree_state.inline_edit.is_some() {
+        return;
+    }
+    app.file_tree_state.begin_inline_create(kind);
+}
+
+/// Open the inline rename field for the selected row (`r`).
+///
+/// No selection is a no-op: rename never invents a target.
+pub fn start_rename(app: &mut App) {
+    if app.file_tree_state.inline_edit.is_some() {
+        return;
+    }
+    app.file_tree_state.begin_inline_rename();
+}
+
+/// Type one character into the inline name field.
+pub fn inline_edit_push(app: &mut App, ch: char) {
+    app.file_tree_state.inline_push(ch);
+}
+
+/// Delete the last character of the inline name field.
+pub fn inline_edit_backspace(app: &mut App) {
+    app.file_tree_state.inline_backspace();
+}
+
+/// Cancel the inline name field without issuing a request.
+pub fn cancel_inline_edit(app: &mut App) {
+    app.file_tree_state.cancel_inline_edit();
+}
+
+/// Handle one key while the inline name field is open in the tree pane.
+///
+/// Every key is consumed here: printable characters (a space included) edit
+/// the name, `Backspace` deletes, `Enter` submits and `Esc` cancels.
+/// Navigation, paging and the space menu are unreachable until the field
+/// closes, and a space never opens the menu in it.
+pub fn handle_inline_edit_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    if app.file_tree_state.inline_edit.is_none() {
+        return false;
+    }
+    match key.code {
+        KeyCode::Esc => cancel_inline_edit(app),
+        KeyCode::Enter => submit_inline_edit(app),
+        KeyCode::Backspace => inline_edit_backspace(app),
+        KeyCode::Char(character)
+            if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
+        {
+            inline_edit_push(app, character);
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Local shape feedback for an inline name before asking the daemon.
+///
+/// Only the obvious shape is refused locally so the user sees it while the
+/// field is still open; the daemon remains the authority for containment,
+/// collisions and every other rule, and its refusal is reported as a toast.
+fn validate_inline_name(name: &str) -> Result<(), &'static str> {
+    if name == "." || name == ".." {
+        return Err("a file name cannot be `.` or `..`");
+    }
+    if name.contains('/') || name.contains(char::from(92)) {
+        return Err("a file name cannot contain `/` or a backslash");
+    }
+    if name.chars().any(char::is_control) {
+        return Err("a file name cannot contain control characters");
+    }
+    Ok(())
+}
+
+/// Submit the inline name field on `Enter`.
+///
+/// A blank name cancels and removes the field without a request: it never
+/// creates anything and, for a rename, never deletes the row. An unchanged
+/// rename cancels the same way. A valid name closes the field and asks the
+/// daemon to execute the mutation.
+pub fn submit_inline_edit(app: &mut App) {
+    let Some(edit) = app.file_tree_state.inline_edit.clone() else {
+        return;
+    };
+    let name = edit.buffer.clone();
+    if name.trim().is_empty() {
+        app.file_tree_state.cancel_inline_edit();
+        return;
+    }
+    if let Err(message) = validate_inline_name(&name) {
+        app.messages_state.toasts.warning(message);
+        return;
+    }
+    match edit.kind {
+        InlineEditKind::Rename => {
+            let Some(original) = edit.original.clone() else {
+                app.file_tree_state.cancel_inline_edit();
+                return;
+            };
+            let current = original
+                .rsplit('/')
+                .next()
+                .unwrap_or(original.as_str())
+                .to_string();
+            if name == current {
+                app.file_tree_state.cancel_inline_edit();
+                return;
+            }
+            app.file_tree_state.take_inline_edit();
+            request_workspace_file_request(
+                app,
+                WorkspaceFileRequest::Mutation(WorkspaceFileOperationDto::Rename {
+                    from: original,
+                    to: name,
+                }),
+            );
+        }
+        InlineEditKind::NewFile | InlineEditKind::NewDirectory => {
+            let target = crate::app::state::file_tree::join_relative_name(&edit.parent, &name);
+            let operation = if edit.kind == InlineEditKind::NewFile {
+                WorkspaceFileOperationDto::CreateFile {
+                    relative_path: target,
+                }
+            } else {
+                WorkspaceFileOperationDto::CreateDirectory {
+                    relative_path: target,
+                }
+            };
+            app.file_tree_state.take_inline_edit();
+            request_workspace_file_request(app, WorkspaceFileRequest::Mutation(operation));
+        }
+    }
+}
+
+/// Undo the latest daemon-journaled file rename (`u`).
+pub fn undo_file_change(app: &mut App) {
+    request_workspace_file_request(app, WorkspaceFileRequest::Undo);
+}
+
+/// Redo the latest undone file rename (`Shift+U`).
+pub fn redo_file_change(app: &mut App) {
+    request_workspace_file_request(app, WorkspaceFileRequest::Redo);
+}
+
+/// What one daemon workspace-file request asks for.
+enum WorkspaceFileRequest {
+    Mutation(WorkspaceFileOperationDto),
+    Undo,
+    Redo,
+}
+
+/// Issue one workspace file mutation, undo or redo through the daemon client.
+///
+/// The request carries the active tab's typed project/workspace binding and
+/// the authority's serial fence; the completion is routed back through
+/// [`apply_workspace_file_mutation`]. No local filesystem call exists on this
+/// path: the daemon owns every mutation and its bounded undo journal.
+fn request_workspace_file_request(app: &mut App, request: WorkspaceFileRequest) {
+    let context = match app.project_execution_context() {
+        Ok(context) => context,
+        Err(error) => {
+            app.messages_state
+                .toasts
+                .warning(&format!("Cannot change files: {error}"));
+            return;
+        }
+    };
+    let (Some(project_id), Some(workspace_id)) = (context.project_id, context.workspace_id) else {
+        app.messages_state.toasts.warning(
+            "Cannot change files: the selected project has no canonical checkout binding.",
+        );
+        return;
+    };
+    let Some(tx) = app.tui_cmd_tx.clone() else {
+        app.messages_state.toasts.warning(
+            "Cannot change files: no command channel is running; retry when the event loop is up.",
+        );
+        return;
+    };
+    let Some(core_client) = app.core_client.clone() else {
+        app.messages_state.toasts.warning(
+            "Cannot change files: no daemon core client is attached; file changes are daemon-owned.",
+        );
+        return;
+    };
+    let root = context.workspace_root.clone();
+    let (serial, request_id) = app.file_tree_state.begin_pending_mutation(root.clone());
+    let session_id = context.session_id.clone();
+    let core_request = match request {
+        WorkspaceFileRequest::Mutation(operation) => codegg::core::new_request(
+            request_id.clone(),
+            codegg::protocol::core::CoreRequest::WorkspaceFileMutation {
+                request: WorkspaceFileMutationRequestDto {
+                    project_id,
+                    workspace_id,
+                    session_id,
+                    request_id: request_id.clone(),
+                    operation,
+                },
+            },
+        ),
+        WorkspaceFileRequest::Undo => codegg::core::new_request(
+            request_id.clone(),
+            codegg::protocol::core::CoreRequest::WorkspaceFileUndo {
+                request: WorkspaceFileUndoRequestDto {
+                    project_id,
+                    workspace_id,
+                    session_id,
+                    request_id: request_id.clone(),
+                },
+            },
+        ),
+        WorkspaceFileRequest::Redo => codegg::core::new_request(
+            request_id.clone(),
+            codegg::protocol::core::CoreRequest::WorkspaceFileRedo {
+                request: WorkspaceFileRedoRequestDto {
+                    project_id,
+                    workspace_id,
+                    session_id,
+                    request_id: request_id.clone(),
+                },
+            },
+        ),
+    };
+    let tab_id = app.active_tab_id().map(|id| id.to_string());
+    crate::async_cmd::spawn_scoped_registered_tui_task(
+        Some(tx),
+        &mut app.task_registry,
+        TuiTaskKind::FileTree,
+        "workspace_file_mutation",
+        tab_id,
+        None,
+        None,
+        async move {
+            let (result, error) = match core_client.request(core_request).await {
+                Ok(codegg::protocol::core::CoreResponse::WorkspaceFileMutationResult {
+                    result,
+                }) => (Some(result), None),
+                Ok(codegg::protocol::core::CoreResponse::Error { code, message }) => {
+                    (None, Some(format!("{message} ({code})")))
+                }
+                Ok(_) => (
+                    None,
+                    Some(
+                        "unexpected daemon response; file changes are daemon-owned and no local fallback is used"
+                            .to_string(),
+                    ),
+                ),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            Some(crate::app::TuiCommand::WorkspaceFileMutationFinished {
+                request_id,
+                serial,
+                root,
+                result,
+                error,
+            })
+        },
+    );
+}
+
+/// Apply a completed workspace file mutation, undo or redo.
+///
+/// A completion is applied only when the authority's pending fence matches
+/// (serial, request id, root) and the tree is still bound to that root; a
+/// stale answer is dropped. A completed operation refreshes the listing and
+/// selects the resulting workspace-relative path. Refusals and transport
+/// failures update availability when reported and show the daemon's own
+/// message through the toast path, leaving the listing in place; nothing
+/// here ever displays an absolute path.
+pub fn apply_workspace_file_mutation(
+    app: &mut App,
+    request_id: String,
+    serial: u64,
+    root: PathBuf,
+    result: Option<WorkspaceFileMutationResultDto>,
+    error: Option<String>,
+) {
+    if !app
+        .file_tree_state
+        .finish_pending_mutation(serial, &request_id, &root)
+    {
+        return;
+    }
+    let Some(result) = result else {
+        let message = error.unwrap_or_else(|| "the daemon returned no result".to_string());
+        app.messages_state
+            .toasts
+            .warning(&format!("File operation failed: {message}"));
+        return;
+    };
+    app.file_tree_state
+        .set_mutation_availability(result.undo_available, result.redo_available);
+    if result.outcome == WorkspaceFileMutationOutcomeDto::Completed {
+        if let Some(path) = result.path.as_deref() {
+            if !path.is_empty() {
+                app.file_tree_state.set_pending_cursor(path);
+            }
+        }
+        rebuild(app);
+        return;
+    }
+    let detail = result
+        .message
+        .unwrap_or_else(|| "the daemon refused the file operation".to_string());
+    let message = match result.path.as_deref() {
+        Some(path) if !path.is_empty() => format!("{detail}: {path}"),
+        _ => detail,
+    };
+    app.messages_state.toasts.warning(&message);
 }
 
 /// Move the tree selection.
@@ -599,6 +930,9 @@ pub fn ascend_one_level(app: &mut App, path: &str) {
 pub fn set_focus(app: &mut App, focused: bool) {
     let focused = focused && app.file_tree_state.visible;
     app.ui_state.tree_focused = focused;
+    if !focused {
+        app.file_tree_state.cancel_inline_edit();
+    }
     // Same rule as `toggle_tree`: focus moving into the tree retires any
     // prefix the buffer was waiting on. This runs before the Normal-mode
     // coercion below, so the prefix is gone by the time the buffer is no
@@ -627,11 +961,19 @@ pub fn set_focus(app: &mut App, focused: bool) {
 /// | `l` / `Right` | peek down: open the directory in place, step **into** it when it is already open, or slide the scope |
 /// | `h` / `Left` / `Backspace` | close the open folder the cursor is on, or go up one level |
 /// | `Enter` | toggle the directory the cursor is on — open it when closed, close it when open — and never move the cursor; on a file, open it |
-/// | `r` | re-list the scope |
+/// | `n` / `d` | open the inline name field for a new file / new directory under the selected directory (or its file's parent, or the scope) |
+/// | `r` | open the inline rename field for the selected row |
+/// | `u` / `Shift+U` | undo / redo the latest daemon-journaled rename |
+/// | `Ctrl+r` | re-list the scope |
 /// | `Ctrl+d` / `Ctrl+u` | page down / up |
 /// | `i` | the panel's filter (insert mode) |
-/// | `Esc` | in insert mode, leave insert mode and keep the filter |
+/// | `Esc` | in insert mode, leave insert mode and keep the filter; in an inline name field, cancel it |
 /// | `Shift+Q` | leave the tree and return the keyboard to the editor |
+///
+/// While an inline name field is open every key belongs to it: printable
+/// characters (a space included) type, `Backspace` deletes, `Enter` submits
+/// and `Esc` cancels. A blank `Enter` cancels without a request: it never
+/// deletes the row being renamed.
 ///
 /// The panel's mode is **panel-local**: the composer badge reports the
 /// app-level mode, so a filter being typed is never reported as Insert.
@@ -639,6 +981,12 @@ pub fn set_focus(app: &mut App, focused: bool) {
 // no live user of this function, and the lint is about the wiring.
 pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool {
     use crossterm::event::{KeyCode, KeyModifiers};
+    // The inline name field owns every key before paging, the filter and the
+    // character arms: a name being typed is text, not a chord, and a space
+    // in it is a space. `Esc` cancels and `Enter` submits.
+    if app.file_tree_state.inline_edit.is_some() {
+        return handle_inline_edit_key(app, key);
+    }
     // Paging is checked before the character arms below: `Ctrl+d`/`Ctrl+u`
     // carry `Char('d')`/`Char('u')` codes, and a listing that does not fit
     // the pane needs a verb that moves more than one row. The tree only
@@ -652,6 +1000,11 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             }
             KeyCode::Char('u') => {
                 page_selection(app, -1);
+                return true;
+            }
+            // `Ctrl+r` re-walks the workspace now that `r` renames.
+            KeyCode::Char('r') => {
+                rebuild(app);
                 return true;
             }
             _ => {}
@@ -709,9 +1062,29 @@ pub fn handle_panel_key(app: &mut App, key: crossterm::event::KeyEvent) -> bool 
             toggle_selected(app);
             true
         }
-        // `r` re-walks the workspace.
-        KeyCode::Char('r') => {
-            rebuild(app);
+        // `d`/`n`/`r` open the shared inline name field. The authority owns
+        // the field and the command layer owns the daemon request; the TUI
+        // never creates or renames on its own filesystem.
+        KeyCode::Char('d') if key.modifiers.is_empty() => {
+            start_new_directory(app);
+            true
+        }
+        KeyCode::Char('n') if key.modifiers.is_empty() => {
+            start_new_file(app);
+            true
+        }
+        KeyCode::Char('r') if key.modifiers.is_empty() => {
+            start_rename(app);
+            true
+        }
+        // `u`/`Shift+U` undo and redo through the daemon's bounded journal.
+        // They are always sent: availability is the daemon's answer.
+        KeyCode::Char('u') if key.modifiers.is_empty() => {
+            undo_file_change(app);
+            true
+        }
+        KeyCode::Char('U') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            redo_file_change(app);
             true
         }
         // `i` opens the panel's live filter. The mode is panel-local, so
@@ -2554,5 +2927,865 @@ mod tests {
             "the exit verb popped nothing: the unrelated modal is still mounted"
         );
         assert_eq!(app.focus_manager.len(), 2, "both modals are still mounted");
+    }
+
+    use codegg_protocol::workspace_files::{
+        WorkspaceFileMutationOutcomeDto, WorkspaceFileMutationRequestDto,
+        WorkspaceFileMutationResultDto, WorkspaceFileOperationDto, WorkspaceFileRedoRequestDto,
+        WorkspaceFileUndoRequestDto,
+    };
+    use crossterm::event::KeyCode;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum RecordedRequest {
+        List {
+            workspace_id: String,
+            prefix: String,
+        },
+        Mutation(WorkspaceFileMutationRequestDto),
+        Undo(WorkspaceFileUndoRequestDto),
+        Redo(WorkspaceFileRedoRequestDto),
+    }
+
+    #[derive(Debug, Clone)]
+    enum ScriptedAnswer {
+        Result(WorkspaceFileMutationResultDto),
+        Error { code: String, message: String },
+        Unexpected,
+        Transport(String),
+    }
+
+    /// Scripted daemon for file mutations: records every request and answers
+    /// mutations with one scripted response. It never touches the filesystem.
+    struct MutationClient {
+        listing: Mutex<WorkspaceDirectoryListResultDto>,
+        requests: Mutex<Vec<RecordedRequest>>,
+        answer: Mutex<ScriptedAnswer>,
+    }
+
+    impl MutationClient {
+        fn new(listing: WorkspaceDirectoryListResultDto) -> Self {
+            Self {
+                listing: Mutex::new(listing),
+                requests: Mutex::new(Vec::new()),
+                answer: Mutex::new(ScriptedAnswer::Result(completed_result(None, false, false))),
+            }
+        }
+
+        fn set_listing(&self, listing: WorkspaceDirectoryListResultDto) {
+            *self.listing.lock().expect("listing lock") = listing;
+        }
+
+        fn set_answer(&self, answer: ScriptedAnswer) {
+            *self.answer.lock().expect("answer lock") = answer;
+        }
+
+        fn recorded(&self) -> Vec<RecordedRequest> {
+            self.requests.lock().expect("requests lock").clone()
+        }
+
+        fn mutations(&self) -> Vec<WorkspaceFileOperationDto> {
+            self.recorded()
+                .into_iter()
+                .filter_map(|request| match request {
+                    RecordedRequest::Mutation(request) => Some(request.operation),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn list_prefixes(&self) -> Vec<String> {
+            self.recorded()
+                .into_iter()
+                .filter_map(|request| match request {
+                    RecordedRequest::List { prefix, .. } => Some(prefix),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn scripted_response(
+            &self,
+        ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+            let answer = self.answer.lock().expect("answer lock").clone();
+            match answer {
+                ScriptedAnswer::Result(result) => Ok(
+                    codegg::protocol::core::CoreResponse::WorkspaceFileMutationResult { result },
+                ),
+                ScriptedAnswer::Error { code, message } => {
+                    Ok(codegg::protocol::core::CoreResponse::Error { code, message })
+                }
+                ScriptedAnswer::Unexpected => Ok(
+                    codegg::protocol::core::CoreResponse::WorkspaceDirectoryList {
+                        result: FakeListingClient::ready_listing("other-workspace", &[]),
+                    },
+                ),
+                ScriptedAnswer::Transport(message) => {
+                    Err(codegg::error::AppError::Other(anyhow::anyhow!(message)))
+                }
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl codegg::core::CoreClient for MutationClient {
+        async fn request(
+            &self,
+            request: codegg_protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+        ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+            use codegg::protocol::core::CoreRequest;
+            use codegg::protocol::core::CoreResponse;
+            let response = match request.payload {
+                CoreRequest::WorkspaceDirectoryList { request } => {
+                    self.requests
+                        .lock()
+                        .expect("requests lock")
+                        .push(RecordedRequest::List {
+                            workspace_id: request.workspace_id.clone(),
+                            prefix: request.prefix.clone(),
+                        });
+                    CoreResponse::WorkspaceDirectoryList {
+                        result: self.listing.lock().expect("listing lock").clone(),
+                    }
+                }
+                CoreRequest::WorkspaceFileMutation { request } => {
+                    self.requests
+                        .lock()
+                        .expect("requests lock")
+                        .push(RecordedRequest::Mutation(request));
+                    self.scripted_response()?
+                }
+                CoreRequest::WorkspaceFileUndo { request } => {
+                    self.requests
+                        .lock()
+                        .expect("requests lock")
+                        .push(RecordedRequest::Undo(request));
+                    self.scripted_response()?
+                }
+                CoreRequest::WorkspaceFileRedo { request } => {
+                    self.requests
+                        .lock()
+                        .expect("requests lock")
+                        .push(RecordedRequest::Redo(request));
+                    self.scripted_response()?
+                }
+                _ => CoreResponse::Error {
+                    code: "unsupported_in_test".to_string(),
+                    message: "scripted mutation client".to_string(),
+                },
+            };
+            Ok(response)
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg_protocol::core::EventEnvelope<codegg_protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    fn completed_result(
+        path: Option<&str>,
+        undo_available: bool,
+        redo_available: bool,
+    ) -> WorkspaceFileMutationResultDto {
+        WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: None,
+            path: path.map(str::to_owned),
+            message: None,
+            undo_available,
+            redo_available,
+        }
+    }
+
+    fn app_with_mutation_client(
+        root: &std::path::Path,
+        listing: WorkspaceDirectoryListResultDto,
+    ) -> (
+        App,
+        std::sync::Arc<MutationClient>,
+        tokio::sync::mpsc::Receiver<crate::app::TuiCommand>,
+    ) {
+        let mut app = app_with_root(root);
+        let client = std::sync::Arc::new(MutationClient::new(listing));
+        app.set_core_client(client.clone());
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        (app, client, rx)
+    }
+
+    async fn drain_mutation_completion(
+        app: &mut App,
+        rx: &mut tokio::sync::mpsc::Receiver<crate::app::TuiCommand>,
+    ) {
+        let completion = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the mutation round-trip completes")
+            .expect("channel open");
+        match completion {
+            crate::app::TuiCommand::WorkspaceFileMutationFinished {
+                request_id,
+                serial,
+                root,
+                result,
+                error,
+            } => apply_workspace_file_mutation(app, request_id, serial, root, result, error),
+            other => panic!("expected a workspace file completion, got {other:?}"),
+        }
+    }
+
+    fn type_inline(app: &mut App, name: &str) {
+        for character in name.chars() {
+            inline_edit_push(app, character);
+        }
+    }
+
+    fn latest_toast(app: &App) -> String {
+        app.messages_state
+            .toasts
+            .history()
+            .next()
+            .map(|record| record.message.clone())
+            .unwrap_or_default()
+    }
+
+    fn shifted(code: crossterm::event::KeyCode) -> crossterm::event::KeyEvent {
+        crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::SHIFT)
+    }
+
+    #[tokio::test]
+    async fn inline_create_emits_daemon_mutations_for_root_and_selected_directory() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) =
+            app_with_mutation_client(root.path(), root_listing_with_a_directory());
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![
+                node(
+                    "src",
+                    1,
+                    TreeNodeKind::Directory,
+                    Some(vec![node("src/lib.rs", 2, TreeNodeKind::File, None)]),
+                ),
+                node("top.rs", 1, TreeNodeKind::File, None),
+            ],
+        );
+        app.file_tree_state.visible = true;
+
+        // A selected file targets its parent directory, the scope root here.
+        app.file_tree_state.selected = Some("top.rs".to_string());
+        start_new_file(&mut app);
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| (edit.kind, edit.parent.as_str())),
+            Some((InlineEditKind::NewFile, "")),
+            "a selected file opens the field in its parent directory"
+        );
+        type_inline(&mut app, "alpha.rs");
+        submit_inline_edit(&mut app);
+        assert!(
+            app.file_tree_state.inline_edit.is_none(),
+            "submitting closes the field"
+        );
+        drain_mutation_completion(&mut app, &mut rx).await;
+        drain_completion(&mut app, &mut rx).await;
+
+        let requests = client.recorded();
+        assert!(
+            matches!(
+                requests.first(),
+                Some(RecordedRequest::Mutation(request))
+                    if request.project_id == "project-test"
+                        && request.workspace_id == "workspace-test"
+                        && request.operation
+                            == WorkspaceFileOperationDto::CreateFile {
+                                relative_path: "alpha.rs".to_string()
+                            }
+                        && request.request_id == "workspace-file-1"
+            ),
+            "the create is a typed daemon request with the authority fence: {requests:?}"
+        );
+        assert_eq!(
+            client.list_prefixes(),
+            vec!["".to_string()],
+            "a completed mutation refreshes the listing"
+        );
+
+        // A selected directory is the parent; the new child lands under it.
+        app.file_tree_state.selected = Some("src".to_string());
+        start_new_directory(&mut app);
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| (edit.kind, edit.parent.as_str())),
+            Some((InlineEditKind::NewDirectory, "src"))
+        );
+        type_inline(&mut app, "nested");
+        submit_inline_edit(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        drain_completion(&mut app, &mut rx).await;
+
+        assert_eq!(
+            client.mutations(),
+            vec![
+                WorkspaceFileOperationDto::CreateFile {
+                    relative_path: "alpha.rs".to_string()
+                },
+                WorkspaceFileOperationDto::CreateDirectory {
+                    relative_path: "src/nested".to_string()
+                },
+            ]
+        );
+        assert_eq!(client.list_prefixes().len(), 2);
+
+        // A genuinely unselected (empty) tree opens the field at the scope root.
+        let empty_root = tempfile::tempdir().expect("empty tempdir");
+        let mut empty = app_with_tree(empty_root.path(), Vec::new());
+        start_new_directory(&mut empty);
+        assert_eq!(
+            empty
+                .file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| (edit.kind, edit.parent.as_str())),
+            Some((InlineEditKind::NewDirectory, "")),
+            "an empty tree opens the field at the workspace root"
+        );
+    }
+
+    #[tokio::test]
+    async fn completed_mutation_refreshes_and_selects_the_returned_relative_path() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["top.rs"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::CreateFile {
+                relative_path: "alpha.rs".to_string(),
+            }),
+            path: Some("alpha.rs".to_string()),
+            message: None,
+            undo_available: false,
+            redo_available: false,
+        }));
+        start_new_file(&mut app);
+        type_inline(&mut app, "alpha.rs");
+        submit_inline_edit(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["alpha.rs", "top.rs"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            app.file_tree_state.selected.as_deref(),
+            Some("alpha.rs"),
+            "the relist selects the path the daemon reported"
+        );
+    }
+
+    #[tokio::test]
+    async fn rename_undo_and_redo_emit_typed_requests_and_mirror_availability() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) = app_with_mutation_client(
+            root.path(),
+            FakeListingClient::ready_listing("workspace-test", &["lib.rs"]),
+        );
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("lib.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        app.file_tree_state.selected = Some("lib.rs".to_string());
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::Rename {
+                from: "lib.rs".to_string(),
+                to: "lib.rs2".to_string(),
+            }),
+            path: Some("lib.rs2".to_string()),
+            message: None,
+            undo_available: true,
+            redo_available: false,
+        }));
+        start_rename(&mut app);
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| (edit.original.clone(), edit.buffer.clone())),
+            Some((Some("lib.rs".to_string()), "lib.rs".to_string())),
+            "rename starts from the selected row's own name"
+        );
+        inline_edit_push(&mut app, '2');
+        submit_inline_edit(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["lib.rs2"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert!(app.file_tree_state.undo_available);
+        assert!(!app.file_tree_state.redo_available);
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("lib.rs2"));
+
+        client.set_answer(ScriptedAnswer::Result(completed_result(
+            Some("lib.rs"),
+            false,
+            true,
+        )));
+        undo_file_change(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["lib.rs"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert!(!app.file_tree_state.undo_available);
+        assert!(app.file_tree_state.redo_available);
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("lib.rs"));
+
+        client.set_answer(ScriptedAnswer::Result(completed_result(
+            Some("lib.rs2"),
+            true,
+            false,
+        )));
+        redo_file_change(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["lib.rs2"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert!(app.file_tree_state.undo_available);
+        assert!(!app.file_tree_state.redo_available);
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("lib.rs2"));
+
+        let requests = client.recorded();
+        assert!(
+            matches!(
+                requests.first(),
+                Some(RecordedRequest::Mutation(request))
+                    if request.operation
+                        == WorkspaceFileOperationDto::Rename {
+                            from: "lib.rs".to_string(),
+                            to: "lib.rs2".to_string(),
+                        }
+                        && request.request_id == "workspace-file-1"
+            ),
+            "rename sends from plus the new single-component name: {requests:?}"
+        );
+        assert!(
+            matches!(
+                requests.get(2),
+                Some(RecordedRequest::Undo(request))
+                    if request.project_id == "project-test"
+                        && request.workspace_id == "workspace-test"
+                        && request.request_id == "workspace-file-2"
+            ),
+            "undo is a typed daemon request: {requests:?}"
+        );
+        assert!(
+            matches!(
+                requests.get(4),
+                Some(RecordedRequest::Redo(request))
+                    if request.project_id == "project-test"
+                        && request.workspace_id == "workspace-test"
+                        && request.request_id == "workspace-file-3"
+            ),
+            "redo is a typed daemon request: {requests:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn blank_cancelled_and_unchanged_names_issue_no_request_and_never_delete() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, _rx) =
+            app_with_mutation_client(root.path(), root_listing_with_a_directory());
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![
+                node("top.rs", 1, TreeNodeKind::File, None),
+                node("dir", 1, TreeNodeKind::Directory, None),
+            ],
+        );
+        app.file_tree_state.visible = true;
+
+        // Blank rename: cancels the field, sends nothing, leaves the row in place.
+        app.file_tree_state.selected = Some("top.rs".to_string());
+        start_rename(&mut app);
+        for _ in 0.."top.rs".len() {
+            inline_edit_backspace(&mut app);
+        }
+        submit_inline_edit(&mut app);
+        assert!(app.file_tree_state.inline_edit.is_none());
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("top.rs"));
+        assert!(
+            client.recorded().is_empty(),
+            "blank rename never sends a request"
+        );
+
+        // Esc cancels a create without a request.
+        start_new_file(&mut app);
+        type_inline(&mut app, "draft.rs");
+        assert!(handle_inline_edit_key(&mut app, key(KeyCode::Esc)));
+        assert!(app.file_tree_state.inline_edit.is_none());
+        assert!(client.recorded().is_empty());
+
+        // Enter on a blank create cancels.
+        start_new_directory(&mut app);
+        assert!(handle_inline_edit_key(&mut app, key(KeyCode::Enter)));
+        assert!(app.file_tree_state.inline_edit.is_none());
+        assert!(client.recorded().is_empty());
+
+        // Whitespace-only text is blank too.
+        start_new_file(&mut app);
+        type_inline(&mut app, "   ");
+        submit_inline_edit(&mut app);
+        assert!(app.file_tree_state.inline_edit.is_none());
+        assert!(client.recorded().is_empty());
+
+        // An unchanged rename cancels without a request.
+        app.file_tree_state.selected = Some("dir".to_string());
+        start_rename(&mut app);
+        submit_inline_edit(&mut app);
+        assert!(app.file_tree_state.inline_edit.is_none());
+        assert!(client.recorded().is_empty());
+
+        // Local invalid shape warns while keeping the field open.
+        start_rename(&mut app);
+        for _ in 0.."dir".len() {
+            inline_edit_backspace(&mut app);
+        }
+        type_inline(&mut app, "bad/name");
+        submit_inline_edit(&mut app);
+        assert!(
+            app.file_tree_state.inline_edit.is_some(),
+            "an invalid name keeps the field open"
+        );
+        assert!(latest_toast(&app).contains("cannot contain"));
+        assert!(client.recorded().is_empty());
+    }
+
+    #[test]
+    fn inline_edit_owns_every_key_before_navigation_and_space_menu() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_tree(
+            root.path(),
+            vec![
+                node("a.rs", 1, TreeNodeKind::File, None),
+                node("b.rs", 1, TreeNodeKind::File, None),
+            ],
+        );
+        app.file_tree_state.selected = Some("a.rs".to_string());
+        start_new_file(&mut app);
+
+        assert!(handle_inline_edit_key(&mut app, key(KeyCode::Char(' '))));
+        assert!(handle_inline_edit_key(&mut app, key(KeyCode::Char('j'))));
+        assert!(handle_inline_edit_key(&mut app, key(KeyCode::Char('k'))));
+        assert!(handle_inline_edit_key(
+            &mut app,
+            crossterm::event::KeyEvent::new(
+                KeyCode::Char('d'),
+                crossterm::event::KeyModifiers::CONTROL
+            )
+        ));
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| edit.buffer.as_str()),
+            Some(" jk"),
+            "space is text and navigation keys are characters while naming"
+        );
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("a.rs"));
+        assert!(!app.ui_state.space_menu.is_open());
+        assert!(handle_inline_edit_key(&mut app, key(KeyCode::Esc)));
+        assert!(app.file_tree_state.inline_edit.is_none());
+    }
+
+    #[tokio::test]
+    async fn panel_keys_drive_inline_editing_undo_redo_and_ctrl_r_refresh() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) =
+            app_with_mutation_client(root.path(), root_listing_with_a_directory());
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        set_focus(&mut app, true);
+        app.file_tree_state.selected = Some("top.rs".to_string());
+
+        assert!(handle_panel_key(&mut app, key(KeyCode::Char('r'))));
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| edit.kind),
+            Some(InlineEditKind::Rename)
+        );
+        assert!(handle_panel_key(&mut app, key(KeyCode::Esc)));
+        assert!(app.file_tree_state.inline_edit.is_none());
+
+        assert!(handle_panel_key(&mut app, key(KeyCode::Char('d'))));
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| edit.kind),
+            Some(InlineEditKind::NewDirectory)
+        );
+        assert!(handle_panel_key(&mut app, key(KeyCode::Char(' '))));
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| edit.buffer.as_str()),
+            Some(" "),
+            "a space in the inline field is text, never a menu toggle"
+        );
+        assert!(handle_panel_key(&mut app, key(KeyCode::Esc)));
+
+        assert!(handle_panel_key(&mut app, key(KeyCode::Char('n'))));
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| edit.kind),
+            Some(InlineEditKind::NewFile)
+        );
+        assert!(handle_panel_key(&mut app, key(KeyCode::Esc)));
+
+        assert!(handle_panel_key(&mut app, key(KeyCode::Char('u'))));
+        drain_mutation_completion(&mut app, &mut rx).await;
+        drain_completion(&mut app, &mut rx).await;
+        assert!(matches!(
+            client.recorded().last(),
+            Some(RecordedRequest::List { .. })
+        ));
+        let undo_requests: Vec<_> = client
+            .recorded()
+            .into_iter()
+            .filter(|request| matches!(request, RecordedRequest::Undo(_)))
+            .collect();
+        assert_eq!(undo_requests.len(), 1, "u sends one undo request");
+
+        assert!(handle_panel_key(&mut app, shifted(KeyCode::Char('U'))));
+        drain_mutation_completion(&mut app, &mut rx).await;
+        drain_completion(&mut app, &mut rx).await;
+        let redo_requests: Vec<_> = client
+            .recorded()
+            .into_iter()
+            .filter(|request| matches!(request, RecordedRequest::Redo(_)))
+            .collect();
+        assert_eq!(redo_requests.len(), 1, "Shift+U sends one redo request");
+
+        let lists_before = client.list_prefixes().len();
+        assert!(handle_panel_key(
+            &mut app,
+            crossterm::event::KeyEvent::new(
+                KeyCode::Char('r'),
+                crossterm::event::KeyModifiers::CONTROL
+            )
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.list_prefixes().len(),
+            lists_before + 1,
+            "Ctrl+r keeps refresh reachable after r became rename"
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_refusal_and_transport_failure_report_toasts_and_leave_the_listing() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) =
+            app_with_mutation_client(root.path(), root_listing_with_a_directory());
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::AlreadyExists,
+            operation: Some(WorkspaceFileOperationDto::CreateFile {
+                relative_path: "top.rs".to_string(),
+            }),
+            path: Some("top.rs".to_string()),
+            message: Some("a file or directory already exists at that path".to_string()),
+            undo_available: false,
+            redo_available: false,
+        }));
+        start_new_file(&mut app);
+        type_inline(&mut app, "top.rs");
+        submit_inline_edit(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        let toast = latest_toast(&app);
+        assert!(toast.contains("already exists"), "got {toast:?}");
+        assert!(
+            toast.contains("top.rs"),
+            "the refusal names the workspace-relative path: {toast:?}"
+        );
+        assert!(
+            !toast.contains(root.path().to_str().expect("root path")),
+            "no absolute daemon path appears in a refusal: {toast:?}"
+        );
+        assert!(
+            client.list_prefixes().is_empty(),
+            "a refusal leaves the listing in place"
+        );
+        assert_eq!(app.file_tree_state.rows().len(), 1);
+
+        client.set_answer(ScriptedAnswer::Transport("connection reset".to_string()));
+        start_new_file(&mut app);
+        type_inline(&mut app, "other.rs");
+        submit_inline_edit(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        let toast = latest_toast(&app);
+        assert!(toast.contains("File operation failed"), "got {toast:?}");
+        assert!(toast.contains("connection reset"), "got {toast:?}");
+        assert!(client.list_prefixes().is_empty());
+        assert_eq!(app.file_tree_state.rows().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn older_daemon_error_or_unexpected_response_is_reported_without_changing_state() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (mut app, client, mut rx) =
+            app_with_mutation_client(root.path(), root_listing_with_a_directory());
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        app.file_tree_state.selected = Some("top.rs".to_string());
+
+        client.set_answer(ScriptedAnswer::Error {
+            code: "unsupported_request".to_string(),
+            message: "unknown request variant".to_string(),
+        });
+        start_new_file(&mut app);
+        type_inline(&mut app, "alpha.rs");
+        submit_inline_edit(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        let toast = latest_toast(&app);
+        assert!(toast.contains("File operation failed"), "got {toast:?}");
+        assert!(toast.contains("unknown request variant"), "got {toast:?}");
+        assert!(client.list_prefixes().is_empty());
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("top.rs"));
+        assert!(!app.file_tree_state.undo_available);
+        assert!(!app.file_tree_state.redo_available);
+
+        client.set_answer(ScriptedAnswer::Unexpected);
+        start_new_directory(&mut app);
+        type_inline(&mut app, "nested");
+        submit_inline_edit(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        let toast = latest_toast(&app);
+        assert!(toast.contains("File operation failed"), "got {toast:?}");
+        assert!(
+            toast.contains("unexpected daemon response"),
+            "the TUI never falls back to a local call: {toast:?}"
+        );
+        assert!(client.list_prefixes().is_empty());
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("top.rs"));
+    }
+
+    #[tokio::test]
+    async fn stale_or_foreign_mutation_completion_is_dropped() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let other = tempfile::tempdir().expect("other workspace");
+        let (mut app, client, mut rx) =
+            app_with_mutation_client(root.path(), root_listing_with_a_directory());
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("top.rs", 1, TreeNodeKind::File, None)],
+        );
+        app.file_tree_state.visible = true;
+        client.set_answer(ScriptedAnswer::Result(completed_result(
+            Some("alpha.rs"),
+            true,
+            true,
+        )));
+        start_new_file(&mut app);
+        type_inline(&mut app, "alpha.rs");
+        submit_inline_edit(&mut app);
+        let fence = app
+            .file_tree_state
+            .pending_mutation
+            .clone()
+            .expect("an in-flight mutation is fenced");
+        let before_selection = app.file_tree_state.selected.clone();
+        let stale = completed_result(Some("alpha.rs"), true, true);
+
+        apply_workspace_file_mutation(
+            &mut app,
+            "workspace-file-999".to_string(),
+            fence.serial,
+            root.path().to_path_buf(),
+            Some(stale.clone()),
+            None,
+        );
+        apply_workspace_file_mutation(
+            &mut app,
+            fence.request_id.clone(),
+            fence.serial + 99,
+            root.path().to_path_buf(),
+            Some(stale.clone()),
+            None,
+        );
+        apply_workspace_file_mutation(
+            &mut app,
+            fence.request_id.clone(),
+            fence.serial,
+            other.path().to_path_buf(),
+            Some(stale),
+            None,
+        );
+        assert_eq!(app.file_tree_state.selected, before_selection);
+        assert!(!app.file_tree_state.undo_available);
+        assert!(!app.file_tree_state.redo_available);
+        assert!(
+            client.list_prefixes().is_empty(),
+            "a stale completion never refreshes or touches the panel"
+        );
+        assert_eq!(latest_toast(&app), "");
+
+        // The real completion still applies exactly once.
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["alpha.rs", "top.rs"],
+        ));
+        drain_mutation_completion(&mut app, &mut rx).await;
+        assert!(app.file_tree_state.undo_available);
+        assert!(app.file_tree_state.redo_available);
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(client.list_prefixes(), vec!["".to_string()]);
+        assert_eq!(app.file_tree_state.selected.as_deref(), Some("alpha.rs"));
     }
 }

@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19669
+ceiling = 19703
 banked_on = "2026-12-18"
-banked_at = "26ad9ae6fe70e2601168ec15300a42163021987d"
-reason = "M001 contextual space menu shared renderer, state and dispatch tests"
+banked_at = "f59e18062a5b873741141d89c6a21d1b46c3b275"
+reason = "M002 daemon workspace file mutations, undo/redo, and files-panel inline edit tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

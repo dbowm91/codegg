@@ -890,6 +890,33 @@ rule = "The tree cannot request a daemon walk without canonical binding; the ref
 messages = ["\"Cannot list files: the selected project has no canonical checkout binding.\"", "&format!(\"Cannot list files: {error}\")"]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "apply_workspace_file_mutation"
+constructor = "warning"
+count = 2
+disposition = "alert"
+rule = "A daemon workspace file mutation, undo or redo was refused or failed; the result's message is reported without changing the listing."
+messages = ["&format!(\"File operation failed: {message}\")", "&message"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "request_workspace_file_request"
+constructor = "warning"
+count = 4
+disposition = "alert"
+rule = "A workspace file mutation, undo or redo request could not be issued because the project/checkout binding, command channel or daemon client is unavailable; the panel reports it instead of falling back to a local filesystem call."
+messages = ["\"Cannot change files: no command channel is running; retry when the event loop is up.\",", "\"Cannot change files: no daemon core client is attached; file changes are daemon-owned.\",", "\"Cannot change files: the selected project has no canonical checkout binding.\",", "&format!(\"Cannot change files: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "submit_inline_edit"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "A locally malformed inline file name (`.`/`..`, a separator or control characters) warns while the field stays open; the daemon remains the authority for acceptance."
+messages = ["message"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/goals.rs"
 symbol = "apply_goal_operation_finished"
 constructor = "warning"

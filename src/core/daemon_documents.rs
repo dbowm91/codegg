@@ -410,7 +410,7 @@ impl CoreDaemon {
     /// Returns a ready-to-use error code so each call site keeps its existing
     /// response shape. Pool-less daemons skip the check, as they always have:
     /// they hold no catalog to check against.
-    async fn verify_project_workspace(
+    pub(crate) async fn verify_project_workspace(
         &self,
         project_id: &str,
         workspace_id: &codegg_core::workspace::WorkspaceId,
@@ -1364,6 +1364,33 @@ impl CoreDaemon {
             CoreRequest::WorkspaceDirectoryList { request } => {
                 Ok(self.directory_listing(request).await)
             }
+            CoreRequest::WorkspaceFileMutation { request } => Ok(self
+                .handle_workspace_file_mutation(
+                    request,
+                    &authority,
+                    &authz_decision,
+                    request_id,
+                    &audit_request,
+                )
+                .await),
+            CoreRequest::WorkspaceFileUndo { request } => Ok(self
+                .handle_workspace_file_undo(
+                    request,
+                    &authority,
+                    &authz_decision,
+                    request_id,
+                    &audit_request,
+                )
+                .await),
+            CoreRequest::WorkspaceFileRedo { request } => Ok(self
+                .handle_workspace_file_redo(
+                    request,
+                    &authority,
+                    &authz_decision,
+                    request_id,
+                    &audit_request,
+                )
+                .await),
             CoreRequest::EditorInlineGenerate {
                 request_id,
                 project_id,

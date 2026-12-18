@@ -230,6 +230,15 @@ pub struct CoreDaemon {
     /// holds no permit, so it cannot invert the document/repository/permit
     /// lock order.
     pub checkout_mediator: Arc<super::checkout_mediation::CheckoutMediator>,
+    /// Bounded in-memory undo/redo journal for daemon-owned workspace file
+    /// mutations, keyed by `(project_id, workspace_id)` (ADR-0101). Cleared
+    /// on workspace archive and daemon restart; never durable.
+    pub(crate) workspace_file_journal: parking_lot::Mutex<
+        std::collections::HashMap<
+            (String, String),
+            super::daemon_workspace_files::WorkspaceFileJournal,
+        >,
+    >,
     /// The daemon's process admission authority.
     ///
     /// The service answers whether an execution may start a process in its
@@ -864,6 +873,9 @@ impl CoreDaemon {
                 | CoreRequest::DocumentReload { .. }
                 | CoreRequest::DocumentClose { .. }
                 | CoreRequest::WorkspaceDirectoryList { .. }
+                | CoreRequest::WorkspaceFileMutation { .. }
+                | CoreRequest::WorkspaceFileUndo { .. }
+                | CoreRequest::WorkspaceFileRedo { .. }
                 | CoreRequest::ProjectInitDraftGet { .. }
                 | CoreRequest::ProjectInitPublish { .. }
         );
@@ -1158,6 +1170,27 @@ impl CoreDaemon {
             CoreRequest::DocumentDelete { workspace_id, .. } => {
                 self.root_write_target(CheckoutWriterSink::DocumentDelete, workspace_id)
                     .await
+            }
+            CoreRequest::WorkspaceFileMutation { request } => {
+                self.root_write_target(
+                    CheckoutWriterSink::WorkspaceFileMutation,
+                    &request.workspace_id,
+                )
+                .await
+            }
+            CoreRequest::WorkspaceFileUndo { request } => {
+                self.root_write_target(
+                    CheckoutWriterSink::WorkspaceFileMutation,
+                    &request.workspace_id,
+                )
+                .await
+            }
+            CoreRequest::WorkspaceFileRedo { request } => {
+                self.root_write_target(
+                    CheckoutWriterSink::WorkspaceFileMutation,
+                    &request.workspace_id,
+                )
+                .await
             }
             CoreRequest::ProjectInitPublish { workspace_id, .. } => {
                 self.root_write_target(CheckoutWriterSink::ProjectInitPublish, workspace_id)
@@ -1761,6 +1794,9 @@ impl CoreDaemon {
             // The listing carries its locator nested in the DTO,
             // exactly like the human-shell and LSP DTO-carrying reads.
             CoreRequest::WorkspaceDirectoryList { request } => Some(request.project_id.as_str()),
+            CoreRequest::WorkspaceFileMutation { request } => Some(request.project_id.as_str()),
+            CoreRequest::WorkspaceFileUndo { request } => Some(request.project_id.as_str()),
+            CoreRequest::WorkspaceFileRedo { request } => Some(request.project_id.as_str()),
             // The git read and the skill catalogue name their project too.
             CoreRequest::GitRead { request } => Some(request.project_id.as_str()),
             // The revert names its project

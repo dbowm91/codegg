@@ -472,14 +472,23 @@ The editor tab survives a restart. Closing the TUI and starting it again in the 
 | `l` / `→` | **peek into** that directory: a closed folder opens in place and the **cursor stays on the folder**; an open one is entered. On a file it opens the file |
 | `h` / `←` | **close** the open directory the cursor is on; otherwise go up one level |
 | `i` | type a filter into the pane, the rows narrow as you type |
-| `r` | **refresh**: re-list the current directory |
-| `Esc` | leave the filter mode, keeping the filter; in Normal mode, clear it |
+| `n` | **new file** in the selected directory: type the name inline by its icon |
+| `d` | **new directory** in the selected directory: type the name inline by its folder icon |
+| `r` | **rename** the selected file or folder inline: the name field replaces the row |
+| `u` | **undo** the last rename in this workspace |
+| `Shift+U` | **redo** the last undone rename in this workspace |
+| `Ctrl+r` | **refresh**: re-list the current directory |
+| `Esc` | leave the filter mode, keeping the filter; cancel an inline create or rename; in Normal mode, clear the filter |
 | `q` | close the **box**, in the docked panel it does **nothing** |
 | `Shift+Q` | close the box / **leave** the pane |
 
 `l` **peeks** rather than re-rooting. A closed folder opens in place and the **cursor stays on the folder**, so the parent and its siblings stay on screen and the selection does not drift down a row. Press `l` again on a folder that is already open and the cursor steps into it, onto its first child. `Enter` is the same motion. Only when the listing has run out of room does the scope slide, and it slides to the directory's **grandparent**, the shallowest scope in which the directory's children fit back inside the listing; the cursor stays on the folder there too. The workspace root never changes: the scope is a view of the workspace, not a working directory. `h` is the mirror, so the pair reads as a horizontal motion: `l` goes right (deeper), `h` goes left (shallower). `h` closes the open directory the cursor is on, wherever it is, and the cursor stays on it; a row that is not an open directory goes up one level instead, and a top-level row of a scoped listing slides the scope back up.
 
 The filter is **panel-local**: `i` opens it, the rows narrow as you type, and `Esc` leaves the filter mode while **keeping** the filter.
+
+**Creating and renaming stay inside the daemon's authority.** `n`, `d` and `r` open a one-name field by the file or folder icon: a new file or directory sits as the first child row of the selected directory, and a rename replaces the selected row's name in place. Type the name (a space is text), `Enter` applies it, and `Esc` or an empty `Enter` cancels without changing anything — an empty rename never deletes the row. A name that is `.` or `..`, contains `/` or `\`, or contains a control character warns and leaves the field open to correct; the daemon still validates every name and path. On success the listing refreshes and selects what was created or renamed; a refusal or a daemon that does not support file changes shows the daemon's message and leaves your files alone. Nothing is written on the TUI host.
+
+`u` undoes and `Shift+U` redoes a rename through the daemon's history. The history lives **in memory on the daemon**: it holds up to 32 operations per project workspace, redoing is cleared by a new change, and it is forgotten when the daemon restarts or the workspace is archived. A rename that cannot be reversed safely (for example because a file now exists at the destination) is refused with its message and the rest of the history is kept. The keys always ask the daemon: whether undo or redo is available is the daemon's answer, never inferred by the TUI. `Ctrl+r` refreshes the listing now that `r` renames.
 
 **Where you are, three ways.** The title is a breadcrumb (`workspace › src › tui`) and every row is drawn one level further in for each component of that trail, with a `├─` / `└─` guide to the directory it belongs to. The indent is drawn **relative to the scope**, not to the workspace, so a deep scope does not flatten into a wall of guides.
 
@@ -1320,6 +1329,8 @@ composer hint row against `crates/codegg-tui/src/components/space_menu.rs::rende
 `crates/codegg-tui/src/layout.rs::FrameClaims`,
 `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`,
 and `crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route`.
+
+Checked 2026-12-18 the files-panel keys, inline create/rename and undo/redo limits against `crates/codegg-tui/src/components/dialogs/files.rs::HINT`, `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`, `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`, `crates/codegg-protocol/src/workspace_files.rs::MAX_WORKSPACE_FILE_UNDO_DEPTH`, and `src/core/daemon_workspace_files.rs::{WorkspaceFileJournal,CoreDaemon::handle_workspace_file_undo,CoreDaemon::handle_workspace_file_redo}`.
 
 Checked 2026-12-18 the cross-session notification wording and the `notifications.cross_session` default against `crates/codegg-tui/src/app/mod.rs::{apply_config_notifications,apply_core_event}`, `crates/codegg-config/src/schema.rs::NotificationConfig`, and `src/core/attention.rs`.
 

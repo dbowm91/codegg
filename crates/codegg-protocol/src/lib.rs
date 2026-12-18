@@ -45,3 +45,4 @@ pub mod skill;
 pub mod tui;
 pub mod ui;
 pub mod work_order;
+pub mod workspace_files;

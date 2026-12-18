@@ -851,6 +851,27 @@ pub enum TuiMsg {
     /// path, so a refresh that lands after the user changed project is
     /// dropped rather than painted over the new workspace.
     FilesRefresh,
+    /// Files tree / `/files` box: open an inline new-file name field (`n`).
+    FilesNewFile,
+    /// Files tree / `/files` box: open an inline new-directory name field (`d`).
+    FilesNewDirectory,
+    /// Files tree / `/files` box: open an inline rename field for the
+    /// selected row (`r`).
+    FilesRename,
+    /// Files tree / `/files` box: undo the latest daemon-journaled rename (`u`).
+    FilesUndo,
+    /// Files tree / `/files` box: redo the latest undone rename (`Shift+U`).
+    FilesRedo,
+    /// Files tree / `/files` box: type one character into the inline name field.
+    FilesInlineChar {
+        ch: char,
+    },
+    /// Files tree / `/files` box: delete the last character of the inline name field.
+    FilesInlineBackspace,
+    /// Files tree / `/files` box: submit the inline name field (`Enter`).
+    FilesInlineSubmit,
+    /// Files tree / `/files` box: cancel the inline name field (`Esc`).
+    FilesInlineCancel,
     /// `/files`: open `path` (`l`, and `Enter` on a directory).
     ///
     /// The box holds a *view* of the shared tree structure and cannot reach

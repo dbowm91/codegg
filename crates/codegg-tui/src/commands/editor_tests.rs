@@ -3067,13 +3067,26 @@ fn the_tree_claims_paging_only_with_control() {
     let first = app.file_tree_state.selected.clone();
     assert_eq!(first.as_deref(), Some("file000.txt"));
 
-    // A bare `d` is not a page: the editor's own verbs are reached by
-    // falling through, and the tree must not have taken the letter.
-    assert!(!handle_file_tree_key(
+    // A bare `d` opens the inline new-directory field now; it is not a
+    // page and it does not move the selection. Cancel it before paging.
+    assert!(handle_file_tree_key(
         &mut app,
         KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)
     ));
+    assert_eq!(
+        app.file_tree_state
+            .inline_edit
+            .as_ref()
+            .map(|edit| edit.kind),
+        Some(crate::app::state::file_tree::InlineEditKind::NewDirectory),
+        "bare d opens the shared inline create field"
+    );
     assert_eq!(app.file_tree_state.selected.clone(), first);
+    assert!(handle_file_tree_key(
+        &mut app,
+        KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+    ));
+    assert!(app.file_tree_state.inline_edit.is_none());
 
     assert!(handle_file_tree_key(
         &mut app,

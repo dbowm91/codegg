@@ -20,6 +20,11 @@ Guide to `crates/codegg-tui/`; contract: `architecture/tui.md`. Each rule names 
 |------|---------|
 | `crates/codegg-tui/src/app/mod.rs` | `App` composition root, construction, facade, shutdown |
 | `crates/codegg-tui/src/app/types.rs` | `Dialog`, `TuiMsg`, stable app-facing types |
+| `crates/codegg-tui/src/app/state/file_tree.rs` | `FileTreeState`, `InlineEdit`/`InlineEditKind`, `FileMutationFence`, daemon availability mirrors |
+| `crates/codegg-tui/src/commands/file_tree.rs` | Files-panel key handler, inline submit/cancel, daemon `WorkspaceFileMutation`/undo/redo requests, listing apply |
+| `crates/codegg-tui/src/components/dialogs/files.rs` | `/files` modal box and docked panel; `HINT` is the published keymap model |
+| `crates/codegg-tui/src/components/file_tree.rs` | Tree pane rendering and the inline name row by its file/folder icon |
+| `crates/codegg-tui/src/file_tree.rs` | Tree row/node model and local-root refusal |
 | `crates/codegg-tui/src/app/render.rs` | Cached render composition; no I/O or async work |
 | `crates/codegg-tui/src/components/space_menu.rs` | Shared contextual space-menu view (`SpaceMenuEntry`, `SpaceMenuView`) and lower-right overlay renderer (`render_space_menu`) |
 | `crates/codegg-tui/src/app/space_menu_dispatch.rs` | `App` space-menu toggle/dispatch, per-surface menu providers, and always-visible footer `status_notices` |
@@ -165,6 +170,10 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   both paths calling one routine parameterised by "draw chrome" (`FilesDialog`, `InfoDialog`).
 - **A hint names only keys a docked box receives.** The host answers `Esc`, `q`, the arrows and
   bare/shifted `H`/`J`/`K`/`L` first, so spell scrolling `j/k`.
+- **The files panel never mutates the local filesystem.** `n`/`d`/`r` submit
+  `WorkspaceFileMutation`, `u`/`Shift+U` send `WorkspaceFileUndo`/`WorkspaceFileRedo`,
+  and `Ctrl+r` refreshes; a missing core client warns instead of falling back. See
+  `architecture/tui.md` and `scripts/check_tui_files_no_local_fs.py`.
 - **Key precedence in `App::on_key`:** hotkey recall → modals → timeline → command mode →
   completions → change review → side panel (Normal only) → Workspace → Editor → composer.
 - **`Shift+S` is the only chord of the panel manager; `/panels` is the other route.** `Ctrl+Alt+W`
@@ -638,6 +647,8 @@ executable form.
 | `check_tui_editor_doc_drift.py` | Every owned leaf gesture and claimed chord documented in `docs/tui.md`; declared-unbound keys unbound |
 | `check_tui_transport_authority.py` | Remote sends gated on `App::is_ws_attach_transport()`, never `AppMode` alone |
 | `check_tui_subagent_name_pool_isolation.py` | The TUI never resolves a subagent descriptor against the name pool |
+| `check_tui_files_keymap_drift.py` | The files-panel `HINT`, `architecture/tui.md` table and `docs/tui.md` table and status quote name one set of verbs |
+| `check_tui_files_no_local_fs.py` | The files-panel modules contain no local filesystem mutation call or `OpenOptions` handle |
 
 ## Testing
 
@@ -657,4 +668,4 @@ Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <
 
 ## Source verification
 
-Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit,ComposerVerb::menu_label}`; `crates/codegg-tui/src/components/messages/layout.rs`; `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`; `crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::status_notices}`; `crates/codegg-tui/src/layout.rs::FrameClaims`; `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`; the 11 `check_tui_*` guards' `verify.sh`/CI wiring.
+Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit,ComposerVerb::menu_label}`; `crates/codegg-tui/src/components/messages/layout.rs`; `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`; `crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::status_notices}`; `crates/codegg-tui/src/layout.rs::FrameClaims`; `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`; the listed `check_tui_*` guards' `verify.sh`/CI wiring; `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`; `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`; `crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`; `crates/codegg-tui/src/components/file_tree.rs::inline_edit_line`; `scripts/check_tui_files_keymap_drift.py`; `scripts/check_tui_files_no_local_fs.py`.

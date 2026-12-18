@@ -4333,10 +4333,47 @@ stack left the docked panel showing a frozen copy of the tree.
 | `l` / `→` | **peek into** that directory: a closed folder opens in place and the **cursor stays on the folder**; an open one is entered. On a **file** it opens the file — the key is never dead |
 | `h` / `←` | **close** the open directory the cursor is on, wherever it is; otherwise **up one level**: from inside a directory, to its parent row; from a top-level row, the scope slides up one level |
 | `i` | type a **filter** into the pane — the rows narrow as you type |
-| `r` | **refresh**: re-walk the current root |
-| `Esc` | leave insert mode, **keeping the filter**; in Normal mode, clear it |
+| `n` | **new file**: start an inline file input by the icon inside the selected directory (the selected file's parent, or the scope when nothing is selected) |
+| `d` | **new directory**: start an inline directory input at the same insertion point |
+| `r` | **rename** the selected row inline: the name field replaces the row by its icon |
+| `u` | **undo** the last daemon-journaled rename in this workspace |
+| `Shift+U` | **redo** the last undone rename in this workspace |
+| `Ctrl+r` | **refresh**: re-walk the current root |
+| `Esc` | leave insert mode, **keeping the filter**; cancel an inline create or rename; in Normal mode, clear it |
 | `q` | close the **box** — in the side panel it does **nothing** |
 | `Shift+Q` | close the box; **leave** the side panel |
+
+The **inline name field** is one shared piece of state — `FileTreeState::inline_edit`
+with `InlineEditKind::{NewFile, NewDirectory, Rename}` — so the modal box and the
+docked panel draw and edit the same field. The tree pane renders it through
+`components::file_tree::inline_edit_line`, the box through
+`components::dialogs::files`; both draw it by the file/folder icon: a create field
+sits as the first child row of the selected directory (or the scope root), and a
+rename field replaces the row's name in place. While a field is open it owns
+**every** key before paging, the filter and the normal verbs: printable characters
+(space included) edit the name, `Backspace` deletes, `Enter` submits and `Esc`
+cancels. A blank `Enter` or `Esc` removes the field without issuing a request — a
+blank rename never deletes the row — and an unchanged rename cancels the same way.
+Local shape checks (`.`/`..`, `/` or backslash, control characters) warn and keep
+the field open; every other rule is the daemon's.
+
+**Submitting is a daemon request, never a local filesystem call.** `Enter` emits a
+`CoreRequest::WorkspaceFileMutation` with a fresh request id through
+`commands::file_tree::request_workspace_file_request`, fenced by
+`FileMutationFence` (serial, request id and workspace root); a stale or foreign
+completion is dropped. A completed result refreshes the listing through the one
+rebuild and selects the returned workspace-relative path; a refusal or transport
+error shows the daemon's message (and relative path, never an absolute daemon
+path) through the toast path and leaves the listing in place. With no attached
+core client the command warns instead of falling back; an older daemon answers
+`Unsupported` and that refusal is reported the same way. `u` and `Shift+U` always
+send `WorkspaceFileUndo` / `WorkspaceFileRedo` and mirror the daemon result's
+`undo_available` / `redo_available` rather than predicting them locally. The
+journal is daemon-owned and in-memory: at most `MAX_WORKSPACE_FILE_UNDO_DEPTH`
+(32) entries per `(project_id, workspace_id)`, cleared when the workspace is
+archived or the daemon restarts, and a successful mutation clears the redo branch.
+`scripts/check_tui_files_no_local_fs.py` proves the files-panel modules contain no
+local filesystem mutation call.
 
 `h` closes the **open** directory the cursor is on, at every depth and in every
 scope, and that check comes first. A scoped pane's top-level row used to slide
@@ -4426,7 +4463,7 @@ and present the remainder as if it were the directory.
 Three rules keep this a navigator rather than a second document surface:
 
 1. **The box holds no file text and performs no reads.** The listing arrives
-   as daemon-origin metadata; `r` emits `TuiMsg::FilesRefresh` and the
+   as daemon-origin metadata; `Ctrl+r` emits `TuiMsg::FilesRefresh` and the
    command layer owns the async daemon round-trip. Rendering never touches
    the filesystem.
 2. **Opening a row is an intent, not an attachment.** `Enter` on a file emits
@@ -9545,6 +9582,15 @@ and the render tests
 `crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::no_composer_hint_row_is_reserved_or_painted_in_any_mode_or_route`
 and
 `crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::the_footer_carries_the_safety_facts_the_hint_row_used_to_hold`.
+
+Checked 2026-12-18 the files-panel inline create, rename and undo/redo contract against
+`crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`,
+`crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`,
+`crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`,
+`crates/codegg-tui/src/components/file_tree.rs::inline_edit_line`,
+`crates/codegg-protocol/src/workspace_files.rs::MAX_WORKSPACE_FILE_UNDO_DEPTH`,
+`src/core/daemon_workspace_files.rs::{CoreDaemon::handle_workspace_file_mutation,CoreDaemon::handle_workspace_file_undo,CoreDaemon::handle_workspace_file_redo}`,
+`scripts/check_tui_files_no_local_fs.py`, and `scripts/check_tui_files_keymap_drift.py`.
 
 Checked 2026-12-18 the WP-C notification-surface contract against
 `crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`

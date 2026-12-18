@@ -17,6 +17,7 @@ use crate::provider::{
     ProviderModelDto, ProviderOAuthFlowDto, ProviderSetupEntryDto, PurgeOutcome, SecretInput,
     SecretInputRef, SessionLifecycleProjection, SessionSelectionDto, UpdateSessionSelectionRequest,
 };
+use crate::workspace_files;
 
 /// Core protocol version.
 ///
@@ -1699,6 +1700,12 @@ pub enum CoreResponse {
     WorkspaceDirectoryList {
         result: document::WorkspaceDirectoryListResultDto,
     },
+    /// Result of one daemon-executed workspace file mutation, undo or redo.
+    /// Every path is workspace-relative; the daemon never returns an
+    /// absolute filesystem path.
+    WorkspaceFileMutationResult {
+        result: workspace_files::WorkspaceFileMutationResultDto,
+    },
     AssetRefresh {
         report: AssetRefreshReportDto,
     },
@@ -2934,6 +2941,24 @@ pub enum CoreRequest {
         /// See [`CoreRequest::DocumentOpen::scope`].
         #[serde(default)]
         scope: document::DocumentScope,
+    },
+    /// One daemon-owned workspace file mutation (create file/directory,
+    /// rename, duplicate, copy, trash, permanent delete, ignore append).
+    ///
+    /// The daemon resolves the canonical workspace root from its durable
+    /// project/workspace binding, enforces containment and executes the
+    /// mutation under the checkout writer fence. Paths are relative and the
+    /// daemon answers with a typed, path-redacted outcome.
+    WorkspaceFileMutation {
+        request: workspace_files::WorkspaceFileMutationRequestDto,
+    },
+    /// Undo the latest journaled workspace file mutation for one workspace.
+    WorkspaceFileUndo {
+        request: workspace_files::WorkspaceFileUndoRequestDto,
+    },
+    /// Redo the latest undone workspace file mutation for one workspace.
+    WorkspaceFileRedo {
+        request: workspace_files::WorkspaceFileRedoRequestDto,
     },
     DocumentSnapshotGet {
         project_id: String,

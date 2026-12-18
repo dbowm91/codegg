@@ -252,6 +252,21 @@ pub enum TuiCommand {
         root: std::path::PathBuf,
         message: String,
     },
+    /// Completion of a daemon-executed workspace file mutation, undo or redo.
+    ///
+    /// Carries the request id, the authority's mutation serial and the root
+    /// the request was issued for, so a stale completion (superseded by a
+    /// newer mutation or a workspace move) is dropped. `result` carries the
+    /// daemon's typed outcome; `error` carries a transport or protocol
+    /// failure when no typed result arrived. Both only ever name
+    /// workspace-relative paths.
+    WorkspaceFileMutationFinished {
+        request_id: String,
+        serial: u64,
+        root: std::path::PathBuf,
+        result: Option<codegg::protocol::workspace_files::WorkspaceFileMutationResultDto>,
+        error: Option<String>,
+    },
     /// Completion of an change-review accept. Carries the request id
     /// and review generation so a completion for a rejected or superseded
     /// review is discarded. `error` carries the daemon's own refusal text

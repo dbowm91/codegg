@@ -188,6 +188,8 @@ self-test python3 scripts/check_tui_editor_doc_drift.py --self-test
 plain python3 scripts/check_tui_editor_doc_drift.py
 self-test python3 scripts/check_tui_files_keymap_drift.py --self-test
 plain python3 scripts/check_tui_files_keymap_drift.py
+self-test python3 scripts/check_tui_files_no_local_fs.py --self-test
+plain python3 scripts/check_tui_files_no_local_fs.py
 self-test python3 scripts/check_dialog_frame_conformance.py --self-test
 plain python3 scripts/check_dialog_frame_conformance.py
 self-test python3 scripts/check_tui_dialog_input_reachability.py --self-test

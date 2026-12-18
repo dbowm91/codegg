@@ -652,6 +652,14 @@ disposition = "data-state"
 rule = "File listing has no canonical project/workspace binding; this reports missing target state."
 
 [[site]]
+path = "crates/codegg-tui/src/commands/file_tree.rs"
+symbol = "request_workspace_file_request"
+subject = "project"
+messages = ["Cannot change files: the selected project has no canonical checkout binding."]
+disposition = "data-state"
+rule = "File mutation is unavailable because the selected project has no canonical checkout binding; this reports missing target state."
+
+[[site]]
 path = "crates/codegg-tui/src/commands/project_init.rs"
 symbol = "start_project_init_draft"
 subject = "project"

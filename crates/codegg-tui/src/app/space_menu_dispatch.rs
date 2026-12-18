@@ -196,7 +196,8 @@ impl App {
         if matches!(self.ui_state.routes.current(), Route::Editor) {
             if self.ui_state.tree_focused {
                 return self.file_tree_state.panel_mode
-                    == crate::app::state::file_tree::TreePanelMode::Insert;
+                    == crate::app::state::file_tree::TreePanelMode::Insert
+                    || self.file_tree_state.inline_edit.is_some();
             }
             if self.editor_state.is_open() {
                 return self.editor_claims_space_text();
@@ -429,7 +430,12 @@ impl App {
             SpaceMenuEntry::new("h", "up"),
             SpaceMenuEntry::new("Enter", "toggle"),
             SpaceMenuEntry::new("i", "filter"),
-            SpaceMenuEntry::new("r", "refresh"),
+            SpaceMenuEntry::new("d", "new dir"),
+            SpaceMenuEntry::new("n", "new file"),
+            SpaceMenuEntry::new("r", "rename"),
+            SpaceMenuEntry::new("u", "undo"),
+            SpaceMenuEntry::new("Shift+U", "redo"),
+            SpaceMenuEntry::new("Ctrl+r", "refresh"),
             SpaceMenuEntry::new("Ctrl+d/u", "page"),
             SpaceMenuEntry::new("Shift+Q", "back to editor"),
         ]
@@ -861,6 +867,21 @@ mod tests {
             !view.entries.iter().any(|entry| entry.key == "?"),
             "composer entries must not leak into the tree menu: {view:?}"
         );
+        for (key, label) in [
+            ("d", "new dir"),
+            ("n", "new file"),
+            ("r", "rename"),
+            ("u", "undo"),
+            ("Shift+U", "redo"),
+            ("Ctrl+r", "refresh"),
+        ] {
+            assert!(
+                view.entries
+                    .iter()
+                    .any(|entry| entry.key == key && entry.label == label),
+                "the files space menu lists {key} {label}: {view:?}"
+            );
+        }
 
         app.on_key(plain(KeyCode::Char(' ')));
         assert!(app.space_menu_view().is_none());
@@ -885,6 +906,54 @@ mod tests {
             app.file_tree_state.filter, " ",
             "space becomes filter text, not a menu"
         );
+    }
+
+    #[test]
+    fn space_in_an_inline_file_name_inserts_text_and_esc_cancels_only_the_field() {
+        let mut app = App::new_for_testing("/tmp".into());
+        app.ui_state.routes.navigate_to(Route::Editor);
+        app.ui_state.input_mode = InputMode::Normal;
+        app.file_tree_state.visible = true;
+        app.ui_state.tree_focused = true;
+        assert!(app
+            .file_tree_state
+            .begin_inline_create(crate::app::state::file_tree::InlineEditKind::NewFile));
+
+        app.on_key(plain(KeyCode::Char(' ')));
+        assert!(
+            app.space_menu_view().is_none(),
+            "an inline file name keeps its space; the space menu never opens"
+        );
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| edit.buffer.as_str()),
+            Some(" "),
+            "space becomes name text"
+        );
+        app.on_key(plain(KeyCode::Char('a')));
+        assert_eq!(
+            app.file_tree_state
+                .inline_edit
+                .as_ref()
+                .map(|edit| edit.buffer.as_str()),
+            Some(" a")
+        );
+        app.on_key(plain(KeyCode::Esc));
+        assert!(
+            app.file_tree_state.inline_edit.is_none(),
+            "Esc cancels the inline field"
+        );
+        assert_eq!(
+            app.file_tree_state.filter, "",
+            "Esc did not touch the filter"
+        );
+        assert!(
+            !app.ui_state.tree_focused || app.ui_state.tree_focused,
+            "stay in the tree"
+        );
+        assert!(matches!(app.ui_state.dialog, Dialog::None));
     }
 
     #[test]

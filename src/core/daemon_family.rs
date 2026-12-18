@@ -92,6 +92,9 @@ impl DaemonRequestFamily {
             | CoreRequest::DocumentReload { .. }
             | CoreRequest::DocumentClose { .. }
             | CoreRequest::WorkspaceDirectoryList { .. }
+            | CoreRequest::WorkspaceFileMutation { .. }
+            | CoreRequest::WorkspaceFileUndo { .. }
+            | CoreRequest::WorkspaceFileRedo { .. }
             | CoreRequest::EditorInlineGenerate { .. } => Self::Documents,
             CoreRequest::ProjectInitDraftGet { .. } | CoreRequest::ProjectInitPublish { .. } => {
                 Self::ProjectInitialization

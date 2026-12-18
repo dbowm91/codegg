@@ -513,6 +513,21 @@ kind = "module"
 note = "Editor document create/save/delete. This module is a COORDINATOR, not the effect owner: it performs no filesystem write of its own, and the write goes through crate::lsp::mutation::checked_workspace_text_write / _file_delete / _file_create. The C004 checkout reservation gate refuses the create/save/delete request before the document service runs, so the revision and the dirty-file state are untouched. C004 also fixed a self-deadlock on the create path: it held the workspace repository lock across create-then-open and then re-acquired that same lock in the external-disk refresh, which waited for the guard the caller still held."
 
 [[root]]
+id = "module.daemon_workspace_files"
+path = "src/core/daemon_workspace_files.rs"
+surface = "daemon"
+scope = "checkout-writer"
+disposition = "mediated-gate"
+mediation = "checkout-gate"
+mediation_site = "src/core/daemon.rs"
+mediation_markers = "CheckoutWriterSink::WorkspaceFileMutation"
+owner = "DaemonWorkspaceFileMutation"
+locator = "workspace-root"
+lifetime = "request-scoped; undo/redo history is bounded in memory and cleared on workspace archive or daemon restart"
+kind = "module"
+note = "Daemon-owned files-panel mutations (CoreRequest::WorkspaceFileMutation, WorkspaceFileUndo, WorkspaceFileRedo; ADR-0101). Resolves the canonical workspace root from the durable binding, validates workspace-relative paths, takes the repository lock and re-checks the checkout reservation gate before the first filesystem effect. Refused mutations do not touch the filesystem or the undo journal."
+
+[[root]]
 id = "module.daemon_project_init"
 path = "src/core/daemon_project_init.rs"
 surface = "daemon"

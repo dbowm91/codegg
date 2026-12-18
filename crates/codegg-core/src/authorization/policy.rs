@@ -222,6 +222,24 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::FileModify),
         ),
+        // File-panel mutations (create/rename/undo/redo) materialize, rename
+        // or restore entries inside the workspace, so they carry the same
+        // `FileModify` capability the document create/delete pair does.
+        R::WorkspaceFileMutation { .. } => OperationDescriptor::new(
+            "workspace_file_mutation",
+            ScopeKind::DirectProject,
+            Some(Capability::FileModify),
+        ),
+        R::WorkspaceFileUndo { .. } => OperationDescriptor::new(
+            "workspace_file_undo",
+            ScopeKind::DirectProject,
+            Some(Capability::FileModify),
+        ),
+        R::WorkspaceFileRedo { .. } => OperationDescriptor::new(
+            "workspace_file_redo",
+            ScopeKind::DirectProject,
+            Some(Capability::FileModify),
+        ),
         R::ProjectInitDraftGet { .. } => OperationDescriptor::new(
             "project_init_draft",
             ScopeKind::DirectProject,

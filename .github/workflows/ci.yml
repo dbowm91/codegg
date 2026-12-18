@@ -417,6 +417,12 @@ jobs:
       - name: TUI files keymap drift guard
         run: python3 scripts/check_tui_files_keymap_drift.py
 
+      - name: TUI files no-local-filesystem guard self-test
+        run: python3 scripts/check_tui_files_no_local_fs.py --self-test
+
+      - name: TUI files no-local-filesystem guard
+        run: python3 scripts/check_tui_files_no_local_fs.py
+
       # One dialog frame: the hint is chrome on the bottom edge and the frame
       # comes from Section. The regression is silent, and a guard that only
       # runs when somebody remembers it protects nothing, so it runs here with

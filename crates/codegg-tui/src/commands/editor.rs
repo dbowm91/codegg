@@ -4261,6 +4261,12 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     // for the `j` that comes back to the document.
     if app.ui_state.tree_focused {
         clear_count(&mut app.editor_state);
+        // An inline name field owns every tree key: a space typed into a name
+        // is text, never the menu toggle, and the field's own handler routes
+        // printable characters, Backspace, Enter and Esc.
+        if app.file_tree_state.inline_edit.is_some() {
+            return handle_file_tree_key(app, key);
+        }
         if app.space_menu_is_open_on(crate::app::state::space_menu::SpaceMenuSource::FilesTree) {
             if crate::app::space_menu_dispatch::is_bare_space(key)
                 && app.file_tree_state.panel_mode

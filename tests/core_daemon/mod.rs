@@ -67,6 +67,9 @@ pub mod directory_listing_c005;
 #[path = "directory_listing_c006.inc"]
 pub mod directory_listing_c006;
 
+#[path = "workspace_files_m002.inc"]
+pub mod workspace_files_m002;
+
 #[path = "edit_checkpoint_integration.inc"]
 pub mod edit_checkpoint_integration;
 

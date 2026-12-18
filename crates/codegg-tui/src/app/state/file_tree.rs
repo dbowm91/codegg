@@ -106,6 +106,12 @@ pub struct FileTreeStructure {
     pub truncated: Option<String>,
     /// The listing's status.
     pub status: FileTreeStatus,
+    /// The inline name field both surfaces draw by the file/folder icon.
+    pub inline_edit: Option<InlineEdit>,
+    /// Whether the daemon's last mutation result reported an undo entry.
+    pub undo_available: bool,
+    /// Whether the daemon's last mutation result reported a redo entry.
+    pub redo_available: bool,
 }
 
 /// The tree pane's own input mode.
@@ -121,6 +127,86 @@ pub enum TreePanelMode {
     /// The filter is being typed. Printable keys edit the filter, `Backspace`
     /// deletes from it, `Esc` leaves insert mode and **keeps** the filter.
     Insert,
+}
+
+/// What an inline file-name field in the files tree is editing for.
+///
+/// One field type serves both surfaces (the Ctrl+T tree pane and the `/files`
+/// box or docked panel), and both publish the result as a daemon request: the
+/// TUI never touches the filesystem to create or rename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineEditKind {
+    /// `n`: create a new empty file under `parent`.
+    NewFile,
+    /// `d`: create a new directory under `parent`.
+    NewDirectory,
+    /// `r`: rename an existing row whose path is `original`.
+    Rename,
+}
+
+/// One inline name field drawn by the file/folder icon in the tree.
+///
+/// The field is a single component name: the daemon validates it again and
+/// owns the mutation, including the refusal when the name is blank, colliding
+/// or malformed. A blank Enter or `Esc` cancels and never removes anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineEdit {
+    /// What the field will ask the daemon to do when submitted.
+    pub kind: InlineEditKind,
+    /// Workspace-relative directory the new entry belongs to; `""` is the
+    /// workspace root (or the current scope's root).
+    pub parent: String,
+    /// For [`InlineEditKind::Rename`], the existing workspace-relative path
+    /// being renamed. `None` for a create.
+    pub original: Option<String>,
+    /// The editable single-component name.
+    pub buffer: String,
+}
+
+impl InlineEdit {
+    /// The workspace-relative path this edit will act on when submitted.
+    ///
+    /// For a rename this is the path of the row being renamed; for a create
+    /// it is the joined parent and trimmed buffer. `None` when a create name
+    /// is blank or a rename has no original row.
+    pub fn target_path(&self) -> Option<String> {
+        match self.kind {
+            InlineEditKind::Rename => self.original.clone(),
+            InlineEditKind::NewFile | InlineEditKind::NewDirectory => {
+                let name = self.buffer.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some(join_relative_name(&self.parent, name))
+            }
+        }
+    }
+}
+
+/// Join a workspace-relative parent directory and one validated component.
+pub fn join_relative_name(parent: &str, name: &str) -> String {
+    let parent = parent.trim_matches('/');
+    if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// Fencing record for the one in-flight daemon file mutation this tree awaits.
+///
+/// A completion is applied only when its serial, request id and workspace
+/// root all match the record; a stale answer (a newer mutation superseded it,
+/// or the user moved to another workspace) is dropped without touching the
+/// current listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileMutationFence {
+    /// Monotonic request serial allocated by the authority.
+    pub serial: u64,
+    /// The daemon request id chosen for the completion to echo.
+    pub request_id: String,
+    /// The workspace root the request was issued for.
+    pub root: PathBuf,
 }
 
 /// What a peek motion decided to do.
@@ -320,6 +406,22 @@ pub struct FileTreeState {
     /// `commands::file_tree::complete_editor_open_handoff`, which only hands
     /// over if this is still the document that was opened.
     pub pending_editor_handoff: Option<String>,
+    /// The inline name field, when one files-tree surface is editing a name.
+    ///
+    /// Shared by both surfaces through [`Self::structure`]: a field started
+    /// in the tree pane shows in the `/files` box and the docked panel too.
+    pub inline_edit: Option<InlineEdit>,
+    /// Whether the daemon's last mutation result reported an undo entry.
+    ///
+    /// Never inferred locally: the field mirrors the daemon result so the
+    /// status surfaces describe what the daemon actually holds.
+    pub undo_available: bool,
+    /// Whether the daemon's last mutation result reported a redo entry.
+    pub redo_available: bool,
+    /// Monotonic serial allocated to each workspace file mutation request.
+    pub mutation_serial: u64,
+    /// The one in-flight file mutation/undo/redo this tree is waiting on.
+    pub pending_mutation: Option<FileMutationFence>,
     /// The row vocabulary every surface draws from. See [`RowCache`].
     ///
     /// Rebuilt by `bump` and written nowhere else. It is deliberately more
@@ -344,6 +446,9 @@ impl FileTreeState {
             scope: self.root_prefix().to_string(),
             truncated: self.truncated.clone(),
             status: self.status.clone(),
+            inline_edit: self.inline_edit.clone(),
+            undo_available: self.undo_available,
+            redo_available: self.redo_available,
         }
     }
 
@@ -907,6 +1012,7 @@ impl FileTreeState {
         self.scroll = 0;
         self.truncated = None;
         self.pending_cursor = None;
+        self.inline_edit = None;
     }
 
     /// Publish the row count the tree pane's renderer measured.
@@ -956,6 +1062,146 @@ impl FileTreeState {
         self.filter.clear();
         self.bump();
         true
+    }
+
+    /// Open an inline create field for `kind` under the selected directory
+    /// (or the selected file's parent, or the current scope when nothing is
+    /// selected).
+    ///
+    /// Returns whether the field opened. A selected directory is expanded so
+    /// the new child row is visible when the relist lands.
+    pub fn begin_inline_create(&mut self, kind: InlineEditKind) -> bool {
+        if !matches!(kind, InlineEditKind::NewFile | InlineEditKind::NewDirectory) {
+            return false;
+        }
+        let selected = self.selected_row();
+        let (parent, expand) = match selected {
+            Some(row) if row.kind == TreeNodeKind::Directory => (row.path, true),
+            Some(row) => (parent_path(&row.path), false),
+            None => (self.root_prefix().to_string(), false),
+        };
+        if expand {
+            self.expanded.insert(parent.clone());
+        }
+        self.inline_edit = Some(InlineEdit {
+            kind,
+            parent,
+            original: None,
+            buffer: String::new(),
+        });
+        self.bump();
+        true
+    }
+
+    /// Open an inline rename field for the selected row.
+    ///
+    /// Returns `false` when there is no selection: rename never invents a
+    /// target.
+    pub fn begin_inline_rename(&mut self) -> bool {
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        self.inline_edit = Some(InlineEdit {
+            kind: InlineEditKind::Rename,
+            parent: parent_path(&row.path),
+            original: Some(row.path.clone()),
+            buffer: row.name.clone(),
+        });
+        self.bump();
+        true
+    }
+
+    /// Append one character to the inline name field.
+    ///
+    /// A space is ordinary text here: the space menu is never opened while a
+    /// name is being typed.
+    pub fn inline_push(&mut self, character: char) {
+        if let Some(edit) = self.inline_edit.as_mut() {
+            edit.buffer.push(character);
+            self.bump();
+        }
+    }
+
+    /// Delete the last character from the inline name field.
+    pub fn inline_backspace(&mut self) {
+        let popped = self
+            .inline_edit
+            .as_mut()
+            .is_some_and(|edit| edit.buffer.pop().is_some());
+        if popped {
+            self.bump();
+        }
+    }
+
+    /// Cancel the inline name field without issuing a request.
+    pub fn cancel_inline_edit(&mut self) -> bool {
+        if self.inline_edit.take().is_none() {
+            return false;
+        }
+        self.bump();
+        true
+    }
+
+    /// Take the inline name field closed, as a submit does.
+    pub fn take_inline_edit(&mut self) -> Option<InlineEdit> {
+        let edit = self.inline_edit.take()?;
+        self.bump();
+        Some(edit)
+    }
+
+    /// Allocate the fence for one daemon file mutation request.
+    ///
+    /// Replaces any earlier in-flight fence: the newest request owns the
+    /// completion, and an older answer is dropped by serial mismatch.
+    pub fn begin_pending_mutation(&mut self, root: PathBuf) -> (u64, String) {
+        self.mutation_serial = self.mutation_serial.wrapping_add(1);
+        let serial = self.mutation_serial;
+        let request_id = format!("workspace-file-{serial}");
+        self.pending_mutation = Some(FileMutationFence {
+            serial,
+            request_id: request_id.clone(),
+            root,
+        });
+        (serial, request_id)
+    }
+
+    /// Retire the pending mutation fence when the completion matches it.
+    ///
+    /// Returns `false` for a stale completion or one issued for a workspace
+    /// root the tree is no longer showing; the fence is consumed only on a
+    /// match that is also safe to apply.
+    pub fn finish_pending_mutation(
+        &mut self,
+        serial: u64,
+        request_id: &str,
+        root: &std::path::Path,
+    ) -> bool {
+        let matches = self.pending_mutation.as_ref().is_some_and(|pending| {
+            pending.serial == serial
+                && pending.request_id == request_id
+                && pending.root.as_path() == root
+        });
+        if !matches {
+            return false;
+        }
+        self.pending_mutation = None;
+        if self.root.as_deref().is_some_and(|current| current != root) {
+            return false;
+        }
+        true
+    }
+
+    /// Mirror the daemon's reported undo/redo availability.
+    ///
+    /// The panel never infers availability locally: the flag is exactly what
+    /// the daemon's last mutation result reported.
+    pub fn set_mutation_availability(&mut self, undo_available: bool, redo_available: bool) {
+        if self.undo_available == undo_available && self.redo_available == redo_available {
+            return;
+        }
+        self.undo_available = undo_available;
+        self.redo_available = redo_available;
+        self.bump();
     }
 
     /// Go up one level *within* the current scope.
@@ -1091,6 +1337,9 @@ impl FileTreeState {
             // project is meaningless in the next.
             self.root_history.clear();
             self.reset_scope();
+            self.pending_mutation = None;
+            self.undo_available = false;
+            self.redo_available = false;
         }
         if self.root_history.is_empty() {
             self.root_history.push(String::new());
@@ -1132,6 +1381,9 @@ impl FileTreeState {
         self.generation = self.generation.wrapping_add(1);
         self.root = None;
         self.reset_scope();
+        self.pending_mutation = None;
+        self.undo_available = false;
+        self.redo_available = false;
         self.root_history.clear();
         self.listing_prefix.clear();
         self.status = FileTreeStatus::Idle;
