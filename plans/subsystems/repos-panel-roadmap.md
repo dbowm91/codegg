@@ -1,6 +1,6 @@
 # Repos Panel and Session Navigation Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 
@@ -399,9 +399,9 @@ are demonstrable from repository evidence:
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| RP001 local repos panel | not started | `plans/implementation/repos-panel/001-local-repos-panel.md` | — | ADR-0103 acceptance |
-| RP002 panel integration and focus keymaps | not started | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | — | RP001 interface |
-| RP003 remote hosts and repos integration | not started | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | RP001, R003, R005, ADR-0104/0105 |
+| RP001 local repos panel | ready for handoff | `plans/implementation/repos-panel/001-local-repos-panel.md` | — | — (ADR-0103 accepted) |
+| RP002 panel integration and focus keymaps | ready for handoff | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | — | RP001 interface |
+| RP003 remote hosts and repos integration | blocked | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | RP001, remote R003 and R005 closure (ADR-0104/0105 accepted) |
 
 ## Source verification
 

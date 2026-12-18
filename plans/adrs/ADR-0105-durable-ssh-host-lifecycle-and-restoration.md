@@ -1,6 +1,6 @@
 # ADR-0105: Durable SSH Host Lifecycle, Automatic Connection, and Tombstoned Restoration
 
-Status: proposed
+Status: accepted
 
 Date: 2026-12-18
 

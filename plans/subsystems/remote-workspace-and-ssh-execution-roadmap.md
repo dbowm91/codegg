@@ -606,19 +606,20 @@ that this line's contracts make possible.
 |---|---|---|---|---|
 | R001 target model and storage | **closed** | `plans/implementation/remote-workspace/R001-target-model-and-storage.md` | `plans/closure/remote-workspace/R001-status.md` | — |
 | R002 SSH connection manager | **conditionally closed** | `plans/implementation/remote-workspace/R002-ssh-connection-manager.md` | `plans/closure/remote-workspace/R002-status.md` | Live-host probe and on-host forked-survivor evidence not obtained; deterministic fake-`ssh` tests and both guards green |
-| R003 config and registration | **ready** | `plans/implementation/remote-workspace/R003-config-and-remote-registration.md` | — | R001, R002, R003a closed; ADR-0104/0105 acceptance |
+| R003 config and registration | **ready for handoff** | `plans/implementation/remote-workspace/R003-config-and-remote-registration.md` | — | — (R001/R002/R003a closed; ADR-0104/0105 accepted) |
 | R003a node role and proxy | **closed** — closure `plans/closure/remote-workspace/R003a-status.md` | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | — |
 | R004 install and bootstrap | **deferred** | — | — | No release binaries; `RELEASING.md` records a manual pipeline |
-| R005 tool wire and forwarding | **ready** | `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md` | — | R003, R003a |
+| R005 tool wire and forwarding | **ready for handoff** | `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md` | — | R003 (plan ready, not yet closed) |
 | R006 LSP and Git on the target | not started | eligible for fresh planning after R005 | — | R005 |
 | R007 projection and health | not started | eligible for fresh planning after R005 | — | R005 |
 | R008 remote PTY | **blocked** | — | — | Remote-authorization ADR (owned elsewhere) |
 | R009 multi-target placement | future | — | — | Phase 15 |
 
-ADR-0072 and ADR-0073 were accepted on 2026-11-28. R001 is **closed**, R002 is
-**conditionally closed** on live-host evidence, and R003a is **closed**. R003 and R005 plans
-were registered as proposed on 2026-12-18 (workorder 5) and promoted after ADR-0103/0104/0105
-acceptance; R003 can start once its plan status is ready and ADR-0104/0105 are accepted.
+ADR-0072 and ADR-0073 were accepted on 2026-11-28; ADR-0104 and ADR-0105 were accepted on
+2026-12-18. R001 is **closed**, R002 is **conditionally closed** on live-host evidence, and
+R003a is **closed**. R003 and R005 plans were registered as proposed on 2026-12-18
+(workorder 5) and promoted to **ready for handoff** after review; R003 may start first and
+R005 follows once R003 lands.
 
 ## Source verification
 

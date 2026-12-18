@@ -1,6 +1,6 @@
 # Repos Panel Milestone 001 — Local Repos Panel and Session Organization
 
-Status: proposed
+Status: ready for handoff
 
 Repository baseline: `d0690908a` on `feat/auto-20261217-8ab62ae2` (2026-12-18)
 
