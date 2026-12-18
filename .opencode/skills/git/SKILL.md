@@ -20,7 +20,7 @@ and invariants that are easy to violate.
 | Layer | Location | Role |
 |-------|----------|------|
 | Typed workflow model | `crates/codegg-git/` | `GitOperation` (54 variants), `GitRiskClass` (11 classes), argv parser/renderer, `RepoPath`/`RefName` safety types, credential redaction |
-| Read-only git facts | `crates/egggit/` | Structured status/diff/log/blame/refs/worktree/conflict/operation-state reads; canonical subprocess env policy |
+| Read-only git facts | `crates/egggit/` | Structured status/diff/log/blame/refs/worktree/conflict/operation-state reads, including `diff::changed_line_ranges` (bounded changed-line ranges) and `status_v2::rich_repo_status`; canonical subprocess env policy |
 | Read executor | `src/git_service.rs` | `GitExecutionService` — maps typed ops to egggit reads and the process boundary |
 | Mutations | `src/git_mutations.rs`, `src/git_mutations_ops.rs` | `GitMutationExecutor`, snapshot/delta capture, stage/commit/branch/restore/stash/merge/rebase/cherry-pick/revert/tag ops |
 | Contained worktree creation | `src/git_contained_worktree.rs` | The ADR-0048 route: `git worktree add --detach <path> <commit>` followed by `git symbolic-ref HEAD refs/heads/<branch>`, both inside an OS-contained child whose writable grant is the **shared** administration root `<common-gitdir>/worktrees/` (plus the new checkout and the daemon scratch). The child's argv pins `core.hooksPath`, so the repository's own hooks cannot run inside the containment — a defence in depth that does not narrow the grant |
@@ -69,6 +69,14 @@ and invariants that are easy to violate.
    killed as a tree must become their own process-group leaders before spawn;
    otherwise `getpgid(child)` can identify the caller's group and cleanup can
    kill the caller.
+9. **Uncommitted-change highlighting is a daemon read, not a client diff.**
+   `egggit::diff::changed_line_ranges` parses bounded unified-diff hunks and
+   untracked prefix line counts for `GitReadOperationDto::WorkspaceChanges`;
+   `CoreDaemon::workspace_change_facts` resolves the workspace binding and
+   returns workspace-relative paths and inclusive line ranges only (no patch
+   text, no absolute path). Clients never call `egggit` or compute a diff for
+   highlighting; bounds are `MAX_GIT_CHANGED_LINE_RANGES_PER_FILE` (256) and
+   `MAX_GIT_CHANGED_LINE_RANGES` (4096), and truncation is reported honestly.
 
 ## Static Guards
 
@@ -111,4 +119,4 @@ The git members live in the `command_git` family: the correct form is
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Earlier verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; checked 2026-12-18 the workspace-change read path against `crates/egggit/src/diff.rs::{changed_line_ranges,ChangedLinesSummary,ChangedFileLines,LineRange}`, `crates/egggit/src/status_v2.rs::rich_repo_status`, `crates/codegg-protocol/src/git.rs::{GitReadOperationDto::WorkspaceChanges,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`, and `src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root}`.

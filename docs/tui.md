@@ -499,6 +499,8 @@ The filter is **panel-local**: `i` opens it, the rows narrow as you type, and `E
 
 `Delete` asks before moving the selected row to the system trash, and confirms that undo can restore it while the daemon is running (`u` / `Shift+U` undo and redo the trash move; a restore refuses when the original path is occupied or the trashed entry is gone). `Shift+Delete` asks before deleting permanently, with a confirmation that says it is **not recoverable and cannot be undone**; permanent deletion never enters undo/redo. Cancelling either dialog changes nothing, and a confirmation whose selection or active checkout changed while the dialog was open is cancelled instead of acting on something else. On a platform without a supported trash adapter the daemon refuses recoverable delete and never falls back to permanent deletion. Duplicate, copy, trash and permanent delete all run in the daemon; the TUI writes no files.
 
+**Changed files are marked from the daemon's view of the workspace.** Files with uncommitted changes — including untracked files — show their name in the changed-file highlight colour in both the `Ctrl+T` tree pane and the `/files` or docked `Files` surface, and a folder is marked when it contains one of them. Opening a changed file highlights only its changed line numbers in the editor's gutter with the same colour; the code text and the current-line background are untouched. The marks come from the daemon's read-only `WorkspaceChanges` git read, never from the TUI. They clear on the next refresh after a commit or revert — the tick while a files surface or editor is open, `Ctrl+r`, reopening or refocusing the panel or editor, or saving the file. Unsaved edits are not compared locally: the gutter reflects the last daemon answer and refreshes after you save. When the daemon reports a truncated change set or line range, the included entries are still marked; older daemons without the read simply show no marks and the TUI never probes git itself.
+
 **Where you are, three ways.** The title is a breadcrumb (`workspace › src › tui`) and every row is drawn one level further in for each component of that trail, with a `├─` / `└─` guide to the directory it belongs to. The indent is drawn **relative to the scope**, not to the workspace, so a deep scope does not flatten into a wall of guides.
 
 ### Where the keys are
@@ -1327,7 +1329,7 @@ and which mode it is in.
 
 ## Themes
 
-Use `/theme` to choose a theme. Theme files and customization are described in [docs/themes.md](themes.md).
+Use `/theme` to choose a theme. Theme files and customization are described in [docs/themes.md](themes.md). The uncommitted-change highlight in the files panel and editor gutter follows the theme's modified-diff colour.
 
 ## See also
 
@@ -1350,6 +1352,8 @@ and `crates/codegg-tui/tests/tui_render/tui_main_buffer.inc::no_composer_hint_ro
 Checked 2026-12-18 the files-panel keys, inline create/rename and undo/redo limits against `crates/codegg-tui/src/components/dialogs/files.rs::HINT`, `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`, `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`, `crates/codegg-protocol/src/workspace_files.rs::MAX_WORKSPACE_FILE_UNDO_DEPTH`, and `src/core/daemon_workspace_files.rs::{WorkspaceFileJournal,CoreDaemon::handle_workspace_file_undo,CoreDaemon::handle_workspace_file_redo}`.
 
 Checked 2026-12-18 the files-panel duplicate, copy/paste, trash/permanent-delete keys and the `p`/`g` space submenus against `crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`, `crates/codegg-tui/src/commands/file_tree.rs::{duplicate_selected,copy_selected_name,paste_into_selected,confirm_trash_selected,confirm_permanent_delete_selected,apply_pending_delete_confirmation,report_workspace_file_completion}`, `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::files_space_entries,App::files_submenu_entries,App::handle_files_space_menu_key}`, `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,FileMutationFence}`, `src/core/daemon_workspace_files.rs`, `src/core/daemon_workspace_trash.rs::WorkspaceTrashAdapter`, and `plans/adrs/ADR-0101-daemon-owned-workspace-file-mutations.md`.
+
+Checked 2026-12-18 the uncommitted-change highlighting, refresh and clearing behaviour against `crates/codegg-tui/src/components/file_tree.rs::FileTreeView::with_changes`, `crates/codegg-tui/src/components/dialogs/files.rs::{FilesDialog::adopt_changes,HINT}`, `crates/codegg-tui/src/components/editor.rs::EditorWidget::changed_lines`, `crates/codegg-tui/src/app/state/workspace_changes.rs::WorkspaceChangesState`, `crates/codegg-tui/src/commands/workspace_changes.rs::{refresh,service_refresh,tick_interval,apply_loaded}`, `crates/codegg-tui/src/theme.rs::Theme::changed`, `src/core/daemon_reads.rs::CoreDaemon::workspace_change_facts`, `crates/egggit/src/diff.rs::changed_line_ranges`, and `plans/adrs/ADR-0102-daemon-owned-workspace-change-projection.md`.
 
 Checked 2026-12-18 the cross-session notification wording and the `notifications.cross_session` default against `crates/codegg-tui/src/app/mod.rs::{apply_config_notifications,apply_core_event}`, `crates/codegg-config/src/schema.rs::NotificationConfig`, and `src/core/attention.rs`.
 

@@ -3894,6 +3894,7 @@ something finer keeps work it must not.
 | The Session panel's populated projection (M001) | the projection stream and its `event_seq`, the active project and session, and every session-derived value the population copies | a difference in any of those, compared against the rows the sidebar already holds; a session teardown |
 | The tasks overlay's rows (M001) | the frame's todo list and the active projection snapshot | the end of the frame |
 | The file tree's rows — the `Ctrl+T` pane's and the `/files` box's (M002) | the listing's revision and that surface's own filter | a change to either; the listing that replaces the previous one, and the project reset that drops the tree |
+| The files box's and docked `Files` panel's changed-row sets (M004) | `WorkspaceChangesState::revision` | any accepted workspace-change answer, reset or workspace-key change bumps the revision; `FilesDialog::adopt_changes` rebuilds both sets from the projection's changed paths on a revision change and skips an unchanged revision |
 | The project chat's rows — the docked panel's and the `/chat` box's (M003) | the reducer's `sequence` (the applied-snapshot revision, for `/chat`), the unread count the divider and badge are drawn from, the active channel, the wrap width, the cursor and the theme | a difference in any of those, compared against the rows already held; a channel switch, a project rebind and a session teardown, each of which drops the model outright |
 | The change review's parsed hunks (M003) | there is no key: the review state already owns the patch | nothing is cached. The render borrows `&patch.hunks` through `DiffViewer::render_hunks_in`, so a frame copies no hunks and there is no state to invalidate |
 
@@ -4182,7 +4183,7 @@ core, and `interactive_terminals` owns the live PTY surfaces.
 
 ### State Domains (`crates/codegg-tui/src/app/state/`)
 
-33 state modules (34 `.rs` files including `mod.rs`):
+State modules in `crates/codegg-tui/src/app/state/` (the verified module count lives in `architecture/overview.md#verified-counts`):
 
 | Module | Purpose |
 |--------|---------|
@@ -4217,6 +4218,7 @@ core, and `interactive_terminals` owns the live PTY surfaces.
 | `ui.rs` | Theme, layout, routes, dialog, input mode, keybindings, TTS, diagnostics |
 | `view_switch.rs` | Active-view switch coordinator |
 | `work_orders.rs` | M003/C001 task + work-order state, `ComposerMode` |
+| `workspace_changes.rs` | M004 daemon-owned workspace change projection, request fence and strict ancestor directories |
 | `workspace_dashboard.rs` | M005 Workspace primary-view cache |
 
 ### Durable agent-run inspection (M006)
@@ -4573,6 +4575,95 @@ is how the box and the pane came to draw different ladders for one tree.
 The box's title is a **breadcrumb** — `workspace › src › tui` — for the same
 reason. The flat `Files · crates/codegg-tui/src (n shown)` carried the same information and
 hid which component `h` steps back through, so stepping out looked arbitrary.
+
+### Workspace change awareness (M004, ADR-0102)
+
+Uncommitted changes are a **daemon read, painted by the TUI**. The TUI never
+runs `git`, never calls `egggit`, never reads `.git` and never computes a diff
+for this highlighting. The only source is `CoreRequest::GitRead` with
+`GitReadOperationDto::WorkspaceChanges` and `workspace_id: Some(id)` — the
+existing `DirectProject` + `GitRead` authorization, with additive request JSON
+(`workspace_id` is omitted when absent, so Status/Diff/Branches requests are
+unchanged). The daemon resolves the named workspace from the durable project
+binding and its git root, merges `egggit::status_v2::rich_repo_status`
+(staged/unstaged/untracked/conflicted) with
+`egggit::diff::changed_line_ranges`, converts repository paths into
+workspace-root-relative paths (excluding anything outside the workspace), and
+returns `GitReadResultDto::WorkspaceChanges(GitWorkspaceChangesDto)`: bounded
+`GitWorkspaceChangedFileDto` rows with `kind`, inclusive 1-based `line_ranges`,
+`line_ranges_total` and `line_ranges_truncated`, plus `total_files`, `truncated`
+and the weakest consistency class. Kind precedence is Deleted > Renamed/Copied
+> Modified > Added/untracked; untracked text files get a bounded prefix scan
+(64 KiB / 4096 lines, binary or over-bound → no ranges with
+`line_ranges_truncated = true`). Bounds are `MAX_GIT_READ_ROWS` file rows,
+`MAX_GIT_CHANGED_LINE_RANGES_PER_FILE` (256) and `MAX_GIT_CHANGED_LINE_RANGES`
+(4096); no patch text or absolute daemon path is returned. An absent, unknown
+or wrong-project workspace is a typed refusal (`git_read_workspace_required` /
+`git_read_not_found`), never a fallback to another workspace.
+
+**TUI state and fencing.** `app/state/workspace_changes.rs::WorkspaceChangesState`
+is keyed on `(project_id, workspace_id)` with a generation fence, an in-flight
+reservation, a monotonic `revision` and `files: BTreeMap<String,
+WorkspaceChangedFile>`. A successful `apply_response` replaces both `files`
+and the derived strict `directories` set **wholesale** — an empty answer clears
+every highlight — normalizes workspace-relative paths (absolute, `..` or
+malformed paths are dropped) and sorts/merges valid ranges. A failed apply
+keeps the previous projection and records `last_error` quietly; it never
+crashes the panel and never falls back to local git. A same-key request in
+flight coalesces, a key change or `reset()` clears both sets and bumps the
+generation, and a late answer for another generation or workspace is dropped.
+`reset()` runs on shutdown, state reset and bootstrap identity bind; both tab
+switches (`project_session::switch_active_tab`, `commands/project_picker::switch_active_tab`)
+reset the state.
+
+**One request path and its triggers.** `commands/workspace_changes.rs`
+(`refresh`/`refresh_at`) builds request id `workspace-changes-{generation}`,
+spawns a registered `TuiTaskKind::FileTree` task (`"workspace_changes"`) scoped
+to the active tab, and maps the completion into
+`TuiCommand::WorkspaceChangesLoaded` → `apply_loaded`; a spawn failure releases
+the reservation. With no project binding, command channel or core client it
+clears/keeps state quietly rather than probing locally. Every trigger shares
+that path: opening the files box (`open_file_picker`, which also adopts the
+changes), `TuiMsg::FilesRefresh` (`Ctrl+r` and the space refresh), showing the
+tree pane (`toggle_tree`), completing a workspace file mutation, tree focus
+entry and leaving it to the active editor (`set_focus`), focusing the docked
+`Files` panel (`focus_panel` / `focus_panel_at`), blurring a panel back to the
+editor view (`blur_panel`), opening an editor document and a successful Save
+completion (`apply_editor_opened`, `apply_editor_operation_finished`).
+
+The **bounded tick** reuses the existing idle-loop animation interval, with no
+second timer: `commands::workspace_changes::tick_interval` returns
+`Some(WORKSPACE_CHANGES_REFRESH_INTERVAL)` (1000 ms) only when the active tab
+has a bound `(project_id, workspace_id)` **and** a projection-bearing surface
+is open — a visible tree pane, an editor path, `Dialog::Files`, or a visible
+docked `SidePanelId::Files` on any placement — and `None` otherwise.
+`animation_interval` feeds the existing cadence; the event-loop tick calls
+`service_refresh`, whose `refresh_due` gate throttles to one request per
+interval and never overlaps an in-flight read. Explicit triggers bypass the
+throttle but still coalesce per in-flight workspace key.
+
+**Highlighting is foreground-only and one token.** `Theme.changed`
+(`theme.rs`) is the single colour: semantic themes project it from
+`diff.modified` (`theme_projection.rs`), and the legacy `ThemeData::to_theme`
+palettes derive it from their warning amber. File rows and strict ancestor
+directory rows use it for the name (and icon) foreground in both files-panel
+surfaces — `FileTreeView::with_changes` for the `Ctrl+T` pane and
+`FilesDialog::adopt_changes` for the modal `/files` box and the docked hosted
+`Files` panel, both fed through `App::refresh_file_tree_surfaces` keyed on the
+projection revision. A selected changed row keeps its `selection` background
+and BOLD weight with only the foreground changed; clean and unlisted rows keep
+their existing style. In the editor, `EditorWidget.changed_lines` (from
+`WorkspaceChangesState::ranges_for(path)`) recolours **only the numeric gutter
+cell** — the line number including its trailing padding space — of lines
+covered by a range, using `theme.changed`; the gutter marker cell, the
+current-line background/weight, the document text and clean or empty-projection
+rows render byte-identically to before, and the gutter width does not jitter.
+Unsaved buffer edits are never diffed locally: the gutter reflects the last
+daemon answer and refreshes on save; a commit or revert clears the highlight on
+the next successful refresh because each answer replaces wholesale. Truncation
+flags are reported honestly (`truncated`, `line_ranges_truncated`) and do not
+drop the entries the daemon included; an older daemon refusing the unknown
+operation degrades to no highlight with no local fallback.
 
 ### Swappable side panel (`crates/codegg-tui/src/panels/`)
 
@@ -9656,6 +9747,20 @@ keys and nested space submenus against
 `crates/codegg-tui/src/components/dialogs/confirm.rs::ConfirmDialog`,
 `crates/codegg-protocol/src/workspace_files.rs::WorkspaceFileOperationDto`,
 `src/core/daemon_workspace_files.rs`, and `src/core/daemon_workspace_trash.rs`.
+
+Checked 2026-12-18 the M004 daemon-owned workspace change projection and highlighting contract against
+`crates/codegg-protocol/src/git.rs::{GitReadOperationDto,GitReadRequestDto,GitReadResultDto,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`,
+`src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root,git_read_facts}`,
+`crates/egggit/src/diff.rs::{changed_line_ranges,ChangedLinesSummary,ChangedFileLines,LineRange}`,
+`crates/codegg-tui/src/app/state/workspace_changes.rs::{WorkspaceChangesState,WorkspaceChangedFile,WORKSPACE_CHANGES_REFRESH_INTERVAL}`,
+`crates/codegg-tui/src/commands/workspace_changes.rs::{tick_interval,refresh,refresh_at,service_refresh,apply_loaded}`,
+`crates/codegg-tui/src/runtime/event_loop.rs::animation_interval`,
+`crates/codegg-tui/src/app/render.rs::App::refresh_file_tree_surfaces`,
+`crates/codegg-tui/src/components/file_tree.rs::FileTreeView::with_changes`,
+`crates/codegg-tui/src/components/dialogs/files.rs::FilesDialog::adopt_changes`,
+`crates/codegg-tui/src/components/editor.rs::EditorWidget::changed_lines`,
+`crates/codegg-tui/src/theme.rs::Theme::changed`, `crates/codegg-tui/src/theme_projection.rs::Theme::from`,
+and the tests `apply_replaces_wholesale_and_empty_clears_every_highlight`, `derives_strict_ancestor_directories_for_nested_paths`, `drops_stale_generation_and_other_workspace_answers`, `switching_key_clears_projection_and_start_fresh_request`, `reset_invalidates_in_flight_and_failure_keeps_previous_projection`, `normalizes_paths_and_line_ranges_and_reports_truncation`, `refresh_due_throttles_by_interval_and_failed_spawn_releases_reservation`, `changed_files_and_ancestor_directories_are_highlighted_and_clean_rows_are_not`, `changed_rows_and_ancestor_directories_highlight_in_both_surfaces_and_clear_on_empty_projection`, `changed_line_numbers_use_the_changed_token_without_touching_text_or_clean_rows`, `workspace_changes_reports_uncommitted_files_and_clears_after_commit`, `workspace_changes_refuses_absent_unknown_and_wrong_project_workspaces`, `workspace_changes_converts_paths_for_a_nested_workspace_and_excludes_outside_paths`, `workspace_changes_caps_rows_and_reports_truncation`.
 
 Checked 2026-12-18 the WP-C notification-surface contract against
 `crates/codegg-tui/src/app/modal.rs::{show_short_or_info,open_info_dialog}`
