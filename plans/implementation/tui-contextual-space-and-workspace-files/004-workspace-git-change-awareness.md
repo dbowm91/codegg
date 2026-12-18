@@ -1,6 +1,10 @@
 # TUI contextual space menu and workspace files Milestone 004 — Files panel and editor git awareness
 
-Status: ready for handoff
+Status: closed
+
+Closure record:
+
+- `plans/closure/tui-contextual-space-and-workspace-files/004-status.md`
 
 Repository baseline: `a44582b7e` (branch `feat/auto-20261217-8ab62ae2`)
 

@@ -1,6 +1,6 @@
 # TUI contextual space menu and workspace files roadmap
 
-Status: active
+Status: closed
 
 Repository baseline: `a44582b7e` (branch `feat/auto-20261217-8ab62ae2`).
 
@@ -14,9 +14,9 @@ Long-term references:
 
 Related ADRs:
 
-- `plans/adrs/ADR-0100-contextual-space-menu-replaces-composer-hint-row.md` — proposed; amends ADR-0042's `space` chord and copy-verb decision.
-- `plans/adrs/ADR-0101-daemon-owned-workspace-file-mutations.md` — proposed; authority for create, rename, duplicate, copy, trash, permanent delete, git-ignore edits, and undo history.
-- `plans/adrs/ADR-0102-daemon-owned-workspace-change-projection.md` — proposed; authority for the files-panel change index and editor changed-line ranges.
+- `plans/adrs/ADR-0100-contextual-space-menu-replaces-composer-hint-row.md` — accepted 2026-12-18; amends ADR-0042's `space` chord and copy-verb decision.
+- `plans/adrs/ADR-0101-daemon-owned-workspace-file-mutations.md` — accepted 2026-12-18; authority for create, rename, duplicate, copy, trash, permanent delete, git-ignore edits, and undo history.
+- `plans/adrs/ADR-0102-daemon-owned-workspace-change-projection.md` — accepted 2026-12-18; authority for the files-panel change index and editor changed-line ranges.
 - `plans/adrs/ADR-0042-composer-normal-mode-key-ownership.md` — accepted; all parts except its `space`/copy-verb amendment and Decision part 7 remain in force.
 - `plans/adrs/ADR-0022-daemon-authorized-workspace-directory-listing.md` — accepted; the directory listing remains daemon-owned and bounded.
 
@@ -202,8 +202,8 @@ All four milestones are closed, their acceptance criteria are demonstrated with 
 | M001 | closed | `plans/implementation/tui-contextual-space-and-workspace-files/001-contextual-space-menu.md` | `plans/closure/tui-contextual-space-and-workspace-files/001-status.md` | none |
 | M002 | closed | `plans/implementation/tui-contextual-space-and-workspace-files/002-workspace-files-create-rename-undo.md` | `plans/closure/tui-contextual-space-and-workspace-files/002-status.md` | none |
 | M003 | closed | `plans/implementation/tui-contextual-space-and-workspace-files/003-workspace-files-copy-delete-space-submenus.md` | `plans/closure/tui-contextual-space-and-workspace-files/003-status.md` | none |
-| M004 | ready | `plans/implementation/tui-contextual-space-and-workspace-files/004-workspace-git-change-awareness.md` | — | M002, M003 hard; ADR-0102 accepted |
+| M004 | closed | `plans/implementation/tui-contextual-space-and-workspace-files/004-workspace-git-change-awareness.md` | `plans/closure/tui-contextual-space-and-workspace-files/004-status.md` | none |
 
 ## Source verification
 
-Checked 2026-12-18 against baseline `a44582b7e`: composer hint row sources in `crates/codegg-tui/src/app/mod.rs` and `app/render.rs`, editor space menu in `editor.rs`/`editor_keymap.rs`/`components/editor.rs`, files panel keymap in `commands/file_tree.rs` and `components/dialogs/files.rs`, daemon document create/delete in `src/core/daemon_documents.rs`, git read DTOs in `crates/codegg-protocol/src/git.rs` and `crates/egggit/src/diff.rs`/`status_v2.rs`.
+Checked 2026-12-18 against baseline `a44582b7e`: composer hint row sources in `crates/codegg-tui/src/app/mod.rs` and `app/render.rs`, editor space menu in `editor.rs`/`editor_keymap.rs`/`components/editor.rs`, files panel keymap in `commands/file_tree.rs` and `components/dialogs/files.rs`, daemon document create/delete in `src/core/daemon_documents.rs`, git read DTOs in `crates/codegg-protocol/src/git.rs` and `crates/egggit/src/diff.rs`/`status_v2.rs`. Closure state checked 2026-12-18 against `0d2ed37f4`: M001–M004 and ADR-0100/0101/0102 are closed/accepted, with `plans/closure/tui-contextual-space-and-workspace-files/004-status.md` and the live receipt package verified.
