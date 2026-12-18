@@ -1,6 +1,6 @@
 # Maintainability and Quality Milestone 005 — CLI Decomposition and TUI Hygiene
 
-Status: ready for handoff
+Status: closed 2026-12-18 — closure `plans/closure/maintainability-quality-corrective/005-status.md`
 
 Repository baseline: b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde (review baseline 2026-12-18; original Goal 4 audit baseline cd5f4db244147d8c9ba23fd0bbc9ce95c5dee467); worktree clean at review.
 
@@ -199,3 +199,5 @@ The review baseline is clean at `b8cb8e4d6`; the CI/TUI/vocabulary changes that 
 2026-12-17 — checked CLI module/file structure and test modules, TUI comment/painter ownership, plugin alias and allow references, projection result discards, and interactive terminal queue/resize/focus sites. No Cargo, build, test, verify, or formatting command was run.
 
 2026-12-18 — reviewed and promoted to `ready for handoff` at clean HEAD `b8cb8e4d6eb6e1e054923e6cc5ea74107f5d6fde`: rechecked `crates/codegg-cli/src/main.rs` (6,724 lines) with only the `client/` module seam, the extracted `command_route_tests.rs` and `app/slash_completion_tests.rs` precedents, `commands/editor.rs` inline tests, `PluginUiRenderer` re-export in `components/plugin_renderer.rs`, `GitSidebarState`'s `allow(dead_code)` impl, and the named interactive-terminal/projection ignored-result sites. No CLI surface change and no ADR required.
+
+2026-12-18 — closed at implementation `fe5ed399a` with `plans/closure/maintainability-quality-corrective/005-status.md`: `crates/codegg-cli/src/main.rs` 6,724 → 1,531 lines with twelve command-family modules and seven crate-root test module files; CLI help/completions/parse/exit captures and all 61 test identities unchanged, CLI 44+17 pass. Extracted 330 editor tests to `commands/editor_tests.rs`, removed historical/planning comment drift, replaced the duplicated keybinding table with the `architecture/tui.md` pointer, dispositioned projection and terminal ignored results with 8 new TUI tests, removed the stale `GitSidebarState` allow, and retained `PluginUiRenderer` with compatibility rationale. Updated `rust_test_scan.py` for exact file-level `#![cfg(test)]`, followed moved doctor/daemon/exec paths in three guards, added the `edit` spawn site to `docs/execution-ownership.toml`, banked comment/test budgets, and passed `scripts/verify.sh quick` (149 guards), fmt, boundary, guard self-tests, `tui_render` 126, and focused TUI runs. `command_route` has no family in this tree; scoped/full/hosted/push skipped per local rule. No ADR or wire/storage/config change.
