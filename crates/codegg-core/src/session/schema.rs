@@ -344,6 +344,9 @@ pub async fn migrate(pool: &SqlitePool) -> Result<(), StorageError> {
     if current_version < 106 {
         migrate_and_record(pool, 106).await?;
     }
+    if current_version < 107 {
+        migrate_and_record(pool, 107).await?;
+    }
 
     Ok(())
 }
@@ -465,6 +468,7 @@ async fn migrate_and_record(pool: &SqlitePool, version: i64) -> Result<(), Stora
             104 => migrate_v104(&mut tx).await?,
             105 => migrate_v105(&mut tx).await?,
             106 => migrate_v106(&mut tx).await?,
+            107 => migrate_v107(&mut tx).await?,
             _ => {
                 return Err(StorageError::Migration(format!(
                     "unknown migration version {}",
@@ -838,6 +842,52 @@ async fn migrate_v106(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()
     .execute(&mut **tx)
     .await
     .map_err(|error| StorageError::Migration(error.to_string()))?;
+    Ok(())
+}
+
+/// Durable remote SSH hosts (ADR-0105, R003): a stable id keyed by the
+/// normalized endpoint, a tombstone timestamp, and only a password-presence
+/// flag. No secret material is stored in SQLite.
+async fn migrate_v107(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), StorageError> {
+    sqlx::query(
+        r#"
+        CREATE TABLE IF NOT EXISTS remote_host (
+            id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            host TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            user_name TEXT,
+            config_source TEXT NOT NULL DEFAULT 'codegg'
+                CHECK (config_source IN ('codegg', 'system')),
+            identity_kind TEXT
+                CHECK (identity_kind IS NULL OR identity_kind IN ('file', 'agent_socket')),
+            identity_path TEXT,
+            node_binary TEXT,
+            has_password INTEGER NOT NULL DEFAULT 0,
+            endpoint_key TEXT NOT NULL,
+            time_created INTEGER NOT NULL,
+            time_updated INTEGER NOT NULL,
+            deleted_at INTEGER,
+            CHECK (
+                (identity_kind IS NULL AND identity_path IS NULL) OR
+                (identity_kind IS NOT NULL AND identity_path IS NOT NULL)
+            )
+        )
+        "#,
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_host_endpoint ON remote_host(endpoint_key)",
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| StorageError::Migration(error.to_string()))?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_remote_host_deleted_at ON remote_host(deleted_at)")
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| StorageError::Migration(error.to_string()))?;
     Ok(())
 }
 

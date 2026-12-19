@@ -1,9 +1,11 @@
 //! Local SSH transport foundation. This module reaches a host only through OpenSSH;
 //! it does not start a remote CodeGG process or register a workspace.
+mod credentials;
 mod launcher;
 mod probe;
 mod trust;
 
+pub use credentials::{RemoteCredentialError, RemoteCredentialStore};
 pub use probe::{parse_facts, ProbeFacts};
 use std::{fmt, path::PathBuf};
 

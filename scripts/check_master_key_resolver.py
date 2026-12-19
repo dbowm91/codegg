@@ -91,6 +91,8 @@ READ_ALLOWLIST = {
 EXPOSE_ALLOWLIST = {
     "crates/codegg-providers/src/auth_types.rs",
     "src/mcp/auth.rs",
+    # R003 dedicated remote SSH password store (encrypted, 0600 file).
+    "src/remote/credentials.rs",
 }
 
 

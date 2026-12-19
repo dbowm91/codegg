@@ -40,6 +40,7 @@ pub mod project_storage;
 pub mod projection_replay;
 pub mod protocol_conversions;
 pub mod provider_connections;
+pub mod remote_host;
 pub mod repository_lineage;
 pub mod resilience;
 pub mod run_placement;
