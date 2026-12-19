@@ -13,10 +13,10 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **106**
-- Migrations: **106**
-- Tables: **128**
-- Indexes: **228**
+- Layout version: **107**
+- Migrations: **107**
+- Tables: **129**
+- Indexes: **230**
 
 ## Migrations
 
@@ -128,6 +128,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v104 | none |
 | v105 | 1 table |
 | v106 | 1 table, 1 index |
+| v107 | 1 table, 2 indexes |
 
 ## Tables
 
@@ -2142,6 +2143,36 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | --- | --- |
 | `idx_provider_provisioning_connection` | v26 |
 | `idx_provider_provisioning_state` | v26 |
+
+### `remote_host`
+
+- Owner: `crates/codegg-core/src/remote_host.rs`
+- Introduced: v107
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `config_source` | TEXT | NOT NULL | 0 | - |
+| `deleted_at` | INTEGER | NULL | 0 | - |
+| `display_name` | TEXT | NOT NULL | 0 | - |
+| `endpoint_key` | TEXT | NOT NULL | 0 | - |
+| `has_password` | INTEGER | NOT NULL | 0 | - |
+| `host` | TEXT | NOT NULL | 0 | - |
+| `id` | TEXT | NULL | 1 | - |
+| `identity_kind` | TEXT | NULL | 0 | - |
+| `identity_path` | TEXT | NULL | 0 | - |
+| `node_binary` | TEXT | NULL | 0 | - |
+| `port` | INTEGER | NOT NULL | 0 | - |
+| `time_created` | INTEGER | NOT NULL | 0 | - |
+| `time_updated` | INTEGER | NOT NULL | 0 | - |
+| `user_name` | TEXT | NULL | 0 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `idx_remote_host_deleted_at` | v107 |
+| `idx_remote_host_endpoint` | v107 |
 
 ### `repository`
 

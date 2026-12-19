@@ -92,6 +92,7 @@ provider_connection_references = "crates/codegg-core/src/provider_connections.rs
 provider_connection_tombstones = "crates/codegg-core/src/provider_connections.rs"
 provider_connections = "crates/codegg-core/src/provider_connections.rs"
 provider_provisioning = "src/core/eggpool.rs"
+remote_host = "crates/codegg-core/src/remote_host.rs"
 repository = "crates/codegg-core/src/project_catalog.rs"
 research_run = "src/research/store.rs"
 runtime_asset_refresh = "src/core/daemon_bootstrap.rs"
