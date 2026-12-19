@@ -399,9 +399,9 @@ are demonstrable from repository evidence:
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| RP001 local repos panel | ready for handoff | `plans/implementation/repos-panel/001-local-repos-panel.md` | — | — (ADR-0103 accepted) |
-| RP002 panel integration and focus keymaps | ready for handoff | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | — | RP001 interface |
-| RP003 remote hosts and repos integration | blocked | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | RP001, remote R003 and R005 closure (ADR-0104/0105 accepted) |
+| RP001 local repos panel | closed | `plans/implementation/repos-panel/001-local-repos-panel.md` | `plans/closure/repos-panel/001-status.md` | — (ADR-0103 accepted; live receipt recorded) |
+| RP002 panel integration and focus keymaps | ready for handoff | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | — | — (RP001 interface landed) |
+| RP003 remote hosts and repos integration | blocked | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | remote R003 and R005 closure (RP001 done; ADR-0104/0105 accepted) |
 
 ## Source verification
 
@@ -409,3 +409,10 @@ are demonstrable from repository evidence:
 dialog-map, session/project/storage/remote modules and planning templates) and the
 workorder-5 requirements; migration numbers and module names are baseline references
 to re-check at implementation start.
+
+2026-12-19: RP001 marked closed against implementation commits `73edb1fed`,
+`47338de24` and `eee7b3c10`, closure record
+`plans/closure/repos-panel/001-status.md`, and the live receipt at
+`/Users/davidbowman/projects/screenshots/workorder5/receipts/rp001-local-repos-panel/`;
+RP002 dependency discharged (ready for handoff); RP003 remains blocked on remote
+R003/R005 closure.

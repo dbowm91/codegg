@@ -130,7 +130,7 @@ pub struct EventEnvelope<T> {
 
 ### CoreRequest (`core.rs:2315`)
 
-Tagged enum with 266 variants (240 struct-bodied + 26 unit). Major groups:
+Tagged enum with 313 variants (283 struct-bodied + 30 unit). Major groups:
 
 **Asset Refresh (3)**: `AssetRefresh`, `AssetRefreshStatus`,
 `AssetRefreshCapabilities`
@@ -203,6 +203,12 @@ and bounded reasons only, never secrets)
 **Project Catalog (10)**: `ProjectList`, `ProjectGet`, `ProjectRegister`,
 `ProjectArchive`, `ProjectRestore`, `ProjectDelete`, `ProjectUpdate`,
 `ProjectHealth`, `ProjectCatalogCapabilities`, `WorkspaceDashboard`
+
+**Repositories Panel (7)**: `ReposPanelQuery`, `ReposPinToggle`,
+`ReposProjectRemove`, `ReposDirectoryList`, `ReposDirectoryCreate`,
+`ReposNewSessionOptions`, `ReposNewSessionStart` (ADR-0103; mutations are
+authorized and audited daemon-side, the projection is read-only and bounded by
+`MAX_REPOS_PANEL_SESSIONS`)
 
 **Run (4)**: `RunList`, `RunGet`, `RunArtifactRead`, `RunRerun`
 
@@ -279,7 +285,7 @@ already contains `WorkOrderBindRepository`).
 
 ### CoreResponse (`core.rs:1202`)
 
-Tagged enum with 174 variants (173 struct-bodied plus the unit `Ack`). Major
+Tagged enum with 209 variants (208 struct-bodied plus the unit `Ack`). Major
 groups:
 
 **Connection Responses**: `EggpoolConnectionCreated` (shared result shape,
@@ -308,6 +314,13 @@ not a separate protocol.
 **Project Responses**: `ProjectList`, `ProjectGet`, `ProjectRegistered`,
 `ProjectArchived`, `ProjectRestored`, `ProjectDeleted`, `ProjectUpdated`, `ProjectHealth`,
 `ProjectCatalogCapabilities`
+
+**Repositories Panel Responses**: `ReposPanelSnapshot`,
+`ReposDirectoryList`, `ReposDirectoryCreated`, `ReposNewSessionOptions`.
+Their DTOs live in `crates/codegg-protocol/src/dto.rs`:
+`ReposPanelSnapshotDto`, `RepoGroupDto`, `ReposDirectoryEntryDto`,
+`ReposDirectoryListDto`, `ReposNewSessionOptionsDto`, `SessionActivityDto` and
+the ordered `REPOS_PIN_LABELS` constant (24 labels).
 
 **Project Initialization Responses**: `ProjectInitDraft` carries the
 bounded candidate, diff, evidence, and diagnostics; `ProjectInitPublished`
@@ -828,7 +841,10 @@ Verified 2026-10-23 against `crates/codegg-protocol/src/lib.rs`,
   **CoreEvent 92** (`core.rs:4162` onward), **ProjectionEvent 47**
   (`projection/event.rs:128`), and **TuiMessage 40** (`tui.rs:19`). These
   supersede the 234 / 149 / 87 totals recorded by the 2026-10-10 pass and
-  match the `architecture/overview.md` verified-counts table.
+  matched the `architecture/overview.md` verified-counts table at that pass;
+  the 2026-12-18 repos-panel recount measured **CoreRequest 313** and
+  **CoreResponse 209** there (including the seven repos requests and four
+  repos responses).
 - Re-derived every CoreRequest group header from the live variant list and
   made the accounting sum to 266: Session Lifecycle 19 -> 20 (added
   `SessionLaunch`), Project Catalog 9 -> 10 (added `ProjectUpdate`),
@@ -898,3 +914,9 @@ Verified 2026-12-16 for M008 model favorites against
 `model_favorites_set` Global descriptors), and `src/core/daemon_ops.rs`
 (principal-scoped store read/write and typed `preference_conflict`,
 `invalid_model_favorites` and `preference_unavailable` responses).
+
+Verified 2026-12-19 the repositories-panel requests, responses and DTOs
+against `crates/codegg-protocol/src/core.rs::{CoreRequest::ReposPanelQuery,CoreRequest::ReposPinToggle,CoreRequest::ReposProjectRemove,CoreRequest::ReposDirectoryList,CoreRequest::ReposDirectoryCreate,CoreRequest::ReposNewSessionOptions,CoreRequest::ReposNewSessionStart,CoreResponse::ReposPanelSnapshot,CoreResponse::ReposDirectoryList,CoreResponse::ReposDirectoryCreated,CoreResponse::ReposNewSessionOptions}`,
+`crates/codegg-protocol/src/dto.rs::{ReposPanelSnapshotDto,RepoGroupDto,ReposDirectoryEntryDto,ReposDirectoryListDto,ReposNewSessionOptionsDto,SessionActivityDto,REPOS_PIN_LABELS}`,
+`src/core/daemon_repos.rs::handle_repos_request`, and the variant totals in
+`architecture/overview.md` (CoreRequest 313, CoreResponse 209).

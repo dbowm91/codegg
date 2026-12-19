@@ -5606,6 +5606,106 @@ target is armed but unbound the text is **dropped with a warning** rather than
 rerouted to the agent, since that silent reroute is the exact mistake the
 badge exists to prevent.
 
+### Repositories panel (RP001, ADR-0103)
+
+`/repos` opens `Dialog::Repos` (`components/dialogs/repos.rs::ReposDialog`).
+The box is a viewer of the daemon-owned `ReposPanelSnapshotDto`
+(`crates/codegg-protocol/src/dto.rs`); `app/state/repos.rs::ReposState` caches
+the last snapshot and fences each mutation, and `commands/repos.rs` owns
+refresh, pin, remove/restore, directory browse/mkdir, new-session options and
+start, and session activation. No local filesystem or Git read occurs in the
+TUI for this surface: directory listing and creation go through
+`CoreRequest::ReposDirectoryList` and `ReposDirectoryCreate`
+(`src/core/daemon_repos.rs`), bounded by
+`MAX_REPOS_DIRECTORY_ENTRIES = 500`,
+`MAX_REPOS_DIRECTORY_PATH_BYTES = 4096` and
+`MAX_REPOS_DIRECTORY_NAME_BYTES = 255`.
+
+Rows are `Pinned` (slot label, bubble and title; empty state `No pinned`),
+remote host groups (reserved for RP003) and `Repositories` in snapshot order
+with expandable per-repo session rows. A repository label is the basename of
+its root (`daemon_repos.rs::repo_label_for_root`). Session rows show the
+activity bubble and a single-line spinner toward the right border while a turn
+is active; `components/dialogs/repos.rs::activity_bubble_color` uses fixed
+traffic-light colours independent of the active theme — completed green
+`#50c878`, partial blue `#78b4ff`, error red `#ff5050`, open gray `#64646e`
+(light-background variants are darker) — and the spinner uses `#c1deff` on the
+100 ms `components::spinner` cadence. `src/core/repos_activity.rs::ReposActivityRegistry`
+is memory-only (`observe` on turn/subagent events, `snapshot` per session), so
+a daemon restart reports every previously active outcome as open/gray until
+new live events arrive.
+
+Browse keys (Normal): `j`/`k` and arrows move, `g`/`G` jump to the edges,
+`h`/`l` and Left/Right collapse/expand or descend, `Enter` activates a session
+or toggles a repo/host fold, `p` pins/unpins a session, `r` starts inline
+rename (Enter saves, Esc cancels, blank Enter cancels), Delete/Backspace
+confirms a session delete or local repository removal, `a` confirms archive,
+`f` forks into the same worktree, `Shift+F` forks into a new managed worktree,
+`n` opens the new-session box, `Shift+A` opens the add-repository target
+choice, Ctrl+d/u page, Ctrl+r refreshes, and `q`/Esc closes. Pinned sessions
+keep every session key and remain owned by their repo. Pin order is durable
+(`session_pin`, migration v106) with 24 visible slot labels
+`1..9,0,-,=,!,@,#,$,%,^,&,*,(,),_,+` (`protocol::dto::REPOS_PIN_LABELS`)
+followed by unnumbered pins; in main composer Normal mode a bare label key
+(`commands/repos.rs::is_quick_switch_label`, `quick_switch`) activates the
+matching visible pinned session and an empty slot is a no-op. Archived or
+deleted pinned sessions stay hidden and keep their pin row so relative order
+survives restore (`daemon_repos.rs::repos_panel_snapshot`).
+
+`Shift+A` offers `Local directory` / `Remote host`; the local path opens the
+daemon-backed directory picker at the daemon user's home (`~`) with `h`/`l`
+for parent/enter, `j`/`k`/`g`/`G`, Ctrl+d/u paging, Ctrl+r refresh, `d` for an
+inline `New folder:` field, Enter/`a` to select (Enter on a file selects the
+current directory), and Esc back. Selecting opens the shared Confirm box;
+re-adding a path restores the archived project and only sessions whose
+`archive_cause` is `project_removal`, while user-archived sessions stay
+archived (`crates/codegg-core/src/project_catalog.rs::restore_project_for_panel`).
+Local repository removal (Delete/Backspace on a repo row) confirms first and
+calls `ReposProjectRemove`, which archives the project and its active sessions
+with cause `project_removal` without deleting files, workspaces or worktrees
+(`project_catalog.rs::remove_project_for_panel`). Session delete is the
+existing soft delete; archive is the existing session archive.
+
+The new-session box (`ReposMode::NewSession`) is three columns — repository,
+worktree, branch — driven by `ReposNewSessionOptions` and
+`ReposNewSessionStart` (ADR-0103 D7): `h`/`l` or Left/Right switch columns
+(`h`/Esc steps back), `j`/`k` and Up/Down move, `g`/`G` edges, Ctrl+u/d page,
+`i` enters the NOR/INS filter for the active column, Enter chooses/advances
+and starts on the last step, and `a` starts with the current selections from
+any step. Worktree choices are `New worktree` plus existing managed worktrees
+or `Local root`; existing-worktree and local-root branch steps show the
+current branch read-only, while `New branch…` opens an inline base/target
+field (`Base: <branch>  New branch:` with Enter start / Esc cancel). Defaults
+come from `ReposConfigDefaults::from_config` over `[repos]`:
+`new_session_worktree` (`new` default, `local` override — any other value
+falls back to `new`), `new_session_branch` (preferred base, `main` default)
+and `default_repository`; the box resolves its repository as selected
+row/project, then last-worked, then configured default, then first
+alphabetical (`app/state/repos.rs::resolve_default_project_id`). From a pinned
+row `n` opens the default repository rather than binding to the pinned
+session's repo.
+
+Docking: `DialogType::Repos` maps to `SidePanelId::Repos` in
+`dialog_map.rs` (`SidePanelId::Repos` is a full panel with hint
+`pinned · sessions`), so the shared `Shift+H/J/K/L` gesture can dock the box
+through `Component::docks_as_viewer`. `ReposDialog::docks_as_viewer` returns
+false while any inline text entry is active (rename, filter, branch target,
+mkdir field) so letters type as text instead of moving the box. Temporary
+`[`/`]`/`\\` focus overrides belong to RP002.
+
+Dialog lifecycle rules: closing via Esc/`q` clears pending confirm payloads
+when `TuiMsg::CloseDialog` closes a `ConfirmDialog` (`app/input.rs`), so a
+cancelled remove/archive/delete cannot execute from a later confirm;
+`ConfirmDialog` wraps long messages and grows its height with
+`Paragraph::line_count`. Switching from an existing active session to another
+clears `messages_state.messages` (`App::set_session_with_workspace_root`),
+while a draft (`None`) creation preserves optimistic local rows.
+
+Core validation/refusals and authorization/audit for these requests live in
+`src/core/daemon_repos.rs::handle_repos_request` and the authorization policy
+descriptors; the panel projection is bounded by
+`MAX_REPOS_PANEL_SESSIONS = 2000`.
+
 ### One chat browser, two surfaces (`crates/codegg-tui/src/chat_browser.rs`)
 
 `/chat` (`ChatDialog`) and the chat side panel (`ChatPanel`) are two
@@ -6383,19 +6483,20 @@ A single `Dialog::Plugin` variant handles all plugin dialogs.
 
 ```rust
 pub enum Dialog {
-    None, Model, Agent, Session, Help, Tree, Files, Theme,
-    Question, Permission, PanelManager, Mcp, Keybind,
+    None, Model, AgentsInfo, Agents, Session, Help(HelpRoute), Tree, Files, Repos,
+    Theme, Question, Permission, PanelManager, Mcp, Keybind,
     Share, Import, Template, Connect, ConnectionSelection,
     Context, Cost, Usage, Stats, Goto, Plan, Diff, Confirm,
-    Review, ResearchBrowser, SecurityReview, SourcePreview,
+    ProjectAgentTrust, Review, ResearchBrowser, SecurityReview, SourcePreview,
     ShellShow, Terminal, TaskList, GoalShow, MemoryResults,
-    DoctorReport, Logs, Plugin, RunDetail, JobDetail, ProjectPicker, Collaborators, ProjectChat,
-    Team, Control, TeamTokenSecret, TriggerSecret,
-    TaskSchedule, TaskView, WorkspaceDashboard, PolicySelector, Queue,
+    DoctorReport, Logs, Plugin, RunDetail, TestRunHistory, JobDetail, ProjectPicker,
+    WorktreePicker, Collaborators, ProjectChat, Team, Control, TeamTokenSecret,
+    TaskSchedule, TaskView, TriggerSecret, WorkspaceDashboard, PolicySelector, Queue,
+    StatusLine, Snippets, SessionPanelSections,
 }
 ```
 
-52 variants.
+60 variants.
 
 The `Terminal` dialog renders one interactive terminal view (M003): an
 `InfoDialog` with `InfoType::TerminalShow` driven by the live
@@ -6409,7 +6510,7 @@ and keyboard bytes reach the process only under explicit focus
 
 ```rust
 pub enum DialogType {
-    Share, Model, Agent, Session, Help, Tree, Files,
+    Share, Model, Agent, Session, Help, Tree, Files, Repos,
     Theme, Permission, PanelManager, Mcp, Question, Diff, Import,
     Template, Connect, ConnectionSelection, Keybind, Context, Cost, Usage,
     Stats, Goto, Plan, Review, Confirm, ProjectAgentTrust, ResearchBrowser,
@@ -10752,3 +10853,21 @@ both `From` conversions), `crates/codegg-tui/src/app/types.rs::Dialog::is_open`,
 `crates/codegg-tui/src/app/mod.rs::App::dock_target`,
 `crates/codegg-tui/src/commands/panels.rs::control_and_team_mount_their_own_docking_panels`,
 and `crates/codegg-tui/src/components/component/focus.rs::active_dialog_type_follows_the_stack_for_distinct_panel_identities`.
+
+Checked 2026-12-19 the RP001 repositories panel against
+`crates/codegg-tui/src/components/dialogs/repos.rs::{ReposDialog,docks_as_viewer,activity_bubble_color,handle_browse_key,handle_new_session_key,handle_directory_key}`,
+`crates/codegg-tui/src/commands/repos.rs::{quick_switch,is_quick_switch_label,activate_session}`,
+`crates/codegg-tui/src/app/state/repos.rs::{ReposConfigDefaults,resolve_default_project_id}`,
+`crates/codegg-tui/src/app/input.rs::TuiMsg::CloseDialog`,
+`crates/codegg-tui/src/app/mod.rs::App::set_session_with_workspace_root`,
+`crates/codegg-tui/src/components/dialogs/confirm.rs`,
+`crates/codegg-protocol/src/core.rs::{CoreRequest::ReposPanelQuery,CoreRequest::ReposPinToggle,CoreRequest::ReposProjectRemove,CoreRequest::ReposDirectoryList,CoreRequest::ReposDirectoryCreate,CoreRequest::ReposNewSessionOptions,CoreRequest::ReposNewSessionStart}`,
+`crates/codegg-protocol/src/dto.rs::{REPOS_PIN_LABELS,ReposPanelSnapshotDto}`,
+`src/core/daemon_repos.rs::{handle_repos_request,repos_panel_snapshot,repo_label_for_root,MAX_REPOS_DIRECTORY_ENTRIES,MAX_REPOS_DIRECTORY_PATH_BYTES,MAX_REPOS_DIRECTORY_NAME_BYTES,MAX_REPOS_PANEL_SESSIONS}`,
+`src/core/repos_activity.rs::{ReposActivityRegistry,observe,snapshot}`,
+`crates/codegg-core/src/project_catalog.rs::{remove_project_for_panel,restore_project_for_panel}`,
+`crates/codegg-config/src/schema.rs::ReposConfig`,
+`crates/codegg-tui/src/dialog_map.rs` and `crates/codegg-tui/src/panels/mod.rs::SidePanelId::Repos`.
+The `Dialog` and `DialogType` variant lists were re-read from
+`crates/codegg-tui/src/app/types.rs` (60 variants) and
+`crates/codegg-tui/src/components/component.rs` (60 variants) to include `Repos`.

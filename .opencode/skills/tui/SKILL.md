@@ -23,6 +23,9 @@ Guide to `crates/codegg-tui/`; contract: `architecture/tui.md`. Each rule names 
 | `crates/codegg-tui/src/app/state/file_tree.rs` | `FileTreeState`, `InlineEdit`/`InlineEditKind`, `FileMutationFence`, daemon availability mirrors |
 | `crates/codegg-tui/src/commands/file_tree.rs` | Files-panel key handler, inline submit/cancel, daemon `WorkspaceFileMutation`/undo/redo requests, listing apply |
 | `crates/codegg-tui/src/components/dialogs/files.rs` | `/files` modal box and docked panel; `HINT` is the published keymap model |
+| `crates/codegg-tui/src/app/state/repos.rs` | `ReposState` and `ReposConfigDefaults`; cached snapshot, mutation fences, default-repository resolution |
+| `crates/codegg-tui/src/commands/repos.rs` | `/repos` refresh, pin, remove/restore, directory browse, new-session and activation flows; `quick_switch` |
+| `crates/codegg-tui/src/components/dialogs/repos.rs` | `ReposDialog` — pinned/repository rows, new-session box, directory picker, status bubbles |
 | `crates/codegg-tui/src/components/file_tree.rs` | Tree pane rendering and the inline name row by its file/folder icon; `FileTreeView::with_changes` paints changed file/ancestor rows |
 | `crates/codegg-tui/src/app/state/workspace_changes.rs` | `WorkspaceChangesState`, `WorkspaceChangedFile`, `WORKSPACE_CHANGES_REFRESH_INTERVAL`; daemon-owned change projection fence, wholesale replacement and strict ancestor directories |
 | `crates/codegg-tui/src/commands/workspace_changes.rs` | One `GitRead`/`WorkspaceChanges` request path, refresh triggers, surface-gated tick (`tick_interval`, `service_refresh`) and completion apply (`apply_loaded`) |
@@ -262,6 +265,43 @@ or overlapping ranges. Do not cache snapshot text in the LSP state.
   tree checks modifiers before character arms.
 - **One icon table: `crates/codegg-tui/src/file_icons.rs`.** The folder glyph doubles as expansion
   state; a selected row is repainted so the type colour survives the cursor.
+
+**The `/repos` panel (RP001, ADR-0103).**
+
+- **The daemon owns the projection and every mutation.** `ReposState` caches
+  `ReposPanelSnapshotDto` and fences each request; directory listing/creation
+  use `ReposDirectoryList`/`ReposDirectoryCreate` (`src/core/daemon_repos.rs`),
+  never local filesystem calls. Pin order, archive causes, project remove and
+  restore live in storage (`session_pin` and `session.archive_cause`); the TUI
+  only renders and requests.
+- **Removal archives with cause `project_removal`; re-add restores only that
+  cause.** `remove_project_for_panel` never deletes files, workspaces or
+  worktrees; `restore_project_for_panel` unarchives `project_removal` sessions
+  only, keeping user-archived sessions archived and pins untouched.
+- **Archived/deleted pinned sessions stay hidden but keep their pin row** so
+  relative pin order survives restore; a restart drops `ReposActivityRegistry`
+  (memory-only) so every prior outcome returns to gray/open until new events.
+- **Bubble colours are fixed traffic-light policy, not theme roles.**
+  `activity_bubble_color` maps completed green `#50c878`, partial blue
+  `#78b4ff`, error red `#ff5050`, open gray `#64646e` (darker light variants);
+  the spinner runs on the single `components::spinner` cadence.
+- **Closing a `ConfirmDialog` clears pending confirm payloads** in
+  `TuiMsg::CloseDialog` before `close_dialog`, so a cancelled remove/archive/
+  delete action cannot fire from a later confirm. `ConfirmDialog` wraps long
+  messages and computes height with `Paragraph::line_count`.
+- **Inline text entry keeps its letters.** `ReposDialog::docks_as_viewer` is
+  false while rename, filter, branch-target or mkdir entry is active; those
+  keys must never dock the box. The shared `Shift+H/J/K/L` docking path maps
+  through `DialogType::Repos` → `SidePanelId::Repos` when not typing.
+- **Pinned-row `n` resolves a default repository, not the pinned session's
+  repository.** Resolution order is selected row/current project, last-worked,
+  `[repos].default_repository`, first alphabetical
+  (`app/state/repos.rs::resolve_default_project_id`); quick-switch slot keys
+  are main-composer Normal only and match `REPOS_PIN_LABELS` + the active
+  snapshot's visible pins.
+- **Switching from a live session to another clears the transcript**
+  (`App::set_session_with_workspace_root`); creating from a draft (`None`)
+  keeps optimistic local rows.
 
 **Workspace change highlights (M004, ADR-0102).**
 
@@ -688,4 +728,4 @@ Integration tests are families: `cargo test -p codegg-tui --test tui_render -- <
 
 ## Source verification
 
-Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit,ComposerVerb::menu_label}`; `crates/codegg-tui/src/components/messages/layout.rs`; `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`; `crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::status_notices}`; `crates/codegg-tui/src/layout.rs::FrameClaims`; `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`; the listed `check_tui_*` guards' `verify.sh`/CI wiring; `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`; `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`; `crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`; `crates/codegg-tui/src/components/file_tree.rs::inline_edit_line`; `scripts/check_tui_files_keymap_drift.py`; `scripts/check_tui_files_no_local_fs.py`; `crates/codegg-tui/src/app/state/file_tree.rs::{begin_pending_mutation,finish_pending_mutation,mark_paste_source,clear_paste_source}`; `crates/codegg-tui/src/commands/file_tree.rs::{confirm_trash_selected,confirm_permanent_delete_selected,apply_pending_delete_confirmation,copy_selected_full_path,copy_selected_relative_path,append_ignore_selected}`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{handle_files_space_menu_key,files_space_entries,files_submenu_entries}`; `crates/codegg-tui/src/app/state/dialog.rs::PendingWorkspaceFileDelete`; `docs/tui.md`; `scripts/check_tui_files_keymap_drift.py` fixture; `plans/adrs/ADR-0101-daemon-owned-workspace-file-mutations.md`; M004 workspace change projection: `crates/codegg-tui/src/app/state/workspace_changes.rs::{WorkspaceChangesState,WorkspaceChangedFile,WORKSPACE_CHANGES_REFRESH_INTERVAL}`, `crates/codegg-tui/src/commands/workspace_changes.rs::{tick_interval,refresh,refresh_at,service_refresh,apply_loaded}`, `crates/codegg-tui/src/components/file_tree.rs::FileTreeView::with_changes`, `crates/codegg-tui/src/components/dialogs/files.rs::FilesDialog::adopt_changes`, `crates/codegg-tui/src/components/editor.rs::EditorWidget::changed_lines`, `crates/codegg-tui/src/theme.rs::Theme::changed`, `crates/codegg-tui/src/theme_projection.rs::Theme::from`, `crates/codegg-protocol/src/git.rs::{GitReadOperationDto::WorkspaceChanges,GitReadRequestDto,GitReadResultDto,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`, `src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root,git_read_facts}`, `crates/egggit/src/diff.rs::changed_line_ranges`, and `plans/adrs/ADR-0102-daemon-owned-workspace-change-projection.md`.
+Checked 2026-12-18: `architecture/tui.md`; `crates/codegg-tui/src/dialog_map.rs::dialog_map!`; `crates/codegg-tui/src/app/mod.rs::App::dock_target`; `crates/codegg-tui/src/composer_claims.rs::{ClaimCondition,ComposerFit,ComposerVerb::menu_label}`; `crates/codegg-tui/src/components/messages/layout.rs`; `crates/codegg-tui/src/components/space_menu.rs::render_space_menu`; `crates/codegg-tui/src/app/state/space_menu.rs::SpaceMenuState`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{App::reconcile_space_menu,App::status_notices}`; `crates/codegg-tui/src/layout.rs::FrameClaims`; `crates/codegg-tui/src/input.rs::space_is_not_help_and_question_mark_remains_help`; the listed `check_tui_*` guards' `verify.sh`/CI wiring; `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState,InlineEdit,InlineEditKind,FileMutationFence}`; `crates/codegg-tui/src/commands/file_tree.rs::{handle_panel_key,handle_inline_edit_key,submit_inline_edit,apply_workspace_file_mutation}`; `crates/codegg-tui/src/components/dialogs/files.rs::{HINT,FilesDialog::handle_key}`; `crates/codegg-tui/src/components/file_tree.rs::inline_edit_line`; `scripts/check_tui_files_keymap_drift.py`; `scripts/check_tui_files_no_local_fs.py`; `crates/codegg-tui/src/app/state/file_tree.rs::{begin_pending_mutation,finish_pending_mutation,mark_paste_source,clear_paste_source}`; `crates/codegg-tui/src/commands/file_tree.rs::{confirm_trash_selected,confirm_permanent_delete_selected,apply_pending_delete_confirmation,copy_selected_full_path,copy_selected_relative_path,append_ignore_selected}`; `crates/codegg-tui/src/app/space_menu_dispatch.rs::{handle_files_space_menu_key,files_space_entries,files_submenu_entries}`; `crates/codegg-tui/src/app/state/dialog.rs::PendingWorkspaceFileDelete`; `docs/tui.md`; `scripts/check_tui_files_keymap_drift.py` fixture; `plans/adrs/ADR-0101-daemon-owned-workspace-file-mutations.md`; M004 workspace change projection: `crates/codegg-tui/src/app/state/workspace_changes.rs::{WorkspaceChangesState,WorkspaceChangedFile,WORKSPACE_CHANGES_REFRESH_INTERVAL}`, `crates/codegg-tui/src/commands/workspace_changes.rs::{tick_interval,refresh,refresh_at,service_refresh,apply_loaded}`, `crates/codegg-tui/src/components/file_tree.rs::FileTreeView::with_changes`, `crates/codegg-tui/src/components/dialogs/files.rs::FilesDialog::adopt_changes`, `crates/codegg-tui/src/components/editor.rs::EditorWidget::changed_lines`, `crates/codegg-tui/src/theme.rs::Theme::changed`, `crates/codegg-tui/src/theme_projection.rs::Theme::from`, `crates/codegg-protocol/src/git.rs::{GitReadOperationDto::WorkspaceChanges,GitReadRequestDto,GitReadResultDto,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`, `src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root,git_read_facts}`, `crates/egggit/src/diff.rs::changed_line_ranges`, and `plans/adrs/ADR-0102-daemon-owned-workspace-change-projection.md`. Checked 2026-12-19 for the RP001 repositories panel against `crates/codegg-tui/src/components/dialogs/repos.rs::{ReposDialog,docks_as_viewer,activity_bubble_color,handle_key,hint_line}`, `crates/codegg-tui/src/commands/repos.rs::{quick_switch,is_quick_switch_label}`, `crates/codegg-tui/src/app/state/repos.rs::{ReposState,ReposConfigDefaults,resolve_default_project_id}`, `crates/codegg-tui/src/app/input.rs::TuiMsg::CloseDialog`, `crates/codegg-tui/src/components/dialogs/confirm.rs`, `src/core/daemon_repos.rs`, `src/core/repos_activity.rs::ReposActivityRegistry`, and `crates/codegg-core/src/project_catalog.rs::{remove_project_for_panel,restore_project_for_panel}`.

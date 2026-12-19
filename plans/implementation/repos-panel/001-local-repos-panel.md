@@ -1,6 +1,10 @@
 # Repos Panel Milestone 001 — Local Repos Panel and Session Organization
 
-Status: ready for handoff
+Status: implemented
+
+Closure record: `plans/closure/repos-panel/001-status.md`
+
+Implementation commits: `73edb1fed`, `47338de24`, `eee7b3c10`
 
 Repository baseline: `d0690908a` on `feat/auto-20261217-8ab62ae2` (2026-12-18)
 

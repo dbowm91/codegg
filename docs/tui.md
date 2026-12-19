@@ -4,7 +4,7 @@ The TUI connects to or starts CodeGG's local daemon and opens a session for the 
 
 ## Contents
 
-[Launching](#launching) · [Projects and sessions](#projects-and-sessions) · [Commands and keybindings](#commands-and-keybindings) · [Composer](#composer) · [Panels](#panels) · [Transcript](#transcript) · [Notifications](#notifications) · [Prompt queue](#prompt-queue) · [Tasks and subagents](#tasks-and-subagents) · [Approval and sandbox](#approval-and-sandbox) · [Shell and terminal](#shell-and-terminal) · [Files and editor](#files-and-editor) · [Browsing files](#browsing-files) · [Editor language features](#editor-language-features) · [Themes](#themes)
+[Launching](#launching) · [Projects and sessions](#projects-and-sessions) · [Commands and keybindings](#commands-and-keybindings) · [Composer](#composer) · [Panels](#panels) · [Repositories panel](#repositories-panel) · [Transcript](#transcript) · [Notifications](#notifications) · [Prompt queue](#prompt-queue) · [Tasks and subagents](#tasks-and-subagents) · [Approval and sandbox](#approval-and-sandbox) · [Shell and terminal](#shell-and-terminal) · [Files and editor](#files-and-editor) · [Browsing files](#browsing-files) · [Editor language features](#editor-language-features) · [Themes](#themes)
 
 ## Launching
 
@@ -70,6 +70,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/queue` | View prompts waiting for a later turn |
 | `/retry` | Retry the last failed turn; unavailable while a turn is running |
 | `/files` | Browse project files |
+| `/repos` | Browse pinned sessions and repositories; rename, pin, archive, delete, fork and start sessions; add or remove repositories |
 | `/terminal` | Open an interactive terminal |
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
@@ -186,7 +187,7 @@ Text entered while a turn is running is retained for a later turn. Use `/queue` 
 
 Use `Shift+Arrow` or `Shift+H/J/K/L` in Normal mode to move between the composer and docked panels. The direction depends on panel placement. `Shift+Q` leaves a focused panel and returns to the composer. `Ctrl+B` closes the panel the keyboard is in, and the same key re-opens it with **the panel that was there** — the edge keeps its occupant. The edge keeps its panel across close and reopen. Placement and the arranged layout are saved when you dock, move or cycle a panel, so the next start lands where you left off; the default is the right column.
 
-Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
+Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Repos, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
 
 A command-opened box can be moved into its matching panel with `Shift+H/J/K/L`; placement moves the same view rather than opening a second one. `/toast` opens Notifications as a box, and placing it in Logs keeps Notifications selected. On `/projects`, `/chat` opens Chat for the selected project as a box; placing it in Chat docks that same view.
 
@@ -265,6 +266,53 @@ On a narrow terminal, the description column is omitted rather than squeezed int
 | `Shift+Q` | Leave the panel and give the keyboard back to the composer. `Esc` is the mode switch, as everywhere else; while a scope question is open it cancels that question and leaves you in the panel. |
 
 The three scopes are three real roots, not three names for one: **global** is the user's own agent directory, **project** is the catalog project's primary checkout, and **worktree** is the checkout this session runs in. A move creates the file at the target first and deletes it at the source second, so a failed move leaves the agent where it was.
+
+## Repositories panel
+
+`/repos` opens a keyboard-first repositories and sessions panel in Normal mode. It has a **Pinned** section (quick-switch slots), remote-host groups (wired in the remote-host milestone), and a **Repositories** section listing each local repository by its folder name. A repository row expands to its sessions; session rows carry the live status bubble and, while a turn is active, a single-line spinner at the right border.
+
+Session rows support these keys:
+
+| Key | Action |
+|---|---|
+| `j`/`k`, arrows | Move between rows |
+| `g`/`G` | First or last row |
+| `h`/`l`, Left/Right | Collapse/expand a repository or remote host; move to parent/child |
+| `Enter` | Open the selected session, or fold a repository/host |
+| `p` | Pin or unpin the selected session |
+| `r` | Rename inline (`Enter` saves, `Esc` cancels, blank `Enter` keeps the old title) |
+| `Delete`/`Backspace` | Delete the selected session (with confirmation) or remove a local repository (with confirmation) |
+| `a` | Archive the selected session (with confirmation) |
+| `f` | Fork into the same worktree; titles increment (`Name 2`, `Name 3`, …) |
+| `Shift+F` | Fork into a new managed worktree with the same naming |
+| `n` | Open the new-session box |
+| `Shift+A` | Add a repository: choose Local directory or Remote host |
+| `Ctrl+d`/`Ctrl+u` | Page the list |
+| `Ctrl+r` | Refresh the panel snapshot |
+| `q`/`Esc` | Close the box |
+
+The first 24 pinned sessions carry visible slot labels `1 2 3 4 5 6 7 8 9 0 - = ! @ # $ % ^ & * ( ) _ +`; later pins stay pinned without a label. Pin order is a stack: unpinning removes the slot and the later labels compact, re-pinning appends to the end. In the main composer's Normal mode, pressing a visible slot label switches directly to that pinned session; an empty slot does nothing. Pinned sessions keep every session key and stay owned by their repository.
+
+**Adding and removing repositories.** `Shift+A` opens the Local directory picker at your home directory (`~`) through the daemon: `h`/`l` go to parent/open, `j`/`k`/`g`/`G` move, `Ctrl+d`/`Ctrl+u` page, `Ctrl+r` refreshes, `d` opens a `New folder:` field, `Enter` or `a` selects, and `Esc` goes back. Choosing a directory asks for confirmation and registers it as a repository. Deleting a repository row asks for confirmation and removes the repository from the panel: its active sessions are archived under the project-removal cause and no files, workspaces or worktrees are deleted. Adding that repository again restores it and unarchives only those project-removal sessions; sessions you archived yourself stay archived. Skipping confirmation with `Esc` or **No** cancels the pending action.
+
+**New-session box.** `n` opens a three-column box for repository, worktree and branch. Column keys work in both browse modes:
+
+| Key | Action |
+|---|---|
+| `h`/`l`, Left/Right | Move to the previous/next column |
+| `j`/`k`, Up/Down | Move within the column |
+| `g`/`G` | First or last item |
+| `Ctrl+u`/`Ctrl+d` | Page the list |
+| `i` | Filter the active column; the NOR/INS badge shows the input mode |
+| `Enter` | Choose/advance; on the last column, start the session |
+| `a` | Start immediately with the current selections from any column |
+| `Esc` | Step back; close when on the repository column |
+
+Worktree choices are **New worktree**, existing managed worktrees, and **Local root**; choosing an existing worktree or local root shows the current branch read-only, while **New branch…** opens an inline base/target field. Defaults resolve from the selected repository (or the last-worked repository when the box opens from a pinned row, then the configured default, then the first alphabetical repository), `[repos].new_session_worktree` (`new` default or `local`), and `[repos].new_session_branch` (`main` default). See [Configuration](configuration.md#repositories-panel-defaults). From a pinned row, `n` opens the default repository rather than the pinned session's repository.
+
+**Status bubbles.** Completed sessions show a green bubble, partially completed (subagent-in-progress) sessions blue, errored sessions red, and open or idle sessions gray. An active session shows a single-line spinner at the right border. Status is live: if the daemon restarts, previously completed, errored or partial rows show as open/gray until new turns run.
+
+The Repositories panel is also a full-interface panel in `/panels`; `Shift+H/J/K/L` docks the box while you are not typing in an inline field (rename, filter, branch target or new-folder field keeps its letters as text).
 
 ## Workspace view
 
@@ -1510,3 +1558,14 @@ Checked 2026-12-16 for the `/models` command row and model picker keys/favorites
 `apply_model_favorites_loaded`, `apply_model_favorites_set_finished`), and
 `crates/codegg-tui/src/runtime/command_dispatch.rs` (`SessionSelectionLoaded`,
 `ModelFavoritesLoad`/`Loaded`/`Set`).
+
+Checked 2026-12-19 the repositories panel section, keys, status bubbles and
+new-session box against
+`crates/codegg-tui/src/components/dialogs/repos.rs::{ReposDialog,handle_key,hint_line,docks_as_viewer,activity_bubble_color}`,
+`crates/codegg-tui/src/commands/repos.rs::{quick_switch,is_quick_switch_label}`,
+`crates/codegg-tui/src/app/state/repos.rs::{ReposState,ReposConfigDefaults,resolve_default_project_id}`,
+`crates/codegg-tui/src/command.rs` (`/repos`),
+`crates/codegg-tui/src/panels/mod.rs::SidePanelId::Repos`,
+`crates/codegg-config/src/schema.rs::ReposConfig`,
+`crates/codegg-protocol/src/dto.rs::REPOS_PIN_LABELS`,
+`src/core/daemon_repos.rs` and `src/core/repos_activity.rs::ReposActivityRegistry`.

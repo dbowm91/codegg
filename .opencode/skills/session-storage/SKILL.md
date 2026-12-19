@@ -125,6 +125,17 @@ into a second source of truth.
     writer must flip, and keep it before `LIMIT`. By-id reads and
     `list_all_sessions` stay unfiltered.
 
+11. **Pins and archive causes are separate durable facts.** `session_pin`
+    (v106, unique `idx_session_pin_order`) stores the ordered pin stack; archived
+    or deleted sessions keep their row so relative order survives restore, and
+    the daemon snapshot hides them (`daemon_repos.rs::repos_panel_snapshot`).
+    `session.archive_cause` distinguishes `user` from `project_removal`:
+    `ProjectCatalog::remove_project_for_panel` archives the project and its
+    active bound sessions with `project_removal`, and
+    `restore_project_for_panel` unarchives only those, leaving user-archived
+    sessions archived and pins untouched. Panel removal deletes no file,
+    workspace or worktree.
+
 ## Static Guards
 
 ```bash
@@ -158,4 +169,4 @@ concurrency/subprocesses.
 
 ## Source verification
 
-Verified 2026-12-11 against `listed_session` in `session/store.rs`, `migrate_v103` in `session/schema.rs`, and the seam's `SessionCreate`; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-11 against `listed_session` in `session/store.rs`, `migrate_v103` in `session/schema.rs`, and the seam's `SessionCreate`; re-verify the symbols this skill names before relying on a line number. Checked 2026-12-19 for session pins and archive causes against `crates/codegg-core/src/session/store.rs::{ARCHIVE_CAUSE_PROJECT_REMOVAL,normalize_archive_cause}`, `crates/codegg-core/src/project_catalog.rs::{remove_project_for_panel,restore_project_for_panel}`, `crates/codegg-core/src/session/schema.rs`, and `src/core/daemon_repos.rs::repos_panel_snapshot`.

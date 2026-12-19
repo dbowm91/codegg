@@ -721,6 +721,13 @@ guidance.
 - `daemon` / `scheduler` — daemon and scheduler settings
 - `session_panel.sections` — optional ordered Session panel section IDs; absent
   keeps the built-in selection. See the whole-value merge rule above.
+- `repos` — optional `/repos` new-session defaults (`ReposConfig` in
+  `crates/codegg-config/src/schema.rs`, ADR-0103 D7): `new_session_worktree`
+  (`new` default or `local`; unknown falls back to `new`),
+  `new_session_branch` (preferred base, default `main`),
+  `default_repository` (project id or repository label selector; blank is
+  absent). Every key is optional and malformed values never fail parsing;
+  resolve through `ReposConfig::{new_session_worktree_kind,new_session_branch_name,default_repository_selector}`.
 - `scratch` — the daemon-owned scratch retention policy (M007). `enabled`
   (default `true`) turns the sweep on or off; `retention_days` (default `14`,
   floor `1`) is the age past which an **idle** session's scratch tree is
@@ -1049,3 +1056,6 @@ tree. The pass corrected the config file name in this document from
 missing fields — `panel_placement` and `scratch` — so the field listing
 matches the struct the merge coverage guard derives from. No other correction
 was required.
+
+Checked 2026-12-19 `ReposConfig` in `crates/codegg-config/src/schema.rs`
+and the whole-value `repos` catalog row for the three optional new-session keys.

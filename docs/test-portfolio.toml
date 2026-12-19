@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19827
+ceiling = 19835
 banked_on = "2026-12-19"
-banked_at = "73edb1fede7fc0805e8ef93a87684305269a989e"
-reason = "RP001 repos panel: daemon repos projection/mutations tests and TUI repos dialog/command tests"
+banked_at = "eee7b3c106aa2068e4049a96c131c615f3055773"
+reason = "RP001 repos panel fixes added 8 focused tests (confirm wrap and cancel, transcript switch and draft, activity bubble colors, docking text-entry guard, pinned-row new session)"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

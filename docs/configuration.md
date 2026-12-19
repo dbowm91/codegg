@@ -237,6 +237,34 @@ selection fails or returns an invalid route, CodeGG uses the compatible
 `default_model`. Routing does not pin a session to one route. See
 `architecture/config.md` for the full contract.
 
+## Repositories panel defaults
+
+The `/repos` new-session box reads an optional `repos` block. Every key is
+optional; a missing or unrecognized value falls back safely rather than
+failing config parsing.
+
+```jsonc
+{
+  "repos": {
+    "new_session_worktree": "new",
+    "new_session_branch": "main",
+    "default_repository": "my-repo"
+  }
+}
+```
+
+| Key | Meaning | Default / fallback |
+|---|---|---|
+| `new_session_worktree` | Default worktree choice in the new-session box: `new` (create a worktree) or `local` (use the repository's local root). | `new`; any other value falls back to `new`. |
+| `new_session_branch` | Preferred base branch offered for **New worktree**. | `main` when absent or blank. |
+| `default_repository` | Optional repository selector (project id or repository folder label) used when the box opens without a selected repository, such as from a pinned session. | None when blank; the panel then uses the last-worked repository, or the first repository alphabetically. |
+
+The defaults apply to `n` from a pinned or otherwise repo-less row and pre-select
+the corresponding column in the box. In the repository column the box still
+prefers the repository under the cursor; in a repository with existing
+worktrees, the configured worktree default selects `Local root` or
+`New worktree`. See [docs/tui.md](tui.md#repositories-panel) for the box keys.
+
 ## Environment variable interpolation
 
 Any `${VAR}` sequence in a config file is replaced with that environment
@@ -295,6 +323,7 @@ This page provides the narrative guide. The main groups are:
 | Skills | `skills` | `docs/agents-skills.md` |
 | Custom commands | `commands` | `docs/agents-skills.md` |
 | Tools | `tools`, `formatter` | `docs/tools.md` |
+| Repositories panel | `repos` | above, and `architecture/config.md` |
 | Plugins | `plugin`, `keybinds`, `theme`, `watcher`, `instructions` | `docs/PLUGINS.md`, `docs/themes.md` |
 | Daemon | `daemon` | `docs/daemon.md` |
 | HTTP server | `server` | `architecture/server.md` |
@@ -362,3 +391,9 @@ and `DEFAULT_PROVIDER_IDLE_TIMEOUT_MS` in
 `crates/codegg-config/src/schema.rs`, `Config::validate` and
 `ProviderTimeout::resolve`, and `codegg.example.jsonc`. Defaults are 1800000 ms
 for setup, first event and idle.
+
+Verified 2026-12-19 the `repos` block against `ReposConfig` and its
+`new_session_worktree_kind`, `new_session_branch_name` and
+`default_repository_selector` accessors in
+`crates/codegg-config/src/schema.rs`, `codegg.example.jsonc`, and
+`crates/codegg-tui/src/app/state/repos.rs::ReposConfigDefaults`.

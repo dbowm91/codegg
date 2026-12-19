@@ -49,6 +49,15 @@ from internal/diagnostic surfaces only.
   fail without mutation. Workspace registrations remain available for a
   later project registration. The result returns deleted session ids so the
   daemon cancels live runtimes only after commit.
+- `remove_project_for_panel(project_id, source)` — repos-panel repository
+  removal (ADR-0103 D3). In one transaction it archives the project and every
+  active session bound to it with `archive_cause = project_removal`; no
+  session row, workspace, worktree or file is deleted. Idempotent, returning
+  the archived session ids.
+- `restore_project_for_panel(project_id, source)` — re-registration restore:
+  reactivates the project and unarchives only sessions whose archive cause is
+  `project_removal`. User-archived sessions remain archived and pins are
+  untouched. Idempotent.
 - `update_project(project_id, display_name, workspace_id, expected_updated_at, source)` —
   transactionally renames and consolidates the project's workspace and
   session bindings onto one previously registered workspace. It refuses
@@ -108,6 +117,14 @@ Archive is logical and non-destructive. `archive_project` sets
 `lifecycle` to `Archived` and writes `archived_at`. `restore_project`
 clears those fields. The catalog never deletes workspaces,
 repositories, sessions, locators, health rows, or files on disk.
+
+Panel removal and restore are the cause-aware path. A session archived by
+`remove_project_for_panel` carries `archive_cause = project_removal`
+(`crates/codegg-core/src/session/store.rs::ARCHIVE_CAUSE_PROJECT_REMOVAL`);
+sessions archived individually keep `user`. Only `project_removal` sessions
+are unarchived by `restore_project_for_panel` — re-adding a repository restores
+exactly what its removal hid, not sessions the user archived. Legacy rows
+default to `user` and are never treated as project-removal.
 
 Archive retries up to 3 times on `database is locked` errors
 (retrying after 10 ms). The project may already be archived on
@@ -380,3 +397,11 @@ candidates/elapsed/stat-concurrency/git-probe-concurrency values, the
 `max_elapsed_ms`, `stat_concurrency`, `git_probe_concurrency`,
 `include_hidden`, `directory_markers`, `direct_child_only`), and the
 `register_local_project` / `delete_project` / `update_project` signatures.
+
+Checked 2026-12-19 the repositories-panel semantics against
+`ProjectCatalog::{remove_project_for_panel,restore_project_for_panel}` in
+`crates/codegg-core/src/project_catalog.rs`,
+`ARCHIVE_CAUSE_PROJECT_REMOVAL` and `normalize_archive_cause` in
+`crates/codegg-core/src/session/store.rs`, and the v106 `session`
+`archive_cause` column and `session_pin` table in
+`architecture/storage-catalog.md`.
