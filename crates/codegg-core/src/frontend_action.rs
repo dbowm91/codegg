@@ -100,6 +100,7 @@ pub enum FrontendAction {
     OpenModelsDialog,
     OpenMcpDialog,
     OpenFilesPanel,
+    OpenReposPanel,
     OpenKeybindDialog,
     InsertCommandTemplate,
     /// `/toast`: the retained notification history, without the daemon log
@@ -167,6 +168,7 @@ impl FrontendAction {
             Self::OpenModelsDialog => "open_models_dialog",
             Self::OpenMcpDialog => "open_mcp_dialog",
             Self::OpenFilesPanel => "open_files_panel",
+            Self::OpenReposPanel => "open_repos_panel",
             Self::OpenKeybindDialog => "open_keybind_dialog",
             Self::InsertCommandTemplate => "insert_command_template",
             Self::ShowNotifications => "show_notifications",
@@ -231,6 +233,7 @@ impl FrontendAction {
         FrontendAction::OpenModelsDialog,
         FrontendAction::OpenMcpDialog,
         FrontendAction::OpenFilesPanel,
+        FrontendAction::OpenReposPanel,
         FrontendAction::OpenKeybindDialog,
         FrontendAction::InsertCommandTemplate,
         FrontendAction::ShowNotifications,
@@ -555,6 +558,11 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::OpenFilesPanel,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("files", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenReposPanel,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("repos", "")],
     },
     FrontendActionDeclaration {
         action: FrontendAction::OpenKeybindDialog,

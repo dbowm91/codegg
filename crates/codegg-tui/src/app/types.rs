@@ -22,6 +22,7 @@ pub enum Dialog {
     Help(HelpRoute),
     Tree,
     Files,
+    Repos,
     Theme,
     Question,
     Permission,
@@ -119,6 +120,7 @@ impl Dialog {
                 | Self::Help(_)
                 | Self::Tree
                 | Self::Files
+                | Self::Repos
                 | Self::Agents
                 | Self::Theme
                 | Self::Question
@@ -914,6 +916,71 @@ pub enum TuiMsg {
     /// selection is a **path**, so it does not depend on a filter.
     FilesSelect {
         path: String,
+    },
+    /// `/repos`: switch to the chosen session and close the box if open.
+    ReposActivateSession {
+        session_id: String,
+    },
+    /// `/repos`: bare pinned-slot label typed in the main composer Normal mode.
+    ReposQuickSwitch {
+        label: char,
+    },
+    /// `/repos`: close the box (`q`); inert in the docked panel.
+    ReposClose,
+    /// `/repos`: request a fresh panel snapshot now.
+    ReposRefresh,
+    /// `/repos`: pin or unpin the chosen session (`p`).
+    ReposPinToggle {
+        session_id: String,
+    },
+    /// `/repos`: apply an inline session rename.
+    ReposRenameSession {
+        session_id: String,
+        new_title: String,
+    },
+    /// `/repos`: ask to confirm removing a repository header (`Delete`).
+    ReposRequestRemove {
+        project_id: String,
+        label: String,
+    },
+    /// `/repos`: fork the selected session into its current workspace (`f`).
+    ReposForkSession {
+        session_id: String,
+    },
+    /// `/repos`: fork the selected session into a new managed checkout (`Shift+F`).
+    ReposForkNewWorktree {
+        session_id: String,
+        project_id: String,
+    },
+    /// `/repos`: open the new-session box on a preferred repository.
+    ReposNewSessionOpen {
+        project_id: Option<String>,
+    },
+    /// `/repos`: load daemon-resolved new-session options for one repository.
+    ReposNewSessionOptions {
+        project_id: String,
+    },
+    /// `/repos`: start a new session from the three-option box selections.
+    ReposStartNewSession {
+        project_id: String,
+        worktree_kind: String,
+        worktree_id: Option<String>,
+        base_branch: Option<String>,
+        target_branch: Option<String>,
+    },
+    /// `/repos`: request one bounded directory listing (`None` = daemon home).
+    ReposDirectoryRequest {
+        path: Option<String>,
+    },
+    /// `/repos`: create a directory under the current listing (`d`).
+    ReposDirectoryCreate {
+        parent: String,
+        name: String,
+    },
+    /// `/repos`: choose a directory from the picker and ask to add it.
+    ReposDirectorySelect {
+        path: String,
+        label: String,
     },
     Snippet(crate::commands::snippet::SnippetIntent),
     Skill {

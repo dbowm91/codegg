@@ -4575,7 +4575,15 @@ impl CoreDaemon {
             // handler, not here. The catalog's `compact` command reaches
             // that handler without passing this seam, and one request
             // must leave one row.
-            | CoreRequest::SessionCompact { .. } => return,
+            | CoreRequest::SessionCompact { .. }
+            // The repositories panel emits its own post-effect events:
+            // pin toggle, repository removal and directory creation carry
+            // repos metadata; new-session start emits session create after
+            // the launch.
+            | CoreRequest::ReposPinToggle { .. }
+            | CoreRequest::ReposProjectRemove { .. }
+            | CoreRequest::ReposDirectoryCreate { .. }
+            | CoreRequest::ReposNewSessionStart { .. } => return,
             // Creation and mutation operations mint or
             // change durable identity in the handler, so they skip the
             // pre-side-effect emit and are recorded post-mutation with

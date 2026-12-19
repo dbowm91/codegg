@@ -923,7 +923,7 @@ constructor = "warning"
 count = 1
 disposition = "alert"
 rule = "A confirmed delete whose selection or bound checkout moved since the dialog opened issues no request; the toast is the only report that nothing was deleted."
-messages = ["\"Delete cancelled: the selection or active checkout changed before confirmation\""]
+messages = ["\"Delete cancelled: the selection or active checkout changed before confirmation\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/file_tree.rs"
@@ -1743,6 +1743,96 @@ count = 1
 disposition = "alert"
 rule = "A preference the daemon could not apply is a missable failure; /toast history retains it."
 messages = ["\"Extended thinking unavailable: this frontend has no daemon connection, so the \\ selection cannot be stored\","]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "apply_new_session_started"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "The new-session start failed asynchronously after the click; the new-session box may close or be replaced, so the cause stays in retained /toast history."
+messages = ["\"Could not start session: daemon returned no session\"", "&format!(\"Could not start session: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "apply_pin_finished"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "A pin toggle failed asynchronously and the row is unchanged; retain the failure so the operator knows the click did not apply."
+messages = ["&format!(\"Could not update pin: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "apply_register_finished"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Repository registration failed asynchronously after the picker closed; retain the cause in /toast history."
+messages = ["&format!(\"Could not add repository: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "apply_register_finished"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "Repository registration completes asynchronously and changes the panel tree; retain the confirmation in /toast history."
+messages = ["&format!(\"Added repository {label}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "apply_remove_finished"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Repository removal failed asynchronously and the repository remains; retain the cause in /toast history."
+messages = ["&format!(\"Could not remove repository: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "fork_new_worktree"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The fork request could not be queued because the TUI command channel is gone; retain the cause in /toast history."
+messages = ["\"Internal error: command channel unavailable\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "register_local_repository"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The add-repository request never reached the daemon; retain the cause in /toast history."
+messages = ["\"Could not add repository: Core unavailable — check daemon status with /doctor\","]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "remove_project"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The remove-repository request never reached the daemon; retain the cause in /toast history."
+messages = ["\"Could not remove repository: Core unavailable — check daemon status with /doctor\","]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "start_new_session"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The new-session request never reached the daemon; retain the cause in /toast history."
+messages = ["\"Could not start session: Core unavailable — check daemon status with /doctor\","]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "toggle_pin"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The pin request never reached the daemon; retain the cause in /toast history."
+messages = ["\"Could not update pin: Core unavailable — check daemon status with /doctor\""]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/research.rs"

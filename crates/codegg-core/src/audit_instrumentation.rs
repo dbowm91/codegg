@@ -787,6 +787,13 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("project_restore", "config_change"),
     ("project_delete", "config_change"),
     ("project_update", "config_change"),
+    // Repositories panel: pin, removal and directory creation emit their
+    // detailed post-event in the handler; new-session start records a
+    // session-create event after the launch.
+    ("repos_pin_toggle", "config_change"),
+    ("repos_project_remove", "config_change"),
+    ("repos_directory_create", "config_change"),
+    ("repos_new_session_start", "session_create"),
     // The import rewrites the owner's global configuration file, so it is a
     // configuration change, not a provider selection.
     ("provider_connection_import", "config_change"),
@@ -993,6 +1000,11 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "project_health",
     "project_list",
     "project_register",
+    // Repositories-panel reads: bounded projections of authorized project,
+    // session and local directory state; denial is audited upstream.
+    "repos_panel_query",
+    "repos_directory_list",
+    "repos_new_session_options",
     "projection_ack",
     "projection_artifact_list",
     "projection_artifact_read",

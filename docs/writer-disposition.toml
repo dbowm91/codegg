@@ -796,6 +796,19 @@ kind = "module"
 note = "Temporary diff copies for the IDE surface; outside every checkout."
 
 [[root]]
+id = "module.daemon_repos"
+path = "src/core/daemon_repos.rs"
+surface = "daemon"
+scope = "checkout-writer"
+disposition = "new-root-only"
+mediation = "none"
+owner = "ReposDirectoryPicker"
+locator = "user-selected local directory through the daemon-mediated picker"
+lifetime = "durable until the user removes the directory"
+kind = "module"
+note = "Daemon repositories panel (ADR-0103). Its only filesystem effect is `create_local_directory` for `ReposDirectoryCreate`: one validated name component is created under a canonical, existing parent selected through the daemon picker, and `std::fs::create_dir` refuses an existing path (`AlreadyExists`). It never modifies a tracked file, index entry, branch or ref; pin, removal and new-session mutations go through the session store, project catalog and session launch service."
+
+[[root]]
 id = "module.server_project_route"
 path = "src/server/routes/project.rs"
 surface = "http"

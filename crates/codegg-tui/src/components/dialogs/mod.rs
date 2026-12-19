@@ -25,6 +25,7 @@ pub mod project_agent_trust;
 pub mod project_picker;
 pub mod question;
 pub mod queue;
+pub mod repos;
 pub mod research;
 pub mod review;
 pub mod run_detail;

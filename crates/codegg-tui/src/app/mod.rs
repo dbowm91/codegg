@@ -794,6 +794,11 @@ pub struct App {
     /// opens a review. This records what the user is being asked to approve
     /// and what the daemon said; it never decides whether an apply is legal.
     pub change_review_state: crate::app::state::change_review::ChangeReviewState,
+
+    /// Daemon-owned repositories panel projection and request fences
+    /// (ADR-0103). Painting and keys read only this cache; every mutation is
+    /// an intent the command layer turns into a daemon request.
+    pub repos_state: crate::app::state::repos::ReposState,
 }
 
 const MAX_SNIPPET_COMPLETION_ROWS: usize = 64;
@@ -1267,6 +1272,7 @@ impl App {
                 pending_shell_command: None,
                 pending_connection_lifecycle: None,
                 pending_workspace_file_delete: None,
+                pending_repos_action: None,
                 pending_policy_confirm: None,
                 shell_detail_id: None,
                 import_request: crate::app::state::AsyncUiRequestState::new(),
@@ -1483,6 +1489,17 @@ impl App {
             workspace_changes_state:
                 crate::app::state::workspace_changes::WorkspaceChangesState::default(),
             change_review_state: crate::app::state::change_review::ChangeReviewState::default(),
+            repos_state: {
+                let mut state = crate::app::state::repos::ReposState::default();
+                state.set_config_defaults(
+                    crate::app::state::repos::ReposConfigDefaults::from_config(
+                        loaded_shell_cfg
+                            .as_ref()
+                            .and_then(|config| config.repos.as_ref()),
+                    ),
+                );
+                state
+            },
         };
         crate::commands::appearance::seed_session_panel_sections(
             &mut app,
@@ -1892,6 +1909,7 @@ impl App {
                 pending_shell_command: None,
                 pending_connection_lifecycle: None,
                 pending_workspace_file_delete: None,
+                pending_repos_action: None,
                 pending_policy_confirm: None,
                 shell_detail_id: None,
                 import_request: crate::app::state::AsyncUiRequestState::new(),
@@ -2072,6 +2090,7 @@ impl App {
             workspace_changes_state:
                 crate::app::state::workspace_changes::WorkspaceChangesState::default(),
             change_review_state: crate::app::state::change_review::ChangeReviewState::default(),
+            repos_state: crate::app::state::repos::ReposState::default(),
         }
     }
 
@@ -4387,6 +4406,7 @@ impl App {
 
     pub fn reset_state(&mut self) {
         self.workspace_changes_state.reset();
+        self.repos_state.reset();
         self.close_space_menu();
         self.ui_state.dialog = Dialog::None;
         self.ui_state.command_mode = false;
@@ -4781,6 +4801,28 @@ impl App {
             // measurement, and an unmeasured fit holds no conditional claim:
             // the key falls through rather than being swallowed in a state the
             // user cannot see.
+            // Pinned-session quick-switch: a bare slot label (the 24 labels
+            // the daemon assigns to pinned sessions) jumps to that session from
+            // the main composer in Normal mode. A key with an explicit non-text
+            // binding keeps its binding; an absent slot is a no-op, never a
+            // character inserted into anything and never leaked out of the
+            // composer Normal context.
+            if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT {
+                if let KeyCode::Char(ch) = key.code {
+                    if crate::commands::repos::is_quick_switch_label(ch) {
+                        let input_mode = self.composer_input_mode();
+                        let bound = handle_event_with_bindings_moded(
+                            crossterm::event::Event::Key(key),
+                            Some(&self.ui_state.bindings),
+                            input_mode,
+                        );
+                        if matches!(bound, None | Some(InputAction::Char(_))) {
+                            self.process_msg(TuiMsg::ReposQuickSwitch { label: ch });
+                            return;
+                        }
+                    }
+                }
+            }
             let fit = self.prompt_state.prompt.content_fit();
             if let Some(claim) = crate::composer_claims::claim_for(key.modifiers, key.code) {
                 if claim.condition.holds(fit) {
@@ -5476,6 +5518,7 @@ impl App {
                     Dialog::Model => A::OpenModelsDialog,
                     Dialog::Mcp => A::OpenMcpDialog,
                     Dialog::Files => A::OpenFilesPanel,
+                    Dialog::Repos => A::OpenReposPanel,
                     Dialog::Keybind => A::OpenKeybindDialog,
                     Dialog::Review => A::OpenReviewDialog,
                     _ => unreachable!("unmapped CommandAction::Dialog value"),
@@ -5677,6 +5720,7 @@ impl App {
             A::OpenModelsDialog => self.open_dialog(Dialog::Model),
             A::OpenMcpDialog => self.open_dialog(Dialog::Mcp),
             A::OpenFilesPanel => self.open_dialog(Dialog::Files),
+            A::OpenReposPanel => self.open_dialog(Dialog::Repos),
             A::OpenKeybindDialog => self.open_dialog(Dialog::Keybind),
             A::ShowStatusLine => crate::commands::appearance::dispatch_statusline(self),
             A::InsertCommandTemplate => {
@@ -6997,6 +7041,7 @@ impl App {
         // is no longer on screen. The delete opener restores its payload
         // after this call returns, only when its dialog is the active one.
         self.dialog_state.pending_workspace_file_delete = None;
+        self.dialog_state.pending_repos_action = None;
         self.close_space_menu();
         let dialog_type = crate::components::component::DialogType::from(dialog.clone());
         if self.focus_manager.push(component) {
@@ -18718,6 +18763,7 @@ mod catalog_frontend_command_dispatch_tests {
             ("/models", Dialog::Model),
             ("/mcps", Dialog::Mcp),
             ("/files", Dialog::Files),
+            ("/repos", Dialog::Repos),
             ("/keybinds", Dialog::Keybind),
         ] {
             let mut app = App::new_for_testing("/tmp".into());

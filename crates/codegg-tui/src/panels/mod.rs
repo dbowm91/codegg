@@ -517,6 +517,8 @@ pub enum SidePanelId {
     Review,
     /// `/files` — workspace file manager.
     Files,
+    /// `/repos` — repositories and sessions panel.
+    Repos,
 }
 
 impl SidePanelId {
@@ -567,6 +569,7 @@ impl SidePanelId {
         SidePanelId::Diff,
         SidePanelId::Review,
         SidePanelId::Files,
+        SidePanelId::Repos,
     ];
 
     /// Short label shown in the title bar and the manager.
@@ -605,6 +608,7 @@ impl SidePanelId {
             SidePanelId::TaskView => "Task View",
             SidePanelId::Diff => "Diff",
             SidePanelId::Review => "Review",
+            SidePanelId::Repos => "Repos",
         }
     }
 
@@ -649,6 +653,7 @@ impl SidePanelId {
             SidePanelId::TaskView => "ORDERS",
             SidePanelId::Diff => "DIFF",
             SidePanelId::Review => "REVIEW",
+            SidePanelId::Repos => "REPOS",
         }
     }
 
@@ -698,6 +703,7 @@ impl SidePanelId {
             SidePanelId::TaskView => "task_view",
             SidePanelId::Diff => "diff",
             SidePanelId::Review => "review",
+            SidePanelId::Repos => "repos",
         }
     }
 
@@ -738,7 +744,8 @@ impl SidePanelId {
             | Self::Themes
             | Self::Team
             | Self::Control
-            | Self::Workspace => PanelClass::Full,
+            | Self::Workspace
+            | Self::Repos => PanelClass::Full,
             _ => PanelClass::Detail,
         }
     }
@@ -837,6 +844,7 @@ impl SidePanelId {
             SidePanelId::TaskView => "orders · triggers",
             SidePanelId::Diff => "hunks · files",
             SidePanelId::Review => "changed files",
+            SidePanelId::Repos => "pinned · sessions",
         }
     }
 }

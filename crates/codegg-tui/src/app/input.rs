@@ -296,6 +296,8 @@ impl App {
                         crate::commands::file_tree::apply_pending_delete_confirmation(
                             self, pending,
                         );
+                    } else if let Some(action) = self.dialog_state.pending_repos_action.take() {
+                        crate::commands::repos::apply_confirmed_action(self, action);
                     } else if let Some((action, connection_id, expected_revision)) =
                         self.dialog_state.pending_connection_lifecycle.take()
                     {
@@ -364,6 +366,7 @@ impl App {
                     self.dialog_state.pending_shell_command = None;
                     self.dialog_state.pending_connection_lifecycle = None;
                     self.dialog_state.pending_workspace_file_delete = None;
+                    self.dialog_state.pending_repos_action = None;
                     // Cancelling a mode-change dialog changes nothing.
                     let _ = self.dialog_state.pending_policy_confirm.take();
                 }
@@ -1124,6 +1127,77 @@ impl App {
             TuiMsg::FilesAscend { path } => {
                 // The authority resolves "one level up" against the unfiltered rows.
                 crate::commands::file_tree::ascend_one_level(self, &path);
+            }
+            TuiMsg::ReposActivateSession { session_id } => {
+                crate::commands::repos::activate_session(self, session_id);
+            }
+            TuiMsg::ReposQuickSwitch { label } => {
+                crate::commands::repos::quick_switch(self, label);
+            }
+            TuiMsg::ReposClose => {
+                crate::commands::repos::close_repos_box(self);
+            }
+            TuiMsg::ReposRefresh => {
+                crate::commands::repos::refresh(self);
+            }
+            TuiMsg::ReposPinToggle { session_id } => {
+                crate::commands::repos::toggle_pin(self, session_id);
+            }
+            TuiMsg::ReposRenameSession {
+                session_id,
+                new_title,
+            } => {
+                crate::commands::repos::rename_session(self, session_id, new_title);
+            }
+            TuiMsg::ReposRequestRemove { project_id, label } => {
+                crate::commands::repos::request_remove_confirmation(self, project_id, label);
+            }
+            TuiMsg::ReposForkSession { session_id } => {
+                crate::commands::repos::fork_same_worktree(self, session_id);
+            }
+            TuiMsg::ReposForkNewWorktree {
+                session_id,
+                project_id,
+            } => {
+                crate::commands::repos::fork_new_worktree(self, session_id, project_id);
+            }
+            TuiMsg::ReposNewSessionOpen { project_id } => {
+                let resolved = {
+                    let active = self.active_project_id();
+                    let current = project_id.as_deref().or(active);
+                    self.repos_state.resolve_default_project_id(current)
+                };
+                if let Some(resolved) = resolved {
+                    crate::commands::repos::request_new_session_options(self, resolved);
+                }
+            }
+            TuiMsg::ReposNewSessionOptions { project_id } => {
+                crate::commands::repos::request_new_session_options(self, project_id);
+            }
+            TuiMsg::ReposStartNewSession {
+                project_id,
+                worktree_kind,
+                worktree_id,
+                base_branch,
+                target_branch,
+            } => {
+                crate::commands::repos::start_new_session(
+                    self,
+                    project_id,
+                    worktree_kind,
+                    worktree_id,
+                    base_branch,
+                    target_branch,
+                );
+            }
+            TuiMsg::ReposDirectoryRequest { path } => {
+                crate::commands::repos::request_directory(self, path);
+            }
+            TuiMsg::ReposDirectoryCreate { parent, name } => {
+                crate::commands::repos::create_directory(self, parent, name);
+            }
+            TuiMsg::ReposDirectorySelect { path, label } => {
+                crate::commands::repos::request_add_confirmation(self, path, label);
             }
             TuiMsg::Snippet(intent) => {
                 crate::commands::snippet::handle_intent(self, intent);

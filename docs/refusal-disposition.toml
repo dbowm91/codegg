@@ -124,6 +124,30 @@ disposition = "data-state"
 rule = "Prompt submission or session creation failed and the prompt is recoverable; this is operation state, not a pre-bind instruction."
 
 [[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "apply_new_session_started"
+subject = "session"
+messages = ["Could not start session: daemon returned no session", "Could not start session: {error}"]
+disposition = "data-state"
+rule = "Starting a session failed with a daemon error or an empty session payload; this reports operation status, not a missing-session prerequisite."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "request_remove_confirmation"
+subject = "session"
+messages = ["Remove repository {label}? Its sessions are archived; files and worktrees are not deleted. Add it again to restore."]
+disposition = "data-state"
+rule = "The confirmation states the consequence of removing a repository: its sessions are archived and can be restored by adding it again; it does not refuse a sessionless action."
+
+[[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "start_new_session"
+subject = "session"
+messages = ["Could not start session: Core unavailable — check daemon status with /doctor"]
+disposition = "data-state"
+rule = "The core client was unavailable so the new-session request could not be sent; this reports daemon availability, not a missing-session prerequisite."
+
+[[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "apply_new_session_created"
 subject = "session"

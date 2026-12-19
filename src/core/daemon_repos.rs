@@ -770,7 +770,7 @@ impl crate::core::daemon::CoreDaemon {
                 let response = self
                     .launch_session_in_project(
                         &pool,
-                        project_id,
+                        project_id.clone(),
                         SessionLaunchIntentDto::New,
                         None,
                         SessionLaunchPlacementDto::NewManagedCheckout {
@@ -780,7 +780,8 @@ impl crate::core::daemon::CoreDaemon {
                         key,
                     )
                     .await?;
-                self.launch_response_to_session(&pool, response).await
+                self.finish_repos_launch(&pool, response, authority, authz_decision, &project_id)
+                    .await
             }
             "existing" => {
                 let Some(worktree_id) =
@@ -799,7 +800,7 @@ impl crate::core::daemon::CoreDaemon {
                 let response = self
                     .launch_session_in_project(
                         &pool,
-                        project_id,
+                        project_id.clone(),
                         SessionLaunchIntentDto::New,
                         None,
                         SessionLaunchPlacementDto::ExistingManagedWorktree {
@@ -808,13 +809,42 @@ impl crate::core::daemon::CoreDaemon {
                         key,
                     )
                     .await?;
-                self.launch_response_to_session(&pool, response).await
+                self.finish_repos_launch(&pool, response, authority, authz_decision, &project_id)
+                    .await
             }
             _ => Ok(repos_error(
                 "repos_invalid_worktree_kind",
                 "worktree kind must be local, new, or existing",
             )),
         }
+    }
+
+    /// Convert a worktree launch to a session DTO and record the session
+    /// create post-mutation, matching the local path's audit shape.
+    async fn finish_repos_launch(
+        &self,
+        pool: &sqlx::SqlitePool,
+        response: CoreResponse,
+        authority: &codegg_core::transport_auth::RequestAuthorityContext,
+        authz_decision: &codegg_core::authorization::AuthorizationDecision,
+        project_id: &codegg_core::identity::ProjectId,
+    ) -> Result<CoreResponse, crate::error::AppError> {
+        let response = self.launch_response_to_session(pool, response).await?;
+        if let CoreResponse::Session { session } = &response {
+            let provenance = codegg_core::authorization::audit_provenance(authz_decision);
+            let mut chain = codegg_core::audit_instrumentation::AuditChainContext::new();
+            chain.project = Some(project_id.clone());
+            chain.session_id = Some(session.id.clone());
+            let builder = codegg_core::audit_instrumentation::session_create_event(
+                authority.principal(),
+                &provenance,
+                &chain,
+                session.id.as_str(),
+                "allow",
+            );
+            self.append_audit_event(builder).await;
+        }
+        Ok(response)
     }
 
     /// Load the launched session so every new-session start returns the same

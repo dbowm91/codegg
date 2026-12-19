@@ -1229,6 +1229,20 @@ disposition = "technical"
 reason = "Internal fallback error stored when a daemon workspace change read fails; the workspace is the concrete checkout-scoped projection name, and the text is never shown to the user."
 
 [[literal]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "register_local_repository_request"
+text = "could not register workspace ({code}): {message}"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"could not register checkout ({code}): {message}\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "register_local_repository_request"
+text = "unexpected daemon response for workspace registration"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"unexpected daemon response for checkout registration\"."
+
+[[literal]]
 path = "crates/codegg-tui/src/commands/workspace_changes.rs"
 symbol = "apply_loaded"
 text = "codegg::tui::workspace_changes"

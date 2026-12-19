@@ -342,6 +342,18 @@ impl App {
     ///
     /// The listing itself is daemon-owned — the TUI never
     /// walks its own filesystem.
+    /// Open the repositories-and-sessions box.
+    ///
+    /// The box adopts the app-owned snapshot and request fences each frame;
+    /// opening it starts one daemon snapshot query so the first frame is not
+    /// empty for a tick.
+    pub fn open_repos_picker(&mut self) {
+        use crate::components::dialogs::repos::ReposDialog;
+        let dialog = ReposDialog::new(Arc::clone(&self.ui_state.theme), &mut self.repos_state);
+        self.focus_manager.push(Box::new(dialog));
+        crate::commands::repos::refresh(self);
+    }
+
     pub fn open_file_picker(&mut self) {
         use crate::components::dialogs::files::FilesDialog;
         let active_root = self.active_workspace_root();
@@ -485,6 +497,9 @@ impl App {
             }
             Dialog::Files => {
                 self.open_file_picker();
+            }
+            Dialog::Repos => {
+                self.open_repos_picker();
             }
             Dialog::Agents => {
                 // An empty roster on purpose: `open_agents_box` loads it before

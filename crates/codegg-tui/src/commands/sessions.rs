@@ -570,6 +570,7 @@ pub(crate) fn apply_session_mutation_finished(
         app.undo_session_id = None;
         app.undo_until = None;
     }
+    crate::commands::repos::on_session_mutated(app);
     if reload_after {
         start_reload_sessions(app);
     }

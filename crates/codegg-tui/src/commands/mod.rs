@@ -46,6 +46,7 @@ pub mod queue;
 /// daemon write path. Public so the `TuiCommand` completion variants (which
 /// name its payload types) stay well-formed.
 pub mod reasoning;
+pub(super) mod repos;
 pub(super) mod research;
 pub(super) mod revert;
 pub(super) mod run_rerun;

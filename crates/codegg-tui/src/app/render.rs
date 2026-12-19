@@ -775,6 +775,7 @@ impl App {
         // The navigator's structure is pushed into every mounted `/files`
         // surface **before** any of them is drawn.
         self.refresh_file_tree_surfaces();
+        self.refresh_repos_surfaces();
         // One rect per *occupied* edge, named rather than positional: the
         // transcript reads `regions.main` whatever the panels do, so adding a
         // second column cannot renumber the thing underneath it.
@@ -1743,6 +1744,25 @@ impl App {
             .with_hosted_mut::<FilesDialog, ()>(SidePanelId::Files, |dialog| {
                 dialog.adopt_structure(revision, &build);
                 dialog.adopt_changes(changes_revision, changes);
+            });
+    }
+
+    /// Push the repos-panel snapshot and request fences into every mounted
+    /// `/repos` surface once per frame, ahead of painting the side panel and
+    /// the modal box. Adoption happens only when a revision moved, and it
+    /// reaches the docked panel as well as the modal.
+    fn refresh_repos_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::repos::ReposDialog;
+
+        let state = &mut self.repos_state;
+        self.focus_manager
+            .with_dialog_mut::<ReposDialog, ()>(DialogType::Repos, |dialog| {
+                dialog.adopt(state);
+            });
+        self.panel_host
+            .with_hosted_mut::<ReposDialog, ()>(SidePanelId::Repos, |dialog| {
+                dialog.adopt(state);
             });
     }
 

@@ -19,6 +19,7 @@ pub mod project_picker;
 pub mod project_tabs;
 pub mod projection_client;
 pub mod prompt;
+pub mod repos;
 pub mod restore;
 pub mod routing;
 pub mod session;

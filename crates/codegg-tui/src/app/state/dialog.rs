@@ -60,6 +60,10 @@ pub struct DialogState {
     /// Pending files-panel delete confirmation (ADR-0101). Typed so a
     /// confirmation only acts on the selection and workspace it opened for.
     pub pending_workspace_file_delete: Option<PendingWorkspaceFileDelete>,
+    /// Pending repositories-panel confirmation action (repository removal or
+    /// local repository add). Cleared by `push_dialog`; the opener records it
+    /// after the confirmation is mounted.
+    pub pending_repos_action: Option<PendingReposAction>,
     /// Confirmed-but-not-yet-applied approval/sandbox change
     /// awaiting explicit confirmation dialog(s). Bound to the preference
     /// revision the user saw (CAS); cancelling clears it and changes
@@ -206,6 +210,15 @@ pub struct DialogState {
     pub project_agent_trust_workspace_id: Option<String>,
     pub project_agent_trust_state: Option<codegg::protocol::core::ProjectAgentTrustState>,
     pub project_agent_trust_read_deferred: bool,
+}
+
+/// A repositories-panel action awaiting confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingReposAction {
+    /// Remove a repository (archive its sessions, never delete files).
+    RemoveProject { project_id: String },
+    /// Register a chosen directory as a local repository.
+    AddLocalRepository { path: String, label: String },
 }
 
 /// Which destructive files-panel operation a confirmation dialog asks for.

@@ -594,6 +594,8 @@ impl CommandRegistry {
             Command::new("/tree", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Tree)).with_description("Show session tree"),
             Command::new("/files", CommandCategory::System, CommandAction::Dialog(Dialog::Files))
                 .with_description("Browse project files"),
+            Command::new("/repos", CommandCategory::System, CommandAction::Dialog(Dialog::Repos))
+                .with_description("Browse repositories and sessions"),
             Command::new("/editor", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Editor)).with_description("Open editor"),
             Command::new(
                 "/open",
@@ -1030,8 +1032,9 @@ mod tests {
         // (`/thinking`, `/agent`, `/task`, `/task-del`, `/tests`, `/edit-undo`,
         // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
         // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
-        // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 84);
+        // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84,
+        // `/repos` 85.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 85);
     }
 
     /// `/Statusline` is the footer's element picker, and the two halves of
@@ -1600,7 +1603,7 @@ mod tests {
         // `/files` is the remaining third dialog authority. `/models` left
         // this list when the fold made it a two-kind family: its picker is
         // reached through the form-aware built-in arm, not a dialog row.
-        for name in ["/mcps", "/keybinds", "/files"] {
+        for name in ["/mcps", "/keybinds", "/files", "/repos"] {
             let cmd = registry.find_by_name_or_alias(name).unwrap();
             assert!(
                 matches!(cmd.action, CommandAction::Dialog(_)),

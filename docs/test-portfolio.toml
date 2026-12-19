@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19769
-banked_on = "2026-12-18"
-banked_at = "eb588b88d1cec279599b38ed1446625a62e2f145"
-reason = "M004 workspace change projection tests: state fencing, TUI command path, dual-surface file/dir highlight and gutter styling"
+ceiling = 19827
+banked_on = "2026-12-19"
+banked_at = "73edb1fede7fc0805e8ef93a87684305269a989e"
+reason = "RP001 repos panel: daemon repos projection/mutations tests and TUI repos dialog/command tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

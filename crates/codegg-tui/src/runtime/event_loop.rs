@@ -96,6 +96,11 @@ pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
         // workspace and a surface that paints it are open; no second timer is
         // created for it.
         Some(interval)
+    } else if let Some(interval) = crate::commands::repos::tick_interval(app) {
+        // The repos panel refreshes its snapshot on the existing tick while a
+        // surface that paints it is open (100 ms while a row spins, otherwise
+        // once a second). No second timer is created for it.
+        Some(interval)
     } else if crate::commands::exit_control::exit_armed(app).is_some() {
         // An armed exit confirmation is a **promise about time**: the row
         // above the input says "press ctrl+c again to exit", and it has to
@@ -538,6 +543,9 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                     app,
                     std::time::Instant::now(),
                 ) {
+                    needs_render = true;
+                }
+                if crate::commands::repos::service_refresh(app, std::time::Instant::now()) {
                     needs_render = true;
                 }
                 if app.streaming_active

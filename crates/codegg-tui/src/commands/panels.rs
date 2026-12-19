@@ -658,6 +658,10 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             app.open_dialog(Dialog::Files);
             PanelFill::Filled
         }
+        P::Repos => {
+            app.open_dialog(Dialog::Repos);
+            PanelFill::Filled
+        }
     }
 }
 

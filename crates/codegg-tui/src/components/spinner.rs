@@ -120,6 +120,15 @@ pub fn cursor_blink_visible(elapsed: Duration) -> bool {
 /// its own.
 static CARET_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
 
+/// The spinner frame for right now, riding the same epoch as the
+/// caret blink so every spinner in the process shares one clock.
+///
+/// A test pins [`spinner_frame`] directly rather than racing this live read.
+pub fn spinner_frame_now() -> &'static str {
+    let elapsed = CARET_EPOCH.get_or_init(std::time::Instant::now).elapsed();
+    spinner_frame(elapsed)
+}
+
 /// The caret blink phase for right now.
 ///
 /// The seam both terminal surfaces call. Everything downstream of it is a pure

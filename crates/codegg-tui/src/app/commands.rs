@@ -2086,6 +2086,57 @@ pub enum TuiCommand {
         unauthorized: bool,
         reconnect_epoch: u64,
     },
+    /// Repositories-panel snapshot query completion (generation-fenced).
+    ReposSnapshotLoaded {
+        generation: u64,
+        snapshot: Option<codegg::protocol::dto::ReposPanelSnapshotDto>,
+        error: Option<String>,
+    },
+    /// Pin toggle completion. Success carries the refreshed snapshot.
+    ReposPinFinished {
+        request_id: u64,
+        snapshot: Option<codegg::protocol::dto::ReposPanelSnapshotDto>,
+        error: Option<String>,
+    },
+    /// Repository removal completion. Success carries the refreshed snapshot.
+    ReposRemoveFinished {
+        request_id: u64,
+        snapshot: Option<codegg::protocol::dto::ReposPanelSnapshotDto>,
+        error: Option<String>,
+    },
+    /// Local repository registration completion.
+    ReposRegisterFinished {
+        request_id: u64,
+        label: String,
+        error: Option<String>,
+    },
+    /// New-session options completion (generation-fenced per project).
+    ReposOptionsLoaded {
+        generation: u64,
+        project_id: String,
+        options: Option<codegg::protocol::dto::ReposNewSessionOptionsDto>,
+        error: Option<String>,
+    },
+    /// New-session start completion.
+    ReposNewSessionStarted {
+        request_id: u64,
+        project_id: String,
+        session: Option<codegg::protocol::dto::Session>,
+        error: Option<String>,
+    },
+    /// Directory listing completion (generation-fenced).
+    ReposDirectoryLoaded {
+        generation: u64,
+        listing: Option<codegg::protocol::dto::ReposDirectoryListDto>,
+        error: Option<String>,
+    },
+    /// Directory creation completion.
+    ReposDirectoryCreated {
+        request_id: u64,
+        parent: String,
+        entry: Option<codegg::protocol::dto::ReposDirectoryEntryDto>,
+        error: Option<String>,
+    },
 }
 
 /// Send a command on the bounded TUI effect channel.

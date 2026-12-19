@@ -13,10 +13,10 @@ Each table names the module that owns it in
 `docs/storage-table-owners.toml` — the one hand-maintained input. A table
 with no entry there fails generation and `scripts/check_storage_catalog.py`.
 
-- Layout version: **105**
-- Migrations: **105**
-- Tables: **127**
-- Indexes: **227**
+- Layout version: **106**
+- Migrations: **106**
+- Tables: **128**
+- Indexes: **228**
 
 ## Migrations
 
@@ -127,6 +127,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | v103 | none |
 | v104 | none |
 | v105 | 1 table |
+| v106 | 1 table, 1 index |
 
 ## Tables
 
@@ -2349,6 +2350,7 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | Column | Type | Nullable | Primary key | Notes |
 | --- | --- | --- | --- | --- |
 | `agent` | TEXT | NULL | 0 | - |
+| `archive_cause` | TEXT | NOT NULL | 0 | - |
 | `directory` | TEXT | NOT NULL | 0 | - |
 | `id` | TEXT | NULL | 1 | - |
 | `model` | TEXT | NULL | 0 | - |
@@ -2466,6 +2468,24 @@ with no entry there fails generation and `scripts/check_storage_catalog.py`.
 | `idx_session_launch_idempotency` | v87 |
 | `idx_session_launch_project` | v87 |
 | `idx_session_launch_stage` | v87 |
+
+### `session_pin`
+
+- Owner: `crates/codegg-core/src/session/store.rs`
+- Introduced: v106
+- Columns:
+
+| Column | Type | Nullable | Primary key | Notes |
+| --- | --- | --- | --- | --- |
+| `pin_order` | INTEGER | NOT NULL | 0 | - |
+| `pinned_at` | INTEGER | NOT NULL | 0 | - |
+| `session_id` | TEXT | NULL | 1 | - |
+
+- Indexes:
+
+| Index | Introduced |
+| --- | --- |
+| `idx_session_pin_order` | v106 |
 
 ### `session_project_binding`
 

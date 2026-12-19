@@ -58,6 +58,7 @@ dialog_map! {
     Help: Dialog::Help(_) => Dialog::Help(HelpRoute::Command) => Some(SidePanelId::Help),
     Tree: Dialog::Tree => Dialog::Tree => Some(SidePanelId::Tree),
     Files: Dialog::Files => Dialog::Files => Some(SidePanelId::Files),
+    Repos: Dialog::Repos => Dialog::Repos => Some(SidePanelId::Repos),
     Theme: Dialog::Theme => Dialog::Theme => Some(SidePanelId::Themes),
     Permission: Dialog::Permission => Dialog::Permission => None,
     PanelManager: Dialog::PanelManager => Dialog::PanelManager => None,

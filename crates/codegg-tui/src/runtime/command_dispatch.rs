@@ -3707,6 +3707,71 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app.open_info_dialog(crate::components::dialogs::info::InfoType::Logs, lines);
             }
         }
+        TuiCommand::ReposSnapshotLoaded {
+            generation,
+            snapshot,
+            error,
+        } => {
+            super::super::commands::repos::apply_snapshot_loaded(app, generation, snapshot, error);
+        }
+        TuiCommand::ReposPinFinished {
+            request_id,
+            snapshot,
+            error,
+        } => {
+            super::super::commands::repos::apply_pin_finished(app, request_id, snapshot, error);
+        }
+        TuiCommand::ReposRemoveFinished {
+            request_id,
+            snapshot,
+            error,
+        } => {
+            super::super::commands::repos::apply_remove_finished(app, request_id, snapshot, error);
+        }
+        TuiCommand::ReposRegisterFinished {
+            request_id,
+            label,
+            error,
+        } => {
+            super::super::commands::repos::apply_register_finished(app, request_id, label, error);
+        }
+        TuiCommand::ReposOptionsLoaded {
+            generation,
+            project_id,
+            options,
+            error,
+        } => {
+            super::super::commands::repos::apply_options_loaded(
+                app, generation, project_id, options, error,
+            );
+        }
+        TuiCommand::ReposNewSessionStarted {
+            request_id,
+            project_id,
+            session,
+            error,
+        } => {
+            super::super::commands::repos::apply_new_session_started(
+                app, request_id, project_id, session, error,
+            );
+        }
+        TuiCommand::ReposDirectoryLoaded {
+            generation,
+            listing,
+            error,
+        } => {
+            super::super::commands::repos::apply_directory_loaded(app, generation, listing, error);
+        }
+        TuiCommand::ReposDirectoryCreated {
+            request_id,
+            parent,
+            entry,
+            error,
+        } => {
+            super::super::commands::repos::apply_directory_created(
+                app, request_id, parent, entry, error,
+            );
+        }
     }
 }
 

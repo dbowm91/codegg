@@ -23,6 +23,7 @@ pub enum DialogType {
     Help,
     Tree,
     Files,
+    Repos,
     Theme,
     Permission,
     PanelManager,
