@@ -96,6 +96,12 @@ pub enum InputAction {
     /// focused panel sees the key, so switching panels is reachable from inside
     /// a panel rather than only from the main buffer.
     OpenPanelManager,
+    /// Toggle a temporary Repos panel on the left edge (`[`), Normal mode only.
+    ToggleLeftRepos,
+    /// Toggle a temporary Session panel on the right edge (`]`), Normal mode only.
+    ToggleRightSession,
+    /// Hide or restore every panel edge for focus view (`\`), Normal mode only.
+    ToggleFocusView,
     /// Directional pane gestures, Normal mode only.
     ///
     /// `Shift+Left/Right/Up/Down` and the vim `Shift+H/J/K/L` twins all
@@ -232,6 +238,12 @@ pub enum ActionKey {
     FocusSidebar,
     /// Open the side-panel manager (`Shift+S`, Normal mode only).
     OpenPanelManager,
+    /// Toggle a temporary Repos panel on the left edge (`[`), Normal mode only.
+    ToggleLeftRepos,
+    /// Toggle a temporary Session panel on the right edge (`]`), Normal mode only.
+    ToggleRightSession,
+    /// Hide or restore every panel edge for focus view (`\`), Normal mode only.
+    ToggleFocusView,
     /// Directional pane gestures. See
     /// [`InputAction::DirectionLeft`] — all four share one contextual
     /// dispatcher.
@@ -323,6 +335,9 @@ impl ActionKey {
             Self::ToggleAgentRun,
             Self::ToggleSidebar,
             Self::FocusSidebar,
+            Self::ToggleLeftRepos,
+            Self::ToggleRightSession,
+            Self::ToggleFocusView,
             Self::ToggleSection,
             Self::CloseSession,
             Self::Help,
@@ -387,6 +402,9 @@ impl ActionKey {
             Self::ToggleSidebar => InputAction::ToggleSidebar,
             Self::FocusSidebar => InputAction::FocusSidebar,
             Self::OpenPanelManager => InputAction::OpenPanelManager,
+            Self::ToggleLeftRepos => InputAction::ToggleLeftRepos,
+            Self::ToggleRightSession => InputAction::ToggleRightSession,
+            Self::ToggleFocusView => InputAction::ToggleFocusView,
             Self::DirectionLeft => InputAction::DirectionLeft,
             Self::DirectionRight => InputAction::DirectionRight,
             Self::DirectionUp => InputAction::DirectionUp,
@@ -467,6 +485,9 @@ impl ActionKey {
             InputAction::ToggleSidebar => Self::ToggleSidebar,
             InputAction::FocusSidebar => Self::FocusSidebar,
             InputAction::OpenPanelManager => Self::OpenPanelManager,
+            InputAction::ToggleLeftRepos => Self::ToggleLeftRepos,
+            InputAction::ToggleRightSession => Self::ToggleRightSession,
+            InputAction::ToggleFocusView => Self::ToggleFocusView,
             InputAction::DirectionLeft => Self::DirectionLeft,
             InputAction::DirectionRight => Self::DirectionRight,
             InputAction::DirectionUp => Self::DirectionUp,
@@ -536,6 +557,9 @@ impl ActionKey {
             Self::ToggleSidebar => "Toggle sidebar",
             Self::FocusSidebar => "Focus sidebar",
             Self::OpenPanelManager => "Open panel manager (Shift+S)",
+            Self::ToggleLeftRepos => "Toggle left Repos panel ([)",
+            Self::ToggleRightSession => "Toggle right Session panel (])",
+            Self::ToggleFocusView => "Toggle focus view (\\)",
             Self::DirectionLeft => "Pane left",
             Self::DirectionRight => "Pane right",
             Self::DirectionUp => "Previous panel",
@@ -641,13 +665,21 @@ pub(crate) fn is_normal_only(action: &InputAction) -> bool {
             // `Shift+S` is a letter the user is typing most of the time, so
             // the manager must not claim it mid-word. This is the only
             // spelling, so the mode gate is the whole reason the key is safe.
-            // (`Shift+F` and `Shift+W` are deliberately **not** listed here.
-            // Both actions also own a `Ctrl` chord — `Ctrl+\` for the picker,
-            // `Ctrl+O` for Workspace — and `is_normal_only` is keyed on the
-            // action, so listing them here would have silently taken the
-            // chord out of Insert mode too. Built-in shifted capitals are
-            // handled in the Insert branch instead, at the key.)
+            // (`Shift+F` and `Shift+W` are deliberately **not** listed here:
+            // they stay typeable capitals in Insert through the built-in
+            // text-key rule, while `Shift+F` still opens the picker in
+            // Normal. `is_normal_only` is keyed on the action, so an action
+            // that also owns a chord must not be listed here or the chord
+            // would leave Insert too; built-in shifted capitals are handled
+            // in the Insert branch instead, at the key.)
             | InputAction::OpenPanelManager
+            // Bare panel shortcuts: `[`, `]` and `\` are ordinary prose in
+            // Insert, so their actions are Normal-only. No panel or composer
+            // claim owns these keys, so the mode gate is what keeps them
+            // typable while composing.
+            | InputAction::ToggleLeftRepos
+            | InputAction::ToggleRightSession
+            | InputAction::ToggleFocusView
             // `Shift+N` / `Shift+P` / `Shift+X` claim three more uppercase
             // letters, and `N` and `X` are among the most common capitals in
             // ordinary prose. Without these entries Insert mode would read a
@@ -697,8 +729,8 @@ fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), In
     // The project picker answers to `Shift+F` in Normal mode only, for
     // the same reason: `F` is typed text in Insert. Bound under both
     // encodings like `Shift+S` because terminals disagree on whether a
-    // shifted letter arrives with the SHIFT modifier. `Ctrl+\` (and bare
-    // `\` in vim Normal) remain the chords that work in both modes.
+    // shifted letter arrives with the SHIFT modifier. It has no `Ctrl`
+    // alias: bare `\` belongs to focus view in both maps now.
     map.insert(
         (KeyModifiers::SHIFT, KeyCode::Char('F')),
         InputAction::OpenProjectPicker,
@@ -717,6 +749,21 @@ fn insert_panel_direction_bindings(map: &mut HashMap<(KeyModifiers, KeyCode), In
         map.insert((KeyModifiers::SHIFT, KeyCode::Char(letter)), action.clone());
         map.insert((KeyModifiers::NONE, KeyCode::Char(letter)), action);
     }
+    // Temporary panel shortcuts, shared by both keymaps and Normal-only:
+    // `[` swaps the left edge to Repos, `]` swaps the right edge to Session,
+    // and `\` hides or restores every edge for focus view.
+    map.insert(
+        (KeyModifiers::NONE, KeyCode::Char('[')),
+        InputAction::ToggleLeftRepos,
+    );
+    map.insert(
+        (KeyModifiers::NONE, KeyCode::Char(']')),
+        InputAction::ToggleRightSession,
+    );
+    map.insert(
+        (KeyModifiers::NONE, KeyCode::Char('\\')),
+        InputAction::ToggleFocusView,
+    );
 }
 
 /// The chord that advances the extended-thinking selection: `Ctrl+Alt+T`,
@@ -1231,11 +1278,6 @@ fn vim_bindings_internal() -> HashMap<(KeyModifiers, KeyCode), InputAction> {
         InputAction::ToggleFullscreen,
     );
 
-    // \ also opens the project picker in vim normal mode.
-    map.insert(
-        (KeyModifiers::NONE, KeyCode::Char('\\')),
-        InputAction::OpenProjectPicker,
-    );
     // } next project tab (vim normal)
     map.insert(
         (KeyModifiers::NONE, KeyCode::Char('}')),
@@ -1627,12 +1669,6 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Normal,
-            key: "\\",
-            action: "Open project picker",
-            condition: Some("vim mode"),
-        },
-        HelpEntry {
-            mode: HelpMode::Normal,
             key: "}",
             action: "Next project tab",
             condition: Some("vim mode"),
@@ -1917,8 +1953,26 @@ pub fn default_help_entries() -> Vec<HelpEntry> {
         },
         HelpEntry {
             mode: HelpMode::Normal,
+            key: "[",
+            action: "Toggle left Repos panel — show Repos on the left, or restore the prior left panel",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Normal,
+            key: "]",
+            action: "Toggle right Session panel — show Session on the right, or restore the prior right panel",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Normal,
+            key: "\\",
+            action: "Toggle focus view — hide or restore all panels",
+            condition: None,
+        },
+        HelpEntry {
+            mode: HelpMode::Normal,
             key: "Shift+F",
-            action: "Open project picker (Shift+F; Ctrl+\\ also works mid-prompt)",
+            action: "Open project picker (Shift+F; F also works in normal mode)",
             condition: None,
         },
         HelpEntry {
@@ -2305,9 +2359,8 @@ pub(crate) fn handle_key_with_bindings(
                 if key.modifiers == KeyModifiers::NONE && is_printable_char(c));
             // A text-modifier letter (NONE or SHIFT + printable Char) bound
             // only by the *default* map is typed as text: this is what keeps
-            // default `Shift+S`/`Shift+F` typeable while leaving `Ctrl+\`
-            // working in both modes. An explicit user binding for the same
-            // key still fires (custom bindings win over text).
+            // default `Shift+S`/`Shift+F` typeable while leaving an explicit
+            // user binding working in both modes.
             let is_text_key = matches!(key.code, KeyCode::Char(c)
                 if is_text_modifier(key.modifiers) && is_printable_char(c));
             // A **built-in** text-modifier letter is composed text, not an
@@ -2638,6 +2691,115 @@ mod tests {
             handle_key_with_bindings(chord, None, InputMode::Normal),
             Some(InputAction::OpenProjectPicker),
             "Ctrl+\\ must not open the picker in Normal mode"
+        );
+    }
+
+    /// Bracket and backslash panel toggles resolve only in Normal and stay
+    /// typeable text while composing, in both built-in maps.
+    #[test]
+    fn panel_toggles_are_normal_only_in_both_builtin_maps() {
+        for vim_mode in [false, true] {
+            let map = build_bindings(None, vim_mode);
+            for (ch, expected) in [
+                ('[', InputAction::ToggleLeftRepos),
+                (']', InputAction::ToggleRightSession),
+                ('\\', InputAction::ToggleFocusView),
+            ] {
+                assert_eq!(
+                    handle_key_with_bindings(
+                        make_key(KeyCode::Char(ch), KeyModifiers::NONE),
+                        Some(&map),
+                        InputMode::Normal
+                    ),
+                    Some(expected),
+                    "{ch:?} must resolve in Normal (vim_mode={vim_mode})"
+                );
+                assert_eq!(
+                    handle_key_with_bindings(
+                        make_key(KeyCode::Char(ch), KeyModifiers::NONE),
+                        Some(&map),
+                        InputMode::Insert
+                    ),
+                    Some(InputAction::Char(ch)),
+                    "{ch:?} must stay text in Insert (vim_mode={vim_mode})"
+                );
+            }
+        }
+    }
+
+    /// Bare backslash moved off the project picker to focus view; F/Shift+F
+    /// remain the picker spellings and Ctrl+\ never opens it.
+    #[test]
+    fn backslash_toggles_focus_view_and_picker_keeps_f_and_shift_f() {
+        for vim_mode in [false, true] {
+            let map = build_bindings(None, vim_mode);
+            for (modifiers, code) in [
+                (KeyModifiers::NONE, KeyCode::Char('F')),
+                (KeyModifiers::SHIFT, KeyCode::Char('F')),
+            ] {
+                assert_eq!(
+                    handle_key_with_bindings(
+                        make_key(code, modifiers),
+                        Some(&map),
+                        InputMode::Normal
+                    ),
+                    Some(InputAction::OpenProjectPicker),
+                    "F/Shift+F must still open the picker (vim_mode={vim_mode})"
+                );
+            }
+            assert_ne!(
+                handle_key_with_bindings(
+                    make_key(KeyCode::Char('\\'), KeyModifiers::NONE),
+                    Some(&map),
+                    InputMode::Normal
+                ),
+                Some(InputAction::OpenProjectPicker),
+                "bare backslash is no longer the picker (vim_mode={vim_mode})"
+            );
+            assert_ne!(
+                handle_key_with_bindings(
+                    make_key(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+                    Some(&map),
+                    InputMode::Normal
+                ),
+                Some(InputAction::OpenProjectPicker)
+            );
+            assert_ne!(
+                handle_key_with_bindings(
+                    make_key(KeyCode::Char('\\'), KeyModifiers::CONTROL),
+                    Some(&map),
+                    InputMode::Insert
+                ),
+                Some(InputAction::OpenProjectPicker)
+            );
+        }
+    }
+
+    /// The Normal help names each panel toggle once and no longer advertises
+    /// bare backslash as the project picker.
+    #[test]
+    fn help_documents_panel_toggles_and_keeps_the_picker_on_shift_f() {
+        let normal = help_entries_for_mode(HelpMode::Normal);
+        for (key, needle) in [("[", "Repos"), ("]", "Session"), ("\\", "focus view")] {
+            let rows: Vec<_> = normal.iter().filter(|entry| entry.key == key).collect();
+            assert_eq!(rows.len(), 1, "exactly one Normal help row for {key:?}");
+            assert!(
+                rows[0].action.contains(needle),
+                "the {key:?} row must describe {needle:?}: {:?}",
+                rows[0].action
+            );
+        }
+        assert!(
+            !normal
+                .iter()
+                .any(|entry| entry.key == "\\" && entry.action.contains("project picker")),
+            "bare backslash must not still advertise the project picker"
+        );
+        assert!(
+            normal
+                .iter()
+                .any(|entry| entry.key == "Shift+F" && entry.action.contains("project picker")),
+            "the project picker keeps its Shift+F row"
         );
     }
 

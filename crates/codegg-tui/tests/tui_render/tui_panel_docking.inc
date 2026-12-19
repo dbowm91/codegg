@@ -1230,6 +1230,9 @@ async fn every_viewer_box_docks_from_the_one_shared_gesture() {
         // `docks_as_viewer`, so `Shift+L` must move it into the column rather
         // than reaching the widget as a stray `L`.
         (codegg_tui::Dialog::Files, SidePanelId::Files),
+        // The Repos view reports docks_as_viewer too, so the shared gesture
+        // must dock it into its own panel like Files.
+        (codegg_tui::Dialog::Repos, SidePanelId::Repos),
     ];
 
     for (dialog, expected) in cases {

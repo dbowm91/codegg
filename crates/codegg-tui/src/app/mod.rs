@@ -4931,6 +4931,21 @@ impl App {
                     InputAction::OpenPanelManager,
                 );
             }
+            Some(InputAction::ToggleLeftRepos) => {
+                if self.main_composer_normal_context() {
+                    crate::commands::panels::toggle_left_repos(self);
+                }
+            }
+            Some(InputAction::ToggleRightSession) => {
+                if self.main_composer_normal_context() {
+                    crate::commands::panels::toggle_right_session(self);
+                }
+            }
+            Some(InputAction::ToggleFocusView) => {
+                if self.main_composer_normal_context() {
+                    crate::commands::panels::toggle_focus_view(self);
+                }
+            }
             Some(InputAction::ToggleTasksList) => {
                 self.toggle_tasks_list();
             }
@@ -10335,6 +10350,18 @@ impl App {
             return false;
         }
         !self.editor_buffer_owns_keyboard()
+    }
+
+    /// Whether the main composer owns the keyboard in Normal mode right now.
+    ///
+    /// The temporary panel shortcuts apply only here: dialogs, a focused panel,
+    /// the editor buffer and the Workspace view all take their own keys first.
+    fn main_composer_normal_context(&mut self) -> bool {
+        !matches!(
+            self.ui_state.routes.current(),
+            crate::route::Route::Workspace
+        ) && self.composer_holds_keyboard()
+            && self.composer_input_mode() == InputMode::Normal
     }
 
     /// Run a composer claim that the key chain has already matched.

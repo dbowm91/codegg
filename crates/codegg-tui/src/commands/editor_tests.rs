@@ -11046,3 +11046,33 @@ async fn closing_a_non_provisional_create_keeps_the_file() {
         "the tab still closed even though nothing was deleted"
     );
 }
+
+#[tokio::test]
+async fn panel_toggle_keys_do_not_steal_the_editor_route_bindings() {
+    for (glyph, expected) in [
+        ('[', EditorPrefix::OpenBracket),
+        (']', EditorPrefix::CloseBracket),
+    ] {
+        let (state, _daemon) = opened_writer("hello").await;
+        let mut app = app_on_the_editor_route(state).await;
+        app.on_key(key(KeyCode::Char(glyph)));
+        assert_eq!(
+            prefix_on_app(&app),
+            expected,
+            "the editor route keeps {glyph:?} as its unimpaired prefix"
+        );
+        assert!(!app.panel_host.left_override_active());
+        assert!(!app.panel_host.right_override_active());
+        assert!(!app.panel_host.is_focus_view_active());
+    }
+
+    let (state, _daemon) = opened_writer("hello").await;
+    let mut app = app_on_the_editor_route(state).await;
+    let visible_before = app.panel_host.any_visible();
+    app.on_key(key(KeyCode::Char('\\')));
+    assert!(
+        !app.panel_host.is_focus_view_active(),
+        "backslash cannot toggle focus view while the editor route holds the keyboard"
+    );
+    assert_eq!(app.panel_host.any_visible(), visible_before);
+}

@@ -117,6 +117,62 @@ pub(crate) fn sync_manager_placement(app: &mut App) {
     }
 }
 
+/// Show Repos on the left edge, or restore the left edge's prior state.
+///
+/// The hosted component is materialized before the override stands; if it
+/// cannot be filled, the previous left state is restored and a bounded notice
+/// explains why.
+pub(crate) fn toggle_left_repos(app: &mut App) {
+    app.panel_host.toggle_left_repos();
+    let needs_materialize = app.panel_host.left_override_active()
+        && app.panel_host.panel_at(PanelPlacement::Left) == SidePanelId::Repos
+        && app.panel_host.is_visible_at(PanelPlacement::Left)
+        && app.panel_host.hosted_panel_has_content(SidePanelId::Repos) != Some(true);
+    if needs_materialize {
+        let materialized = materialize_hosted_panel(app, SidePanelId::Repos);
+        let filled = materialized
+            && app.panel_host.hosted_panel_has_content(SidePanelId::Repos) == Some(true);
+        if !filled {
+            if app
+                .focus_manager
+                .has_dialog(crate::components::component::DialogType::Repos)
+            {
+                app.close_dialog();
+            }
+            if app.dock_on_open == Some(SidePanelId::Repos) {
+                app.dock_on_open = None;
+            }
+            app.panel_host.toggle_left_repos();
+            app.show_short_or_info(
+                crate::components::dialogs::info::InfoType::Usage,
+                vec!["Repos panel unavailable — restored the previous left panel".to_string()],
+            );
+            load_visible_panel(app);
+            sync_workspace_focus(app);
+            return;
+        }
+    }
+    sync_chat_panel_project(app);
+    load_visible_panel(app);
+    sync_workspace_focus(app);
+}
+
+/// Show Session on the right edge, or restore the right edge's prior state.
+pub(crate) fn toggle_right_session(app: &mut App) {
+    app.panel_host.toggle_right_session();
+    sync_chat_panel_project(app);
+    load_visible_panel(app);
+    sync_workspace_focus(app);
+}
+
+/// Hide every panel edge for focus view, or restore the captured layout.
+pub(crate) fn toggle_focus_view(app: &mut App) {
+    app.panel_host.toggle_focus_view();
+    sync_chat_panel_project(app);
+    load_visible_panel(app);
+    sync_workspace_focus(app);
+}
+
 /// Put the manager's highlighted panel on `placement`.
 ///
 /// The manager's Normal-mode directional. Moving and loading stay separate for
@@ -128,6 +184,8 @@ pub(crate) fn sync_manager_placement(app: &mut App) {
 /// The box stays open, like `p`: arranging three panels and arriving at one is
 /// one continuous act, and closing would throw away the list mid-arrangement.
 pub(crate) fn move_manager_panel(app: &mut App, panel: SidePanelId, placement: PanelPlacement) {
+    app.panel_host.settle_temporary_layout();
+    app.ui_state.sidebar_visible = app.panel_host.any_visible();
     let from = app.panel_host.placement();
     if from == placement && app.panel_host.panel_at(placement) == panel {
         return;
@@ -1013,6 +1071,8 @@ pub(crate) fn focus_main_buffer(app: &mut App) {
 /// was showing, so a user who walks a panel to the other side does not lose
 /// whatever was in the way.
 pub(crate) fn set_panel_placement(app: &mut App, placement: PanelPlacement) {
+    app.panel_host.settle_temporary_layout();
+    app.ui_state.sidebar_visible = app.panel_host.any_visible();
     if app.panel_host.placement() == placement {
         return;
     }
@@ -1029,6 +1089,7 @@ pub(crate) fn set_panel_placement(app: &mut App, placement: PanelPlacement) {
 /// through layouts is trying the panel on another edge, not parking it on
 /// one and leaving an empty column behind.
 pub(crate) fn cycle_panel_placement(app: &mut App) {
+    app.panel_host.settle_temporary_layout();
     let panel = app.panel_host.active();
     let next = app.panel_host.cycle_placement();
     app.panel_host.dock(panel, next);
@@ -1601,5 +1662,346 @@ mod tests {
             vec!["context window".to_string()],
         );
         assert_eq!(app.dock_target(), Some(SidePanelId::Context));
+    }
+
+    /// The left toggle materializes Repos when the edge starts collapsed, and
+    /// the second press restores that exact collapsed state.
+    #[test]
+    fn toggle_left_repos_materializes_repos_and_restores_hidden_left_edge() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        assert!(!app.panel_host.is_visible_at(PanelPlacement::Left));
+
+        toggle_left_repos(&mut app);
+
+        assert!(app.panel_host.left_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Repos
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(
+            app.panel_host.hosted_panel_has_content(SidePanelId::Repos),
+            Some(true),
+            "show Repos must hold the hosted component, not an empty slot"
+        );
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::None,
+            "materializing Repos adopts the box instead of leaving a modal"
+        );
+
+        toggle_left_repos(&mut app);
+
+        assert!(!app.panel_host.left_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Session
+        );
+        assert!(!app.panel_host.is_visible_at(PanelPlacement::Left));
+    }
+
+    #[test]
+    fn toggle_left_repos_restores_a_visible_left_panel() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Left);
+
+        toggle_left_repos(&mut app);
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Repos
+        );
+
+        toggle_left_repos(&mut app);
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Files
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+        assert!(!app.panel_host.left_override_active());
+    }
+
+    #[test]
+    fn toggle_right_session_restores_another_panel_and_no_right_panel() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host
+            .dock(SidePanelId::Chat, PanelPlacement::Right);
+
+        toggle_right_session(&mut app);
+        assert!(app.panel_host.right_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Right),
+            SidePanelId::Session
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Right));
+
+        toggle_right_session(&mut app);
+        assert!(!app.panel_host.right_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Right),
+            SidePanelId::Chat
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Right));
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host.set_visible_at(PanelPlacement::Right, false);
+
+        toggle_right_session(&mut app);
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Right),
+            SidePanelId::Session
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Right));
+
+        toggle_right_session(&mut app);
+        assert!(!app.panel_host.right_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Right),
+            SidePanelId::Session
+        );
+        assert!(
+            !app.panel_host.is_visible_at(PanelPlacement::Right),
+            "no right panel is a state the second toggle must restore"
+        );
+    }
+
+    #[test]
+    fn focus_view_hides_every_edge_and_restores_the_exact_layout() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Left);
+        app.panel_host
+            .dock(SidePanelId::Context, PanelPlacement::Bottom);
+        let before: Vec<(PanelPlacement, SidePanelId, bool)> = PanelPlacement::ALL
+            .iter()
+            .map(|placement| {
+                (
+                    *placement,
+                    app.panel_host.panel_at(*placement),
+                    app.panel_host.is_visible_at(*placement),
+                )
+            })
+            .collect();
+        let selected = app.panel_host.placement();
+        let layout = app.panel_host.layout_map();
+
+        toggle_focus_view(&mut app);
+
+        assert!(app.panel_host.is_focus_view_active());
+        assert!(!app.panel_host.any_visible());
+        for placement in PanelPlacement::ALL {
+            assert!(!app.panel_host.is_visible_at(*placement));
+        }
+        assert_eq!(
+            app.panel_host.layout_map(),
+            layout,
+            "focus view is not a persisted layout change"
+        );
+
+        toggle_focus_view(&mut app);
+
+        assert!(!app.panel_host.is_focus_view_active());
+        assert_eq!(app.panel_host.placement(), selected);
+        for (placement, panel, visible) in before {
+            assert_eq!(app.panel_host.panel_at(placement), panel);
+            assert_eq!(app.panel_host.is_visible_at(placement), visible);
+        }
+    }
+
+    #[test]
+    fn a_modal_dialog_during_focus_view_keeps_the_focus_view_layer() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Left);
+        toggle_focus_view(&mut app);
+        assert!(app.panel_host.is_focus_view_active());
+
+        app.open_dialog(crate::app::Dialog::Context);
+        assert_ne!(
+            app.focus_manager.active_dialog_type(),
+            crate::components::component::DialogType::None
+        );
+        app.close_dialog();
+
+        assert!(
+            app.panel_host.is_focus_view_active(),
+            "closing a box returns to the focus view it was opened over"
+        );
+        assert!(!app.panel_host.any_visible());
+
+        toggle_focus_view(&mut app);
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Files
+        );
+    }
+
+    #[test]
+    fn left_toggle_after_focus_view_shows_repos_and_unwinds_in_order() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Left);
+        toggle_focus_view(&mut app);
+        assert!(!app.panel_host.any_visible());
+
+        toggle_left_repos(&mut app);
+
+        assert!(!app.panel_host.is_focus_view_active());
+        assert!(app.panel_host.left_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Repos
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+        assert!(
+            app.panel_host.is_visible_at(PanelPlacement::Right),
+            "leaving focus view restores the right edge too"
+        );
+
+        toggle_left_repos(&mut app);
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Files
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+        assert!(!app.panel_host.left_override_active());
+    }
+
+    #[test]
+    fn selecting_a_panel_settles_only_its_edges_override() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Left);
+        app.panel_host
+            .dock(SidePanelId::Chat, PanelPlacement::Right);
+        app.panel_host.select_placement(PanelPlacement::Left);
+        toggle_left_repos(&mut app);
+        toggle_right_session(&mut app);
+        assert!(app.panel_host.left_override_active());
+        assert!(app.panel_host.right_override_active());
+        let layout = app.panel_host.layout_map();
+
+        assert_eq!(
+            select_panel(&mut app, SidePanelId::Files),
+            SelectOutcome::Selected
+        );
+
+        assert!(
+            !app.panel_host.left_override_active(),
+            "selecting the prior left panel settles the left override"
+        );
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Files
+        );
+        assert!(
+            app.panel_host.right_override_active(),
+            "the right edge keeps its snapshot while the left is selected"
+        );
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Right),
+            SidePanelId::Session
+        );
+        assert_eq!(app.panel_host.layout_map(), layout);
+
+        toggle_right_session(&mut app);
+        assert!(!app.panel_host.right_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Right),
+            SidePanelId::Chat
+        );
+    }
+
+    #[test]
+    fn temporary_toggles_leave_the_persisted_layout_and_sidebar_flag_untouched() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.ui_state.sidebar_visible = false;
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Left);
+        app.panel_host
+            .dock(SidePanelId::Chat, PanelPlacement::Right);
+        let layout = app.panel_host.layout_map();
+
+        for step in 0..4 {
+            toggle_left_repos(&mut app);
+            assert_eq!(
+                app.panel_host.left_override_active(),
+                step % 2 == 0,
+                "rapid left toggles must not stack snapshots (step {step})"
+            );
+            assert_eq!(app.panel_host.layout_map(), layout);
+            assert!(!app.ui_state.sidebar_visible);
+        }
+        for step in 0..4 {
+            toggle_right_session(&mut app);
+            assert_eq!(
+                app.panel_host.right_override_active(),
+                step % 2 == 0,
+                "rapid right toggles must not stack snapshots (step {step})"
+            );
+            assert_eq!(app.panel_host.layout_map(), layout);
+            assert!(!app.ui_state.sidebar_visible);
+        }
+        for step in 0..4 {
+            toggle_focus_view(&mut app);
+            assert_eq!(
+                app.panel_host.is_focus_view_active(),
+                step % 2 == 0,
+                "rapid focus-view toggles must not stack snapshots (step {step})"
+            );
+            assert_eq!(
+                app.panel_host.any_visible(),
+                step % 2 == 1,
+                "focus view hides every edge between presses (step {step})"
+            );
+            assert_eq!(app.panel_host.layout_map(), layout);
+            assert!(!app.ui_state.sidebar_visible);
+        }
+        assert!(!app.panel_host.left_override_active());
+        assert!(!app.panel_host.right_override_active());
+        assert!(!app.panel_host.is_focus_view_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Files
+        );
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Right),
+            SidePanelId::Chat
+        );
+    }
+
+    #[test]
+    fn left_toggle_rolls_back_and_explains_when_a_box_owns_docking() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        app.panel_host
+            .dock(SidePanelId::Files, PanelPlacement::Left);
+        // A mounted box means the hosted Repos panel cannot be filled; the
+        // temporary override must not strand a blank slot.
+        app.open_dialog(crate::app::Dialog::Context);
+        assert!(app.dock_target().is_some());
+
+        toggle_left_repos(&mut app);
+
+        assert!(!app.panel_host.left_override_active());
+        assert_eq!(
+            app.panel_host.panel_at(PanelPlacement::Left),
+            SidePanelId::Files
+        );
+        assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+        assert_ne!(
+            app.panel_host.hosted_panel_has_content(SidePanelId::Repos),
+            Some(true)
+        );
+        let mut body = Vec::new();
+        app.focus_manager
+            .with_component::<crate::components::dialogs::info::InfoDialog, _>(|dialog| {
+                body = dialog.content_lines().to_vec();
+            });
+        assert!(
+            body.iter()
+                .any(|line| line.contains("Repos panel unavailable")),
+            "the rollback is explained: {body:?}"
+        );
     }
 }

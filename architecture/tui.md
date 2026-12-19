@@ -4859,8 +4859,8 @@ changing the frame to match a strip is not.
 
 #### Panels
 
-Five panels are **bespoke** — they own live projections or a controller and
-need their own key model:
+The **bespoke** panels (`SidePanelId::is_bespoke`) own live projections
+or a controller and need their own key model:
 
 | Panel | Title badge | Holds |
 |---|---|---|
@@ -4868,21 +4868,20 @@ need their own key model:
 | `Chat` | `[CHAT]` | interactive project chat |
 | `Terminal` | `[TERMINAL]` | the live PTY view |
 | `Help` | `[HELP]` | the keybinding reference |
-| `Agents` | `[AGENTS]` | the M006-F management rows |
 
-Agent rows omit the description column when fewer than 20 columns remain for it,
-and cap that column at 60.
-
-The other **27** are **hosted**: each is a `/` command that brings up a box,
-and the panel holds that box's component rather than a lookalike. They are one
-implementation (`panels/hosted.rs`), not 28:
+Every other registry entry is **hosted**: each is a `/` command that brings up
+a box, and the panel holds that box's component rather than a lookalike. They
+are one implementation (`panels/hosted.rs`):
 
 | Group | Panels |
 |---|---|
-| Lists | `Tree` `Sessions` `Tasks` `Plan` `Goal` `Collaborators` `Memory` `Research` |
+| Lists | `Workspace` `Tree` `Sessions` `Tasks` `Plan` `Goal` `Collaborators` `Memory` `Research` |
 | Reports | `Logs` `Context` `Cost` `Usage` `Stats` `Doctor` `ShellShow` `Security` |
-| Pickers | `Models` `Mcp` `Keybinds` `Themes` `Plugins` `Team` `Control` `TaskView` `Diff` `Review` |
-| Browsers | `Files` |
+| Pickers | `Models` `Agents` `Mcp` `Keybinds` `Themes` `Plugins` `Team` `Control` `TaskView` `Diff` `Review` |
+| Browsers | `Files` `Repos` |
+
+Agent rows omit the description column when fewer than 20 columns remain for it,
+and cap that column at 60.
 
 Which panel is loaded is chosen by the **panel manager box**
 (`Shift+S` in Normal mode, or `/panels`) — a dialog, not an overlay drawn
@@ -4935,7 +4934,7 @@ against the same stale literal.
 
 #### One panel chrome
 
-Every panel edge — the five bespoke panels and the hosted fan-out — is painted
+Every panel edge — the bespoke panels and the hosted fan-out — is painted
 by `PanelChrome` (`crates/codegg-tui/src/panels/chrome.rs`). It is the one producer of four
 decisions: **whether** chrome is drawn, the border style, the title string and
 the title style. The policy is fixed here, not by each panel:
@@ -5574,11 +5573,17 @@ guards keep that true, and they are not interchangeable.
 
 `is_normal_only` is keyed on the **action**, so it can only say "this action is
 Normal-only" — it cannot say "this *spelling* is". It is right for the panel
-directions and for `x`/`ToggleAgentRun`, which binds no modifier at all. It is
-wrong for `OpenProjectPicker` and `OpenWorkspaceDashboard`, because those
-actions also own a `Ctrl` chord (`Ctrl+\`, `Ctrl+O`) that must keep working in
-Insert mode; listing them would have silently taken the chord out too.
-
+directions, for `OpenPanelManager`, for the bare panel toggles `[`/`]`/`\`
+(`ToggleLeftRepos`, `ToggleRightSession`, `ToggleFocusView`) and for
+`NextCenterTab`/`PreviousCenterTab`/`CloseCenterTab`. It is wrong for
+`OpenWorkspaceDashboard`, because that action also owns a `Ctrl` chord (`Ctrl+O`)
+that must keep working in Insert mode; listing it would have silently taken the
+chord out too. `OpenProjectPicker` is not listed either: its bare `F` and
+`Shift+F` spellings are common capitals, so they stay typeable in Insert
+through the built-in shifted-capital rule at the key, while `F`/`Shift+F` still
+open the picker in Normal. `ToggleAgentRun` is absent for the same action-level
+reason: its only spelling is now a chord, which Insert does not need protected
+from.
 The shifted-capitals rule therefore lives in the Insert branch of
 `handle_key_with_bindings`, at the **key**: a text-modifier key whose binding
 matches either shipped map (`DEFAULT_BINDINGS` or `VIM_BINDINGS`) is text.
@@ -5691,7 +5696,8 @@ Docking: `DialogType::Repos` maps to `SidePanelId::Repos` in
 through `Component::docks_as_viewer`. `ReposDialog::docks_as_viewer` returns
 false while any inline text entry is active (rename, filter, branch target,
 mkdir field) so letters type as text instead of moving the box. Temporary
-`[`/`]`/`\\` focus overrides belong to RP002.
+`[`/`]`/`\` overrides and focus view are described in [Temporary panel toggles
+and focus view](#temporary-panel-toggles-and-focus-view-rp002).
 
 Dialog lifecycle rules: closing via Esc/`q` clears pending confirm payloads
 when `TuiMsg::CloseDialog` closes a `ConfirmDialog` (`app/input.rs`), so a
@@ -5705,6 +5711,64 @@ Core validation/refusals and authorization/audit for these requests live in
 `src/core/daemon_repos.rs::handle_repos_request` and the authorization policy
 descriptors; the panel projection is bounded by
 `MAX_REPOS_PANEL_SESSIONS = 2000`.
+
+### Temporary panel toggles and focus view (RP002)
+
+Three Normal-mode shortcuts in the main composer adjust the side columns without
+touching the persisted layout. They are the actions `ToggleLeftRepos`,
+`ToggleRightSession` and `ToggleFocusView` in `input.rs`, bound to `[`, `]` and
+`\` in both built-in maps, and gated by `App::main_composer_normal_context` —
+the app is not on the Workspace route, `App::composer_holds_keyboard` is true,
+and `App::composer_input_mode` resolves to `Normal`. Insert mode types all three
+as text; a focused panel, an open dialog, the editor route/buffer and the
+Workspace route keep their own keys (editor `[`/`]` prefixes and dialogs are
+consulted before the action match).
+
+`SidePanelHost` owns the temporary layers: `FocusViewSnapshot` (the three
+`PanelSlot`s plus `selected` and `focused`) and `left_override`/`right_override`
+(each an `Option<PanelSlot>`). A slot snapshot is the whole `PanelSlot` — panel
+identity, visibility and history — so restoring it brings back a hidden edge as
+hidden, the prior panel, or no panel at all.
+
+- `[` (`commands::panels::toggle_left_repos`,
+  `SidePanelHost::toggle_left_repos`) snapshots the left slot and shows
+  `SidePanelId::Repos` visible. The first press materializes the hosted Repos
+  component through `materialize_hosted_panel`; if it cannot be filled, the
+  override rolls back to the captured state and a bounded usage notice says
+  why. The second press restores the snapshot and clears the override.
+- `]` (`toggle_right_session`, `SidePanelHost::toggle_right_session`) does the
+  same for the right edge and `SidePanelId::Session`; a right edge that had no
+  panel is restored to no panel (hidden), not to a visible Session.
+- `\` (`toggle_focus_view`, `SidePanelHost::toggle_focus_view`) snapshots all
+  three slots, `selected` and `focused`, hides every edge and drops focus; the
+  second press restores the snapshot exactly. A modal dialog may open over a
+  focus view without ending it: closing the dialog returns to the hidden
+  layout, and the next `\` restores it.
+
+While focus view is active, `[` or `]` exits focus view first (restoring the
+hidden layout) and then shows Repos or Session on its edge. If that edge
+already holds the override, the press only reveals it and keeps the override
+active; the next press restores the pre-override state.
+`settle_temporary_layout` restores focus view and both overrides; `dock`,
+`cycle_placement`, `set_panel_placement`/`move_manager_panel` and the manager's
+`p` settle before mutating layout. `SidePanelHost::select` leaves an override
+in place when the requested panel is already active; selecting a different panel
+settles only the selected edge's override, and a restored base equal to the
+requested id is activated with the override cleared. `set_visible_at`,
+`select_placement`, `focus`/`focus_at` and `blur` exit focus view without dropping
+an override snapshot.
+
+Temporary layers are frontend state only: `SidePanelHost::layout_map` returns
+the persisted layout through `persisted_panel_at`, ignoring overrides and the
+focus snapshot; the toggles never call `persist_panel_placement` and never
+write `ui_state.sidebar_visible` (the manifest preference), and a restart opens
+the persisted layout with no temporary override or focus view.
+
+The project picker moved off bare `\`: it remains on `Shift+F`/`F` in Normal
+mode, and there is no `Ctrl+\` picker chord. Repos also appears in `/panels`
+as a full panel and `/repos` opens the same box; the shared docking gesture
+(`Shift+H/J/K/L`) works on the Repos box while `ReposDialog::docks_as_viewer`
+is true.
 
 ### One chat browser, two surfaces (`crates/codegg-tui/src/chat_browser.rs`)
 
@@ -10871,3 +10935,21 @@ Checked 2026-12-19 the RP001 repositories panel against
 The `Dialog` and `DialogType` variant lists were re-read from
 `crates/codegg-tui/src/app/types.rs` (60 variants) and
 `crates/codegg-tui/src/components/component.rs` (60 variants) to include `Repos`.
+
+Checked 2026-12-19 the RP002 temporary panel toggles and focus view against
+`crates/codegg-tui/src/panels/mod.rs::{SidePanelHost::layout_map,SidePanelHost::persisted_panel_at,SidePanelHost::toggle_left_repos,SidePanelHost::toggle_right_session,SidePanelHost::toggle_focus_view,SidePanelHost::settle_temporary_layout,FocusViewSnapshot,SidePanelId::is_bespoke}`,
+`crates/codegg-tui/src/commands/panels.rs::{toggle_left_repos,toggle_right_session,toggle_focus_view,move_manager_panel,set_panel_placement,cycle_panel_placement,materialize_hosted_panel,open_panel_box}`,
+`crates/codegg-tui/src/input.rs::{ActionKey::ToggleLeftRepos,ActionKey::ToggleRightSession,ActionKey::ToggleFocusView,is_normal_only,default_bindings_internal,vim_bindings_internal,insert_panel_direction_bindings,default_help_entries}`,
+`crates/codegg-tui/src/app/mod.rs::{App::main_composer_normal_context,App::composer_input_mode,App::composer_holds_keyboard}`,
+`crates/codegg-tui/src/commands/editor.rs` (local `[`/`]` arms),
+`crates/codegg-tui/src/commands/editor_tests.rs::panel_toggle_keys_do_not_steal_the_editor_route_bindings`,
+`crates/codegg-tui/src/components/dialogs/panel_manager.rs::the_list_shows_the_full_panels_and_folds_the_detail_views`,
+and the render tests in `crates/codegg-tui/tests/tui_render/tui_panel_placement.inc`
+(`the_manager_lists_and_selects_repos`, `the_repos_command_opens_the_repos_box_and_docks_to_left_and_bottom`,
+`left_repos_toggle_shows_repos_and_restores_files_and_hidden_left_edges`,
+`right_session_toggle_restores_another_panel_and_no_right_panel`,
+`focus_view_hides_every_panel_and_restores_the_frame`,
+`brackets_and_backslash_are_text_while_composing`,
+`focused_panel_and_modal_own_the_panel_toggle_keys`) and
+`crates/codegg-tui/tests/tui_render/tui_panel_docking.inc::every_viewer_box_docks_from_the_one_shared_gesture`.
+The bespoke/hosted split was re-read from `SidePanelId::is_bespoke` (4 bespoke, 30 hosted of `SidePanelId::ALL`).

@@ -479,6 +479,10 @@ mod tests {
         assert!(shown.contains(&SidePanelId::Chat));
         assert!(shown.contains(&SidePanelId::Files));
         assert!(
+            shown.contains(&SidePanelId::Repos),
+            "Repos is a full panel and belongs in the /panels list"
+        );
+        assert!(
             !shown.contains(&SidePanelId::Diff),
             "a diff view belongs to Review and is not a top-level panel"
         );

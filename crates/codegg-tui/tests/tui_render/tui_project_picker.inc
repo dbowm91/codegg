@@ -1,4 +1,4 @@
-//! Integration tests for the project picker (Space-f / Ctrl+\) and
+//! Integration tests for the project picker (Shift+F / F) and
 //! tab navigation (Multi-Project TUI milestone 2).
 //!
 //! These tests pin down the contract that:

@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19835
+ceiling = 19868
 banked_on = "2026-12-19"
-banked_at = "eee7b3c106aa2068e4049a96c131c615f3055773"
-reason = "RP001 repos panel fixes added 8 focused tests (confirm wrap and cancel, transcript switch and draft, activity bubble colors, docking text-entry guard, pinned-row new session)"
+banked_at = "8311e8b4d4cac322bb669da3a83248236647032b"
+reason = "RP002 adds temporary panel toggle, focus view, docking and key-authority tests for the repos panel integration"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

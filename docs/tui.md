@@ -24,7 +24,7 @@ Closing the TUI window does not stop an accepted run. Reopen the same session to
 
 ## Projects and sessions
 
-Use `Shift+F` in Normal mode to open the project picker (`Ctrl+\\` also works mid-prompt). `Ctrl+Alt+N` and `Ctrl+Alt+B` move between project tabs. A project tab supplies the project for its session.
+Use `Shift+F` or `F` in Normal mode to open the project picker. `Ctrl+Alt+N` and `Ctrl+Alt+B` move between project tabs. A project tab supplies the project for its session.
 
 Nothing you do at startup needs a chat session to exist first. Pick a model and a reasoning
 level, open the connection list, read the goal and control panels, list tasks and start the
@@ -94,6 +94,9 @@ Keybindings depend on the focused surface and mode. These common bindings are av
 | `Ctrl+T` | Open the tasks overlay |
 | `Ctrl+B` | Toggle the sidebar |
 | `Shift+S` | Open the panel manager in Normal mode |
+| `[` | Toggle a temporary Repos panel on the left edge in Normal mode; press again to restore the previous left panel, including a hidden edge |
+| `]` | Toggle a temporary Session panel on the right edge in Normal mode; press again to restore the previous right panel or no right panel |
+| `\` | Toggle focus view in Normal mode: hide every panel edge, press again to restore the exact layout |
 | `Ctrl+Alt+O` | Expand or collapse transcript details |
 | `q` or `Ctrl+C`, twice within three seconds | Quit |
 
@@ -190,6 +193,8 @@ Use `Shift+Arrow` or `Shift+H/J/K/L` in Normal mode to move between the composer
 Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Repos, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
 
 A command-opened box can be moved into its matching panel with `Shift+H/J/K/L`; placement moves the same view rather than opening a second one. `/toast` opens Notifications as a box, and placing it in Logs keeps Notifications selected. On `/projects`, `/chat` opens Chat for the selected project as a box; placing it in Chat docks that same view.
+
+**Temporary panel toggles and focus view.** In the main composer's Normal mode, `[` temporarily puts the Repositories panel on the left edge and `]` temporarily puts the Session panel on the right edge. Pressing the key again restores what that edge showed before — the previous panel, a hidden edge, or on the right edge no panel at all. `\` hides every panel edge for a focus view of the conversation; pressing `\` again restores the exact layout, including where a temporary toggle was showing a panel. These are temporary overlays: they are not saved, do not change the saved layout, and are gone after a restart. While focus view is active, pressing `[` or `]` leaves focus view and shows that edge's temporary panel; pressing it again restores the edge's prior state. Ordinary panel changes — choosing a panel, docking a box, or cycling placement — clear the temporary overlays first, restoring the prior edge state before applying the change. Temporary toggles apply only while the main composer holds the keyboard in Normal mode: Insert mode types `[`, `]` and `\` as text, and a focused panel, an open dialog, the editor, or the Workspace view keep those keys for themselves. Modal dialogs stay above the hidden panels, and closing one returns to focus view. The project picker opens with `Shift+F` or `F`; bare `\` no longer opens it.
 
 The project picker and panel manager have their own key hints. Press `?` to see the current bindings.
 
@@ -312,7 +317,7 @@ Worktree choices are **New worktree**, existing managed worktrees, and **Local r
 
 **Status bubbles.** Completed sessions show a green bubble, partially completed (subagent-in-progress) sessions blue, errored sessions red, and open or idle sessions gray. An active session shows a single-line spinner at the right border. Status is live: if the daemon restarts, previously completed, errored or partial rows show as open/gray until new turns run.
 
-The Repositories panel is also a full-interface panel in `/panels`; `Shift+H/J/K/L` docks the box while you are not typing in an inline field (rename, filter, branch target or new-folder field keeps its letters as text).
+The Repositories panel is also a full-interface panel in `/panels`; `Shift+H/J/K/L` docks the box while you are not typing in an inline field (rename, filter, branch target or new-folder field keeps its letters as text). In the main composer's Normal mode, `[` temporarily puts Repositories on the left edge and a second `[` restores the previous left panel, including a hidden edge; see [Panels](#panels) for `]` and `\`.
 
 ## Workspace view
 
@@ -343,7 +348,7 @@ The route does not create a second chat buffer.
 - `e` edits the selected project and `s` arms then archives/restores it. On an
   active row, `x` explains that archive comes first and sends no request — it does
   not open the confirmation and it never destroys from this surface. The destroy
-  step lives in the global Project Picker (`Shift+F` / `Ctrl+\\`): `Tab` includes
+  step lives in the global Project Picker (`Shift+F` / `F`): `Tab` includes
   archived projects, then `d` opens the counted destroy confirmation. The route has
   no archived-list mode of its own. These lifecycle forms remain in the main panel.
 - `/worktree` manages this project's worktrees and never opens this route. On its own
@@ -1569,3 +1574,10 @@ new-session box against
 `crates/codegg-config/src/schema.rs::ReposConfig`,
 `crates/codegg-protocol/src/dto.rs::REPOS_PIN_LABELS`,
 `src/core/daemon_repos.rs` and `src/core/repos_activity.rs::ReposActivityRegistry`.
+
+Checked 2026-12-19 the temporary panel toggles and focus view against
+`crates/codegg-tui/src/panels/mod.rs::{SidePanelHost::layout_map,SidePanelHost::toggle_left_repos,SidePanelHost::toggle_right_session,SidePanelHost::toggle_focus_view,SidePanelHost::settle_temporary_layout,FocusViewSnapshot}`,
+`crates/codegg-tui/src/commands/panels.rs::{toggle_left_repos,toggle_right_session,toggle_focus_view,select_panel,set_panel_placement,cycle_panel_placement}`,
+`crates/codegg-tui/src/input.rs::{ActionKey::ToggleLeftRepos,ActionKey::ToggleRightSession,ActionKey::ToggleFocusView,default_help_entries}`,
+`crates/codegg-tui/src/app/mod.rs::App::main_composer_normal_context`, and
+`crates/codegg-tui/tests/tui_render/tui_panel_placement.inc`.

@@ -915,3 +915,250 @@ fn an_upward_directional_is_inert_in_the_manager() {
         "and it must not have walked the highlight either"
     );
 }
+
+// ── Temporary overrides and focus view ───────────────────────────────────
+
+#[test]
+fn the_manager_lists_and_selects_repos() {
+    let mut app = test_app();
+    to_normal(&mut app);
+    open_manager(&mut app);
+    app.on_key(plain('i'));
+    for ch in "repos".chars() {
+        app.on_key(plain(ch));
+    }
+    assert_eq!(manager_selected(&app), Some(Some(SidePanelId::Repos)));
+    let listed = manager_text(&mut app);
+    assert!(
+        listed.contains("Repos"),
+        "the /panels list must name Repos: {listed}"
+    );
+    assert!(
+        listed.contains("pinned · sessions"),
+        "the Repos row must carry its hint: {listed}"
+    );
+    app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+
+    assert!(!app.focus_manager.has_dialog(DialogType::PanelManager));
+    assert_eq!(app.panel_host.active(), SidePanelId::Repos);
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Repos),
+        Some(true),
+        "selecting Repos from /panels must materialize the hosted panel"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_repos_command_opens_the_repos_box_and_docks_to_left_and_bottom() {
+    for (direction, placement) in [('H', PanelPlacement::Left), ('J', PanelPlacement::Bottom)] {
+        let mut app = test_app();
+        app.ui_state.input_mode = InputMode::Insert;
+        for ch in "/repos".chars() {
+            app.on_key(plain(ch));
+        }
+        app.on_key(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            app.focus_manager.active_dialog_type(),
+            DialogType::Repos,
+            "/repos must open the Repos box"
+        );
+
+        app.on_key(plain(direction));
+
+        assert_eq!(app.panel_host.active(), SidePanelId::Repos);
+        assert_eq!(app.panel_host.placement(), placement);
+        assert_eq!(app.panel_host.panel_at(placement), SidePanelId::Repos);
+        assert_eq!(
+            app.panel_host.hosted_panel_has_content(SidePanelId::Repos),
+            Some(true),
+            "the docked Repos panel owns the box"
+        );
+        assert!(!app.focus_manager.has_dialog(DialogType::Repos));
+    }
+}
+
+#[test]
+fn left_repos_toggle_shows_repos_and_restores_files_and_hidden_left_edges() {
+    let mut app = test_app();
+    app.panel_host
+        .dock(SidePanelId::Files, PanelPlacement::Left);
+    to_normal(&mut app);
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Left),
+        SidePanelId::Files
+    );
+    assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+
+    app.on_key(plain('['));
+
+    assert!(app.panel_host.left_override_active());
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Left),
+        SidePanelId::Repos
+    );
+    assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Repos),
+        Some(true)
+    );
+    assert_eq!(app.focus_manager.active_dialog_type(), DialogType::None);
+
+    app.on_key(plain('['));
+
+    assert!(!app.panel_host.left_override_active());
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Left),
+        SidePanelId::Files
+    );
+    assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+
+    let mut app = test_app();
+    to_normal(&mut app);
+    assert!(!app.panel_host.is_visible_at(PanelPlacement::Left));
+
+    app.on_key(plain('['));
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Left),
+        SidePanelId::Repos
+    );
+    assert!(app.panel_host.is_visible_at(PanelPlacement::Left));
+    assert_eq!(
+        app.panel_host.hosted_panel_has_content(SidePanelId::Repos),
+        Some(true)
+    );
+
+    app.on_key(plain('['));
+    assert!(!app.panel_host.left_override_active());
+    assert!(!app.panel_host.is_visible_at(PanelPlacement::Left));
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Left),
+        SidePanelId::Session
+    );
+}
+
+#[test]
+fn right_session_toggle_restores_another_panel_and_no_right_panel() {
+    let mut app = test_app();
+    app.panel_host
+        .dock(SidePanelId::Chat, PanelPlacement::Right);
+    to_normal(&mut app);
+
+    app.on_key(plain(']'));
+    assert!(app.panel_host.right_override_active());
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Right),
+        SidePanelId::Session
+    );
+    assert!(app.panel_host.is_visible_at(PanelPlacement::Right));
+
+    app.on_key(plain(']'));
+    assert!(!app.panel_host.right_override_active());
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Right),
+        SidePanelId::Chat
+    );
+    assert!(app.panel_host.is_visible_at(PanelPlacement::Right));
+
+    let mut app = test_app();
+    app.panel_host.set_visible_at(PanelPlacement::Right, false);
+    to_normal(&mut app);
+    assert!(!app.panel_host.is_visible_at(PanelPlacement::Right));
+
+    app.on_key(plain(']'));
+    assert_eq!(
+        app.panel_host.panel_at(PanelPlacement::Right),
+        SidePanelId::Session
+    );
+    assert!(app.panel_host.is_visible_at(PanelPlacement::Right));
+
+    app.on_key(plain(']'));
+    assert!(!app.panel_host.right_override_active());
+    assert!(!app.panel_host.is_visible_at(PanelPlacement::Right));
+}
+
+#[test]
+fn focus_view_hides_every_panel_and_restores_the_frame() {
+    let mut app = test_app();
+    app.panel_host
+        .dock(SidePanelId::Files, PanelPlacement::Left);
+    app.panel_host
+        .dock(SidePanelId::Context, PanelPlacement::Bottom);
+    to_normal(&mut app);
+    let layout = app.panel_host.layout_map();
+    let selected = app.panel_host.placement();
+    let edges: Vec<(PanelPlacement, SidePanelId, bool)> = PanelPlacement::ALL
+        .iter()
+        .map(|placement| {
+            (
+                *placement,
+                app.panel_host.panel_at(*placement),
+                app.panel_host.is_visible_at(*placement),
+            )
+        })
+        .collect();
+    assert!(app.panel_host.any_visible());
+
+    app.on_key(plain('\\'));
+
+    assert!(app.panel_host.is_focus_view_active());
+    assert!(!app.panel_host.any_visible());
+    assert_eq!(app.panel_host.layout_map(), layout);
+
+    app.on_key(plain('\\'));
+
+    assert!(!app.panel_host.is_focus_view_active());
+    assert_eq!(app.panel_host.placement(), selected);
+    assert_eq!(app.panel_host.layout_map(), layout);
+    for (placement, panel, visible) in edges {
+        assert_eq!(app.panel_host.panel_at(placement), panel);
+        assert_eq!(app.panel_host.is_visible_at(placement), visible);
+    }
+}
+
+#[test]
+fn brackets_and_backslash_are_text_while_composing() {
+    let mut app = test_app();
+    assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+    for ch in ['[', ']', '\\'] {
+        app.on_key(plain(ch));
+    }
+    assert_eq!(app.prompt_state.prompt.get_text(), "[]\\");
+    assert!(!app.panel_host.left_override_active());
+    assert!(!app.panel_host.right_override_active());
+    assert!(!app.panel_host.is_focus_view_active());
+    assert!(app.panel_host.any_visible());
+}
+
+#[test]
+fn focused_panel_and_modal_own_the_panel_toggle_keys() {
+    let mut app = test_app();
+    to_normal(&mut app);
+    app.on_key(plain('L'));
+    assert!(app.panel_host.is_focused());
+    let layout = app.panel_host.layout_map();
+    for ch in ['[', ']', '\\'] {
+        app.on_key(plain(ch));
+    }
+    assert!(!app.panel_host.left_override_active());
+    assert!(!app.panel_host.right_override_active());
+    assert!(!app.panel_host.is_focus_view_active());
+    assert_eq!(app.panel_host.layout_map(), layout);
+    assert!(app.panel_host.is_focused());
+
+    let mut app = test_app();
+    to_normal(&mut app);
+    app.open_dialog(codegg_tui::Dialog::Context);
+    assert_eq!(app.focus_manager.active_dialog_type(), DialogType::Context);
+    let layout = app.panel_host.layout_map();
+    for ch in ['[', ']', '\\'] {
+        app.on_key(plain(ch));
+        assert!(
+            app.focus_manager.has_dialog(DialogType::Context),
+            "the mounted box stays open across {ch:?}"
+        );
+    }
+    assert!(!app.panel_host.left_override_active());
+    assert!(!app.panel_host.right_override_active());
+    assert!(!app.panel_host.is_focus_view_active());
+    assert_eq!(app.panel_host.layout_map(), layout);
+}

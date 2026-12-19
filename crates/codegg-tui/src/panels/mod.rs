@@ -1277,6 +1277,15 @@ impl PanelSlot {
     }
 }
 
+/// Layout and focus captured when focus view is entered, so the second
+/// toggle restores every edge exactly.
+#[derive(Debug, Clone)]
+struct FocusViewSnapshot {
+    slots: [PanelSlot; PANEL_SLOT_COUNT],
+    selected: PanelPlacement,
+    focused: bool,
+}
+
 /// Which panel the side column shows, and whether it holds focus.
 pub struct SidePanelHost {
     /// One slot per placement, indexed by [`PanelPlacement::index`].
@@ -1297,6 +1306,12 @@ pub struct SidePanelHost {
     /// panel takes the keyboard through [`Self::focus`], the main buffer takes
     /// it through [`Self::blur`], and the two mean opposite resizes.
     resizing: bool,
+    /// Left edge before `[` temporarily replaced it with Repos.
+    left_override: Option<PanelSlot>,
+    /// Right edge before `]` temporarily replaced it with Session.
+    right_override: Option<PanelSlot>,
+    /// Every edge and the focus flag while `\` hides all panels.
+    focus_view: Option<FocusViewSnapshot>,
     session: session::SessionPanel,
     chat: chat::ChatPanel,
     terminal: terminal::TerminalPanel,
@@ -1332,6 +1347,9 @@ impl SidePanelHost {
             selected: PanelPlacement::default(),
             focused: false,
             resizing: false,
+            left_override: None,
+            right_override: None,
+            focus_view: None,
             session: session::SessionPanel,
             chat: chat::ChatPanel::default(),
             terminal: terminal::TerminalPanel::default(),
@@ -1371,10 +1389,24 @@ impl SidePanelHost {
             .map(|edge| {
                 (
                     edge.as_str().to_string(),
-                    self.panel_at(*edge).config_key().to_string(),
+                    self.persisted_panel_at(*edge).config_key().to_string(),
                 )
             })
             .collect()
+    }
+
+    /// The panel a persisted layout records for `placement`, ignoring temporary
+    /// overrides and focus-view hiding.
+    fn persisted_panel_at(&self, placement: PanelPlacement) -> SidePanelId {
+        let base = match &self.focus_view {
+            Some(snapshot) => snapshot.slots[placement.index()].panel(),
+            None => self.slots[placement.index()].panel(),
+        };
+        match placement {
+            PanelPlacement::Left => self.left_override.as_ref().map_or(base, PanelSlot::panel),
+            PanelPlacement::Right => self.right_override.as_ref().map_or(base, PanelSlot::panel),
+            PanelPlacement::Bottom => base,
+        }
     }
 
     /// A host whose selected edge is `placement`.
@@ -1422,7 +1454,137 @@ impl SidePanelHost {
 
     /// Expand or collapse `placement` without changing which panel it holds.
     pub fn set_visible_at(&mut self, placement: PanelPlacement, visible: bool) {
+        self.exit_focus_view();
         self.slot_mut(placement).set_visible(visible);
+        self.normalize_focus();
+    }
+
+    /// Whether focus view is currently hiding every edge.
+    pub fn is_focus_view_active(&self) -> bool {
+        self.focus_view.is_some()
+    }
+
+    /// Whether `[` currently holds a temporary Repos on the left edge.
+    pub fn left_override_active(&self) -> bool {
+        self.left_override.is_some()
+    }
+
+    /// Whether `]` currently holds a temporary Session on the right edge.
+    pub fn right_override_active(&self) -> bool {
+        self.right_override.is_some()
+    }
+
+    /// Show Repos on the left edge, or restore the left edge's prior state.
+    ///
+    /// During focus view the first press restores the hidden layout and shows
+    /// Repos, keeping an existing override active; a second press restores the
+    /// pre-override left state.
+    pub fn toggle_left_repos(&mut self) {
+        let left = PanelPlacement::Left;
+        if self.focus_view.is_some() {
+            self.exit_focus_view();
+            if self.left_override.is_some() {
+                self.slots[left.index()].set_visible(true);
+                self.normalize_focus();
+                return;
+            }
+        }
+        if let Some(previous) = self.left_override.take() {
+            self.slots[left.index()] = previous;
+            self.normalize_focus();
+            return;
+        }
+        let previous = self.slots[left.index()].clone();
+        self.left_override = Some(previous);
+        self.slots[left.index()] = PanelSlot::new(SidePanelId::Repos, true);
+        self.normalize_focus();
+    }
+
+    /// Show Session on the right edge, or restore the right edge's prior state.
+    pub fn toggle_right_session(&mut self) {
+        let right = PanelPlacement::Right;
+        if self.focus_view.is_some() {
+            self.exit_focus_view();
+            if self.right_override.is_some() {
+                self.slots[right.index()].set_visible(true);
+                self.normalize_focus();
+                return;
+            }
+        }
+        if let Some(previous) = self.right_override.take() {
+            self.slots[right.index()] = previous;
+            self.normalize_focus();
+            return;
+        }
+        let previous = self.slots[right.index()].clone();
+        self.right_override = Some(previous);
+        self.slots[right.index()] = PanelSlot::new(SidePanelId::Session, true);
+        self.normalize_focus();
+    }
+
+    /// Hide every edge for focus view, or restore the captured layout and focus.
+    pub fn toggle_focus_view(&mut self) {
+        if let Some(snapshot) = self.focus_view.take() {
+            self.slots = snapshot.slots;
+            self.selected = snapshot.selected;
+            self.focused = snapshot.focused;
+            return;
+        }
+        self.focus_view = Some(FocusViewSnapshot {
+            slots: self.slots.clone(),
+            selected: self.selected,
+            focused: self.focused,
+        });
+        for slot in &mut self.slots {
+            slot.set_visible(false);
+        }
+        self.focused = false;
+    }
+
+    /// Restore the layout and drop every temporary override.
+    pub fn settle_temporary_layout(&mut self) {
+        self.exit_focus_view();
+        self.settle_override_at(PanelPlacement::Left);
+        self.settle_override_at(PanelPlacement::Right);
+        self.normalize_focus();
+    }
+
+    fn exit_focus_view(&mut self) {
+        if let Some(snapshot) = self.focus_view.take() {
+            self.slots = snapshot.slots;
+            self.selected = snapshot.selected;
+            self.focused = snapshot.focused;
+        }
+    }
+
+    fn override_on(&self, placement: PanelPlacement) -> bool {
+        match placement {
+            PanelPlacement::Left => self.left_override.is_some(),
+            PanelPlacement::Right => self.right_override.is_some(),
+            PanelPlacement::Bottom => false,
+        }
+    }
+
+    fn settle_override_at(&mut self, placement: PanelPlacement) {
+        match placement {
+            PanelPlacement::Left => {
+                if let Some(previous) = self.left_override.take() {
+                    self.slots[placement.index()] = previous;
+                }
+            }
+            PanelPlacement::Right => {
+                if let Some(previous) = self.right_override.take() {
+                    self.slots[placement.index()] = previous;
+                }
+            }
+            PanelPlacement::Bottom => {}
+        }
+    }
+
+    fn normalize_focus(&mut self) {
+        if !self.is_visible_at(self.selected) {
+            self.focused = false;
+        }
     }
 
     /// Which edge the keyboard-facing gestures currently act on.
@@ -1436,6 +1598,7 @@ impl SidePanelHost {
     /// choosing which edge you are driving is not a request to enter it, and
     /// is emphatically not a request to re-select the panel it holds.
     pub fn select_placement(&mut self, placement: PanelPlacement) {
+        self.exit_focus_view();
         self.selected = placement;
         // Focus is a property of the panel you are *in*, so pointing the
         // gestures elsewhere hands it back rather than leaving a highlight on
@@ -1445,6 +1608,7 @@ impl SidePanelHost {
 
     /// Step the selected edge to the next placement, returning the new one.
     pub fn cycle_placement(&mut self) -> PanelPlacement {
+        self.settle_temporary_layout();
         let next = self.selected.next();
         self.selected = next;
         next
@@ -1457,6 +1621,7 @@ impl SidePanelHost {
     /// previous panel (or collapses, if it never had one) instead of going
     /// blank. See [`PanelSlot::release_to`].
     pub fn dock(&mut self, id: SidePanelId, placement: PanelPlacement) {
+        self.settle_temporary_layout();
         // Where the panel is coming from, if anywhere.
         let origin = self
             .slots
@@ -1844,11 +2009,22 @@ impl SidePanelHost {
     /// activated; focus follows only if it already had it, so selecting a
     /// panel from an unfocused state does not silently capture the composer.
     pub fn select(&mut self, id: SidePanelId, ctx: &mut PanelCtx<'_>) {
+        self.exit_focus_view();
         if id == self.active() {
             self.panel().on_activate(ctx);
             return;
         }
         self.panel().on_deactivate(ctx);
+        if self.override_on(self.selected) {
+            self.settle_override_at(self.selected);
+        }
+        if id == self.active() {
+            self.panel().on_activate(ctx);
+            if self.panel_is_empty() {
+                self.focused = false;
+            }
+            return;
+        }
         // Goes through the slot so the panel this edge was showing is
         // remembered: selecting a different panel here is the same act as
         // docking one, and the panel that was displaced must come back if
@@ -1885,6 +2061,7 @@ impl SidePanelHost {
     /// Take keyboard focus. Returns `false` when the active panel cannot
     /// act, leaving focus with the composer.
     pub fn focus(&mut self) -> bool {
+        self.exit_focus_view();
         if self.panel_is_empty() {
             self.focused = false;
             return false;
@@ -1902,6 +2079,7 @@ impl SidePanelHost {
     /// drift. Refuses when the placement holds no panel, so a click in a gap
     /// between columns leaves the keyboard where it was.
     pub fn focus_at(&mut self, placement: PanelPlacement) -> bool {
+        self.exit_focus_view();
         if !self.is_visible_at(placement) {
             self.focused = false;
             return false;
@@ -1912,6 +2090,7 @@ impl SidePanelHost {
 
     /// Return keyboard focus to the composer.
     pub fn blur(&mut self) {
+        self.exit_focus_view();
         self.focused = false;
     }
 
@@ -2912,5 +3091,328 @@ mod tests {
             .map(|x| buf.cell((x, 0)).expect("in bounds").symbol().to_string())
             .collect();
         assert!(row.contains("Keyless"), "got {row:?}");
+    }
+
+    // ----------------------------------------- temporary panel layers
+
+    fn three_edge_host() -> SidePanelHost {
+        let mut host = SidePanelHost::new();
+        host.dock(SidePanelId::Files, PanelPlacement::Left);
+        host.dock(SidePanelId::Chat, PanelPlacement::Right);
+        host.dock(SidePanelId::Terminal, PanelPlacement::Bottom);
+        host
+    }
+
+    #[test]
+    fn left_repos_toggle_restores_visible_left_panel_exactly() {
+        let mut host = three_edge_host();
+        host.select_placement(PanelPlacement::Right);
+        let before_history = host.slot(PanelPlacement::Left).history_len();
+        let before_map = host.layout_map();
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+
+        host.toggle_left_repos();
+        assert!(host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Repos);
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(
+            host.layout_map(),
+            before_map,
+            "the persisted layout ignores the override"
+        );
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Chat);
+        assert_eq!(host.panel_at(PanelPlacement::Bottom), SidePanelId::Terminal);
+
+        host.toggle_left_repos();
+        assert!(!host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(
+            host.slot(PanelPlacement::Left).history_len(),
+            before_history
+        );
+        assert_eq!(host.layout_map(), before_map);
+    }
+
+    #[test]
+    fn left_repos_toggle_restores_a_hidden_left_edge() {
+        let mut host = SidePanelHost::new();
+        assert!(!host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Session);
+
+        host.toggle_left_repos();
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Repos);
+
+        host.toggle_left_repos();
+        assert!(
+            !host.is_visible_at(PanelPlacement::Left),
+            "hidden state must be restored"
+        );
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Session);
+    }
+
+    #[test]
+    fn right_session_toggle_restores_hidden_right_edge() {
+        let mut host = SidePanelHost::new();
+        host.set_visible_at(PanelPlacement::Right, false);
+        host.toggle_right_session();
+        assert!(host.right_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Session);
+        assert!(host.is_visible_at(PanelPlacement::Right));
+
+        host.toggle_right_session();
+        assert!(!host.right_override_active());
+        assert!(
+            !host.is_visible_at(PanelPlacement::Right),
+            "no-panel right edge comes back hidden"
+        );
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Session);
+    }
+
+    #[test]
+    fn right_session_toggle_restores_another_panel_and_its_history() {
+        let mut host = SidePanelHost::new();
+        host.dock(SidePanelId::Files, PanelPlacement::Right);
+        let history = host.slot(PanelPlacement::Right).history_len();
+        let before_map = host.layout_map();
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Files);
+
+        host.toggle_right_session();
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Session);
+        assert!(host.is_visible_at(PanelPlacement::Right));
+        assert_eq!(host.layout_map(), before_map);
+
+        host.toggle_right_session();
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Files);
+        assert!(host.is_visible_at(PanelPlacement::Right));
+        assert_eq!(host.slot(PanelPlacement::Right).history_len(), history);
+        assert!(!host.right_override_active());
+    }
+
+    #[test]
+    fn focus_view_hides_and_restores_every_edge_and_focus() {
+        let mut host = three_edge_host();
+        host.select_placement(PanelPlacement::Bottom);
+        assert!(host.focus(), "precondition: a focused visible panel");
+        let before_map = host.layout_map();
+
+        host.toggle_focus_view();
+        assert!(host.is_focus_view_active());
+        assert!(host.occupied_placements().is_empty());
+        assert!(!host.any_visible());
+        assert!(!host.is_focused());
+        assert_eq!(host.layout_map(), before_map);
+
+        host.toggle_focus_view();
+        assert!(!host.is_focus_view_active());
+        assert_eq!(host.occupied_placements(), PanelPlacement::ALL.to_vec());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Chat);
+        assert_eq!(host.panel_at(PanelPlacement::Bottom), SidePanelId::Terminal);
+        assert_eq!(host.placement(), PanelPlacement::Bottom);
+        assert!(host.is_focused(), "focus captured on entry is restored");
+    }
+
+    #[test]
+    fn focus_view_and_left_repos_layers_unwind_in_order() {
+        let mut host = SidePanelHost::new();
+        host.dock(SidePanelId::Files, PanelPlacement::Left);
+        host.select_placement(PanelPlacement::Right);
+        let before_map = host.layout_map();
+
+        host.toggle_left_repos();
+        host.toggle_focus_view();
+        assert!(host.is_focus_view_active());
+        assert!(host.left_override_active());
+        assert!(!host.any_visible());
+        assert_eq!(host.layout_map(), before_map);
+
+        host.toggle_left_repos();
+        assert!(
+            !host.is_focus_view_active(),
+            "the shortcut exits focus view"
+        );
+        assert!(
+            host.left_override_active(),
+            "the active override stays active"
+        );
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Repos);
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert!(host.is_visible_at(PanelPlacement::Right));
+
+        host.toggle_left_repos();
+        assert!(!host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(host.layout_map(), before_map);
+    }
+
+    #[test]
+    fn focus_view_then_left_repos_shows_repos_and_restores_hidden_left() {
+        let mut host = SidePanelHost::new();
+        let before_map = host.layout_map();
+        host.toggle_focus_view();
+
+        host.toggle_left_repos();
+        assert!(!host.is_focus_view_active());
+        assert!(host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Repos);
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert!(host.is_visible_at(PanelPlacement::Right));
+        assert_eq!(host.layout_map(), before_map);
+
+        host.toggle_left_repos();
+        assert!(!host.left_override_active());
+        assert!(!host.is_visible_at(PanelPlacement::Left));
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Session);
+        assert_eq!(host.layout_map(), before_map);
+    }
+
+    #[test]
+    fn focus_view_then_right_session_shows_session_and_exits_focus() {
+        let mut host = SidePanelHost::new();
+        host.dock(SidePanelId::Files, PanelPlacement::Right);
+        host.set_visible_at(PanelPlacement::Right, false);
+        host.toggle_focus_view();
+        let before_map = host.layout_map();
+
+        host.toggle_right_session();
+        assert!(!host.is_focus_view_active());
+        assert!(host.right_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Session);
+        assert!(host.is_visible_at(PanelPlacement::Right));
+        assert_eq!(host.layout_map(), before_map);
+
+        host.toggle_right_session();
+        assert!(!host.right_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Files);
+        assert!(!host.is_visible_at(PanelPlacement::Right));
+    }
+
+    #[test]
+    fn both_edges_toggle_independently_preserving_the_other_snapshot() {
+        let mut host = three_edge_host();
+        host.select_placement(PanelPlacement::Right);
+        let before_map = host.layout_map();
+        let right_history = host.slot(PanelPlacement::Right).history_len();
+
+        host.toggle_left_repos();
+        host.toggle_right_session();
+        assert!(host.left_override_active());
+        assert!(host.right_override_active());
+        assert_eq!(host.layout_map(), before_map);
+
+        host.toggle_left_repos();
+        assert!(!host.left_override_active());
+        assert!(host.right_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Session);
+
+        host.toggle_right_session();
+        assert!(!host.left_override_active());
+        assert!(!host.right_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Chat);
+        assert_eq!(
+            host.slot(PanelPlacement::Right).history_len(),
+            right_history
+        );
+        assert_eq!(host.layout_map(), before_map);
+    }
+
+    #[test]
+    fn temporary_layers_never_reach_the_persisted_layout() {
+        let mut host = three_edge_host();
+        let map = host.layout_map();
+        host.toggle_left_repos();
+        host.toggle_right_session();
+        host.toggle_focus_view();
+        assert_eq!(host.layout_map(), map);
+
+        let reloaded = SidePanelHost::with_layout(PanelPlacement::Left, &map);
+        assert!(!reloaded.left_override_active());
+        assert!(!reloaded.right_override_active());
+        assert!(!reloaded.is_focus_view_active());
+        assert_eq!(reloaded.panel_at(PanelPlacement::Left), SidePanelId::Files);
+        assert_eq!(reloaded.panel_at(PanelPlacement::Right), SidePanelId::Chat);
+        assert_eq!(
+            reloaded.panel_at(PanelPlacement::Bottom),
+            SidePanelId::Terminal
+        );
+        assert!(reloaded.is_visible_at(PanelPlacement::Left));
+        assert!(!reloaded.is_visible_at(PanelPlacement::Right));
+        assert!(!reloaded.is_visible_at(PanelPlacement::Bottom));
+    }
+
+    #[test]
+    fn layout_mutations_settle_temporary_layers_first() {
+        let mut host = three_edge_host();
+        host.select_placement(PanelPlacement::Right);
+        host.toggle_left_repos();
+        host.toggle_right_session();
+        assert!(host.left_override_active());
+        assert!(host.right_override_active());
+
+        host.dock(SidePanelId::Usage, PanelPlacement::Right);
+        assert!(!host.left_override_active());
+        assert!(!host.right_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+        assert_eq!(host.panel_at(PanelPlacement::Right), SidePanelId::Usage);
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert!(host.is_visible_at(PanelPlacement::Right));
+
+        host.toggle_focus_view();
+        host.toggle_left_repos();
+        assert!(!host.is_focus_view_active());
+        assert!(host.left_override_active());
+        host.toggle_focus_view();
+        assert!(host.is_focus_view_active());
+        host.dock(SidePanelId::Context, PanelPlacement::Left);
+        assert!(!host.is_focus_view_active());
+        assert!(!host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Context);
+        assert!(host.is_visible_at(PanelPlacement::Right));
+        assert!(host.is_visible_at(PanelPlacement::Bottom));
+    }
+
+    #[test]
+    fn cycling_placement_settles_overrides_and_keeps_the_base_panel() {
+        let mut host = three_edge_host();
+        host.select_placement(PanelPlacement::Left);
+        host.toggle_left_repos();
+        assert!(host.left_override_active());
+
+        let next = host.cycle_placement();
+        assert_ne!(next, PanelPlacement::Left);
+        assert!(!host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+    }
+
+    #[test]
+    fn visibility_and_selection_exit_focus_view_without_dropping_the_override() {
+        let mut host = SidePanelHost::new();
+        host.dock(SidePanelId::Files, PanelPlacement::Left);
+        host.select_placement(PanelPlacement::Right);
+        host.toggle_left_repos();
+        host.toggle_focus_view();
+        assert!(host.is_focus_view_active());
+
+        host.set_visible_at(PanelPlacement::Left, true);
+        assert!(!host.is_focus_view_active());
+        assert!(host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Repos);
+        assert!(host.is_visible_at(PanelPlacement::Left));
+        assert!(host.is_visible_at(PanelPlacement::Right));
+        host.toggle_left_repos();
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
+
+        host.toggle_left_repos();
+        host.toggle_focus_view();
+        host.select_placement(PanelPlacement::Right);
+        assert!(!host.is_focus_view_active());
+        assert!(host.left_override_active());
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Repos);
+        host.toggle_left_repos();
+        assert_eq!(host.panel_at(PanelPlacement::Left), SidePanelId::Files);
     }
 }
