@@ -1,6 +1,10 @@
 # Repos Panel Milestone 002 — Panel Integration and Focus-View Keymaps
 
-Status: ready for handoff
+Status: implemented
+
+Closure record: `plans/closure/repos-panel/002-status.md`
+
+Implementation commits: `4b882acb6`
 
 Repository baseline: `d0690908a` on `feat/auto-20261217-8ab62ae2` (2026-12-18)
 

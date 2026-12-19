@@ -400,7 +400,7 @@ are demonstrable from repository evidence:
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
 | RP001 local repos panel | closed | `plans/implementation/repos-panel/001-local-repos-panel.md` | `plans/closure/repos-panel/001-status.md` | — (ADR-0103 accepted; live receipt recorded) |
-| RP002 panel integration and focus keymaps | ready for handoff | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | — | — (RP001 interface landed) |
+| RP002 panel integration and focus keymaps | closed | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | `plans/closure/repos-panel/002-status.md` | — (live receipt recorded) |
 | RP003 remote hosts and repos integration | blocked | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | remote R003 and R005 closure (RP001 done; ADR-0104/0105 accepted) |
 
 ## Source verification
@@ -416,3 +416,9 @@ to re-check at implementation start.
 `/Users/davidbowman/projects/screenshots/workorder5/receipts/rp001-local-repos-panel/`;
 RP002 dependency discharged (ready for handoff); RP003 remains blocked on remote
 R003/R005 closure.
+
+2026-12-19: RP002 marked closed at implementation commit `4b882acb6`, closure
+record `plans/closure/repos-panel/002-status.md`, and the live receipt at
+`/Users/davidbowman/projects/screenshots/workorder5/receipts/rp002-panel-integration/`
+(26 text captures and 26 PNG screenshots; driver exit 0); RP003 remains blocked on
+remote R003/R005 closure.
