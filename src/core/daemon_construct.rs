@@ -988,6 +988,9 @@ impl CoreDaemon {
             remote_data_dir,
             event_log.clone(),
         ));
+        workspaces.set_remote_host_gate(Some(Arc::new(
+            super::remote_hosts::SupervisorRemoteHostGate::new(Arc::clone(&remote_hosts)),
+        )));
         Self {
             daemon_id,
             generation,

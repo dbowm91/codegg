@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19916
+ceiling = 19927
 banked_on = "2026-12-19"
-banked_at = "301017b545967e2baa7863fd0fdbf078c24ffc04"
-reason = "R003 WP-C adds supervisor, node connection client and remote host protocol fake-transport tests"
+banked_at = "580f8f5cab765f14345df19c44f9caf052a98bcc"
+reason = "R003 WP-D adds remote workspace registration, node attach refusal and target-scoped locator tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

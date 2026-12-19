@@ -578,6 +578,14 @@ fn default_remote_config_source() -> String {
     "codegg".to_string()
 }
 
+/// Register one host-canonicalized remote directory as a workspace and bind
+/// its logical project. The root is validated remote text, never a local path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRegisterRemoteRequestDto {
+    pub host_id: String,
+    pub root: String,
+}
+
 /// Bounded, secret-free view of one durable remote host plus its live
 /// connection status. Never carries a password or raw remote diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1479,6 +1487,10 @@ pub struct SessionTemplate {
     pub tags: Option<Vec<String>>,
 }
 
+fn default_workspace_target_kind() -> String {
+    "local".to_string()
+}
+
 /// Wire-format snapshot of a registered workspace.
 ///
 /// Phase 2 of the single-daemon plan adds this as a first-class peer of
@@ -1488,8 +1500,18 @@ pub struct SessionTemplate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSnapshot {
     pub workspace_id: String,
+    /// Local canonical path only. Empty for a remote workspace target.
     pub canonical_root: String,
     pub display_name: String,
+    /// Execution target kind: `local` or `ssh`.
+    #[serde(default = "default_workspace_target_kind")]
+    pub target_kind: String,
+    /// Stable remote host id when `target_kind == "ssh"`.
+    #[serde(default)]
+    pub remote_host_id: Option<String>,
+    /// Host-canonicalized remote root when `target_kind == "ssh"`.
+    #[serde(default)]
+    pub remote_root: Option<String>,
     pub created_at: i64,
     pub last_opened_at: i64,
     #[serde(default)]

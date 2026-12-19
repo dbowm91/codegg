@@ -800,6 +800,7 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("remote_host_add", "config_change"),
     ("remote_host_delete", "config_change"),
     ("remote_host_connect", "config_change"),
+    ("workspace_register_remote", "config_change"),
     // The import rewrites the owner's global configuration file, so it is a
     // configuration change, not a provider selection.
     ("provider_connection_import", "config_change"),

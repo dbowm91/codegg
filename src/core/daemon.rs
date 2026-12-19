@@ -4592,7 +4592,11 @@ impl CoreDaemon {
             // never credentials).
             | CoreRequest::RemoteHostAdd { .. }
             | CoreRequest::RemoteHostDelete { .. }
-            | CoreRequest::RemoteHostConnect { .. } => return,
+            | CoreRequest::RemoteHostConnect { .. }
+            // Remote workspace registration emits one post-effect row carrying
+            // the host, workspace and project ids (never remote path text or
+            // credentials).
+            | CoreRequest::WorkspaceRegisterRemote { .. } => return,
             // Creation and mutation operations mint or
             // change durable identity in the handler, so they skip the
             // pre-side-effect emit and are recorded post-mutation with

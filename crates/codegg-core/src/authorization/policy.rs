@@ -718,6 +718,11 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::Opaque,
             Some(Capability::ProjectConfigure),
         ),
+        R::WorkspaceRegisterRemote { .. } => OperationDescriptor::new(
+            "workspace_register_remote",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
         R::WorkspaceList { .. } => OperationDescriptor::new(
             "workspace_list",
             ScopeKind::Opaque,
@@ -2130,6 +2135,12 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         },
         R::WorkspaceRegister {
             root: String::new(),
+        },
+        R::WorkspaceRegisterRemote {
+            request: codegg_protocol::dto::WorkspaceRegisterRemoteRequestDto {
+                host_id: String::new(),
+                root: String::new(),
+            },
         },
         R::WorkspaceList {
             include_archived: false,

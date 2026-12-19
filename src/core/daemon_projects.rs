@@ -75,7 +75,8 @@ impl CoreDaemon {
             remote @ (CoreRequest::RemoteHostList
             | CoreRequest::RemoteHostAdd { .. }
             | CoreRequest::RemoteHostDelete { .. }
-            | CoreRequest::RemoteHostConnect { .. }) => {
+            | CoreRequest::RemoteHostConnect { .. }
+            | CoreRequest::WorkspaceRegisterRemote { .. }) => {
                 self.handle_remote_host_request(remote, request_id, &authority, &authz_decision)
                     .await
             }
@@ -546,7 +547,8 @@ impl CoreDaemon {
                 }
                 let previous_root = match catalog.list_workspaces_for_project(&project_id).await {
                     Ok(workspaces) => workspaces
-                        .first()
+                        .iter()
+                        .find(|workspace| workspace.target.is_local())
                         .map(|workspace| workspace.canonical_root.to_string_lossy().into_owned())
                         .unwrap_or_default(),
                     Err(error) => {

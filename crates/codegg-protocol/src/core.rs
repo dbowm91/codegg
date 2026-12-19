@@ -8,7 +8,7 @@ use crate::dto::{
     ProjectSummaryDto, ProjectUpdateRequestDto, ProjectWorkspaceSummaryDto, RecoveryReportDto,
     RemoteHostAddRequestDto, RemoteHostSummaryDto, RunQueryDto, RunRecordDto, RunSummaryDto,
     ScheduleCreateDto, ScheduleRecordDto, ScheduleSummaryDto, SessionBindingDto,
-    WorkspaceServiceHealthDto,
+    WorkspaceRegisterRemoteRequestDto, WorkspaceServiceHealthDto,
 };
 use crate::provider::{
     ConnectionDetailDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
@@ -1859,6 +1859,12 @@ pub enum CoreResponse {
     WorkspaceSnapshot {
         workspace: crate::dto::WorkspaceSnapshot,
     },
+    /// A host-canonicalized remote directory was registered as a workspace
+    /// and bound to its logical project.
+    WorkspaceRegisteredRemote {
+        workspace: crate::dto::WorkspaceSnapshot,
+        project: ProjectSummaryDto,
+    },
     ProjectAgentTrust {
         state: ProjectAgentTrustState,
     },
@@ -3648,6 +3654,13 @@ pub enum CoreRequest {
     WorkspaceRegister {
         root: String,
     },
+    /// Register or look up one host-canonicalized remote directory as a
+    /// target-qualified workspace and bind its logical project. Local-owner
+    /// only: the host must be active and connected and the root is validated
+    /// as remote text, never through a local path resolver.
+    WorkspaceRegisterRemote {
+        request: WorkspaceRegisterRemoteRequestDto,
+    },
     /// Phase 2: list registered workspaces (archived ones opt-in).
     WorkspaceList {
         include_archived: bool,
@@ -5119,6 +5132,7 @@ impl CoreRequest {
             | Self::RemoteHostAdd { .. }
             | Self::RemoteHostDelete { .. }
             | Self::RemoteHostConnect { .. }
+            | Self::WorkspaceRegisterRemote { .. }
         )
     }
 }
@@ -6628,6 +6642,33 @@ mod tests {
             serde_json::to_value(&decoded).expect("the event re-encodes"),
             encoded
         );
+    }
+
+    #[test]
+    fn workspace_register_remote_round_trips_and_is_local_only() {
+        let request = CoreRequest::WorkspaceRegisterRemote {
+            request: crate::dto::WorkspaceRegisterRemoteRequestDto {
+                host_id: "rh_123".to_string(),
+                root: "/srv/project".to_string(),
+            },
+        };
+        assert!(!request.is_secret_bearing());
+        assert!(request.is_local_only());
+        let encoded = serde_json::to_value(&request).expect("the request encodes");
+        assert_eq!(encoded["type"], "workspace_register_remote");
+        let decoded: CoreRequest =
+            serde_json::from_value(encoded.clone()).expect("the request decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the request re-encodes"),
+            encoded
+        );
+
+        let legacy = r#"{"workspace_id":"w1","canonical_root":"/tmp/w","display_name":"w","created_at":1,"last_opened_at":1,"active_sessions":0}"#;
+        let snapshot: crate::dto::WorkspaceSnapshot =
+            serde_json::from_str(legacy).expect("legacy snapshot decodes");
+        assert_eq!(snapshot.target_kind, "local");
+        assert!(snapshot.remote_host_id.is_none());
+        assert!(snapshot.remote_root.is_none());
     }
 
     #[test]

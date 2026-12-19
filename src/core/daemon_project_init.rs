@@ -334,6 +334,12 @@ impl CoreDaemon {
                 "Project or workspace not found",
             )));
         };
+        if !workspace_record.target.is_local() {
+            return Err(Box::new(init_error(
+                "workspace_not_local",
+                "Repository initialization requires a local workspace",
+            )));
+        }
         Ok((project, workspace, workspace_record.canonical_root.clone()))
     }
 }

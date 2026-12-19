@@ -24,9 +24,15 @@ use codegg_core::remote_host::{
     RemoteIdentityReference,
 };
 use codegg_core::transport_auth::RequestAuthorityContext;
-use codegg_core::workspace::RemoteHostRef;
+use codegg_core::workspace::{
+    RemoteHostRef, RemoteWorkspaceHostGate, RemoteWorkspaceHostState, TargetRoot, WorkspaceError,
+};
+use codegg_node_protocol::{AttachParams, AttachResult, ErrorClass, Method};
 use codegg_protocol::core::{CoreEvent, CoreRequest, CoreResponse};
-use codegg_protocol::dto::{RemoteHostAddRequestDto, RemoteHostGroupDto, RemoteHostSummaryDto};
+use codegg_protocol::dto::{
+    RemoteHostAddRequestDto, RemoteHostGroupDto, RemoteHostSummaryDto,
+    WorkspaceRegisterRemoteRequestDto,
+};
 use codegg_protocol::provider::SecretInput;
 use sqlx::SqlitePool;
 use thiserror::Error;
@@ -35,14 +41,28 @@ use tokio::sync::watch;
 use super::event_log::EventLog;
 use crate::error::AppError;
 use crate::remote::{
-    ConfigSource, HostDescriptor, IdentityReference, RemoteConnectionManager,
+    ConfigSource, HostDescriptor, IdentityReference, NodeClientError, RemoteConnectionManager,
     RemoteCredentialStore, RemoteFailure, RemoteFailureCode, RemoteNodeConnection,
 };
 
 /// Maximum active hosts materialized in one list/snapshot/startup pass.
 pub const MAX_REMOTE_HOST_LIST: usize = 512;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const WORKSPACE_ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Typed refusal from a node workspace attach. Path escape and unavailable
+/// root stay distinct from transport/protocol failures and from host state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteWorkspaceAttachError {
+    HostNotFound,
+    HostDisconnected,
+    HostUnavailable,
+    PathEscape,
+    WorkspaceUnavailable,
+    InvalidResponse,
+    Failed(RemoteFailureCode),
+}
 
 #[derive(Debug, Error)]
 pub enum RemoteHostSupervisorError {
@@ -328,6 +348,130 @@ impl RemoteHostSupervisor {
 
     pub fn abort_all(&self) {
         self.inner.abort_all();
+    }
+
+    /// Active/tombstoned/connected state used by the workspace registry's
+    /// remote registration gate. Unknown and tombstoned hosts are NotFound;
+    /// an active host without a live connection is Disconnected.
+    pub async fn registration_state(
+        &self,
+        host: &RemoteHostRef,
+    ) -> Result<RemoteWorkspaceHostState, RemoteHostSupervisorError> {
+        let Some(store) = self.inner.active_store() else {
+            return Err(RemoteHostSupervisorError::Unavailable);
+        };
+        if store.get_active(host).await?.is_none() {
+            return Ok(RemoteWorkspaceHostState::NotFound);
+        }
+        if self.inner.shut_down.load(Ordering::SeqCst) {
+            return Ok(RemoteWorkspaceHostState::Disconnected);
+        }
+        let connected = {
+            let state = self.inner.state.lock();
+            state.get(host.as_str()).is_some_and(|runtime| {
+                runtime.status == RemoteHostStatus::Connected && runtime.connection.is_some()
+            })
+        };
+        Ok(if connected {
+            RemoteWorkspaceHostState::Active
+        } else {
+            RemoteWorkspaceHostState::Disconnected
+        })
+    }
+
+    /// Return the active host row for audit metadata; None when the host is
+    /// unknown or tombstoned.
+    pub async fn active_record_for(
+        &self,
+        host: &RemoteHostRef,
+    ) -> Result<Option<RemoteHostRecord>, RemoteHostSupervisorError> {
+        let Some(store) = self.inner.active_store() else {
+            return Err(RemoteHostSupervisorError::Unavailable);
+        };
+        Ok(store.get_active(host).await?)
+    }
+
+    /// Ask the connected node to canonicalize and attach one remote root.
+    /// The returned root is the host-canonicalized text value; it never
+    /// passes through a local filesystem canonicalizer.
+    pub async fn attach_workspace_root(
+        &self,
+        host: &RemoteHostRef,
+        root: &TargetRoot,
+    ) -> Result<TargetRoot, RemoteWorkspaceAttachError> {
+        let Some(store) = self.inner.active_store() else {
+            return Err(RemoteWorkspaceAttachError::HostUnavailable);
+        };
+        if store
+            .get_active(host)
+            .await
+            .map_err(|_| RemoteWorkspaceAttachError::HostUnavailable)?
+            .is_none()
+        {
+            return Err(RemoteWorkspaceAttachError::HostNotFound);
+        }
+        if self.inner.shut_down.load(Ordering::SeqCst) {
+            return Err(RemoteWorkspaceAttachError::HostUnavailable);
+        }
+        if self.inner.status(host.as_str()) != RemoteHostStatus::Connected {
+            return Err(RemoteWorkspaceAttachError::HostDisconnected);
+        }
+        let connection = self
+            .inner
+            .connection(host.as_str())
+            .ok_or(RemoteWorkspaceAttachError::HostDisconnected)?;
+        let params = AttachParams {
+            root: root.as_str().to_string(),
+            working_directory: None,
+            requested_isolation: None,
+        };
+        let params = serde_json::to_value(params)
+            .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)?;
+        let value = connection
+            .request(Method::Attach.as_str(), params, WORKSPACE_ATTACH_TIMEOUT)
+            .await
+            .map_err(attach_error_from_client)?;
+        let result: AttachResult = serde_json::from_value(value)
+            .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)?;
+        TargetRoot::new(result.canonical_root)
+            .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)
+    }
+}
+
+fn attach_error_from_client(error: NodeClientError) -> RemoteWorkspaceAttachError {
+    let code = error.failure_code();
+    match error {
+        NodeClientError::Node(node) => match node.class {
+            ErrorClass::PathEscape => RemoteWorkspaceAttachError::PathEscape,
+            ErrorClass::WorkspaceUnavailable => RemoteWorkspaceAttachError::WorkspaceUnavailable,
+            _ => RemoteWorkspaceAttachError::Failed(code),
+        },
+        NodeClientError::Closed(_) | NodeClientError::Timeout => {
+            RemoteWorkspaceAttachError::Failed(code)
+        }
+        NodeClientError::InvalidResponse => RemoteWorkspaceAttachError::InvalidResponse,
+    }
+}
+
+/// Adapter installed on `WorkspaceRegistry` so remote registration can
+/// distinguish unknown/tombstoned, disconnected and connected hosts.
+pub struct SupervisorRemoteHostGate {
+    supervisor: Arc<RemoteHostSupervisor>,
+}
+
+impl SupervisorRemoteHostGate {
+    pub fn new(supervisor: Arc<RemoteHostSupervisor>) -> Self {
+        Self { supervisor }
+    }
+}
+
+#[async_trait]
+impl RemoteWorkspaceHostGate for SupervisorRemoteHostGate {
+    async fn host_state(&self, host: &RemoteHostRef) -> RemoteWorkspaceHostState {
+        self.supervisor
+            .registration_state(host)
+            .await
+            .unwrap_or(RemoteWorkspaceHostState::Disconnected)
     }
 }
 
@@ -865,13 +1009,123 @@ fn supervisor_error(error: &RemoteHostSupervisorError) -> (&'static str, String)
     }
 }
 
+fn workspace_attach_error(error: &RemoteWorkspaceAttachError) -> (&'static str, String) {
+    match error {
+        RemoteWorkspaceAttachError::HostNotFound => {
+            ("remote_host_not_found", "remote host not found".to_string())
+        }
+        RemoteWorkspaceAttachError::HostDisconnected => (
+            "remote_host_disconnected",
+            "remote host is not connected".to_string(),
+        ),
+        RemoteWorkspaceAttachError::HostUnavailable => (
+            "remote_hosts_unavailable",
+            "remote host operations are unavailable".to_string(),
+        ),
+        RemoteWorkspaceAttachError::PathEscape => (
+            "remote_path_escape",
+            "the remote host refused the target path as an escape".to_string(),
+        ),
+        RemoteWorkspaceAttachError::WorkspaceUnavailable => (
+            "remote_workspace_root_unavailable",
+            "the remote host could not attach the requested workspace root".to_string(),
+        ),
+        RemoteWorkspaceAttachError::InvalidResponse => (
+            "remote_workspace_attach_invalid_response",
+            "the remote host returned an invalid workspace attach response".to_string(),
+        ),
+        RemoteWorkspaceAttachError::Failed(code) => (
+            "remote_workspace_attach_failed",
+            format!("remote workspace attach failed: {}", code.as_str()),
+        ),
+    }
+}
+
+fn remote_workspace_error(error: &WorkspaceError) -> (&'static str, String) {
+    match error {
+        WorkspaceError::RemoteHostNotFound(_) => {
+            ("remote_host_not_found", "remote host not found".to_string())
+        }
+        WorkspaceError::RemoteHostDisconnected(_) => (
+            "remote_host_disconnected",
+            "remote host is not connected".to_string(),
+        ),
+        WorkspaceError::RemoteHostUnavailable(_) => (
+            "remote_hosts_unavailable",
+            "remote host operations are unavailable".to_string(),
+        ),
+        WorkspaceError::RemoteWorkspaceRootUnavailable => (
+            "remote_workspace_root_unavailable",
+            "the remote workspace root is unavailable".to_string(),
+        ),
+        WorkspaceError::RemoteTargetPathEscape => (
+            "remote_path_escape",
+            "the remote target path was refused as an escape".to_string(),
+        ),
+        WorkspaceError::RemotePathUnavailable => (
+            "remote_path_unavailable",
+            "remote workspaces do not have a local filesystem path".to_string(),
+        ),
+        WorkspaceError::InvalidRootPath(_) => (
+            "remote_workspace_root_invalid",
+            "remote workspace root is invalid".to_string(),
+        ),
+        WorkspaceError::NotADirectory(_) => (
+            "remote_workspace_root_unavailable",
+            "the remote workspace root is not a directory".to_string(),
+        ),
+        WorkspaceError::CanonicalizationFailed(_, _) => (
+            "remote_workspace_root_unavailable",
+            "the remote workspace root could not be canonicalized".to_string(),
+        ),
+        WorkspaceError::NotFound(_) => ("workspace_not_found", "workspace not found".to_string()),
+        WorkspaceError::Storage(_) => (
+            "workspace_storage_failed",
+            "workspace storage is unavailable".to_string(),
+        ),
+    }
+}
+
+fn project_catalog_remote_error(
+    error: &codegg_core::project_catalog::CatalogError,
+) -> (&'static str, String) {
+    use codegg_core::project_catalog::CatalogError;
+    match error {
+        CatalogError::InvalidValue(_) => (
+            "remote_project_invalid",
+            "remote project registration is invalid".to_string(),
+        ),
+        CatalogError::NotFound(_) => (
+            "remote_project_workspace_not_found",
+            "remote workspace is not registered".to_string(),
+        ),
+        CatalogError::Conflict(_) | CatalogError::AlreadyExists(_) => (
+            "remote_project_conflict",
+            "remote project registration conflicted with an existing binding".to_string(),
+        ),
+        CatalogError::Database(_) => (
+            "project_catalog_unavailable",
+            "the project catalog is unavailable".to_string(),
+        ),
+    }
+}
+
 fn error_outcome(code: &str) -> &'static str {
     match code {
-        "remote_host_invalid" | "remote_host_invalid_credential" => "invalid",
-        "remote_host_not_found" => "not_found",
+        "remote_host_invalid"
+        | "remote_host_invalid_credential"
+        | "remote_workspace_root_invalid"
+        | "remote_workspace_attach_invalid_response"
+        | "remote_project_invalid" => "invalid",
+        "remote_host_not_found" | "remote_project_workspace_not_found" => "not_found",
+        "remote_host_disconnected" | "remote_path_escape" | "remote_path_unavailable" => {
+            "unavailable"
+        }
         "remote_host_credential_store_failed" => "credential_store_failed",
-        "remote_hosts_unavailable" => "unavailable",
-        "remote_host_storage_failed" => "storage_failed",
+        "remote_project_conflict" => "conflict",
+        "remote_hosts_unavailable" | "project_catalog_unavailable" => "unavailable",
+        "remote_host_storage_failed" | "workspace_storage_failed" => "storage_failed",
+        "workspace_not_found" => "not_found",
         _ => "failed",
     }
 }
@@ -896,6 +1150,8 @@ struct HostAuditMeta {
     status: Option<String>,
     auth_record_removed: Option<bool>,
     error_code: Option<String>,
+    workspace_id: Option<String>,
+    project_id: Option<String>,
 }
 
 impl Default for HostAuditMeta {
@@ -910,6 +1166,8 @@ impl Default for HostAuditMeta {
             status: None,
             auth_record_removed: None,
             error_code: None,
+            workspace_id: None,
+            project_id: None,
         }
     }
 }
@@ -960,6 +1218,15 @@ impl crate::core::daemon::CoreDaemon {
             CoreRequest::RemoteHostConnect { host_id } => {
                 self.handle_remote_host_connect(request_id, authority, authz_decision, &host_id)
                     .await
+            }
+            CoreRequest::WorkspaceRegisterRemote { request } => {
+                self.handle_workspace_register_remote(
+                    request_id,
+                    authority,
+                    authz_decision,
+                    request,
+                )
+                .await
             }
             _ => Ok(remote_host_error(
                 "remote_host_unsupported",
@@ -1284,6 +1551,246 @@ impl crate::core::daemon::CoreDaemon {
         }
     }
 
+    async fn handle_workspace_register_remote(
+        &self,
+        request_id: &str,
+        authority: &RequestAuthorityContext,
+        authz_decision: &AuthorizationDecision,
+        dto: WorkspaceRegisterRemoteRequestDto,
+    ) -> Result<CoreResponse, AppError> {
+        let operation = "workspace.register_remote";
+        let host = match RemoteHostRef::parse(&dto.host_id) {
+            Ok(host) => host,
+            Err(_) => {
+                let meta = HostAuditMeta {
+                    error_code: Some("remote_host_invalid".to_string()),
+                    ..HostAuditMeta::default()
+                };
+                self.emit_remote_host_audit(
+                    authority,
+                    authz_decision,
+                    request_id,
+                    operation,
+                    error_outcome("remote_host_invalid"),
+                    &meta,
+                )
+                .await;
+                return Ok(remote_host_error(
+                    "remote_host_invalid",
+                    "invalid remote host id",
+                ));
+            }
+        };
+        let requested_root = match TargetRoot::new(dto.root) {
+            Ok(root) => root,
+            Err(error) => {
+                let mut meta = HostAuditMeta {
+                    host_id: host.as_str().to_string(),
+                    ..HostAuditMeta::default()
+                };
+                meta.error_code = Some("remote_workspace_root_invalid".to_string());
+                self.emit_remote_host_audit(
+                    authority,
+                    authz_decision,
+                    request_id,
+                    operation,
+                    error_outcome("remote_workspace_root_invalid"),
+                    &meta,
+                )
+                .await;
+                return Ok(remote_host_error(
+                    "remote_workspace_root_invalid",
+                    &error.to_string(),
+                ));
+            }
+        };
+        let mut meta = match self.remote_hosts.active_record_for(&host).await {
+            Ok(Some(record)) => HostAuditMeta::from_record(&record),
+            Ok(None) => {
+                let mut meta = HostAuditMeta {
+                    host_id: host.as_str().to_string(),
+                    ..HostAuditMeta::default()
+                };
+                meta.error_code = Some("remote_host_not_found".to_string());
+                self.emit_remote_host_audit(
+                    authority,
+                    authz_decision,
+                    request_id,
+                    operation,
+                    error_outcome("remote_host_not_found"),
+                    &meta,
+                )
+                .await;
+                return Ok(remote_host_error(
+                    "remote_host_not_found",
+                    "remote host not found",
+                ));
+            }
+            Err(error) => {
+                let (code, message) = supervisor_error(&error);
+                let mut meta = HostAuditMeta {
+                    host_id: host.as_str().to_string(),
+                    ..HostAuditMeta::default()
+                };
+                meta.error_code = Some(code.to_string());
+                self.emit_remote_host_audit(
+                    authority,
+                    authz_decision,
+                    request_id,
+                    operation,
+                    error_outcome(code),
+                    &meta,
+                )
+                .await;
+                return Ok(remote_host_error(code, &message));
+            }
+        };
+        let canonical_root = match self
+            .remote_hosts
+            .attach_workspace_root(&host, &requested_root)
+            .await
+        {
+            Ok(root) => root,
+            Err(error) => {
+                let (code, message) = workspace_attach_error(&error);
+                meta.error_code = Some(code.to_string());
+                self.emit_remote_host_audit(
+                    authority,
+                    authz_decision,
+                    request_id,
+                    operation,
+                    error_outcome(code),
+                    &meta,
+                )
+                .await;
+                return Ok(remote_host_error(code, &message));
+            }
+        };
+        let workspace = match self
+            .workspaces
+            .get_or_register_remote(host.clone(), canonical_root.clone())
+            .await
+        {
+            Ok(workspace) => workspace,
+            Err(error) => {
+                let (code, message) = remote_workspace_error(&error);
+                meta.error_code = Some(code.to_string());
+                self.emit_remote_host_audit(
+                    authority,
+                    authz_decision,
+                    request_id,
+                    operation,
+                    error_outcome(code),
+                    &meta,
+                )
+                .await;
+                return Ok(remote_host_error(code, &message));
+            }
+        };
+        meta.workspace_id = Some(workspace.id.as_str().to_string());
+        let Some(pool) = self.pool.clone() else {
+            let mut meta = meta;
+            meta.error_code = Some("project_catalog_unavailable".to_string());
+            self.emit_remote_host_audit(
+                authority,
+                authz_decision,
+                request_id,
+                operation,
+                error_outcome("project_catalog_unavailable"),
+                &meta,
+            )
+            .await;
+            return Ok(remote_host_error(
+                "project_catalog_unavailable",
+                "remote workspace registration requires a project catalog",
+            ));
+        };
+        let catalog = codegg_core::project_catalog::ProjectCatalog::new(pool);
+        let input = codegg_core::project_catalog::RegisterLocalProject {
+            display_name: workspace.display_name.clone(),
+            description: None,
+            tags: Vec::new(),
+            primary_repository_id: None,
+        };
+        let record = match catalog
+            .register_remote_project(
+                input,
+                &workspace.id,
+                &host,
+                &canonical_root,
+                "remote-registration",
+            )
+            .await
+        {
+            Ok(record) => record,
+            Err(error) => {
+                let (code, message) = project_catalog_remote_error(&error);
+                meta.error_code = Some(code.to_string());
+                self.emit_remote_host_audit(
+                    authority,
+                    authz_decision,
+                    request_id,
+                    operation,
+                    error_outcome(code),
+                    &meta,
+                )
+                .await;
+                return Ok(remote_host_error(code, &message));
+            }
+        };
+        let record = if record.is_archived() {
+            match catalog
+                .restore_project_for_panel(&record.project_id, "remote-registration")
+                .await
+            {
+                Ok(restored) => restored.project,
+                Err(error) => {
+                    let (code, message) = project_catalog_remote_error(&error);
+                    meta.error_code = Some(code.to_string());
+                    self.emit_remote_host_audit(
+                        authority,
+                        authz_decision,
+                        request_id,
+                        operation,
+                        error_outcome(code),
+                        &meta,
+                    )
+                    .await;
+                    return Ok(remote_host_error(code, &message));
+                }
+            }
+        } else {
+            record
+        };
+        let project = codegg_core::protocol_conversions::project_catalog_record_to_dto(&record);
+        meta.project_id = Some(project.project_id.clone());
+        self.emit_remote_host_audit(
+            authority,
+            authz_decision,
+            request_id,
+            operation,
+            "registered",
+            &meta,
+        )
+        .await;
+        self.event_log
+            .publish(
+                None,
+                None,
+                CoreEvent::ProjectRegistered {
+                    project_id: project.project_id.clone(),
+                    project: project.clone(),
+                },
+            )
+            .await;
+        let workspace_dto =
+            codegg_core::protocol_conversions::workspace_record_to_dto(&workspace, 0);
+        Ok(CoreResponse::WorkspaceRegisteredRemote {
+            workspace: workspace_dto,
+            project,
+        })
+    }
+
     async fn emit_remote_host_audit(
         &self,
         authority: &RequestAuthorityContext,
@@ -1319,6 +1826,12 @@ impl crate::core::daemon::CoreDaemon {
         if let Some(code) = &meta.error_code {
             audit = audit.with_metadata("error.code", code.clone());
         }
+        if let Some(workspace_id) = &meta.workspace_id {
+            audit = audit.with_metadata("workspace.id", workspace_id.clone());
+        }
+        if let Some(project_id) = &meta.project_id {
+            audit = audit.with_metadata("project.id", project_id.clone());
+        }
         self.audit_emitter().emit(audit).await;
     }
 }
@@ -1334,6 +1847,7 @@ mod tests {
     use codegg_core::audit::{AuditQueryFilter, AuditStore};
     use serde_json::Value;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+    use sqlx::Row;
 
     use crate::core::daemon::CoreDaemon;
     use crate::core::runtime_deps::CoreRuntimeDeps;
@@ -1424,6 +1938,8 @@ mod tests {
     struct FakeConnection {
         closed: watch::Sender<Option<RemoteFailureCode>>,
         shutdowns: AtomicU64,
+        attach_results: parking_lot::Mutex<VecDeque<Result<Value, NodeClientError>>>,
+        requests: parking_lot::Mutex<Vec<(String, Value)>>,
     }
 
     impl FakeConnection {
@@ -1432,6 +1948,8 @@ mod tests {
             Arc::new(Self {
                 closed,
                 shutdowns: AtomicU64::new(0),
+                attach_results: parking_lot::Mutex::new(VecDeque::new()),
+                requests: parking_lot::Mutex::new(Vec::new()),
             })
         }
 
@@ -1442,16 +1960,30 @@ mod tests {
         fn shutdowns(&self) -> u64 {
             self.shutdowns.load(Ordering::SeqCst)
         }
+
+        fn queue_attach(&self, result: Result<Value, NodeClientError>) {
+            self.attach_results.lock().push_back(result);
+        }
+
+        fn requests(&self) -> Vec<(String, Value)> {
+            self.requests.lock().clone()
+        }
     }
 
     #[async_trait]
     impl RemoteNodeConnection for FakeConnection {
         async fn request(
             &self,
-            _method: &str,
-            _params: Value,
+            method: &str,
+            params: Value,
             _timeout: Duration,
         ) -> Result<Value, NodeClientError> {
+            self.requests.lock().push((method.to_string(), params));
+            if method == "attach" {
+                if let Some(result) = self.attach_results.lock().pop_front() {
+                    return result;
+                }
+            }
             Err(NodeClientError::Closed(RemoteFailureCode::TransportFailure))
         }
 
@@ -1739,6 +2271,11 @@ mod tests {
             Duration::from_secs(2),
         ));
         daemon
+            .workspaces
+            .set_remote_host_gate(Some(Arc::new(SupervisorRemoteHostGate::new(Arc::clone(
+                &daemon.remote_hosts,
+            )))));
+        daemon
     }
 
     async fn send_request(
@@ -1869,6 +2406,23 @@ mod tests {
             error_outcome("remote_host_storage_failed"),
             "storage_failed"
         );
+        assert_eq!(error_outcome("remote_workspace_root_invalid"), "invalid");
+        assert_eq!(error_outcome("remote_host_disconnected"), "unavailable");
+        assert_eq!(error_outcome("remote_path_escape"), "unavailable");
+        assert_eq!(error_outcome("remote_workspace_root_unavailable"), "failed");
+        assert_eq!(
+            error_outcome("remote_workspace_attach_invalid_response"),
+            "invalid"
+        );
+        assert_eq!(error_outcome("remote_workspace_attach_failed"), "failed");
+        assert_eq!(error_outcome("remote_project_invalid"), "invalid");
+        assert_eq!(
+            error_outcome("remote_project_workspace_not_found"),
+            "not_found"
+        );
+        assert_eq!(error_outcome("remote_project_conflict"), "conflict");
+        assert_eq!(error_outcome("project_catalog_unavailable"), "unavailable");
+        assert_eq!(error_outcome("workspace_storage_failed"), "storage_failed");
         assert_eq!(error_outcome("some_other_code"), "failed");
     }
 
@@ -3062,6 +3616,17 @@ mod tests {
         )
         .await;
         assert_eq!(error_response(&list).0, "authorization_principal_inactive");
+        let register = send_request_for_client(
+            &daemon,
+            "req-denied-register",
+            register_remote_request("rh_123", "/srv/project"),
+            "remote-client",
+        )
+        .await;
+        assert_eq!(
+            error_response(&register).0,
+            "authorization_principal_inactive"
+        );
         let store = RemoteHostStore::new(pool);
         assert!(store.list_all().await.unwrap().is_empty());
         assert!(!RemoteCredentialStore::new(data_dir).path().exists());
@@ -3085,9 +3650,578 @@ mod tests {
             CoreRequest::RemoteHostConnect {
                 host_id: "rh_123".to_string(),
             },
+            CoreRequest::WorkspaceRegisterRemote {
+                request: WorkspaceRegisterRemoteRequestDto {
+                    host_id: "rh_123".to_string(),
+                    root: "/srv/project".to_string(),
+                },
+            },
         ] {
             let response = send_request(&daemon, "req-unavailable", request).await;
             assert_eq!(error_response(&response).0, "remote_hosts_unavailable");
         }
+    }
+
+    fn attach_result(canonical_root: &str) -> Value {
+        serde_json::to_value(AttachResult {
+            canonical_root: canonical_root.to_string(),
+            working_directory: canonical_root.to_string(),
+            tool_count: 3,
+            requested_isolation: codegg_node_protocol::IsolationProfile::ReadOnly,
+            obtained_isolation: codegg_node_protocol::IsolationFacts {
+                backend: "none".to_string(),
+                abi: None,
+                guarantees: Vec::new(),
+                limits: Vec::new(),
+            },
+        })
+        .expect("attach result serializes")
+    }
+
+    fn register_remote_request(host_id: &str, root: &str) -> CoreRequest {
+        CoreRequest::WorkspaceRegisterRemote {
+            request: WorkspaceRegisterRemoteRequestDto {
+                host_id: host_id.to_string(),
+                root: root.to_string(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn handler_registers_remote_workspace_and_project_after_node_attach() {
+        let pool = in_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let connection = FakeConnection::new();
+        connection.queue_attach(Ok(attach_result("/srv/project")));
+        connection.queue_attach(Ok(attach_result("/srv/project")));
+        let connector = FakeConnector::new([open(&connection)]);
+        let (sleeper, _) = RecordingSleeper::new();
+        let daemon = test_daemon(pool.clone(), &data_dir, connector, sleeper);
+        let added = send_request(
+            &daemon,
+            "req-remote-add",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("Build box", "builder.example.com", 22, Some("deploy"), None),
+            },
+        )
+        .await;
+        let host_id = match added {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        wait_until("the host to connect", || {
+            daemon.remote_hosts.status(&host_id) == RemoteHostStatus::Connected
+        })
+        .await;
+
+        let response = send_request(
+            &daemon,
+            "req-remote-register",
+            register_remote_request(&host_id, "/srv/project/"),
+        )
+        .await;
+        let (workspace, project) = match response {
+            CoreResponse::WorkspaceRegisteredRemote { workspace, project } => (workspace, project),
+            other => panic!("expected remote registration, got {other:?}"),
+        };
+        assert_eq!(workspace.target_kind, "ssh");
+        assert_eq!(workspace.remote_host_id.as_deref(), Some(host_id.as_str()));
+        assert_eq!(workspace.remote_root.as_deref(), Some("/srv/project"));
+        assert_eq!(workspace.canonical_root, "");
+        assert_eq!(workspace.display_name, "project");
+        assert_eq!(project.registration_source, "remote-registration");
+        assert_eq!(project.lifecycle, "active");
+
+        let attach_calls: Vec<Value> = connection
+            .requests()
+            .into_iter()
+            .filter(|(method, _)| method == "attach")
+            .map(|(_, params)| params)
+            .collect();
+        assert_eq!(attach_calls.len(), 1);
+        assert_eq!(attach_calls[0]["root"], "/srv/project/");
+
+        let row =
+            sqlx::query("SELECT target_kind, host_ref, canonical_root FROM workspace WHERE id = ?")
+                .bind(&workspace.workspace_id)
+                .fetch_one(&pool)
+                .await
+                .expect("workspace row");
+        assert_eq!(row.get::<String, _>("target_kind"), "ssh");
+        assert_eq!(row.get::<String, _>("host_ref"), host_id);
+        assert_eq!(row.get::<String, _>("canonical_root"), "/srv/project");
+
+        let locator = sqlx::query(
+            "SELECT locator_kind, canonical_root, ssh_host, ssh_path FROM project_locator WHERE project_id = ?",
+        )
+        .bind(&project.project_id)
+        .fetch_one(&pool)
+        .await
+        .expect("project locator row");
+        assert_eq!(locator.get::<String, _>("locator_kind"), "ssh");
+        assert_eq!(locator.get::<Option<String>, _>("canonical_root"), None);
+        assert_eq!(locator.get::<String, _>("ssh_host"), host_id);
+        assert_eq!(locator.get::<String, _>("ssh_path"), "/srv/project");
+
+        let again = send_request(
+            &daemon,
+            "req-remote-register-again",
+            register_remote_request(&host_id, "/srv/project"),
+        )
+        .await;
+        let (again_workspace, again_project) = match again {
+            CoreResponse::WorkspaceRegisteredRemote { workspace, project } => (workspace, project),
+            other => panic!("expected remote registration, got {other:?}"),
+        };
+        assert_eq!(again_workspace.workspace_id, workspace.workspace_id);
+        assert_eq!(again_project.project_id, project.project_id);
+        let workspace_count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let project_count: i64 = sqlx::query_scalar("SELECT count(*) FROM logical_project")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((workspace_count, project_count), (1, 1));
+
+        let page = AuditStore::new(pool)
+            .query(&AuditQueryFilter::new(None))
+            .await
+            .expect("query audit rows");
+        let registration = page
+            .events
+            .iter()
+            .find(|event| {
+                event.correlation_id == "req-remote-register"
+                    && event.metadata.get("host.operation").map(String::as_str)
+                        == Some("workspace.register_remote")
+            })
+            .expect("registration audit row");
+        assert_eq!(
+            registration
+                .metadata
+                .get("host.outcome")
+                .map(String::as_str),
+            Some("registered")
+        );
+        assert_eq!(
+            registration.metadata.get("host.id").map(String::as_str),
+            Some(host_id.as_str())
+        );
+        assert_eq!(
+            registration
+                .metadata
+                .get("workspace.id")
+                .map(String::as_str),
+            Some(workspace.workspace_id.as_str())
+        );
+        assert_eq!(
+            registration.metadata.get("project.id").map(String::as_str),
+            Some(project.project_id.as_str())
+        );
+        daemon.remote_hosts.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn remote_registration_refuses_unknown_invalid_root_disconnected_and_tombstoned() {
+        let pool = in_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let connector = FakeConnector::new(Vec::<Step>::new());
+        let (sleeper, _) = RecordingSleeper::new();
+        let daemon = test_daemon(pool.clone(), &data_dir, connector, sleeper);
+        let unknown = send_request(
+            &daemon,
+            "req-unknown",
+            register_remote_request("rh_unknownhost", "/srv/project"),
+        )
+        .await;
+        assert_eq!(error_response(&unknown).0, "remote_host_not_found");
+        let invalid = send_request(
+            &daemon,
+            "req-invalid-host",
+            register_remote_request("not a host id", "/srv/project"),
+        )
+        .await;
+        assert_eq!(error_response(&invalid).0, "remote_host_invalid");
+
+        let added = send_request(
+            &daemon,
+            "req-add",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("Build box", "builder.example.com", 22, None, None),
+            },
+        )
+        .await;
+        let host_id = match added {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        let bad_root = send_request(
+            &daemon,
+            "req-bad-root",
+            register_remote_request(&host_id, "relative/root"),
+        )
+        .await;
+        assert_eq!(error_response(&bad_root).0, "remote_workspace_root_invalid");
+        let disconnected = send_request(
+            &daemon,
+            "req-disconnected",
+            register_remote_request(&host_id, "/srv/project"),
+        )
+        .await;
+        assert_eq!(error_response(&disconnected).0, "remote_host_disconnected");
+
+        let workspace_count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let project_count: i64 = sqlx::query_scalar("SELECT count(*) FROM logical_project")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((workspace_count, project_count), (0, 0));
+
+        let tombstoned = send_request(
+            &daemon,
+            "req-delete",
+            CoreRequest::RemoteHostDelete {
+                host_id: host_id.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(tombstoned, CoreResponse::RemoteHostDeleted { .. }));
+        let gone = send_request(
+            &daemon,
+            "req-tombstoned",
+            register_remote_request(&host_id, "/srv/project"),
+        )
+        .await;
+        assert_eq!(error_response(&gone).0, "remote_host_not_found");
+
+        let page = AuditStore::new(pool)
+            .query(&AuditQueryFilter::new(None))
+            .await
+            .expect("query audit rows");
+        let observed: Vec<(&str, &str)> = page
+            .events
+            .iter()
+            .filter(|event| {
+                event.metadata.get("host.operation").map(String::as_str)
+                    == Some("workspace.register_remote")
+            })
+            .map(|event| {
+                (
+                    event
+                        .metadata
+                        .get("host.outcome")
+                        .map(String::as_str)
+                        .unwrap_or("missing"),
+                    event
+                        .metadata
+                        .get("error.code")
+                        .map(String::as_str)
+                        .unwrap_or("none"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("not_found", "remote_host_not_found"),
+                ("invalid", "remote_host_invalid"),
+                ("invalid", "remote_workspace_root_invalid"),
+                ("unavailable", "remote_host_disconnected"),
+                ("not_found", "remote_host_not_found"),
+            ]
+        );
+        daemon.remote_hosts.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn remote_registration_maps_node_attach_refusals_and_invalid_responses() {
+        let pool = in_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let connection = FakeConnection::new();
+        let connector = FakeConnector::new([open(&connection)]);
+        let (sleeper, _) = RecordingSleeper::new();
+        let daemon = test_daemon(pool.clone(), &data_dir, connector, sleeper);
+        let added = send_request(
+            &daemon,
+            "req-add",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("Build box", "builder.example.com", 22, None, None),
+            },
+        )
+        .await;
+        let host_id = match added {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        wait_until("the host to connect", || {
+            daemon.remote_hosts.status(&host_id) == RemoteHostStatus::Connected
+        })
+        .await;
+        connection.queue_attach(Err(NodeClientError::Node(
+            codegg_node_protocol::NodeError::new(ErrorClass::PathEscape, "escape"),
+        )));
+        let escape = send_request(
+            &daemon,
+            "req-escape",
+            register_remote_request(&host_id, "/srv/../etc"),
+        )
+        .await;
+        assert_eq!(error_response(&escape).0, "remote_path_escape");
+        connection.queue_attach(Err(NodeClientError::Node(
+            codegg_node_protocol::NodeError::new(ErrorClass::WorkspaceUnavailable, "missing"),
+        )));
+        let unavailable = send_request(
+            &daemon,
+            "req-unavailable",
+            register_remote_request(&host_id, "/srv/missing"),
+        )
+        .await;
+        assert_eq!(
+            error_response(&unavailable).0,
+            "remote_workspace_root_unavailable"
+        );
+        connection.queue_attach(Err(NodeClientError::Timeout));
+        let timeout = send_request(
+            &daemon,
+            "req-timeout",
+            register_remote_request(&host_id, "/srv/slow"),
+        )
+        .await;
+        assert_eq!(error_response(&timeout).0, "remote_workspace_attach_failed");
+        connection.queue_attach(Ok(serde_json::json!({ "canonical_root": "/srv/project" })));
+        let malformed = send_request(
+            &daemon,
+            "req-malformed",
+            register_remote_request(&host_id, "/srv/project"),
+        )
+        .await;
+        assert_eq!(
+            error_response(&malformed).0,
+            "remote_workspace_attach_invalid_response"
+        );
+        connection.queue_attach(Ok(attach_result("relative/root")));
+        let non_absolute = send_request(
+            &daemon,
+            "req-non-absolute",
+            register_remote_request(&host_id, "/srv/project"),
+        )
+        .await;
+        assert_eq!(
+            error_response(&non_absolute).0,
+            "remote_workspace_attach_invalid_response"
+        );
+
+        let workspace_count: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let project_count: i64 = sqlx::query_scalar("SELECT count(*) FROM logical_project")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((workspace_count, project_count), (0, 0));
+
+        let page = AuditStore::new(pool)
+            .query(&AuditQueryFilter::new(None))
+            .await
+            .expect("query audit rows");
+        let observed: Vec<(&str, &str)> = page
+            .events
+            .iter()
+            .filter(|event| {
+                event.metadata.get("host.operation").map(String::as_str)
+                    == Some("workspace.register_remote")
+            })
+            .map(|event| {
+                (
+                    event
+                        .metadata
+                        .get("host.outcome")
+                        .map(String::as_str)
+                        .unwrap_or("missing"),
+                    event
+                        .metadata
+                        .get("error.code")
+                        .map(String::as_str)
+                        .unwrap_or("none"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                ("unavailable", "remote_path_escape"),
+                ("failed", "remote_workspace_root_unavailable"),
+                ("failed", "remote_workspace_attach_failed"),
+                ("invalid", "remote_workspace_attach_invalid_response"),
+                ("invalid", "remote_workspace_attach_invalid_response"),
+            ]
+        );
+        daemon.remote_hosts.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn same_remote_root_on_two_hosts_registers_two_workspaces_and_survives_host_delete() {
+        let pool = in_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let first = FakeConnection::new();
+        first.queue_attach(Ok(attach_result("/srv/project")));
+        let second = FakeConnection::new();
+        second.queue_attach(Ok(attach_result("/srv/project")));
+        let revived = FakeConnection::new();
+        revived.queue_attach(Ok(attach_result("/srv/project")));
+        let connector = FakeConnector::new([open(&first), open(&second), open(&revived)]);
+        let (sleeper, _) = RecordingSleeper::new();
+        let daemon = test_daemon(pool.clone(), &data_dir, connector, sleeper);
+        let first_host = match send_request(
+            &daemon,
+            "req-add-first",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("First box", "first.example.com", 22, None, None),
+            },
+        )
+        .await
+        {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        let second_host = match send_request(
+            &daemon,
+            "req-add-second",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("Second box", "second.example.com", 22, None, None),
+            },
+        )
+        .await
+        {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        wait_until("both hosts to connect", || {
+            daemon.remote_hosts.status(&first_host) == RemoteHostStatus::Connected
+                && daemon.remote_hosts.status(&second_host) == RemoteHostStatus::Connected
+        })
+        .await;
+        let first_registration = send_request(
+            &daemon,
+            "req-register-first",
+            register_remote_request(&first_host, "/srv/project"),
+        )
+        .await;
+        let (first_workspace, first_project) = match first_registration {
+            CoreResponse::WorkspaceRegisteredRemote { workspace, project } => (workspace, project),
+            other => panic!("expected remote registration, got {other:?}"),
+        };
+        let second_registration = send_request(
+            &daemon,
+            "req-register-second",
+            register_remote_request(&second_host, "/srv/project"),
+        )
+        .await;
+        let (second_workspace, second_project) = match second_registration {
+            CoreResponse::WorkspaceRegisteredRemote { workspace, project } => (workspace, project),
+            other => panic!("expected remote registration, got {other:?}"),
+        };
+        assert_ne!(first_workspace.workspace_id, second_workspace.workspace_id);
+        assert_ne!(first_project.project_id, second_project.project_id);
+        assert_eq!(
+            first_workspace.remote_host_id.as_deref(),
+            Some(first_host.as_str())
+        );
+        assert_eq!(
+            second_workspace.remote_host_id.as_deref(),
+            Some(second_host.as_str())
+        );
+        assert_eq!(first_workspace.remote_root.as_deref(), Some("/srv/project"));
+        assert_eq!(
+            second_workspace.remote_root.as_deref(),
+            Some("/srv/project")
+        );
+
+        let deleted = send_request(
+            &daemon,
+            "req-delete-first-host",
+            CoreRequest::RemoteHostDelete {
+                host_id: first_host.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(deleted, CoreResponse::RemoteHostDeleted { .. }));
+        let catalog = codegg_core::project_catalog::ProjectCatalog::new(pool.clone());
+        let still_bound = catalog
+            .list_workspaces_for_project(
+                &codegg_core::identity::ProjectId::parse(&first_project.project_id).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(still_bound.len(), 1);
+        assert!(matches!(
+            &still_bound[0].target,
+            codegg_core::workspace::WorkspaceTarget::Ssh { host, root }
+                if host.as_str() == first_host && root.as_str() == "/srv/project"
+        ));
+        let archived: Option<i64> =
+            sqlx::query_scalar("SELECT time_archived FROM workspace WHERE id = ?")
+                .bind(&first_workspace.workspace_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(archived, None);
+        let project_archived: Option<i64> =
+            sqlx::query_scalar("SELECT archived_at FROM logical_project WHERE id = ?")
+                .bind(&first_project.project_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(project_archived, None);
+
+        let restored_host = match send_request(
+            &daemon,
+            "req-readd-first",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("First box", "first.example.com", 22, None, None),
+            },
+        )
+        .await
+        {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a revived remote host summary, got {other:?}"),
+        };
+        assert_eq!(restored_host, first_host);
+        wait_until("the revived host to reconnect", || {
+            daemon.remote_hosts.status(&first_host) == RemoteHostStatus::Connected
+        })
+        .await;
+        let re_registered = send_request(
+            &daemon,
+            "req-reregister-first",
+            register_remote_request(&first_host, "/srv/project"),
+        )
+        .await;
+        let (re_workspace, re_project) = match re_registered {
+            CoreResponse::WorkspaceRegisteredRemote { workspace, project } => (workspace, project),
+            other => panic!("expected remote registration after revive, got {other:?}"),
+        };
+        assert_eq!(re_workspace.workspace_id, first_workspace.workspace_id);
+        assert_eq!(re_project.project_id, first_project.project_id);
+        let workspace_total: i64 = sqlx::query_scalar("SELECT count(*) FROM workspace")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let project_total: i64 = sqlx::query_scalar("SELECT count(*) FROM logical_project")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((workspace_total, project_total), (2, 2));
+        daemon.remote_hosts.shutdown().await;
     }
 }

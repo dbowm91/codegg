@@ -92,11 +92,19 @@ pub async fn list_workspaces(
         .map_err(|e| context_error("project_context_unavailable", e.to_string()))?;
     let workspaces = summaries
         .into_iter()
-        .map(|workspace| WorkspaceInfo {
-            id: workspace.workspace_id.to_string(),
-            name: workspace.display_name,
-            is_worktree: crate::worktree::is_git_file(&workspace.canonical_root.join(".git")),
-            path: workspace.canonical_root.to_string_lossy().into_owned(),
+        .map(|workspace| {
+            let is_local = workspace.target.is_local();
+            WorkspaceInfo {
+                id: workspace.workspace_id.to_string(),
+                name: workspace.display_name,
+                is_worktree: is_local
+                    && crate::worktree::is_git_file(&workspace.canonical_root.join(".git")),
+                path: if is_local {
+                    workspace.canonical_root.to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                },
+            }
         })
         .collect();
     Ok(Json(WorkspaceListResponse { workspaces }))

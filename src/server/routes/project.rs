@@ -127,7 +127,8 @@ pub async fn get_project(
                 .list_workspaces_for_project(&project.project_id)
                 .await
                 .map_err(|e| context_error("project_context_unavailable", e.to_string()))?
-                .first()
+                .iter()
+                .find(|workspace| workspace.target.is_local())
                 .map(|workspace| workspace.canonical_root.clone())
                 .unwrap_or_default()
         };
@@ -181,7 +182,8 @@ pub async fn list_projects(
             .await
             .map_err(|e| context_error("project_context_unavailable", e.to_string()))?;
         let path = workspaces
-            .first()
+            .iter()
+            .find(|workspace| workspace.target.is_local())
             .map(|workspace| workspace.canonical_root.clone())
             .unwrap_or_default();
         let session_count = catalog
@@ -248,7 +250,8 @@ async fn project_lifecycle(
         .list_workspaces_for_project(&project.project_id)
         .await
         .map_err(|e| context_error("project_context_unavailable", e.to_string()))?
-        .first()
+        .iter()
+        .find(|workspace| workspace.target.is_local())
         .map(|workspace| workspace.canonical_root.clone())
         .unwrap_or_default();
     let session_count = catalog
@@ -436,7 +439,8 @@ pub async fn update_project(
             },
             previous_display_name: current.display_name.clone(),
             previous_root: old_workspaces
-                .first()
+                .iter()
+                .find(|w| w.target.is_local())
                 .map(|w| w.canonical_root.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         };
@@ -446,7 +450,8 @@ pub async fn update_project(
     }
     let provenance = codegg_core::authorization::audit_provenance(&decision);
     let old_root = old_workspaces
-        .first()
+        .iter()
+        .find(|w| w.target.is_local())
         .map(|w| w.canonical_root.to_string_lossy().into_owned())
         .unwrap_or_default();
     let audit = codegg_core::audit::AuditEventBuilder::new(

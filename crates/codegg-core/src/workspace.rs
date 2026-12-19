@@ -115,6 +115,12 @@ impl<'de> Deserialize<'de> for RemoteHostRef {
     }
 }
 
+impl std::fmt::Display for RemoteHostRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 pub const MAX_TARGET_ROOT_LENGTH: usize = 4096;
 
 /// An absolute remote root represented only as validated text. It deliberately
@@ -283,6 +289,26 @@ pub enum PathPolicyError {
     TargetPathTooLong,
 }
 
+/// Live state of a remote host as seen by the workspace registry's host gate.
+///
+/// The gate distinguishes a host that is not registered (or is tombstoned)
+/// from an active host that is not currently connected. Both refuse remote
+/// workspace registration, but with different typed errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteWorkspaceHostState {
+    Active,
+    Disconnected,
+    NotFound,
+}
+
+/// Daemon-owned authority answering whether a remote host is active and
+/// connected. `WorkspaceRegistry` holds this gate behind a replaceable slot so
+/// the daemon can install the live supervisor and tests can swap it.
+#[async_trait::async_trait]
+pub trait RemoteWorkspaceHostGate: Send + Sync {
+    async fn host_state(&self, host: &RemoteHostRef) -> RemoteWorkspaceHostState;
+}
+
 /// Errors produced by [`WorkspaceRegistry`] operations.
 #[derive(Debug, Error)]
 pub enum WorkspaceError {
@@ -300,8 +326,20 @@ pub enum WorkspaceError {
     #[error("storage failure: {0}")]
     Storage(#[from] StorageError),
 
-    #[error("remote workspace registration is unavailable")]
-    RemoteWorkspaceUnavailable,
+    #[error("remote host '{0}' is not registered")]
+    RemoteHostNotFound(RemoteHostRef),
+
+    #[error("remote host '{0}' is not connected")]
+    RemoteHostDisconnected(RemoteHostRef),
+
+    #[error("remote host operations are unavailable for '{0}'")]
+    RemoteHostUnavailable(RemoteHostRef),
+
+    #[error("the remote host could not attach the requested workspace root")]
+    RemoteWorkspaceRootUnavailable,
+
+    #[error("the node refused the remote target path as an escape")]
+    RemoteTargetPathEscape,
 
     #[error("remote workspace operations cannot use local filesystem paths")]
     RemotePathUnavailable,
@@ -323,6 +361,13 @@ pub trait WorkspaceStore: Send + Sync {
     async fn load_by_canonical_root(
         &self,
         canonical_root: &Path,
+    ) -> Result<Option<WorkspaceRecord>, WorkspaceError>;
+    /// Target-qualified lookup for a remote workspace. Remote roots are
+    /// validated text, never local filesystem paths.
+    async fn load_by_target(
+        &self,
+        host: &RemoteHostRef,
+        root: &TargetRoot,
     ) -> Result<Option<WorkspaceRecord>, WorkspaceError>;
     async fn list(&self, include_archived: bool) -> Result<Vec<WorkspaceRecord>, WorkspaceError>;
     async fn archive(&self, id: &str) -> Result<(), WorkspaceError>;
@@ -495,6 +540,23 @@ impl WorkspaceStore for SqliteWorkspaceStore {
         row.map(workspace_record_from_row).transpose()
     }
 
+    async fn load_by_target(
+        &self,
+        host: &RemoteHostRef,
+        root: &TargetRoot,
+    ) -> Result<Option<WorkspaceRecord>, WorkspaceError> {
+        let row = sqlx::query(
+            "SELECT id, target_kind, host_ref, canonical_root, display_name, time_created, time_last_opened, time_archived FROM workspace WHERE target_kind = 'ssh' AND host_ref = ? AND canonical_root = ?",
+        )
+        .bind(host.as_str())
+        .bind(root.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| WorkspaceError::Storage(StorageError::Database(e.to_string())))?;
+
+        row.map(workspace_record_from_row).transpose()
+    }
+
     async fn list(&self, include_archived: bool) -> Result<Vec<WorkspaceRecord>, WorkspaceError> {
         let rows = if include_archived {
             sqlx::query(
@@ -576,6 +638,24 @@ impl WorkspaceStore for InMemoryWorkspaceStore {
             .cloned())
     }
 
+    async fn load_by_target(
+        &self,
+        host: &RemoteHostRef,
+        root: &TargetRoot,
+    ) -> Result<Option<WorkspaceRecord>, WorkspaceError> {
+        let guard = self.inner.lock().await;
+        Ok(guard
+            .iter()
+            .find(|record| {
+                matches!(
+                    &record.target,
+                    WorkspaceTarget::Ssh { host: record_host, root: record_root }
+                        if record_host == host && record_root == root
+                )
+            })
+            .cloned())
+    }
+
     async fn list(&self, include_archived: bool) -> Result<Vec<WorkspaceRecord>, WorkspaceError> {
         let guard = self.inner.lock().await;
         Ok(guard
@@ -620,7 +700,15 @@ impl WorkspaceStore for InMemoryWorkspaceStore {
 pub struct WorkspaceRegistry {
     store: Arc<dyn WorkspaceStore>,
     by_id: DashMap<String, Arc<WorkspaceRecord>>,
+    /// Local-only canonical root index.
     by_root: DashMap<PathBuf, WorkspaceId>,
+    /// Target-qualified remote index. Keyed by stable host id plus the
+    /// node-canonicalized remote root text; it never contains a local path.
+    by_target: DashMap<(RemoteHostRef, TargetRoot), WorkspaceId>,
+    /// Replaceable daemon host gate (active/disconnected/not found). The
+    /// daemon installs it after constructing the remote host supervisor;
+    /// tests that swap `remote_hosts` re-install it.
+    host_gate: parking_lot::RwLock<Option<Arc<dyn RemoteWorkspaceHostGate>>>,
     /// Serializes the check-then-insert registration slow path so two
     /// concurrent first-time registrations of the same canonical root
     /// cannot mint distinct IDs and leave inconsistent index maps.
@@ -636,16 +724,25 @@ impl WorkspaceRegistry {
             store,
             by_id: DashMap::new(),
             by_root: DashMap::new(),
+            by_target: DashMap::new(),
+            host_gate: parking_lot::RwLock::new(None),
             register_lock: Mutex::new(()),
         });
         for record in records {
             registry
                 .by_id
                 .insert(record.id.as_str().to_string(), Arc::new(record.clone()));
-            if record.target.is_local() {
-                registry
-                    .by_root
-                    .insert(record.canonical_root.clone(), record.id.clone());
+            match &record.target {
+                WorkspaceTarget::Local => {
+                    registry
+                        .by_root
+                        .insert(record.canonical_root.clone(), record.id.clone());
+                }
+                WorkspaceTarget::Ssh { host, root } => {
+                    registry
+                        .by_target
+                        .insert((host.clone(), root.clone()), record.id.clone());
+                }
             }
         }
         Ok(registry)
@@ -661,6 +758,8 @@ impl WorkspaceRegistry {
             store,
             by_id: DashMap::new(),
             by_root: DashMap::new(),
+            by_target: DashMap::new(),
+            host_gate: parking_lot::RwLock::new(None),
             register_lock: Mutex::new(()),
         })
     }
@@ -673,8 +772,17 @@ impl WorkspaceRegistry {
             if !self.by_id.contains_key(&id_str) {
                 self.by_id.insert(id_str, Arc::new(record.clone()));
             }
-            if record.target.is_local() && !self.by_root.contains_key(&canon) {
-                self.by_root.insert(canon, record.id.clone());
+            match &record.target {
+                WorkspaceTarget::Local if !self.by_root.contains_key(&canon) => {
+                    self.by_root.insert(canon, record.id.clone());
+                }
+                WorkspaceTarget::Ssh { host, root } => {
+                    let key = (host.clone(), root.clone());
+                    if !self.by_target.contains_key(&key) {
+                        self.by_target.insert(key, record.id.clone());
+                    }
+                }
+                WorkspaceTarget::Local => {}
             }
         }
         Ok(())
@@ -748,16 +856,93 @@ impl WorkspaceRegistry {
         Ok(arc)
     }
 
-    /// Remote registration remains deliberately unavailable until a later
-    /// milestone adds an authenticated request and host-side canonicalization.
-    /// The typed sibling exists so callers cannot route a remote root through
-    /// the local filesystem canonicalizer.
+    /// Install or replace the daemon-owned live host gate. The daemon
+    /// installs it once its remote host supervisor exists; tests that
+    /// replace `remote_hosts` re-install the gate for the new supervisor.
+    pub fn set_remote_host_gate(&self, gate: Option<Arc<dyn RemoteWorkspaceHostGate>>) {
+        *self.host_gate.write() = gate;
+    }
+
+    /// Register a host-canonicalized remote root under a stable host id.
+    ///
+    /// The host gate must confirm the host is active and connected. A host
+    /// that is unknown or tombstoned is refused distinctly from an active
+    /// host that is merely disconnected. The root is already validated
+    /// text and never enters the local filesystem canonicalizer.
     pub async fn get_or_register_remote(
         &self,
-        _host: RemoteHostRef,
-        _root: TargetRoot,
+        host: RemoteHostRef,
+        root: TargetRoot,
     ) -> Result<Arc<WorkspaceRecord>, WorkspaceError> {
-        Err(WorkspaceError::RemoteWorkspaceUnavailable)
+        let gate = self.host_gate.read().clone();
+        let Some(gate) = gate else {
+            return Err(WorkspaceError::RemoteHostUnavailable(host));
+        };
+        match gate.host_state(&host).await {
+            RemoteWorkspaceHostState::Active => {}
+            RemoteWorkspaceHostState::Disconnected => {
+                return Err(WorkspaceError::RemoteHostDisconnected(host));
+            }
+            RemoteWorkspaceHostState::NotFound => {
+                return Err(WorkspaceError::RemoteHostNotFound(host));
+            }
+        }
+
+        let target_key = (host.clone(), root.clone());
+        if let Some(existing_id) = self
+            .by_target
+            .get(&target_key)
+            .map(|entry| entry.value().clone())
+        {
+            if let Err(error) = self.store.touch_last_opened(existing_id.as_str()).await {
+                tracing::warn!(error = %error, workspace_id = %existing_id, "remote workspace last-opened touch failed");
+            }
+            if let Some(cached) = self.by_id.get(existing_id.as_str()) {
+                return Ok(cached.clone());
+            }
+        }
+
+        let _registration = self.register_lock.lock().await;
+        if let Some(existing_id) = self
+            .by_target
+            .get(&target_key)
+            .map(|entry| entry.value().clone())
+        {
+            drop(_registration);
+            if let Err(error) = self.store.touch_last_opened(existing_id.as_str()).await {
+                tracing::warn!(error = %error, workspace_id = %existing_id, "remote workspace last-opened touch failed");
+            }
+            if let Some(cached) = self.by_id.get(existing_id.as_str()) {
+                return Ok(cached.clone());
+            }
+        }
+        if let Some(record) = self.store.load_by_target(&host, &root).await? {
+            let id = record.id.clone();
+            let arc = Arc::new(record);
+            self.by_id.insert(id.as_str().to_string(), arc.clone());
+            self.by_target.insert(target_key, id);
+            return Ok(arc);
+        }
+
+        let now = Utc::now();
+        let record = WorkspaceRecord {
+            id: WorkspaceId::new(),
+            target: WorkspaceTarget::Ssh {
+                host: host.clone(),
+                root: root.clone(),
+            },
+            canonical_root: PathBuf::new(),
+            display_name: remote_workspace_display_name(&root),
+            created_at: now,
+            last_opened_at: now,
+            archived_at: None,
+        };
+        self.store.upsert(&record).await?;
+        let id = record.id.clone();
+        let arc = Arc::new(record);
+        self.by_id.insert(id.as_str().to_string(), arc.clone());
+        self.by_target.insert(target_key, id);
+        Ok(arc)
     }
 
     pub async fn resolve(&self, id: &WorkspaceId) -> Option<Arc<WorkspaceRecord>> {
@@ -816,16 +1001,38 @@ impl WorkspaceRegistry {
     pub async fn upsert_test_record(&self, record: Arc<WorkspaceRecord>) {
         let id_str = record.id.as_str().to_string();
         let canon = record.canonical_root.clone();
-        let is_local = record.target.is_local();
+        let target = record.target.clone();
         let owned: WorkspaceRecord = (*record).clone();
         if let Err(e) = self.store.upsert(&owned).await {
             tracing::warn!(error = %e, "failed to upsert test workspace record");
         }
         self.by_id.insert(id_str, record);
-        if is_local {
-            self.by_root.insert(canon, owned.id);
+        match target {
+            WorkspaceTarget::Local => {
+                self.by_root.insert(canon, owned.id);
+            }
+            WorkspaceTarget::Ssh { host, root } => {
+                self.by_target.insert((host, root), owned.id);
+            }
         }
     }
+}
+
+/// Display name for a remote workspace root: the final path component, or
+/// the root itself when it has none. This is display text only; the root's
+/// identity remains `(host, root)`.
+fn remote_workspace_display_name(root: &TargetRoot) -> String {
+    let trimmed = root.as_str().trim_end_matches('/');
+    let name = trimmed
+        .rsplit('/')
+        .next()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| root.as_str());
+    let mut end = name.len().min(255);
+    while end > 0 && !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    name[..end].to_string()
 }
 
 /// Canonicalize a workspace root path for registration.
@@ -1424,21 +1631,104 @@ mod tests {
         assert_eq!(remote.remote_parts().unwrap().1.as_str(), "/srv/project");
     }
 
+    struct StaticHostGate(RemoteWorkspaceHostState);
+
+    #[async_trait::async_trait]
+    impl RemoteWorkspaceHostGate for StaticHostGate {
+        async fn host_state(&self, _host: &RemoteHostRef) -> RemoteWorkspaceHostState {
+            self.0
+        }
+    }
+
+    fn host_a() -> RemoteHostRef {
+        RemoteHostRef::parse("host-a").unwrap()
+    }
+
+    fn host_b() -> RemoteHostRef {
+        RemoteHostRef::parse("host-b").unwrap()
+    }
+
+    fn srv_root() -> TargetRoot {
+        TargetRoot::new("/srv/project").unwrap()
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    async fn remote_registration_refuses_without_creating_a_workspace() {
+    async fn remote_registration_without_gate_refuses_and_creates_nothing() {
         let store = Arc::new(InMemoryWorkspaceStore::new());
         let registry = WorkspaceRegistry::load(store).await.unwrap();
-        let result = registry
-            .get_or_register_remote(
-                RemoteHostRef::parse("host-a").unwrap(),
-                TargetRoot::new("/srv/project").unwrap(),
-            )
-            .await;
+        let result = registry.get_or_register_remote(host_a(), srv_root()).await;
         assert!(matches!(
             result,
-            Err(WorkspaceError::RemoteWorkspaceUnavailable)
+            Err(WorkspaceError::RemoteHostUnavailable(host)) if host == host_a()
         ));
         assert!(registry.list(true).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_registration_distinguishes_unknown_and_disconnected_hosts() {
+        let store = Arc::new(InMemoryWorkspaceStore::new());
+        let registry = WorkspaceRegistry::load(store).await.unwrap();
+        registry.set_remote_host_gate(Some(Arc::new(StaticHostGate(
+            RemoteWorkspaceHostState::NotFound,
+        ))));
+        let missing = registry.get_or_register_remote(host_a(), srv_root()).await;
+        assert!(matches!(
+            missing,
+            Err(WorkspaceError::RemoteHostNotFound(host)) if host == host_a()
+        ));
+        registry.set_remote_host_gate(Some(Arc::new(StaticHostGate(
+            RemoteWorkspaceHostState::Disconnected,
+        ))));
+        let offline = registry.get_or_register_remote(host_a(), srv_root()).await;
+        assert!(matches!(
+            offline,
+            Err(WorkspaceError::RemoteHostDisconnected(host)) if host == host_a()
+        ));
+        assert!(registry.list(true).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_registration_is_target_scoped_idempotent_and_hydrates() {
+        let store: Arc<dyn WorkspaceStore> = Arc::new(InMemoryWorkspaceStore::new());
+        let registry = WorkspaceRegistry::load(Arc::clone(&store)).await.unwrap();
+        registry.set_remote_host_gate(Some(Arc::new(StaticHostGate(
+            RemoteWorkspaceHostState::Active,
+        ))));
+        let first = registry
+            .get_or_register_remote(host_a(), srv_root())
+            .await
+            .unwrap();
+        assert!(first.target.remote_parts().is_some());
+        assert!(first.canonical_root.as_os_str().is_empty());
+        assert_eq!(first.display_name, "project");
+        let again = registry
+            .get_or_register_remote(host_a(), srv_root())
+            .await
+            .unwrap();
+        assert_eq!(first.id, again.id);
+        let other_host = registry
+            .get_or_register_remote(host_b(), srv_root())
+            .await
+            .unwrap();
+        assert_ne!(first.id, other_host.id);
+        assert_eq!(registry.list(true).await.unwrap().len(), 2);
+        let stored = store
+            .load_by_target(&host_a(), &srv_root())
+            .await
+            .unwrap()
+            .expect("remote workspace is persisted by target");
+        assert_eq!(stored.id, first.id);
+
+        let reloaded = WorkspaceRegistry::load(Arc::clone(&store)).await.unwrap();
+        let resolved = reloaded.resolve(&first.id).await.unwrap();
+        assert_eq!(
+            resolved
+                .target
+                .remote_parts()
+                .map(|(h, r)| (h.as_str(), r.as_str())),
+            Some(("host-a", "/srv/project"))
+        );
+        assert!(resolved.canonical_root.as_os_str().is_empty());
     }
 
     #[tokio::test(flavor = "current_thread")]
