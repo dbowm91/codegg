@@ -965,6 +965,7 @@ mod tests {
     use tokio::sync::mpsc;
 
     use crate::app::state::dialog::PendingReposAction;
+    use crate::app::TuiMsg;
     use crate::input::{InputAction, InputMode};
 
     enum StubReply {
@@ -1754,5 +1755,28 @@ mod tests {
             )),
         );
         assert!(app.dialog_state.pending_repos_action.is_none());
+    }
+
+    #[test]
+    fn closing_confirm_dialog_clears_pending_repos_actions() {
+        let mut app = App::new_for_testing("/tmp/repos-confirm-close-test".to_string());
+        app.open_repos_picker();
+        request_remove_confirmation(&mut app, "p1".to_string(), "alpha".to_string());
+        assert_eq!(app.ui_state.dialog, Dialog::Confirm);
+        assert!(app.dialog_state.pending_repos_action.is_some());
+        app.process_msg(TuiMsg::CloseDialog);
+        assert_eq!(app.ui_state.dialog, Dialog::Repos);
+        assert!(app.dialog_state.pending_repos_action.is_none());
+
+        let mut delete = App::new_for_testing("/tmp/repos-confirm-close-delete".to_string());
+        delete.open_repos_picker();
+        delete.process_msg(TuiMsg::ConfirmDeleteSession {
+            session_id: "s1".to_string(),
+        });
+        assert_eq!(delete.ui_state.dialog, Dialog::Confirm);
+        assert!(delete.dialog_state.pending_delete_session.is_some());
+        delete.process_msg(TuiMsg::CloseDialog);
+        assert_eq!(delete.ui_state.dialog, Dialog::Repos);
+        assert!(delete.dialog_state.pending_delete_session.is_none());
     }
 }

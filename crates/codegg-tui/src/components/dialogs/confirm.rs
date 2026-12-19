@@ -1,7 +1,7 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use std::sync::Arc;
 
@@ -57,10 +57,19 @@ impl Component for ConfirmDialog {
         crate::components::component::DialogEscDisposition::CloseInNormal
     }
     fn preferred_area(&self, available: Rect) -> Rect {
+        let chrome = Section::owned_height(TITLE_ROWS)
+            + Section::owned_height(MESSAGE_ROWS)
+            + Section::owned_height(OPTIONS_ROWS);
+        let base = crate::components::dialog_size::preferred_rows(available, chrome);
+        let inner_width = base.width.saturating_sub(2).max(1);
+        let message_rows = Paragraph::new(self.message.clone())
+            .wrap(Wrap { trim: true })
+            .line_count(inner_width)
+            .max(1) as u16;
         crate::components::dialog_size::preferred_rows(
             available,
             Section::owned_height(TITLE_ROWS)
-                + Section::owned_height(MESSAGE_ROWS)
+                + Section::owned_height(message_rows.max(MESSAGE_ROWS))
                 + Section::owned_height(OPTIONS_ROWS),
         )
     }
@@ -120,7 +129,8 @@ impl Component for ConfirmDialog {
             Paragraph::new(Line::from(Span::styled(
                 &self.message,
                 Style::default().fg(theme.foreground),
-            ))),
+            )))
+            .wrap(Wrap { trim: true }),
             message_inner,
         );
 
@@ -186,6 +196,38 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    #[test]
+    fn a_long_repository_removal_message_wraps_inside_the_confirm_dialog() {
+        let theme = Arc::new(Theme::dark());
+        let message = "Remove repository beta? Its sessions are archived; files and worktrees are not deleted. Add it again to restore.";
+        let mut dialog = ConfirmDialog::new("Remove Repository".to_string(), message.to_string());
+        let screen = Rect::new(0, 0, 150, 45);
+        let rect =
+            crate::components::dialog_size::clamp_area(dialog.preferred_area(screen), screen);
+        let mut terminal =
+            Terminal::new(TestBackend::new(screen.width, screen.height)).expect("test terminal");
+        terminal
+            .draw(|frame| dialog.render(frame, rect, &theme))
+            .expect("draw");
+
+        let mut drawn = String::new();
+        for y in rect.y..rect.y + rect.height {
+            for x in rect.x + 1..rect.x + rect.width.saturating_sub(1) {
+                if let Some(cell) = terminal.backend().buffer().cell((x, y)) {
+                    drawn.push_str(cell.symbol());
+                }
+            }
+            drawn.push('\n');
+        }
+        let normalized = drawn.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            normalized.contains(message),
+            "the full repository-removal message must be visible; it drew:\n{drawn}"
+        );
+        assert!(normalized.contains("Yes"));
+        assert!(normalized.contains("No"));
+    }
 
     #[test]
     fn both_options_and_the_keymap_fit_the_stated_preference_at_24_rows() {

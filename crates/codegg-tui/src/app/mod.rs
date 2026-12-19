@@ -9921,6 +9921,9 @@ impl App {
         let sess_id = sess.id.clone();
         let session_changed = self.active_session_id() != Some(sess_id.as_str());
         if session_changed {
+            if self.session_state.session.is_some() {
+                self.messages_state.messages.clear();
+            }
             self.change_review_state.reject();
             // A durable selection belongs to the session that reported it;
             // switching sessions must not let it overwrite the next session.

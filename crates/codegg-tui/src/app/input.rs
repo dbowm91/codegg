@@ -178,6 +178,19 @@ impl App {
             }
             TuiMsg::CloseDialog => {
                 let _ = self.dialog_state.project_init_draft.take();
+                if self.ui_state.dialog == Dialog::Confirm {
+                    self.dialog_state.pending_delete_session = None;
+                    self.dialog_state.pending_archive_session = None;
+                    self.dialog_state.pending_bulk_delete = None;
+                    self.dialog_state.pending_bulk_delete_ids = None;
+                    self.dialog_state.pending_bulk_archive = None;
+                    self.dialog_state.pending_bulk_archive_ids = None;
+                    self.dialog_state.pending_shell_command = None;
+                    self.dialog_state.pending_connection_lifecycle = None;
+                    self.dialog_state.pending_workspace_file_delete = None;
+                    self.dialog_state.pending_repos_action = None;
+                    let _ = self.dialog_state.pending_policy_confirm.take();
+                }
                 self.close_dialog();
             }
             // ── Project chat window intents ──────────────────────────

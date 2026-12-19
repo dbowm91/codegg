@@ -705,10 +705,15 @@ impl ReposDialog {
     }
 
     fn open_new_session(&mut self) -> Option<TuiMsg> {
-        let preferred = match self.selected_target() {
-            SelectedTarget::Session { project_id, .. } => Some(project_id),
-            SelectedTarget::Repo { project_id, .. } => Some(project_id),
-            SelectedTarget::Host { .. } | SelectedTarget::None => None,
+        // A pinned row is a pointer to a session, not a selection under a
+        // repository; ADR-0103 D7 sends it through default resolution
+        // (last-worked, then config, then alphabetical).
+        let preferred = match self.rows.get(self.cursor).map(|row| &row.kind) {
+            Some(ReposRowKind::Session(session)) => Some(session.project_id.clone()),
+            Some(ReposRowKind::Repo(repo)) if repo.remote_host_id.is_none() => {
+                Some(repo.project_id.clone())
+            }
+            _ => None,
         };
         self.inline_rename = None;
         self.new_session = Some(NewSessionState::default());
@@ -1088,7 +1093,32 @@ impl ReposDialog {
         };
         let step = ns.step;
         match step {
-            NewSessionStep::Repo => self.new_session_advance(),
+            NewSessionStep::Repo => {
+                let positions =
+                    filtered_repo_positions(&self.snapshot.repositories, &ns.repo_filter);
+                let &index = positions.get(ns.repo_cursor)?;
+                let project_id = self.snapshot.repositories[index].project_id.clone();
+                let matching_options = self
+                    .options
+                    .as_ref()
+                    .filter(|options| options.project_id == project_id);
+                let kind = matching_options
+                    .map(|options| self.default_worktree_kind_for(options))
+                    .unwrap_or_else(|| {
+                        if self.config_defaults.new_session_worktree.is_some() {
+                            self.config_defaults.worktree_kind().to_string()
+                        } else {
+                            "new".to_string()
+                        }
+                    });
+                if kind == "new" {
+                    let base =
+                        matching_options.and_then(|options| self.default_base_branch_for(options));
+                    start_message(project_id, "new".to_string(), None, base, None)
+                } else {
+                    start_message(project_id, kind, None, None, None)
+                }
+            }
             NewSessionStep::Worktree => {
                 let options = self.options_for_selected_repo().cloned()?;
                 let ns = self.new_session.as_ref()?;
@@ -2694,8 +2724,22 @@ impl Component for ReposDialog {
         }
     }
 
+    /// Only an idle view yields the pane gesture: every inline field
+    /// (rename, new-session filters, new-branch name, new-folder name)
+    /// keeps Shift+H/J/K/L as text instead of docking the box.
     fn docks_as_viewer(&self) -> bool {
-        true
+        match self.mode {
+            ReposMode::Browse => self.inline_rename.is_none(),
+            ReposMode::AddTarget | ReposMode::RemoteShell => true,
+            ReposMode::DirectoryPicker => self.directory.mkdir_field.is_none(),
+            ReposMode::NewSession => {
+                !(self.new_session_filter_active()
+                    || self
+                        .new_session
+                        .as_ref()
+                        .is_some_and(|ns| ns.branch_target.is_some()))
+            }
+        }
     }
 
     fn keymap_hint_line(&self) -> Option<HintLine> {
@@ -2947,6 +2991,28 @@ fn worktree_detail(option: &RepoWorktreeOptionDto) -> String {
     }
 }
 
+/// Traffic-light status colors for the panel, independent of a theme's
+/// semantic status slots: the default Cyber Red theme maps success to crimson
+/// and error to the same blue as the accent, which would make completed and
+/// partial indistinguishable from error.
+fn activity_bubble_color(bubble: ReposActivityBubble, theme: &Theme) -> Color {
+    let light_background = match theme.background {
+        Color::Rgb(r, g, b) => {
+            (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000 > 140
+        }
+        _ => false,
+    };
+    match (bubble, light_background) {
+        (ReposActivityBubble::Completed, false) => Color::Rgb(80, 200, 120),
+        (ReposActivityBubble::Completed, true) => Color::Rgb(24, 128, 60),
+        (ReposActivityBubble::Partial, false) => Color::Rgb(120, 180, 255),
+        (ReposActivityBubble::Partial, true) => Color::Rgb(28, 92, 190),
+        (ReposActivityBubble::Error, false) => Color::Rgb(255, 80, 80),
+        (ReposActivityBubble::Error, true) => Color::Rgb(190, 36, 36),
+        (ReposActivityBubble::Open, _) => Color::Rgb(100, 100, 110),
+    }
+}
+
 fn host_status_display(status: &str, theme: &Theme) -> (&'static str, Color) {
     match status {
         "connected" => ("●", theme.success),
@@ -2961,12 +3027,7 @@ fn activity_spans(
     theme: &Theme,
 ) -> Vec<Span<'static>> {
     let bubble = ReposActivityBubble::from_activity(activity);
-    let color = match bubble {
-        ReposActivityBubble::Completed => theme.success,
-        ReposActivityBubble::Error => theme.error,
-        ReposActivityBubble::Partial => theme.primary,
-        ReposActivityBubble::Open => theme.muted,
-    };
+    let color = activity_bubble_color(bubble, theme);
     let style = if selected {
         Style::default().bg(theme.selection).fg(color)
     } else {
@@ -3529,6 +3590,89 @@ mod tests {
     }
 
     #[test]
+    fn text_entry_modes_do_not_offer_the_docking_gesture() {
+        let mut state = state_with(snapshot(
+            vec![repo_group(
+                "p1",
+                "alpha",
+                vec![session_row(
+                    "s1",
+                    "First",
+                    "p1",
+                    SessionActivityStateDto::Open,
+                    false,
+                )],
+            )],
+            Vec::new(),
+            Vec::new(),
+        ));
+        let mut dialog = dialog_for(&mut state);
+        dialog.select_key(&ReposRowKey::Session {
+            host_id: None,
+            project_id: "p1".to_string(),
+            session_id: "s1".to_string(),
+        });
+        assert!(dialog.docks_as_viewer());
+        assert!(dialog.handle_key(key(KeyCode::Char('r'))).is_none());
+        assert!(!dialog.docks_as_viewer());
+        for character in "Alpha Keep".chars() {
+            let event = if character.is_ascii_uppercase() {
+                shift(KeyCode::Char(character))
+            } else {
+                key(KeyCode::Char(character))
+            };
+            assert!(dialog.handle_key(event).is_none());
+        }
+        assert_eq!(
+            dialog
+                .inline_rename
+                .as_ref()
+                .map(|rename| rename.buffer.as_str()),
+            Some("FirstAlpha Keep")
+        );
+        assert!(dialog.handle_key(key(KeyCode::Esc)).is_none());
+        assert!(dialog.docks_as_viewer());
+
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('n'))),
+            Some(TuiMsg::ReposNewSessionOpen { .. })
+        ));
+        assert!(dialog.docks_as_viewer());
+        assert!(dialog.handle_key(key(KeyCode::Char('i'))).is_none());
+        assert!(!dialog.docks_as_viewer());
+        assert!(dialog.handle_key(shift(KeyCode::Char('K'))).is_none());
+        let ns = dialog.new_session.as_ref().expect("new session state");
+        assert_eq!(ns.repo_filter, "K");
+        assert!(dialog.handle_key(key(KeyCode::Esc)).is_none());
+        assert!(dialog.docks_as_viewer());
+
+        dialog.mode = ReposMode::NewSession;
+        dialog.new_session = Some(NewSessionState::default());
+        if let Some(ns) = dialog.new_session.as_mut() {
+            ns.branch_target = Some(String::new());
+        }
+        assert!(!dialog.docks_as_viewer());
+
+        dialog.mode = ReposMode::DirectoryPicker;
+        apply_listing(
+            &mut state,
+            ReposDirectoryListDto {
+                path: "/home/me".to_string(),
+                parent: None,
+                entries: Vec::new(),
+                truncated: false,
+            },
+        );
+        dialog.adopt(&mut state);
+        assert!(dialog.docks_as_viewer());
+        assert!(dialog.handle_key(key(KeyCode::Char('d'))).is_none());
+        assert_eq!(dialog.directory.mkdir_field.as_deref(), Some(""));
+        assert!(!dialog.docks_as_viewer());
+        assert!(dialog.handle_key(shift(KeyCode::Char('K'))).is_none());
+        assert_eq!(dialog.directory.mkdir_field.as_deref(), Some("K"));
+    }
+
+    #[test]
     fn repository_header_actions_and_add_target_flow() {
         let mut state = state_with(snapshot(
             vec![repo_group("p1", "alpha", vec![])],
@@ -3754,6 +3898,91 @@ mod tests {
                 && worktree_id.is_none()
                 && base_branch.as_deref() == Some("main")
                 && target_branch.is_none()
+        ));
+    }
+
+    #[test]
+    fn new_session_a_shortcut_on_repo_step_starts_with_defaults() {
+        let mut state = state_with(snapshot(
+            vec![
+                repo_group("p1", "alpha", vec![]),
+                repo_group("p2", "beta", vec![]),
+            ],
+            Vec::new(),
+            Vec::new(),
+        ));
+        let mut dialog = dialog_for(&mut state);
+        dialog.select_key(&ReposRowKey::Repo {
+            host_id: None,
+            project_id: "p1".to_string(),
+        });
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('n'))),
+            Some(TuiMsg::ReposNewSessionOpen { project_id: Some(project_id) })
+                if project_id == "p1"
+        ));
+        deliver_options(&mut state, options_for("p1", "alpha", true));
+        dialog.adopt(&mut state);
+        let started = dialog.handle_key(key(KeyCode::Char('a')));
+        assert!(matches!(
+            started,
+            Some(TuiMsg::ReposStartNewSession {
+                project_id,
+                worktree_kind,
+                worktree_id,
+                base_branch,
+                target_branch,
+            }) if project_id == "p1"
+                && worktree_kind == "new"
+                && worktree_id.is_none()
+                && base_branch.as_deref() == Some("main")
+                && target_branch.is_none()
+        ));
+    }
+
+    #[test]
+    fn new_session_from_pinned_row_defers_to_default_project_resolution() {
+        let pinned = PinnedSessionRowDto {
+            ordinal: 0,
+            label: Some("1".to_string()),
+            session: {
+                let mut row = session_row(
+                    "s-pin",
+                    "Pinned Alpha",
+                    "p1",
+                    SessionActivityStateDto::Open,
+                    false,
+                );
+                row.pinned = true;
+                row.pin_order = Some(0);
+                row.pin_label = Some("1".to_string());
+                row
+            },
+        };
+        let mut state = state_with(snapshot(
+            vec![
+                repo_group("p1", "alpha", vec![]),
+                repo_group("p2", "beta", vec![]),
+            ],
+            vec![pinned],
+            Vec::new(),
+        ));
+        let mut dialog = dialog_for(&mut state);
+        let opened = dialog.handle_key(key(KeyCode::Char('n')));
+        assert!(matches!(
+            opened,
+            Some(TuiMsg::ReposNewSessionOpen { project_id: None })
+        ));
+        assert!(dialog.handle_key(key(KeyCode::Esc)).is_none());
+        dialog.select_key(&ReposRowKey::Repo {
+            host_id: None,
+            project_id: "p1".to_string(),
+        });
+        let from_repo = dialog.handle_key(key(KeyCode::Char('n')));
+        assert!(matches!(
+            from_repo,
+            Some(TuiMsg::ReposNewSessionOpen { project_id: Some(project_id) })
+                if project_id == "p1"
         ));
     }
 
@@ -4045,6 +4274,78 @@ mod tests {
         assert!(colors.contains(&theme.success));
         assert!(colors.contains(&theme.error));
         assert!(colors.contains(&theme.primary));
+    }
+
+    #[test]
+    fn activity_bubbles_keep_traffic_light_colors_under_cyber_red_theme() {
+        let mut red_theme = Theme::dark();
+        red_theme.background = Color::Rgb(10, 0, 0);
+        red_theme.success = Color::Rgb(215, 5, 63);
+        red_theme.error = Color::Rgb(193, 222, 255);
+        red_theme.primary = Color::Rgb(193, 222, 255);
+        red_theme.muted = Color::Rgb(131, 73, 89);
+        let mut state = state_with(snapshot(
+            vec![repo_group(
+                "p1",
+                "alpha",
+                vec![
+                    session_row(
+                        "s-ok",
+                        "Completed turn",
+                        "p1",
+                        SessionActivityStateDto::Completed,
+                        false,
+                    ),
+                    session_row(
+                        "s-run",
+                        "Running turn",
+                        "p1",
+                        SessionActivityStateDto::Open,
+                        true,
+                    ),
+                    session_row(
+                        "s-err",
+                        "Failed turn",
+                        "p1",
+                        SessionActivityStateDto::Error,
+                        false,
+                    ),
+                    session_row(
+                        "s-part",
+                        "Partial turn",
+                        "p1",
+                        SessionActivityStateDto::Partial,
+                        false,
+                    ),
+                ],
+            )],
+            Vec::new(),
+            Vec::new(),
+        ));
+        let mut dialog = ReposDialog::new(Arc::new(red_theme), &mut state);
+        let backend = TestBackend::new(64, 16);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let theme = dialog.theme.clone();
+        terminal
+            .draw(|frame| dialog.render(frame, frame.area(), &theme))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let colors: Vec<Color> = buffer
+            .content
+            .iter()
+            .filter(|cell| cell.symbol() == "●")
+            .map(|cell| cell.fg)
+            .collect();
+        let green = Color::Rgb(80, 200, 120);
+        let blue = Color::Rgb(120, 180, 255);
+        let red = Color::Rgb(255, 80, 80);
+        let gray = Color::Rgb(100, 100, 110);
+        assert!(colors.contains(&green), "completed bubble is green");
+        assert!(colors.contains(&blue), "partial bubble is blue");
+        assert!(colors.contains(&red), "error bubble is red");
+        assert!(colors.contains(&gray), "open bubble is gray");
+        assert_ne!(green, red);
+        assert_ne!(blue, red);
     }
 
     #[test]

@@ -3018,6 +3018,53 @@ mod tests {
             "the load request must carry exactly the caller's session id: {requests:?}"
         );
     }
+
+    #[test]
+    fn switching_from_a_transcript_to_an_empty_session_clears_the_old_rows() {
+        let mut app = app_with_active_session("session-old");
+        seed_local_transcript_row(&mut app, "old question");
+
+        app.set_session(codegg::session::Session {
+            id: "session-empty".into(),
+            project_id: "project-test".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        assert!(
+            app.messages_state.messages.messages.is_empty(),
+            "a switched-to session must not inherit the previous transcript"
+        );
+        let request_id = app.dialog_state.session_messages_request.begin();
+        apply_session_messages_loaded(
+            &mut app,
+            request_id,
+            "session-empty".to_string(),
+            Vec::new(),
+            None,
+        );
+        assert!(
+            app.messages_state.messages.messages.is_empty(),
+            "an empty authoritative load must leave the empty transcript empty"
+        );
+    }
+
+    #[test]
+    fn creating_a_session_from_a_draft_preserves_the_optimistic_prompt() {
+        let mut app = App::new_for_testing("/tmp".into());
+        seed_local_transcript_row(&mut app, "unsynced prompt");
+
+        app.set_session(codegg::session::Session {
+            id: "session-new".into(),
+            project_id: "project-test".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            app.messages_state.messages.messages.len(),
+            1,
+            "a draft's optimistic prompt must survive the first bind"
+        );
+    }
 }
 
 /// Reloading a session must reproduce the conversation, not an empty one.
