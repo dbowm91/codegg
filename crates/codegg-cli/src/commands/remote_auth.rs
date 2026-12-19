@@ -4,6 +4,20 @@ pub(crate) async fn cmd_remote(command: &RemoteCommand) -> Result<(), AppError> 
     let (host_args, path) = match command {
         RemoteCommand::Probe { host, path } => (host, Some(path.as_str())),
         RemoteCommand::Trust { host } => (host, None),
+        RemoteCommand::Askpass { file } => {
+            let handoff = file
+                .clone()
+                .or_else(|| {
+                    std::env::var_os(codegg::remote::ASKPASS_FILE_ENV).map(std::path::PathBuf::from)
+                })
+                .ok_or_else(|| {
+                    AppError::Other(anyhow::anyhow!(
+                        "askpass requires --file or CODEGG_REMOTE_ASKPASS_FILE"
+                    ))
+                })?;
+            return codegg::remote::run_askpass_from_path(&handoff)
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error)));
+        }
     };
     let descriptor = host_args.descriptor();
     let data_dir = codegg::storage::paths::DaemonPaths::default_data_root();

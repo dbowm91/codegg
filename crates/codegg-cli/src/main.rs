@@ -681,6 +681,14 @@ enum RemoteCommand {
         #[command(flatten)]
         host: RemoteHostArgs,
     },
+    /// One-shot SSH askpass helper used by the daemon (path is in the
+    /// CODEGG_REMOTE_ASKPASS_FILE environment variable when omitted).
+    #[command(hide = true)]
+    Askpass {
+        /// Private 0600 handoff file to read, print and unlink.
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Clone, Debug)]
@@ -975,6 +983,15 @@ mod cli_surface_tests;
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), AppError> {
+    // OpenSSH invokes SSH_ASKPASS with the prompt as an argument and the
+    // handoff file path in the environment. Handle that role before clap
+    // parses arguments so the helper stays one-shot and secret-free in argv.
+    if let Some(path) = std::env::var_os(codegg::remote::ASKPASS_FILE_ENV) {
+        if !path.is_empty() {
+            return codegg::remote::run_askpass_from_path(std::path::Path::new(&path))
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error)));
+        }
+    }
     // Apply the feature-gated examples fragment at runtime so the
     // rendered help only advertises commands in the compiled build.
     let matches = Cli::command()

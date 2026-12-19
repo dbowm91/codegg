@@ -9,13 +9,13 @@ use std::{
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::{Child, Command},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     time::timeout,
 };
 
 use super::{
     classify_stderr, trust, ConfigSource, HostDescriptor, IdentityReference, RemoteFailure,
-    RemoteFailureCode,
+    RemoteFailureCode, ASKPASS_FILE_ENV,
 };
 
 const OUTPUT_LIMIT: usize = 16 * 1024;
@@ -36,6 +36,50 @@ pub(crate) struct ProcessOutput {
 #[derive(Debug)]
 pub(crate) struct ScannedKey {
     pub fingerprint: String,
+}
+
+pub(crate) enum NodeAuth<'a> {
+    Passwordless,
+    PasswordFallback(&'a str),
+}
+
+struct AskpassFileGuard {
+    path: PathBuf,
+}
+impl Drop for AskpassFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// A live streaming SSH child (node proxy). Dropping without waiting kills the
+/// whole process group and removes any askpass handoff file.
+pub(crate) struct RemoteProcess {
+    pub child: Child,
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    pid: Option<u32>,
+    group: ProcessGroupDropGuard,
+    askpass: Option<AskpassFileGuard>,
+    config: Option<ConfigFileGuard>,
+}
+
+impl RemoteProcess {
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = self.child.wait().await;
+        self.group.armed = false;
+        self.askpass = None;
+        self.config = None;
+        status
+    }
+
+    pub async fn terminate(&mut self) {
+        terminate_child(&mut self.child, self.pid).await;
+        self.group.armed = false;
+        self.askpass = None;
+        self.config = None;
+    }
 }
 
 pub(crate) struct RemoteLauncher {
@@ -109,6 +153,123 @@ impl RemoteLauncher {
             .await
     }
 
+    /// Spawn the remote node proxy over SSH stdio. The caller first uses
+    /// `NodeAuth::Passwordless` (BatchMode=yes); only after a typed auth
+    /// failure with a stored password does it retry once with
+    /// `NodeAuth::PasswordFallback`, which creates the 0600 askpass handoff.
+    pub(crate) async fn spawn_node_proxy(
+        &self,
+        host: &HostDescriptor,
+        node_binary: Option<&str>,
+        auth: NodeAuth<'_>,
+    ) -> Result<RemoteProcess, RemoteFailure> {
+        self.validate_trust_store(host.config_source)?;
+        let known_hosts = self.known_hosts_path(host.config_source)?;
+        let node = node_command(node_binary)?;
+        let remote_args: Vec<&str> = node.iter().map(String::as_str).collect();
+        let (password_fallback, askpass) = match auth {
+            NodeAuth::Passwordless => (false, None),
+            NodeAuth::PasswordFallback(password) => {
+                (true, Some(self.create_askpass_handoff(password)?))
+            }
+        };
+        let (args, config_guard) = self.build_ssh_args_for_auth(
+            host,
+            &known_hosts,
+            HostKeyPolicy::Strict,
+            &remote_args,
+            password_fallback,
+        )?;
+        let mut extra_env: Vec<(String, std::ffi::OsString)> = Vec::new();
+        if let Some(handoff) = &askpass {
+            let executable = std::env::current_exe()
+                .map_err(|_| RemoteFailure::new(RemoteFailureCode::TransportFailure))?;
+            extra_env.push(("SSH_ASKPASS".to_string(), executable.into_os_string()));
+            extra_env.push(("SSH_ASKPASS_REQUIRE".to_string(), "force".into()));
+            extra_env.push(("DISPLAY".to_string(), "codegg:0".into()));
+            extra_env.push((
+                ASKPASS_FILE_ENV.to_string(),
+                handoff.path.as_os_str().to_os_string(),
+            ));
+        }
+        let mut command = Command::new(&self.ssh_program);
+        command
+            .args(&args)
+            .env_clear()
+            .env(
+                "HOME",
+                dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+            )
+            .env("PATH", openssh_path())
+            .env("LC_ALL", "C")
+            .env("LANG", "C");
+        for (key, value) in &extra_env {
+            command.env(key, value);
+        }
+        command
+            .current_dir(&self.data_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.as_std_mut().process_group(0);
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|_| RemoteFailure::new(RemoteFailureCode::TransportFailure))?;
+        let pid = child.id();
+        let group = ProcessGroupDropGuard { pid, armed: true };
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        if stdin.is_none() || stdout.is_none() || stderr.is_none() {
+            let mut child = child;
+            terminate_child(&mut child, pid).await;
+            return Err(RemoteFailure::new(RemoteFailureCode::TransportFailure));
+        }
+        Ok(RemoteProcess {
+            child,
+            stdin,
+            stdout,
+            stderr,
+            pid,
+            group,
+            askpass,
+            config: config_guard,
+        })
+    }
+
+    fn create_askpass_handoff(&self, password: &str) -> Result<AskpassFileGuard, RemoteFailure> {
+        if password.is_empty() || password.contains('\0') {
+            return Err(RemoteFailure::new(RemoteFailureCode::AuthFailed));
+        }
+        let dir = self.ensure_remote_directory()?.join("askpass");
+        create_private_dir(&dir)
+            .map_err(|_| RemoteFailure::new(RemoteFailureCode::TransportFailure))?;
+        let nonce = CONFIG_NONCE.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("handoff-{}-{nonce}.secret", std::process::id()));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let guard = AskpassFileGuard { path: path.clone() };
+        let mut file = options
+            .open(&path)
+            .map_err(|_| RemoteFailure::new(RemoteFailureCode::TransportFailure))?;
+        set_private_file(&file)?;
+        use std::io::Write;
+        file.write_all(password.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|_| RemoteFailure::new(RemoteFailureCode::TransportFailure))?;
+        Ok(guard)
+    }
+
     pub(crate) async fn scan_host_keys(
         &self,
         host: &HostDescriptor,
@@ -156,7 +317,7 @@ impl RemoteLauncher {
         self.validate_trust_store(host.config_source)?;
         let known_hosts = self.known_hosts_path(host.config_source)?;
         let (args, config_guard) =
-            self.build_ssh_args(host, &known_hosts, policy, remote_command)?;
+            self.build_ssh_args_for_auth(host, &known_hosts, policy, remote_command, false)?;
         let output = run_child(
             &self.ssh_program,
             &args,
@@ -182,12 +343,13 @@ impl RemoteLauncher {
         Err(RemoteFailure::new(code))
     }
 
-    fn build_ssh_args(
+    fn build_ssh_args_for_auth(
         &self,
         host: &HostDescriptor,
         known_hosts: &Path,
         policy: HostKeyPolicy,
         remote_command: &[&str],
+        password_fallback: bool,
     ) -> Result<(Vec<std::ffi::OsString>, Option<ConfigFileGuard>), RemoteFailure> {
         use std::ffi::OsString;
         let mut args = Vec::<OsString>::new();
@@ -243,7 +405,7 @@ impl RemoteLauncher {
             args.extend(["-o".into(), "HashKnownHosts=no".into()]);
         }
         let control_path = self.control_path(host)?;
-        args.extend(pinned_options(policy, &control_path)?);
+        args.extend(pinned_options(policy, &control_path, password_fallback)?);
         let mut target = host
             .user
             .as_ref()
@@ -331,13 +493,18 @@ impl Drop for ConfigFileGuard {
 fn pinned_options(
     policy: HostKeyPolicy,
     control_path: &Path,
+    password_fallback: bool,
 ) -> Result<Vec<std::ffi::OsString>, RemoteFailure> {
     let strict = match policy {
         HostKeyPolicy::Strict => "StrictHostKeyChecking=yes",
         HostKeyPolicy::AcceptNew => "StrictHostKeyChecking=accept-new",
     };
-    let values = [
-        "BatchMode=yes",
+    let mut values: Vec<&str> = vec![
+        if password_fallback {
+            "BatchMode=no"
+        } else {
+            "BatchMode=yes"
+        },
         strict,
         "PermitLocalCommand=no",
         "ForwardAgent=no",
@@ -349,10 +516,18 @@ fn pinned_options(
         "ServerAliveCountMax=2",
         "RequestTTY=no",
         "ClearAllForwardings=yes",
-        "PasswordAuthentication=no",
+        if password_fallback {
+            "PasswordAuthentication=yes"
+        } else {
+            "PasswordAuthentication=no"
+        },
         "KbdInteractiveAuthentication=no",
         "PubkeyAuthentication=yes",
     ];
+    if password_fallback {
+        values.push("NumberOfPasswordPrompts=1");
+        values.push("PreferredAuthentications=password");
+    }
     let mut args = Vec::with_capacity(values.len() * 2 + 2);
     for value in values {
         args.push("-o".into());
@@ -360,6 +535,19 @@ fn pinned_options(
     }
     args.extend(["-o".into(), option_path("ControlPath", control_path)?]);
     Ok(args)
+}
+
+/// Resolve the fixed remote node command. The executable is either the
+/// default `codegg` on the remote login PATH or a validated absolute path.
+fn node_command(node_binary: Option<&str>) -> Result<Vec<String>, RemoteFailure> {
+    let binary = node_binary.unwrap_or("codegg").trim();
+    codegg_core::remote_host::validate_node_binary(binary)
+        .map_err(|_| RemoteFailure::new(RemoteFailureCode::InvalidHost))?;
+    Ok(vec![
+        binary.to_string(),
+        "node".to_string(),
+        "--proxy".to_string(),
+    ])
 }
 
 fn option_path(option: &str, path: &Path) -> Result<std::ffi::OsString, RemoteFailure> {
@@ -826,5 +1014,350 @@ printf '%s\n' "$@"
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
         panic!("forked SSH child {pid} survived cancellation");
+    }
+
+    #[cfg(unix)]
+    fn write_fake_ssh(path: &Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn capture_lines(output: &[u8]) -> Vec<String> {
+        String::from_utf8_lossy(output)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn arg_values(lines: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("ARG="))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn env_value(lines: &[String], key: &str) -> Option<String> {
+        let prefix = format!("ENV_{key}=");
+        lines
+            .iter()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .map(str::to_owned)
+    }
+
+    #[cfg(unix)]
+    fn has_option(args: &[String], value: &str) -> bool {
+        args.windows(2)
+            .any(|pair| pair[0] == "-o" && pair[1] == value)
+    }
+
+    #[cfg(unix)]
+    fn config_path_from_args(args: &[String]) -> Option<PathBuf> {
+        args.windows(2)
+            .find(|pair| pair[0] == "-F")
+            .map(|pair| PathBuf::from(&pair[1]))
+    }
+
+    #[test]
+    fn node_command_defaults_to_path_codegg_and_refuses_injection() {
+        assert_eq!(
+            node_command(None).unwrap(),
+            vec!["codegg", "node", "--proxy"]
+        );
+        assert_eq!(
+            node_command(Some("/opt/codegg/bin/codegg")).unwrap(),
+            vec!["/opt/codegg/bin/codegg", "node", "--proxy"]
+        );
+        for bad in [
+            "",
+            "   ",
+            "bin/codegg",
+            "codegg node",
+            "/opt/../codegg",
+            "/opt//codegg",
+            "/opt/codegg;rm -rf /",
+            "/opt/code\ngg",
+            "/opt/codegg && true",
+        ] {
+            assert_eq!(
+                node_command(Some(bad)).unwrap_err().code,
+                RemoteFailureCode::InvalidHost,
+                "node binary should be refused"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_proxy_passwordless_pins_batch_mode_without_askpass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("ssh-fake");
+        write_fake_ssh(
+            &fake,
+            r#"#!/bin/sh
+for a in "$@"; do printf 'ARG=%s\n' "$a"; done
+printf 'ENV_SSH_ASKPASS=%s\n' "${SSH_ASKPASS-<unset>}"
+printf 'ENV_SSH_ASKPASS_REQUIRE=%s\n' "${SSH_ASKPASS_REQUIRE-<unset>}"
+printf 'ENV_DISPLAY=%s\n' "${DISPLAY-<unset>}"
+printf 'ENV_CODEGG_REMOTE_ASKPASS_FILE=%s\n' "${CODEGG_REMOTE_ASKPASS_FILE-<unset>}"
+"#,
+        );
+        let launcher = RemoteLauncher::with_programs(
+            tmp.path().to_path_buf(),
+            fake,
+            PathBuf::from("/usr/bin/ssh-keyscan"),
+        );
+        let mut host = HostDescriptor::new("node.invalid");
+        host.user = Some("builder".into());
+        host.identity = Some(IdentityReference::File(PathBuf::from("/keys/build")));
+        let mut process = launcher
+            .spawn_node_proxy(
+                &host,
+                Some("/opt/codegg/bin/codegg"),
+                NodeAuth::Passwordless,
+            )
+            .await
+            .unwrap();
+        let mut stdout = process.stdout.take().unwrap();
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).await.unwrap();
+        let status = process.wait().await.unwrap();
+        assert!(status.success());
+        let lines = capture_lines(&output);
+        let args = arg_values(&lines);
+        for pin in [
+            "BatchMode=yes",
+            "StrictHostKeyChecking=yes",
+            "PasswordAuthentication=no",
+            "KbdInteractiveAuthentication=no",
+            "PubkeyAuthentication=yes",
+            "PermitLocalCommand=no",
+            "ForwardAgent=no",
+            "GlobalKnownHostsFile=/dev/null",
+            "RequestTTY=no",
+            "ClearAllForwardings=yes",
+        ] {
+            assert!(has_option(&args, pin), "missing {pin}: {args:?}");
+        }
+        assert!(!has_option(&args, "BatchMode=no"));
+        assert!(!has_option(&args, "PasswordAuthentication=yes"));
+        assert!(!args.iter().any(|arg| {
+            arg.starts_with("NumberOfPasswordPrompts=")
+                || arg == "PreferredAuthentications=password"
+                || arg.contains("accept-new")
+                || arg == "StrictHostKeyChecking=no"
+        }));
+        let tail: Vec<&str> = args[args.len() - 3..].iter().map(String::as_str).collect();
+        assert_eq!(tail, ["/opt/codegg/bin/codegg", "node", "--proxy"]);
+        assert_eq!(env_value(&lines, "SSH_ASKPASS").as_deref(), Some("<unset>"));
+        assert_eq!(
+            env_value(&lines, "SSH_ASKPASS_REQUIRE").as_deref(),
+            Some("<unset>")
+        );
+        assert_eq!(env_value(&lines, "DISPLAY").as_deref(), Some("<unset>"));
+        assert_eq!(
+            env_value(&lines, "CODEGG_REMOTE_ASKPASS_FILE").as_deref(),
+            Some("<unset>")
+        );
+        assert!(!tmp.path().join("remote").join("askpass").exists());
+        let config = config_path_from_args(&args).expect("codegg config writes -F");
+        assert!(config
+            .to_string_lossy()
+            .contains("remote/config/connection-"));
+        assert!(!config.exists(), "config guard must remove its temp file");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn node_proxy_password_fallback_sets_bounded_askpass_and_cleans_on_terminate() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Instant;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        const SECRET: &str = "unit-test-fallback-value";
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("ssh-fake");
+        let pid_file = tmp.path().join("child.pid");
+        let script = format!(
+            r#"#!/bin/sh
+for a in "$@"; do printf 'ARG=%s\n' "$a"; done
+printf 'ENV_SSH_ASKPASS=%s\n' "${{SSH_ASKPASS-<unset>}}"
+printf 'ENV_SSH_ASKPASS_REQUIRE=%s\n' "${{SSH_ASKPASS_REQUIRE-<unset>}}"
+printf 'ENV_DISPLAY=%s\n' "${{DISPLAY-<unset>}}"
+printf 'ENV_CODEGG_REMOTE_ASKPASS_FILE=%s\n' "${{CODEGG_REMOTE_ASKPASS_FILE-<unset>}}"
+sleep 30 &
+echo $! > "{}"
+wait
+"#,
+            pid_file.display()
+        );
+        write_fake_ssh(&fake, &script);
+        let launcher = RemoteLauncher::with_programs(
+            tmp.path().to_path_buf(),
+            fake,
+            PathBuf::from("/usr/bin/ssh-keyscan"),
+        );
+        let mut host = HostDescriptor::new("node.invalid");
+        host.user = Some("builder".into());
+        host.identity = Some(IdentityReference::File(PathBuf::from("/keys/build")));
+        let mut process = launcher
+            .spawn_node_proxy(&host, None, NodeAuth::PasswordFallback(SECRET))
+            .await
+            .unwrap();
+        let stdout = process.stdout.take().unwrap();
+        let mut reader = BufReader::new(stdout).lines();
+        let mut lines = Vec::new();
+        let mut handoff = None;
+        while let Some(line) = tokio::time::timeout(Duration::from_secs(2), reader.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            if let Some(path) = line.strip_prefix("ENV_CODEGG_REMOTE_ASKPASS_FILE=") {
+                handoff = Some(PathBuf::from(path));
+                lines.push(line);
+                break;
+            }
+            lines.push(line);
+        }
+        let handoff = handoff.expect("fallback must pass a handoff path");
+        let args = arg_values(&lines);
+        for pin in [
+            "BatchMode=no",
+            "NumberOfPasswordPrompts=1",
+            "PasswordAuthentication=yes",
+            "KbdInteractiveAuthentication=no",
+            "PreferredAuthentications=password",
+            "StrictHostKeyChecking=yes",
+            "PubkeyAuthentication=yes",
+            "PermitLocalCommand=no",
+            "ForwardAgent=no",
+            "GlobalKnownHostsFile=/dev/null",
+            "RequestTTY=no",
+            "ClearAllForwardings=yes",
+        ] {
+            assert!(has_option(&args, pin), "missing {pin}: {args:?}");
+        }
+        assert!(!has_option(&args, "BatchMode=yes"));
+        assert!(!has_option(&args, "PasswordAuthentication=no"));
+        assert!(!args.iter().any(|arg| arg.contains("accept-new")
+            || arg == "StrictHostKeyChecking=no"
+            || arg == "ForwardAgent=yes"));
+        let tail: Vec<&str> = args[args.len() - 3..].iter().map(String::as_str).collect();
+        assert_eq!(tail, ["codegg", "node", "--proxy"]);
+        let askpass = env_value(&lines, "SSH_ASKPASS").unwrap();
+        assert_eq!(
+            Path::new(&askpass),
+            std::env::current_exe().unwrap().as_path()
+        );
+        assert_eq!(
+            env_value(&lines, "SSH_ASKPASS_REQUIRE").as_deref(),
+            Some("force")
+        );
+        assert_eq!(env_value(&lines, "DISPLAY").as_deref(), Some("codegg:0"));
+        let captured = lines.join("\n");
+        assert!(
+            !captured.contains(SECRET),
+            "secret leaked into child output"
+        );
+        assert!(!args.iter().any(|arg| arg.contains(SECRET)));
+        assert!(handoff.starts_with(tmp.path().join("remote").join("askpass")));
+        let file_meta = fs::symlink_metadata(&handoff).unwrap();
+        assert!(file_meta.is_file());
+        assert_eq!(file_meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&handoff).unwrap(), SECRET.as_bytes());
+        let dir_meta = fs::symlink_metadata(handoff.parent().unwrap()).unwrap();
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        let config = config_path_from_args(&args).expect("codegg config writes -F");
+        assert!(config.exists());
+        let start = Instant::now();
+        while !pid_file.exists() && start.elapsed() < Duration::from_secs(2) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        process.terminate().await;
+        assert!(!handoff.exists(), "terminate must remove the handoff file");
+        assert!(!config.exists(), "terminate must remove the config guard");
+        let stop = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < stop {
+            if !process_is_running(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        assert!(!process_is_running(pid), "forked SSH child {pid} survived");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_proxy_fallback_handoff_is_removed_after_exit() {
+        const SECRET: &str = "unit-test-exit-value";
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("ssh-fake");
+        write_fake_ssh(
+            &fake,
+            r#"#!/bin/sh
+printf 'ENV_CODEGG_REMOTE_ASKPASS_FILE=%s\n' "${CODEGG_REMOTE_ASKPASS_FILE-<unset>}"
+exit 0
+"#,
+        );
+        let launcher = RemoteLauncher::with_programs(
+            tmp.path().to_path_buf(),
+            fake,
+            PathBuf::from("/usr/bin/ssh-keyscan"),
+        );
+        let mut host = HostDescriptor::new("node.invalid");
+        host.identity = Some(IdentityReference::File(PathBuf::from("/keys/build")));
+        let mut process = launcher
+            .spawn_node_proxy(&host, None, NodeAuth::PasswordFallback(SECRET))
+            .await
+            .unwrap();
+        let mut stdout = process.stdout.take().unwrap();
+        let mut output = Vec::new();
+        stdout.read_to_end(&mut output).await.unwrap();
+        let status = process.wait().await.unwrap();
+        assert!(status.success());
+        let lines = capture_lines(&output);
+        let handoff = PathBuf::from(env_value(&lines, "CODEGG_REMOTE_ASKPASS_FILE").unwrap());
+        assert!(handoff.starts_with(tmp.path().join("remote").join("askpass")));
+        assert!(!handoff.exists(), "wait must remove the handoff file");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalid_node_binary_is_refused_before_any_spawn_or_handoff() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("ssh-fake");
+        let marker = tmp.path().join("spawned");
+        write_fake_ssh(&fake, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
+        let launcher = RemoteLauncher::with_programs(
+            tmp.path().to_path_buf(),
+            fake,
+            PathBuf::from("/usr/bin/ssh-keyscan"),
+        );
+        let mut host = HostDescriptor::new("node.invalid");
+        host.identity = Some(IdentityReference::File(PathBuf::from("/keys/build")));
+        let failure = launcher
+            .spawn_node_proxy(
+                &host,
+                Some("/opt/codegg;evil"),
+                NodeAuth::PasswordFallback("unit-test"),
+            )
+            .await
+            .err()
+            .expect("invalid node binary must be refused");
+        assert_eq!(failure.code, RemoteFailureCode::InvalidHost);
+        assert!(
+            !marker.exists(),
+            "ssh must not spawn for an invalid node command"
+        );
+        assert!(!tmp.path().join("remote").join("askpass").exists());
     }
 }

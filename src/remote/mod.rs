@@ -1,10 +1,12 @@
 //! Local SSH transport foundation. This module reaches a host only through OpenSSH;
 //! it does not start a remote CodeGG process or register a workspace.
+mod askpass;
 mod credentials;
 mod launcher;
 mod probe;
 mod trust;
 
+pub use askpass::{run_askpass_from_path, ASKPASS_FILE_ENV};
 pub use credentials::{RemoteCredentialError, RemoteCredentialStore};
 pub use probe::{parse_facts, ProbeFacts};
 use std::{fmt, path::PathBuf};
@@ -93,10 +95,21 @@ pub enum RemoteFailureCode {
     TrustDeclined,
     TrustStoreInvalid,
     InvalidHost,
+    NodeMissing,
+    NodeProtocolMismatch,
+    SandboxUnavailable,
+    RemoteNodeLost,
     TransportFailure,
 }
 
 impl RemoteFailureCode {
+    /// ADR-0104 D2: only an authentication failure may trigger the single
+    /// password-fallback attempt. Host-key, transport and protocol failures
+    /// never invoke askpass.
+    pub fn allows_password_fallback(self) -> bool {
+        matches!(self, Self::AuthFailed | Self::AuthRequiresInteraction)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Unreachable => "unreachable",
@@ -116,6 +129,10 @@ impl RemoteFailureCode {
             Self::TrustDeclined => "trust_declined",
             Self::TrustStoreInvalid => "trust_store_invalid",
             Self::InvalidHost => "invalid_host",
+            Self::NodeMissing => "node_missing",
+            Self::NodeProtocolMismatch => "node_protocol_mismatch",
+            Self::SandboxUnavailable => "sandbox_unavailable",
+            Self::RemoteNodeLost => "remote_lost",
             Self::TransportFailure => "transport_failure",
         }
     }
@@ -139,6 +156,10 @@ impl RemoteFailureCode {
             Self::TrustDeclined => "Host trust was not confirmed; no SSH trust operation was requested.",
             Self::TrustStoreInvalid => "The CodeGG known-hosts file is malformed or unreadable; it was not changed.",
             Self::InvalidHost => "The host descriptor contains an invalid host, user, port, or identity reference.",
+            Self::NodeMissing => "The remote host has no CodeGG node executable at the configured path.",
+            Self::NodeProtocolMismatch => "The remote node protocol or build does not match this coordinator.",
+            Self::SandboxUnavailable => "The remote host could not obtain a supported sandbox isolation profile.",
+            Self::RemoteNodeLost => "The remote node connection was lost; the operation was not silently retried.",
             Self::TransportFailure => "The SSH transport failed; raw diagnostics and credentials were withheld.",
         }
     }
@@ -247,6 +268,15 @@ pub fn classify_stderr(stderr: &[u8]) -> RemoteFailureCode {
         (
             &["codegg-probe: incomplete"],
             RemoteFailureCode::ProbeIncomplete,
+        ),
+        (
+            &[
+                "codegg: command not found",
+                "codegg: not found",
+                "sh: 1: codegg: not found",
+                "node: command not found",
+            ],
+            RemoteFailureCode::NodeMissing,
         ),
         (
             &[
@@ -393,6 +423,32 @@ mod taxonomy_tests {
                 RemoteFailureCode::InvalidHost
             );
         }
+    }
+
+    #[test]
+    fn only_auth_failures_allow_password_fallback() {
+        assert!(RemoteFailureCode::AuthFailed.allows_password_fallback());
+        assert!(RemoteFailureCode::AuthRequiresInteraction.allows_password_fallback());
+        for code in [
+            RemoteFailureCode::UnknownHostKey,
+            RemoteFailureCode::ChangedHostKey,
+            RemoteFailureCode::Unreachable,
+            RemoteFailureCode::Timeout,
+            RemoteFailureCode::NodeMissing,
+            RemoteFailureCode::NodeProtocolMismatch,
+            RemoteFailureCode::TransportFailure,
+            RemoteFailureCode::InvalidHost,
+        ] {
+            assert!(!code.allows_password_fallback(), "{code:?}");
+        }
+        assert!(classify_stderr(b"Permission denied (publickey).").allows_password_fallback());
+        assert!(
+            classify_stderr(b"Permission denied (publickey,password).").allows_password_fallback()
+        );
+        assert!(!classify_stderr(b"Host key verification failed.").allows_password_fallback());
+        assert!(
+            !classify_stderr(b"REMOTE HOST IDENTIFICATION HAS CHANGED!").allows_password_fallback()
+        );
     }
 
     #[tokio::test]
