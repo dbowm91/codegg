@@ -35,6 +35,7 @@ into a second source of truth.
 | Identity | `crates/codegg-core/src/identity.rs` | Opaque string newtypes (UUIDv4), validated parsing, lexical contract |
 | Run artifacts | `crates/codegg-core/src/run_store.rs`, `src/run_rerun.rs` | Persistent run index + artifact storage; rerun linkage |
 | Workstream claims | `crates/codegg-core/src/workstream_claim.rs`, schema migration v79 | Group-scoped intent claims, CAS lifecycle, bounded dependencies and append-only provenance; never grants filesystem/Git/scheduler authority |
+| Remote hosts | `crates/codegg-core/src/remote_host.rs`, `src/remote/credentials.rs` | Durable `remote_host` rows (v107): normalized endpoint identity, tombstones, `has_password`; encrypted SSH passwords live in `<data-dir>/remote/credentials.json`, never in SQLite |
 
 ## Hard Rules
 
@@ -136,6 +137,18 @@ into a second source of truth.
     sessions archived and pins untouched. Panel removal deletes no file,
     workspace or worktree.
 
+12. **Remote host rows hold no secret.** `remote_host` (v107) stores connection
+    metadata and `has_password` only; `RemoteCredentialStore` encrypts passwords in
+    `<data-dir>/remote/credentials.json` with the master key and removes one entry
+    on delete. `endpoint_key` is `(user, lowercase host, port)`, so host case does
+    not create a second identity. A delete writes `deleted_at` and preserves remote
+    workspaces, projects and sessions; re-adding the same endpoint revives that
+    host id (`RemoteHostStore`). Remote registration
+    (`WorkspaceRegistry::get_or_register_remote`,
+    `ProjectCatalog::register_remote_project`, `Locator::Ssh`) requires a matching
+    SSH workspace target and an active host, deduplicates by
+    `(RemoteHostRef, TargetRoot)`, and stores an empty local `canonical_root`.
+
 ## Static Guards
 
 ```bash
@@ -169,4 +182,4 @@ concurrency/subprocesses.
 
 ## Source verification
 
-Verified 2026-12-11 against `listed_session` in `session/store.rs`, `migrate_v103` in `session/schema.rs`, and the seam's `SessionCreate`; re-verify the symbols this skill names before relying on a line number. Checked 2026-12-19 for session pins and archive causes against `crates/codegg-core/src/session/store.rs::{ARCHIVE_CAUSE_PROJECT_REMOVAL,normalize_archive_cause}`, `crates/codegg-core/src/project_catalog.rs::{remove_project_for_panel,restore_project_for_panel}`, `crates/codegg-core/src/session/schema.rs`, and `src/core/daemon_repos.rs::repos_panel_snapshot`.
+Verified 2026-12-19 for remote hosts against `crates/codegg-core/src/remote_host.rs::{RemoteHostStore,RemoteHostInput}`, `src/remote/credentials.rs::RemoteCredentialStore`, `crates/codegg-core/src/workspace.rs::get_or_register_remote`, and `crates/codegg-core/src/project_catalog.rs::register_remote_project`; 2026-12-19 session pins and archive causes against `crates/codegg-core/src/session/store.rs::{ARCHIVE_CAUSE_PROJECT_REMOVAL,normalize_archive_cause}`, `crates/codegg-core/src/project_catalog.rs::{remove_project_for_panel,restore_project_for_panel}`, `crates/codegg-core/src/session/schema.rs`, and `src/core/daemon_repos.rs::repos_panel_snapshot`; earlier 2026-12-11 `listed_session` in `session/store.rs`, `migrate_v103` in `session/schema.rs`, and the seam's `SessionCreate` — re-verify the symbols this skill names before relying on a line number.

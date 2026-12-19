@@ -33,9 +33,12 @@ every daemon-owned execution path.
   `TargetRoot`, while the compatibility path field stays empty.
 - `WorkspaceRegistry` — daemon-owned registry. Local registration still
   canonicalizes existing filesystem directories and deduplicates by canonical
-  root. The typed remote-registration sibling refuses until a later milestone
-  supplies an authenticated, host-canonicalized entry point. Hydration serves
-  records from the `WorkspaceStore` and an in-memory `DashMap` index.
+  root. `get_or_register_remote` registers a host-canonicalized remote root
+  under a stable host id: it requires the replaceable
+  `RemoteWorkspaceHostGate` slot to report the host `Active`, deduplicates
+  by `(RemoteHostRef, TargetRoot)`, and writes a `WorkspaceTarget::Ssh`
+  record with an empty `canonical_root`. Hydration serves records from the
+  `WorkspaceStore` and an in-memory `DashMap` index.
 - `WorkspaceStore` — persistence trait. Two implementations:
   `SqliteWorkspaceStore` (the production path) and
   `InMemoryWorkspaceStore` (tests).
@@ -55,8 +58,9 @@ every daemon-owned execution path.
 - `resolve_read_path(requested).await` and `resolve_write_path(requested).await`
   apply that target's read/write policy. Local results are `PathBuf`; remote
   results are `ResolvedWorkspacePath::Remote { host, root }` and expose no
-  local path conversion. Remote registration remains refused in R001, so no
-  existing request can use these resolvers for remote execution.
+  local path conversion. Remote registration (R003) creates target-qualified
+  workspaces that these resolvers serve; no request executes tools over
+  them until R005.
 
 `PathPolicyError` distinguishes local and target-scoped escape, invalid
 encoding, control-character, length, canonicalization, and NUL failures so
@@ -350,6 +354,13 @@ directory. Directory compatibility is delegated to the canonical context
 resolver and succeeds only for an existing unique project/workspace binding.
 
 ## Source verification
+
+Verified 2026-12-19 for remote workspace registration against
+`WorkspaceRegistry::{get_or_register_remote, set_remote_host_gate}`,
+`RemoteWorkspaceHostGate`, `RemoteWorkspaceHostState`,
+`WorkspaceTarget::Ssh` and `WorkspaceRecord::remote_parts` in
+`crates/codegg-core/src/workspace.rs`, and
+`crates/codegg-core/src/project_catalog.rs::register_remote_project`.
 
 Verified 2026-12-10 for launch directory registration-on-first-use against
 `App::bootstrap_launch_project_context`,

@@ -38,6 +38,12 @@ from internal/diagnostic surfaces only.
   receives its own project even when another project shares that lineage.
   Existing multi-workspace projects remain readable until a rebind selects
   one root.
+- `register_remote_project(input, workspace_id, host, root, source)` —
+  register or look up the logical project bound to one host-canonicalized
+  remote workspace (R003). The workspace row must already exist with a
+  matching SSH target (same host id and root) and the host must be active.
+  It binds or reuses the project and records an `Ssh` locator in one
+  immediate transaction, with no local Git lineage probe.
 - `archive_project(project_id, source)` — logical archive (sets
   `lifecycle = 'archived'`, writes `archived_at`). Retries up to 3
   times on SQLite `database is locked`.
@@ -94,13 +100,16 @@ validated text, and remote locator/target types provide no `Path` or
 `PathBuf` accessor or conversion. The successor checks in
 `scripts/check_project_catalog_invariants.py` cover both `Locator` and
 `TargetRoot`, including a self-test that injects path accessors and
-conversions. R001 keeps remote registration unavailable.
+conversions. R003's `register_remote_project` creates `Ssh` locators for
+target-qualified remote workspaces; the locator itself stays inert.
 
 `Locator::validate()` enforces:
 - Non-empty, bounded fields (max `MAX_LOCATOR_FIELD_LENGTH = 512`).
 - No control characters.
 - SSH port must be non-zero.
-- SSH path must not contain a URL with embedded credentials.
+- SSH path must be absolute and at most `MAX_LOCATOR_PATH_LENGTH`
+  (`crate::workspace::MAX_TARGET_ROOT_LENGTH`).
+- An embedded-credential URL is refused before path validation.
 
 ### Health Placeholder Model
 
@@ -397,6 +406,13 @@ candidates/elapsed/stat-concurrency/git-probe-concurrency values, the
 `max_elapsed_ms`, `stat_concurrency`, `git_probe_concurrency`,
 `include_hidden`, `directory_markers`, `direct_child_only`), and the
 `register_local_project` / `delete_project` / `update_project` signatures.
+
+Checked 2026-12-19 remote registration against
+`ProjectCatalog::register_remote_project`, `Locator::Ssh`,
+`MAX_LOCATOR_PATH_LENGTH` and `validate_locator_path` in
+`crates/codegg-core/src/project_catalog.rs`, plus
+`WorkspaceRegistry::get_or_register_remote` in
+`crates/codegg-core/src/workspace.rs`.
 
 Checked 2026-12-19 the repositories-panel semantics against
 `ProjectCatalog::{remove_project_for_panel,restore_project_for_panel}` in

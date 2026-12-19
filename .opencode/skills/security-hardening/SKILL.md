@@ -40,6 +40,16 @@ descriptor match, and preserves drift as a conflict. Its temporary test journal
 is not the production daemon-owned storage path. Do not treat its allowed/denied
 traces as production backend or existing-workspace authority evidence.
 
+Remote SSH host trust is pin-only: only `codegg remote trust` may use
+`StrictHostKeyChecking=accept-new`, daemon channels keep strict checking, and
+a changed host key has no override. A stored SSH password lives only in
+`<data-dir>/remote/credentials.json` encrypted with the master key; the
+one-shot askpass handoff file is 0600 under `<data-dir>/remote/askpass/` and
+is unlinked on every path. A password never reaches argv, host rows, audit
+metadata, events or logs, and an unknown host key or transport failure never
+launches askpass. `scripts/check_remote_trust_policy.py` enforces the
+policy; treat it as a static check, not proof of live-host behaviour.
+
 ## See Also
 
 - `architecture/security.md` — authoritative sandbox and containment contract,
@@ -54,4 +64,4 @@ traces as production backend or existing-workspace authority evidence.
 
 ## Source verification
 
-Verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-19 for remote SSH trust and credentials against `src/remote/launcher.rs::spawn_node_proxy`, `src/remote/askpass.rs::run_askpass_from_path`, `src/remote/credentials.rs::RemoteCredentialStore`, and `scripts/check_remote_trust_policy.py`; earlier 2026-12-03 check at d32161e877160c6a23bec09c594b911a6fd8b848 — re-verify the symbols this skill names before relying on a line number.

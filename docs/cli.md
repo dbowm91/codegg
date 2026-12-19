@@ -11,6 +11,7 @@ all options, run `codegg --help` or `codegg <command> --help`.
 - [Providers and credentials](#providers-and-credentials)
 - [Configuration and diagnostics](#configuration-and-diagnostics)
 - [Daemon](#daemon)
+- [SSH trust and node](#ssh-trust-and-node)
 - [Non-interactive use](#non-interactive-use)
 - [MCP, ACP and plugins](#mcp-acp-and-plugins)
 - [Research](#research)
@@ -266,6 +267,24 @@ daemon answers from its own snapshot unless `--refresh` asks for a fresh
 measurement. `scratch-reclaim` names a tree by the opaque digest that
 `scratch-usage` reports; without `--apply` it is a dry run that removes
 nothing. Both commands accept `--endpoint` and `--json`.
+
+## SSH trust and node
+
+```bash
+codegg remote probe build-host --identity-file ~/.ssh/build_ed25519 --path /srv/build
+codegg remote trust build-host --identity-file ~/.ssh/build_ed25519
+codegg node --run
+codegg node --proxy
+```
+
+`remote probe` reports read-only host facts. `remote trust` is the only writer of
+the CodeGG host-key store and requires a terminal with an explicit `yes`.
+`node --run` serves the private Unix socket; `node --proxy` bridges stdio to it
+and starts a missing listener unless `--no-start` is set. Both node modes accept
+`--socket ABSOLUTE_PATH`; the default is `~/.codegg/node/node.sock`. Durable
+remote hosts are added to the daemon with the `RemoteHostAdd` request; the
+repositories panel's `/ssh` box arrives with the remote hosts milestone. See
+`docs/remote-workspace.md`.
 
 ## Non-interactive use
 

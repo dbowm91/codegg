@@ -8,7 +8,7 @@
 # and no ceiling may be exceeded, so spending the bytes a reduction frees
 # requires an edit here, in the same diff as the skill that took them.
 
-total_bytes = 344580
+total_bytes = 346880
 
 # Per-skill sizes, recorded for the audit trail. The guard enforces the
 # corpus total; a per-skill row is evidence, not a second ceiling.
@@ -30,9 +30,9 @@ permission = 10522
 planning = 25287
 provider-auth = 25770
 scheduler = 20112
-security-hardening = 2991
+security-hardening = 3909
 server = 18944
-session-storage = 10785
+session-storage = 12167
 skills = 12733
 testing-ci = 6113
 toast = 2544
