@@ -95,6 +95,10 @@ pub fn classify(event: &CoreEvent) -> SafePublicationClass {
         CoreEvent::SnapshotModels { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectArchived { .. } => SafePublicationClass::Safe,
         CoreEvent::ProjectHealthChanged { .. } => SafePublicationClass::Safe,
+        // Remote host status is live runtime state (ids plus stable status
+        // tokens only). It is delivered live and never persisted as history.
+        CoreEvent::RemoteHostStatusChanged { .. } => SafePublicationClass::Internal,
+        CoreEvent::RemoteHostRemoved { .. } => SafePublicationClass::Internal,
         CoreEvent::PluginUiEffect { .. } => SafePublicationClass::Internal,
         CoreEvent::JobQueued { .. } => SafePublicationClass::Safe,
         CoreEvent::JobBlocked { .. } => SafePublicationClass::Safe,
@@ -701,6 +705,14 @@ mod tests {
                 class: codegg_protocol::core::AttentionClass::AgentQuestion,
                 label: "Project / Session".into(),
             },
+            CoreEvent::RemoteHostStatusChanged {
+                host_id: "rh_1".into(),
+                status: "error".into(),
+                status_detail: Some("auth_failed".into()),
+            },
+            CoreEvent::RemoteHostRemoved {
+                host_id: "rh_1".into(),
+            },
         ];
 
         for event in &events {
@@ -767,6 +779,14 @@ mod tests {
                         message: "m".into(),
                     },
                 ),
+            },
+            CoreEvent::RemoteHostStatusChanged {
+                host_id: "rh_1".into(),
+                status: "connected".into(),
+                status_detail: None,
+            },
+            CoreEvent::RemoteHostRemoved {
+                host_id: "rh_1".into(),
             },
         ];
         for event in &events {

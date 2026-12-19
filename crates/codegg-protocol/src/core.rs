@@ -6,8 +6,9 @@ use crate::dto::{
     JobRecordDto, JobSubmitDto, JobSummaryDto, ManagedWorktreeDto, NodeTelemetryDto,
     ProjectDeleteRequestDto, ProjectDetailsDto, ProjectHealthDto, ProjectRegisterRequestDto,
     ProjectSummaryDto, ProjectUpdateRequestDto, ProjectWorkspaceSummaryDto, RecoveryReportDto,
-    RunQueryDto, RunRecordDto, RunSummaryDto, ScheduleCreateDto, ScheduleRecordDto,
-    ScheduleSummaryDto, SessionBindingDto, WorkspaceServiceHealthDto,
+    RemoteHostAddRequestDto, RemoteHostSummaryDto, RunQueryDto, RunRecordDto, RunSummaryDto,
+    ScheduleCreateDto, ScheduleRecordDto, ScheduleSummaryDto, SessionBindingDto,
+    WorkspaceServiceHealthDto,
 };
 use crate::provider::{
     ConnectionDetailDto, ConnectionProvisioningStatusDto, ConnectionRefreshStatusDto,
@@ -1901,6 +1902,22 @@ pub enum CoreResponse {
     ReposNewSessionOptions {
         options: crate::dto::ReposNewSessionOptionsDto,
     },
+    /// Bounded list of durable remote hosts with live status.
+    RemoteHostList {
+        hosts: Vec<RemoteHostSummaryDto>,
+    },
+    /// One remote host was added or revived.
+    RemoteHostAdded {
+        host: RemoteHostSummaryDto,
+    },
+    /// One remote host was tombstoned.
+    RemoteHostDeleted {
+        host_id: String,
+    },
+    /// An immediate connect attempt for one remote host was requested.
+    RemoteHostConnectRequested {
+        host_id: String,
+    },
     /// Bounded project catalog list.
     ProjectList {
         projects: Vec<ProjectSummaryDto>,
@@ -3712,6 +3729,22 @@ pub enum CoreRequest {
         #[serde(default)]
         idempotency_key: Option<String>,
     },
+    /// List durable remote SSH hosts with live connection status.
+    RemoteHostList,
+    /// Add or revive one remote SSH host. The optional password is
+    /// write-only and is never echoed.
+    RemoteHostAdd {
+        request: RemoteHostAddRequestDto,
+    },
+    /// Tombstone one remote SSH host, stop its connection and remove its
+    /// stored password. Bound remote workspaces and sessions are preserved.
+    RemoteHostDelete {
+        host_id: String,
+    },
+    /// Request an immediate connection attempt for one remote SSH host.
+    RemoteHostConnect {
+        host_id: String,
+    },
     /// List durable logical projects.
     ProjectList {
         #[serde(default)]
@@ -5058,6 +5091,9 @@ impl CoreRequest {
                 // `cggt_...` plaintext, so issuance stays on the
                 // secret-safe local surface (no remote secret delivery).
                 | Self::TeamTokenCreate { .. }
+                // The optional host password is write-only; it never
+                // leaves the local socket.
+                | Self::RemoteHostAdd { .. }
         )
     }
 
@@ -5077,6 +5113,12 @@ impl CoreRequest {
             Self::ScratchUsage { .. } | Self::ScratchReclaim { .. }
             // The import rewrites the owner's global configuration file.
             | Self::ProviderConnectionImport { .. }
+            // Remote host SSH/trust/credential operations belong to the
+            // machine's local owner only.
+            | Self::RemoteHostList
+            | Self::RemoteHostAdd { .. }
+            | Self::RemoteHostDelete { .. }
+            | Self::RemoteHostConnect { .. }
         )
     }
 }
@@ -5263,6 +5305,20 @@ pub enum CoreEvent {
         project_id: String,
         workspace_id: String,
         health: ProjectHealthDto,
+    },
+    /// Live connection status of one remote SSH host. Carries only the
+    /// stable status token and typed failure code, never raw stderr or
+    /// credentials; it is not persisted.
+    RemoteHostStatusChanged {
+        host_id: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_detail: Option<String>,
+    },
+    /// One remote host was removed (tombstoned). Bound workspaces and
+    /// sessions are preserved.
+    RemoteHostRemoved {
+        host_id: String,
     },
     SnapshotModels {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -6474,6 +6530,104 @@ mod tests {
             request_id: "req".to_string(),
         }
         .is_secret_bearing());
+    }
+
+    #[test]
+    fn remote_host_requests_round_trip_and_keep_passwords_write_only() {
+        let secret = "remote-host-secret-value";
+        let add = CoreRequest::RemoteHostAdd {
+            request: crate::dto::RemoteHostAddRequestDto {
+                display_name: "Build box".to_string(),
+                host: "builder.example.com".to_string(),
+                port: 2222,
+                user: Some("deploy".to_string()),
+                config_source: "codegg".to_string(),
+                identity_kind: Some("file".to_string()),
+                identity_path: Some("/keys/build".to_string()),
+                node_binary: None,
+                password: Some(SecretInput::new(secret).unwrap()),
+            },
+        };
+        assert!(add.is_secret_bearing());
+        assert!(add.is_local_only());
+        assert!(!format!("{add:?}").contains(secret));
+        let encoded = serde_json::to_value(&add).expect("the request encodes");
+        assert_eq!(encoded["type"], "remote_host_add");
+        assert_eq!(encoded["request"]["password"], secret);
+        let decoded: CoreRequest =
+            serde_json::from_value(encoded.clone()).expect("the request decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the request re-encodes"),
+            encoded
+        );
+
+        for request in [
+            CoreRequest::RemoteHostList,
+            CoreRequest::RemoteHostDelete {
+                host_id: "rh_123".to_string(),
+            },
+            CoreRequest::RemoteHostConnect {
+                host_id: "rh_123".to_string(),
+            },
+        ] {
+            assert!(!request.is_secret_bearing());
+            assert!(request.is_local_only());
+            let encoded = serde_json::to_value(&request).expect("the request encodes");
+            let decoded: CoreRequest =
+                serde_json::from_value(encoded.clone()).expect("the request decodes");
+            assert_eq!(
+                serde_json::to_value(&decoded).expect("the request re-encodes"),
+                encoded
+            );
+        }
+
+        let summary = crate::dto::RemoteHostSummaryDto {
+            host_id: "rh_123".to_string(),
+            display_name: "Build box".to_string(),
+            host: "builder.example.com".to_string(),
+            port: 2222,
+            user: Some("deploy".to_string()),
+            config_source: "codegg".to_string(),
+            identity_kind: Some("file".to_string()),
+            identity_path: Some("/keys/build".to_string()),
+            node_binary: None,
+            has_password: true,
+            status: "connected".to_string(),
+            status_detail: None,
+        };
+        let response = CoreResponse::RemoteHostAdded { host: summary };
+        let json = serde_json::to_string(&response).expect("the response encodes");
+        assert!(!json.contains(secret));
+        assert!(!json.contains("\"password\""));
+    }
+
+    #[test]
+    fn remote_host_status_events_are_live_only_raw_safe_events() {
+        let status = CoreEvent::RemoteHostStatusChanged {
+            host_id: "rh_123".to_string(),
+            status: "error".to_string(),
+            status_detail: Some("auth_failed".to_string()),
+        };
+        let encoded = serde_json::to_value(&status).expect("the event encodes");
+        assert_eq!(encoded["type"], "remote_host_status_changed");
+        assert_eq!(encoded["status_detail"], "auth_failed");
+        let decoded: CoreEvent =
+            serde_json::from_value(encoded.clone()).expect("the event decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the event re-encodes"),
+            encoded
+        );
+        let removed = CoreEvent::RemoteHostRemoved {
+            host_id: "rh_123".to_string(),
+        };
+        let encoded = serde_json::to_value(&removed).expect("the event encodes");
+        assert_eq!(encoded["type"], "remote_host_removed");
+        let decoded: CoreEvent =
+            serde_json::from_value(encoded.clone()).expect("the event decodes");
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("the event re-encodes"),
+            encoded
+        );
     }
 
     #[test]

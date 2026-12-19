@@ -978,6 +978,16 @@ impl CoreDaemon {
             None
         };
 
+        let remote_pool = deps.pool.clone();
+        let remote_data_dir = deps
+            .daemon_data_root
+            .clone()
+            .unwrap_or_else(|| codegg_core::storage::DaemonPaths::default().data_root());
+        let remote_hosts = Arc::new(super::remote_hosts::RemoteHostSupervisor::new(
+            remote_pool,
+            remote_data_dir,
+            event_log.clone(),
+        ));
         Self {
             daemon_id,
             generation,
@@ -999,6 +1009,7 @@ impl CoreDaemon {
             deps,
             reasoning_capabilities: crate::protocol::core::ReasoningCapabilitiesDto::current(),
             event_log,
+            remote_hosts,
             repos_activity,
             repos_panel_generation: std::sync::atomic::AtomicU64::new(0),
             repos_config: config.repos.clone().unwrap_or_default(),

@@ -297,7 +297,11 @@ impl DaemonRequestFamily {
             | CoreRequest::ReposDirectoryList { .. }
             | CoreRequest::ReposDirectoryCreate { .. }
             | CoreRequest::ReposNewSessionOptions { .. }
-            | CoreRequest::ReposNewSessionStart { .. } => Self::Projects,
+            | CoreRequest::ReposNewSessionStart { .. }
+            | CoreRequest::RemoteHostList
+            | CoreRequest::RemoteHostAdd { .. }
+            | CoreRequest::RemoteHostDelete { .. }
+            | CoreRequest::RemoteHostConnect { .. } => Self::Projects,
             CoreRequest::SnapshotDaemon => Self::Projects,
             CoreRequest::SnapshotWorkspace { .. } => Self::Projects,
             CoreRequest::WorkspaceArchive { .. } => Self::Projects,

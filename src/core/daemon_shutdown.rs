@@ -31,6 +31,9 @@ impl CoreDaemon {
                 tracing::warn!(%error, "scheduler loop failed while joining during daemon shutdown");
             }
         }
+        // Remote host workers cancel their connect attempts, terminate the
+        // node proxy process groups and remove askpass/config handoffs.
+        self.remote_hosts.shutdown().await;
     }
 
     /// Abort daemon-owned background tasks in shutdown order.
@@ -39,6 +42,9 @@ impl CoreDaemon {
     /// runtime is live. Taking each `Option<JoinHandle>` here guarantees
     /// at-most-once abort even if `drop` runs twice during unwinding.
     pub(crate) fn abort_background_handles(&mut self) {
+        // Cancel and abort remote host workers synchronously; dropping the
+        // node clients kills their process groups via the drop guards.
+        self.remote_hosts.abort_all();
         if let Some(handle) = self._projection_maintenance_handle.take() {
             handle.abort();
         }

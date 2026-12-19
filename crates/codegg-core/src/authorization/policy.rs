@@ -833,6 +833,30 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::SessionCreate),
         ),
+        // Remote SSH host administration is local-owner state. The opaque
+        // scope carries no project locator, so ordinary team principals fail
+        // closed with `MissingScope` and only the LocalOwner broad policy
+        // authorizes.
+        R::RemoteHostList => OperationDescriptor::new(
+            "remote_host_list",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
+        R::RemoteHostAdd { .. } => OperationDescriptor::new(
+            "remote_host_add",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
+        R::RemoteHostDelete { .. } => OperationDescriptor::new(
+            "remote_host_delete",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
+        R::RemoteHostConnect { .. } => OperationDescriptor::new(
+            "remote_host_connect",
+            ScopeKind::Opaque,
+            Some(Capability::NodeTarget),
+        ),
         R::ProjectDelete { .. } => OperationDescriptor::new(
             "project_delete",
             ScopeKind::DirectProject,
@@ -2197,6 +2221,26 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
             base_branch: None,
             target_branch: None,
             idempotency_key: None,
+        },
+        R::RemoteHostList,
+        R::RemoteHostAdd {
+            request: codegg_protocol::dto::RemoteHostAddRequestDto {
+                display_name: String::new(),
+                host: String::new(),
+                port: 22,
+                user: None,
+                config_source: "codegg".to_string(),
+                identity_kind: None,
+                identity_path: None,
+                node_binary: None,
+                password: None,
+            },
+        },
+        R::RemoteHostDelete {
+            host_id: String::new(),
+        },
+        R::RemoteHostConnect {
+            host_id: String::new(),
         },
         R::ProjectUpdate {
             request: codegg_protocol::dto::ProjectUpdateRequestDto {

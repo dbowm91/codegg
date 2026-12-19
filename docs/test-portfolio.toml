@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19868
+ceiling = 19916
 banked_on = "2026-12-19"
-banked_at = "8311e8b4d4cac322bb669da3a83248236647032b"
-reason = "RP002 adds temporary panel toggle, focus view, docking and key-authority tests for the repos panel integration"
+banked_at = "301017b545967e2baa7863fd0fdbf078c24ffc04"
+reason = "R003 WP-C adds supervisor, node connection client and remote host protocol fake-transport tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

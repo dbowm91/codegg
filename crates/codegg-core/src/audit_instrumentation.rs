@@ -794,6 +794,12 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     ("repos_project_remove", "config_change"),
     ("repos_directory_create", "config_change"),
     ("repos_new_session_start", "session_create"),
+    // Remote host lifecycle emits its own post-effect rows from the host
+    // handler so rejected and failed operations carry the typed outcome
+    // without ever recording credentials.
+    ("remote_host_add", "config_change"),
+    ("remote_host_delete", "config_change"),
+    ("remote_host_connect", "config_change"),
     // The import rewrites the owner's global configuration file, so it is a
     // configuration change, not a provider selection.
     ("provider_connection_import", "config_change"),
@@ -1005,6 +1011,7 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "repos_panel_query",
     "repos_directory_list",
     "repos_new_session_options",
+    "remote_host_list",
     "projection_ack",
     "projection_artifact_list",
     "projection_artifact_read",

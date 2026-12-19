@@ -2280,6 +2280,8 @@ fn tui_raw_event_matches(event: &EventEnvelope<CoreEvent>, session_id: Option<&s
                 | CoreEvent::ProjectDeleted { .. }
                 | CoreEvent::ProjectUpdated { .. }
                 | CoreEvent::ProjectHealthChanged { .. }
+                | CoreEvent::RemoteHostStatusChanged { .. }
+                | CoreEvent::RemoteHostRemoved { .. }
         ),
     }
 }

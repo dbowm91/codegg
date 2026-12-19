@@ -547,6 +547,63 @@ pub struct RemoteHostGroupDto {
     pub repos: Vec<RepoGroupDto>,
 }
 
+/// Add or revive one durable remote SSH host. The optional password is
+/// write-only: it is never echoed in a response, event or audit record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHostAddRequestDto {
+    #[serde(default)]
+    pub display_name: String,
+    pub host: String,
+    #[serde(default = "default_remote_host_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default = "default_remote_config_source")]
+    pub config_source: String,
+    #[serde(default)]
+    pub identity_kind: Option<String>,
+    #[serde(default)]
+    pub identity_path: Option<String>,
+    #[serde(default)]
+    pub node_binary: Option<String>,
+    #[serde(default)]
+    pub password: Option<crate::provider::SecretInput>,
+}
+
+fn default_remote_host_port() -> u16 {
+    22
+}
+
+fn default_remote_config_source() -> String {
+    "codegg".to_string()
+}
+
+/// Bounded, secret-free view of one durable remote host plus its live
+/// connection status. Never carries a password or raw remote diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteHostSummaryDto {
+    pub host_id: String,
+    pub display_name: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub user: Option<String>,
+    pub config_source: String,
+    #[serde(default)]
+    pub identity_kind: Option<String>,
+    #[serde(default)]
+    pub identity_path: Option<String>,
+    #[serde(default)]
+    pub node_binary: Option<String>,
+    #[serde(default)]
+    pub has_password: bool,
+    /// Live connection status token (`connected`, `error`, `disconnected`).
+    pub status: String,
+    /// Typed failure code when `status == "error"`; never raw stderr.
+    #[serde(default)]
+    pub status_detail: Option<String>,
+}
+
 /// Bounded repositories-panel snapshot (ADR-0103 D1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ReposPanelSnapshotDto {

@@ -72,6 +72,13 @@ impl CoreDaemon {
                 self.handle_repos_request(repos, request_id, &authority, &authz_decision)
                     .await
             }
+            remote @ (CoreRequest::RemoteHostList
+            | CoreRequest::RemoteHostAdd { .. }
+            | CoreRequest::RemoteHostDelete { .. }
+            | CoreRequest::RemoteHostConnect { .. }) => {
+                self.handle_remote_host_request(remote, request_id, &authority, &authz_decision)
+                    .await
+            }
             CoreRequest::WorktreeList { project_dir } => {
                 let git_root = std::path::PathBuf::from(&project_dir);
                 let Some(root) = crate::worktree::find_git_root(&git_root) else {

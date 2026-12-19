@@ -35,6 +35,9 @@ pub struct CoreDaemon {
     /// rather than folding it onto a known level.
     pub reasoning_capabilities: crate::protocol::core::ReasoningCapabilitiesDto,
     pub event_log: Arc<super::event_log::EventLog>,
+    /// Durable remote SSH host supervisor: auto-connect, bounded backoff,
+    /// live status and the shared node connection pool (ADR-0105).
+    pub remote_hosts: Arc<super::remote_hosts::RemoteHostSupervisor>,
     /// Live, memory-only activity projection for the repositories panel
     /// (ADR-0103 D6); reset on restart.
     pub repos_activity: Arc<super::repos_activity::ReposActivityRegistry>,
@@ -4583,7 +4586,13 @@ impl CoreDaemon {
             | CoreRequest::ReposPinToggle { .. }
             | CoreRequest::ReposProjectRemove { .. }
             | CoreRequest::ReposDirectoryCreate { .. }
-            | CoreRequest::ReposNewSessionStart { .. } => return,
+            | CoreRequest::ReposNewSessionStart { .. }
+            // Remote host lifecycle emits its own post-effect rows from the
+            // host handler (add/delete/connect outcomes and typed errors,
+            // never credentials).
+            | CoreRequest::RemoteHostAdd { .. }
+            | CoreRequest::RemoteHostDelete { .. }
+            | CoreRequest::RemoteHostConnect { .. } => return,
             // Creation and mutation operations mint or
             // change durable identity in the handler, so they skip the
             // pre-side-effect emit and are recorded post-mutation with

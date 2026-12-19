@@ -450,6 +450,7 @@ pub(crate) async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) 
     daemon.start_lsp_diagnostics_driver();
 
     daemon.start_event_bridge();
+    daemon.start_remote_host_supervisor();
     daemon.recover_state().await;
     if daemon.recover_jobs().await.is_none() {
         tracing::error!(
@@ -760,6 +761,7 @@ pub(crate) async fn cmd_server(
     daemon.start_lsp_diagnostics_driver();
 
     daemon.start_event_bridge();
+    daemon.start_remote_host_supervisor();
     daemon.recover_state().await;
     if daemon.recover_jobs().await.is_none() {
         tracing::error!(

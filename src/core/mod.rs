@@ -61,6 +61,7 @@ pub mod project_activation;
 pub mod project_init;
 pub mod provider_connections;
 pub mod provider_qualification;
+pub mod remote_hosts;
 pub mod remote_targets;
 pub mod repos_activity;
 pub mod runtime_deps;

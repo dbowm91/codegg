@@ -448,6 +448,79 @@ impl RemoteHostStore {
             .filter(|record| !record.is_deleted()))
     }
 
+    /// Return one host row (including tombstones) by its normalized endpoint key.
+    pub async fn get_by_endpoint_key(
+        &self,
+        key: &str,
+    ) -> Result<Option<RemoteHostRecord>, RemoteHostError> {
+        let row = sqlx::query("SELECT id FROM remote_host WHERE endpoint_key = ?")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let id: String = row.try_get("id")?;
+        let id = RemoteHostRef::parse(&id).map_err(|_| {
+            RemoteHostError::Storage("stored remote host id is invalid".to_string())
+        })?;
+        self.get_any(&id).await
+    }
+
+    /// Undo an `upsert` when the following credential write failed. A row
+    /// that did not exist before is removed; an existing row is restored
+    /// verbatim (including its tombstone and password-presence flag) under
+    /// its original identity.
+    pub async fn restore_after_failed_credential(
+        &self,
+        before: Option<&RemoteHostRecord>,
+        after_id: &RemoteHostRef,
+    ) -> Result<(), RemoteHostError> {
+        let Some(before) = before else {
+            sqlx::query("DELETE FROM remote_host WHERE id = ?")
+                .bind(after_id.as_str())
+                .execute(&self.pool)
+                .await?;
+            return Ok(());
+        };
+        let (identity_kind, identity_path) = match &before.identity {
+            None => (None, None),
+            Some(RemoteIdentityReference::File { path }) => (Some("file"), Some(path.as_str())),
+            Some(RemoteIdentityReference::AgentSocket { path }) => {
+                (Some("agent_socket"), Some(path.as_str()))
+            }
+        };
+        sqlx::query(
+            r#"UPDATE remote_host SET
+                display_name = ?, host = ?, port = ?, user_name = ?,
+                config_source = ?, identity_kind = ?, identity_path = ?,
+                node_binary = ?, has_password = ?, endpoint_key = ?,
+                time_created = ?, time_updated = ?, deleted_at = ?
+               WHERE id = ?"#,
+        )
+        .bind(&before.display_name)
+        .bind(&before.host)
+        .bind(i64::from(before.port))
+        .bind(&before.user)
+        .bind(before.config_source.as_str())
+        .bind(identity_kind)
+        .bind(identity_path)
+        .bind(&before.node_binary)
+        .bind(i64::from(before.has_password))
+        .bind(endpoint_key(
+            before.user.as_deref(),
+            &before.host,
+            before.port,
+        ))
+        .bind(before.created_at.timestamp_millis())
+        .bind(before.updated_at.timestamp_millis())
+        .bind(before.deleted_at.map(|time| time.timestamp_millis()))
+        .bind(before.id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// All active hosts in deterministic display order.
     pub async fn list_active(&self) -> Result<Vec<RemoteHostRecord>, RemoteHostError> {
         let rows = sqlx::query(

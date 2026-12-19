@@ -12,9 +12,9 @@ use codegg_protocol::core::{
     CoreRequest, CoreResponse, SessionLaunchIntentDto, SessionLaunchPlacementDto,
 };
 use codegg_protocol::dto::{
-    repos_pin_label, PanelSessionRowDto, PinnedSessionRowDto, RemoteHostGroupDto,
-    RepoBranchOptionDto, RepoGroupDto, RepoKindDto, RepoWorktreeOptionDto, ReposDirectoryEntryDto,
-    ReposDirectoryListDto, ReposNewSessionOptionsDto, ReposPanelSnapshotDto, SessionActivityDto,
+    repos_pin_label, PanelSessionRowDto, PinnedSessionRowDto, RepoBranchOptionDto, RepoGroupDto,
+    RepoKindDto, RepoWorktreeOptionDto, ReposDirectoryEntryDto, ReposDirectoryListDto,
+    ReposNewSessionOptionsDto, ReposPanelSnapshotDto, SessionActivityDto,
 };
 use codegg_protocol::git::{GitReadOperationDto, GitReadResultDto};
 use sqlx::Row;
@@ -449,7 +449,7 @@ impl crate::core::daemon::CoreDaemon {
                 .then_with(|| a.project_id.cmp(&b.project_id))
         });
 
-        let remote_hosts: Vec<RemoteHostGroupDto> = Vec::new();
+        let remote_hosts = self.remote_hosts.panel_groups().await.unwrap_or_default();
 
         Ok(ReposPanelSnapshotDto {
             generation,

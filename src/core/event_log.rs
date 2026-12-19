@@ -54,6 +54,8 @@ pub fn event_matches_raw_filter(filter: &EventFilter, event: &EventEnvelope<Core
                     | CoreEvent::ProjectDeleted { .. }
                     | CoreEvent::ProjectUpdated { .. }
                     | CoreEvent::ProjectHealthChanged { .. }
+                    | CoreEvent::RemoteHostStatusChanged { .. }
+                    | CoreEvent::RemoteHostRemoved { .. }
                     | CoreEvent::FileChanged {
                         workspace_id: Some(_),
                         ..
@@ -977,6 +979,57 @@ mod tests {
             !event_matches_raw_filter(&filter, &unscoped),
             "a sessionless change with no workspace identity is never broadcast"
         );
+    }
+
+    #[test]
+    fn remote_host_events_are_raw_allowlisted_live_only_and_never_persisted() {
+        let status = CoreEvent::RemoteHostStatusChanged {
+            host_id: "rh_1".into(),
+            status: "error".into(),
+            status_detail: Some("auth_failed".into()),
+        };
+        let removed = CoreEvent::RemoteHostRemoved {
+            host_id: "rh_1".into(),
+        };
+        assert!(!should_persist(&status));
+        assert!(!should_persist(&removed));
+        assert!(!event_matches_filter(
+            &EventFilter {
+                session_id: Some("s1".into()),
+                client_id: None,
+                include_global: false,
+            },
+            &crate::protocol::core::EventEnvelope {
+                protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+                event_seq: 1,
+                timestamp_ms: 0,
+                session_id: None,
+                turn_id: None,
+                payload: status.clone(),
+            }
+        ));
+        assert!(event_matches_raw_filter(
+            &EventFilter::default(),
+            &crate::protocol::core::EventEnvelope {
+                protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+                event_seq: 1,
+                timestamp_ms: 0,
+                session_id: None,
+                turn_id: None,
+                payload: status,
+            }
+        ));
+        assert!(event_matches_raw_filter(
+            &EventFilter::default(),
+            &crate::protocol::core::EventEnvelope {
+                protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+                event_seq: 2,
+                timestamp_ms: 0,
+                session_id: None,
+                turn_id: None,
+                payload: removed,
+            }
+        ));
     }
 
     #[tokio::test]

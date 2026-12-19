@@ -215,6 +215,10 @@ pub struct CoreRuntimeDeps {
     /// effect is not permitted.
     pub run_store: Option<Arc<dyn codegg_core::run_store::RunStore>>,
     pub search_runtime: Option<crate::search_backend::SearchRuntimeContext>,
+    /// Daemon-owned data root when the caller pinned one. `None` resolves
+    /// the default root at construction time (without touching the
+    /// filesystem until a remote host actually connects).
+    pub daemon_data_root: Option<std::path::PathBuf>,
 }
 
 impl Clone for CoreRuntimeDeps {
@@ -253,6 +257,7 @@ impl Clone for CoreRuntimeDeps {
             node_telemetry: self.node_telemetry.clone(),
             run_store: self.run_store.clone(),
             search_runtime: self.search_runtime.clone(),
+            daemon_data_root: self.daemon_data_root.clone(),
         }
     }
 }
@@ -374,6 +379,7 @@ impl CoreRuntimeDeps {
             memory_store,
             memory_auto_consolidate: false,
             habit_root: None,
+            daemon_data_root: None,
             legacy_agent: LegacyAgentRuntimeDeps { subagent_pool },
             agent_run_store,
             run_control,
@@ -432,6 +438,7 @@ impl CoreRuntimeDeps {
             memory_store,
             memory_auto_consolidate: false,
             habit_root: None,
+            daemon_data_root: None,
             legacy_agent,
             agent_run_store,
             run_control,
@@ -603,6 +610,7 @@ impl CoreRuntimeDeps {
             node_telemetry: None,
             run_store: None,
             search_runtime: None,
+            daemon_data_root: None,
         }
     }
 
@@ -647,6 +655,12 @@ impl CoreRuntimeDeps {
 
     pub fn with_run_store(mut self, store: Arc<dyn codegg_core::run_store::RunStore>) -> Self {
         self.run_store = Some(store);
+        self
+    }
+
+    /// Point the remote subsystem at an explicit daemon data root.
+    pub fn with_daemon_data_root(mut self, root: std::path::PathBuf) -> Self {
+        self.daemon_data_root = Some(root);
         self
     }
 

@@ -3,13 +3,15 @@
 mod askpass;
 mod credentials;
 mod launcher;
+mod node_client;
 mod probe;
 mod trust;
 
 pub use askpass::{run_askpass_from_path, ASKPASS_FILE_ENV};
 pub use credentials::{RemoteCredentialError, RemoteCredentialStore};
+pub use node_client::{NodeClient, NodeClientError, RemoteNodeConnection};
 pub use probe::{parse_facts, ProbeFacts};
-use std::{fmt, path::PathBuf};
+use std::{fmt, path::PathBuf, time::Duration};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConfigSource {
@@ -280,6 +282,28 @@ pub fn classify_stderr(stderr: &[u8]) -> RemoteFailureCode {
         ),
         (
             &[
+                "protocol_mismatch",
+                "build_mismatch",
+                "unsupported_capability",
+            ],
+            RemoteFailureCode::NodeProtocolMismatch,
+        ),
+        (
+            &[
+                "isolation_not_obtained",
+                "unsupported_platform",
+                "no filesystem sandbox backend",
+                "required helper is unavailable",
+                "sandbox helper",
+            ],
+            RemoteFailureCode::SandboxUnavailable,
+        ),
+        (
+            &["remote_lost", "node did not become ready"],
+            RemoteFailureCode::RemoteNodeLost,
+        ),
+        (
+            &[
                 "connection reset by peer",
                 "broken pipe",
                 "connection closed by",
@@ -339,6 +363,83 @@ impl RemoteConnectionManager {
             ));
         }
         trust::trust_interactively(&self.launcher, host).await
+    }
+
+    /// Establish one persistent node connection over SSH stdio.
+    ///
+    /// The first attempt is always passwordless (`BatchMode=yes`). Only a
+    /// typed authentication failure with a configured non-empty password
+    /// retries once through the bounded askpass channel; host-key,
+    /// transport, protocol and sandbox failures never invoke askpass.
+    pub async fn connect_node(
+        &self,
+        host: &HostDescriptor,
+        node_binary: Option<&str>,
+        password: Option<&str>,
+        handshake_timeout: Duration,
+    ) -> Result<node_client::NodeClient, RemoteFailure> {
+        host.validate()?;
+        let password = password.filter(|value| !value.is_empty());
+        if host.config_source == ConfigSource::Codegg
+            && host.identity.is_none()
+            && password.is_none()
+        {
+            return Err(RemoteFailure::new(RemoteFailureCode::AuthNotConfigured));
+        }
+        let first = self
+            .connect_node_once(
+                host,
+                node_binary,
+                launcher::NodeAuth::Passwordless,
+                handshake_timeout,
+            )
+            .await;
+        let failure = match first {
+            Ok(client) => return Ok(client),
+            Err(failure) => failure,
+        };
+        if !failure.code.allows_password_fallback() {
+            return Err(failure);
+        }
+        let Some(password) = password else {
+            return Err(failure);
+        };
+        self.connect_node_once(
+            host,
+            node_binary,
+            launcher::NodeAuth::PasswordFallback(password),
+            handshake_timeout,
+        )
+        .await
+    }
+
+    async fn connect_node_once(
+        &self,
+        host: &HostDescriptor,
+        node_binary: Option<&str>,
+        auth: launcher::NodeAuth<'_>,
+        handshake_timeout: Duration,
+    ) -> Result<node_client::NodeClient, RemoteFailure> {
+        let process = self
+            .launcher
+            .spawn_node_proxy(host, node_binary, auth)
+            .await?;
+        node_client::NodeClient::handshake(process, handshake_timeout).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_programs_for_tests(
+        data_dir: PathBuf,
+        ssh_program: PathBuf,
+        keyscan_program: PathBuf,
+    ) -> Self {
+        Self {
+            launcher: launcher::RemoteLauncher::with_programs(
+                data_dir,
+                ssh_program,
+                keyscan_program,
+            ),
+        }
     }
 }
 
@@ -484,5 +585,270 @@ mod taxonomy_tests {
             !tmp.path().join("remote").exists(),
             "missing identity must not create SSH state"
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod connect_tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    const SECRET: &str = "unit-test-fallback-secret";
+
+    fn write_fake_ssh(path: &std::path::Path, script: &str) {
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn fake_script(capture: &std::path::Path, mode: &str) -> String {
+        format!(
+            r#"#!/bin/sh
+CAPTURE='{}'
+MODE='{}'
+EXPECTED='{}'
+{{
+  printf 'INVOKE\n'
+  for a in "$@"; do printf 'ARG=%s\n' "$a"; done
+  printf 'ENV_SSH_ASKPASS=%s\n' "${{SSH_ASKPASS-<unset>}}"
+  printf 'ENV_SSH_ASKPASS_REQUIRE=%s\n' "${{SSH_ASKPASS_REQUIRE-<unset>}}"
+  printf 'ENV_DISPLAY=%s\n' "${{DISPLAY-<unset>}}"
+  printf 'ENV_ASKPASS_FILE=%s\n' "${{CODEGG_REMOTE_ASKPASS_FILE-<unset>}}"
+  if [ -n "${{CODEGG_REMOTE_ASKPASS_FILE-}}" ] && [ -f "$CODEGG_REMOTE_ASKPASS_FILE" ]; then
+    printf 'HANDOFF_PRESENT=yes\n'
+    printf 'HANDOFF_MODE=%s\n' "$(stat -f '%Lp' "$CODEGG_REMOTE_ASKPASS_FILE" 2>/dev/null || stat -c '%a' "$CODEGG_REMOTE_ASKPASS_FILE" 2>/dev/null)"
+    PW=$(cat "$CODEGG_REMOTE_ASKPASS_FILE")
+    if [ "$PW" = "$EXPECTED" ]; then printf 'HANDOFF_MATCH=yes\n'; else printf 'HANDOFF_MATCH=no\n'; fi
+  fi
+}} >> "$CAPTURE"
+if [ "$MODE" = "hostkey" ]; then
+  printf 'Host key verification failed.\n' >&2
+  exit 255
+fi
+if [ "$MODE" = "missing" ]; then
+  printf 'codegg: command not found\n' >&2
+  exit 127
+fi
+if [ -z "${{CODEGG_REMOTE_ASKPASS_FILE-}}" ]; then
+  printf 'Permission denied (publickey).\n' >&2
+  exit 255
+fi
+if [ "$MODE" = "wrong" ]; then
+  printf 'Permission denied (publickey).\n' >&2
+  exit 255
+fi
+IFS= read -r line
+if [ "$MODE" = "mismatch" ]; then
+  printf '{{"jsonrpc":"2.0","id":1,"result":{{"apiVersion":2,"codeggVersion":"test","buildId":"development","target":"x86_64","uid":1000,"socketPath":"/tmp/node.sock","capabilities":["lifecycle"],"declaredIsolation":["workspace-write"]}}}}\n'
+else
+  printf '{{"jsonrpc":"2.0","id":1,"result":{{"apiVersion":1,"codeggVersion":"test","buildId":"development","target":"x86_64","uid":1000,"socketPath":"/tmp/node.sock","capabilities":["lifecycle"],"declaredIsolation":["workspace-write"]}}}}\n'
+fi
+IFS= read -r line
+if [ "$MODE" = "unhealthy" ]; then
+  printf '{{"jsonrpc":"2.0","id":2,"result":{{"healthy":false,"attachedWorkspaces":0}}}}\n'
+else
+  printf '{{"jsonrpc":"2.0","id":2,"result":{{"healthy":true,"attachedWorkspaces":0}}}}\n'
+fi
+IFS= read -r line || true
+exit 0
+"#,
+            capture.display(),
+            mode,
+            SECRET,
+        )
+    }
+
+    struct FakeSsh {
+        _tmp: tempfile::TempDir,
+        manager: RemoteConnectionManager,
+        capture: std::path::PathBuf,
+    }
+
+    fn fake_ssh(mode: &str) -> FakeSsh {
+        let tmp = tempfile::tempdir().unwrap();
+        let capture = tmp.path().join("capture.txt");
+        let fake = tmp.path().join("ssh-fake");
+        write_fake_ssh(&fake, &fake_script(&capture, mode));
+        let manager = RemoteConnectionManager::with_programs_for_tests(
+            tmp.path().to_path_buf(),
+            fake,
+            PathBuf::from("/usr/bin/ssh-keyscan"),
+        );
+        FakeSsh {
+            _tmp: tmp,
+            manager,
+            capture,
+        }
+    }
+
+    fn host_with_identity(tmp: &tempfile::TempDir) -> HostDescriptor {
+        let mut host = HostDescriptor::new("node.invalid");
+        host.user = Some("builder".into());
+        host.identity = Some(IdentityReference::File(tmp.path().join("keys/build")));
+        host
+    }
+
+    fn arg_values(capture: &str) -> Vec<String> {
+        capture
+            .lines()
+            .filter_map(|line| line.strip_prefix("ARG="))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn has_option(args: &[String], value: &str) -> bool {
+        args.windows(2)
+            .any(|pair| pair[0] == "-o" && pair[1] == value)
+    }
+
+    fn invocation_count(capture: &str) -> usize {
+        capture.lines().filter(|line| *line == "INVOKE").count()
+    }
+
+    fn handoff_files(tmp: &tempfile::TempDir) -> Vec<PathBuf> {
+        let dir = tmp.path().join("remote").join("askpass");
+        match fs::read_dir(dir) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn passwordless_failure_falls_back_once_and_cleans_handoff() {
+        let fake = fake_ssh("ok");
+        let host = host_with_identity(&fake._tmp);
+        let client = fake
+            .manager
+            .connect_node(&host, None, Some(SECRET), Duration::from_secs(3))
+            .await
+            .unwrap();
+        let capture = fs::read_to_string(&fake.capture).unwrap();
+        assert_eq!(invocation_count(&capture), 2, "{capture}");
+        assert!(!capture.contains(SECRET));
+        assert!(capture.contains("HANDOFF_PRESENT=yes"));
+        assert!(capture.contains("HANDOFF_MATCH=yes"));
+        assert!(capture.contains("HANDOFF_MODE=600"));
+        assert!(capture.contains("ENV_SSH_ASKPASS_REQUIRE=force"));
+        assert!(capture.contains("ENV_DISPLAY=codegg:0"));
+        let args = arg_values(&capture);
+        for pin in [
+            "BatchMode=no",
+            "NumberOfPasswordPrompts=1",
+            "PasswordAuthentication=yes",
+            "KbdInteractiveAuthentication=no",
+            "PreferredAuthentications=password",
+            "StrictHostKeyChecking=yes",
+        ] {
+            assert!(has_option(&args, pin), "missing {pin}");
+        }
+        let live = handoff_files(&fake._tmp);
+        assert_eq!(live.len(), 1, "a live fallback owns one handoff file");
+        assert_eq!(
+            fs::symlink_metadata(&live[0]).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(&live[0]).unwrap(), SECRET.as_bytes());
+        client.shutdown().await;
+        assert!(
+            handoff_files(&fake._tmp).is_empty(),
+            "handoff must be removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn first_attempt_is_passwordless_without_askpass_and_fallback_is_bounded() {
+        let fake = fake_ssh("wrong");
+        let host = host_with_identity(&fake._tmp);
+        let failure = fake
+            .manager
+            .connect_node(&host, None, Some("not-the-secret"), Duration::from_secs(3))
+            .await
+            .err()
+            .expect("wrong password is refused");
+        assert_eq!(failure.code, RemoteFailureCode::AuthFailed);
+        let capture = fs::read_to_string(&fake.capture).unwrap();
+        assert_eq!(
+            invocation_count(&capture),
+            2,
+            "one passwordless and one fallback"
+        );
+        assert!(capture.contains("ENV_SSH_ASKPASS=<unset>"));
+        assert!(hands_off_removed(&fake._tmp));
+    }
+
+    fn hands_off_removed(tmp: &tempfile::TempDir) -> bool {
+        handoff_files(tmp).is_empty()
+    }
+
+    #[tokio::test]
+    async fn host_key_failure_never_invokes_askpass() {
+        let fake = fake_ssh("hostkey");
+        let host = host_with_identity(&fake._tmp);
+        let failure = fake
+            .manager
+            .connect_node(&host, None, Some(SECRET), Duration::from_secs(3))
+            .await
+            .err()
+            .expect("host key refusal");
+        assert_eq!(failure.code, RemoteFailureCode::UnknownHostKey);
+        let capture = fs::read_to_string(&fake.capture).unwrap();
+        assert_eq!(invocation_count(&capture), 1);
+        assert!(capture.contains("ENV_SSH_ASKPASS=<unset>"));
+        assert!(hands_off_removed(&fake._tmp));
+    }
+
+    #[tokio::test]
+    async fn missing_node_never_falls_back_to_askpass() {
+        let fake = fake_ssh("missing");
+        let host = host_with_identity(&fake._tmp);
+        let failure = fake
+            .manager
+            .connect_node(&host, None, Some(SECRET), Duration::from_secs(3))
+            .await
+            .err()
+            .expect("node missing refusal");
+        assert_eq!(failure.code, RemoteFailureCode::NodeMissing);
+        let capture = fs::read_to_string(&fake.capture).unwrap();
+        assert_eq!(invocation_count(&capture), 1);
+        assert!(hands_off_removed(&fake._tmp));
+    }
+
+    #[tokio::test]
+    async fn protocol_mismatch_and_unhealthy_nodes_are_typed_and_clean_up() {
+        for (mode, expected) in [
+            ("mismatch", RemoteFailureCode::NodeProtocolMismatch),
+            ("unhealthy", RemoteFailureCode::SandboxUnavailable),
+        ] {
+            let fake = fake_ssh(mode);
+            let host = host_with_identity(&fake._tmp);
+            let failure = fake
+                .manager
+                .connect_node(&host, None, Some(SECRET), Duration::from_secs(3))
+                .await
+                .err()
+                .expect("typed handshake refusal");
+            assert_eq!(failure.code, expected, "{mode}");
+            let capture = fs::read_to_string(&fake.capture).unwrap();
+            assert_eq!(invocation_count(&capture), 2, "{mode}");
+            assert!(hands_off_removed(&fake._tmp), "{mode}");
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_requires_identity_or_password() {
+        let fake = fake_ssh("ok");
+        let mut host = HostDescriptor::new("node.invalid");
+        host.user = Some("builder".into());
+        let failure = fake
+            .manager
+            .connect_node(&host, None, None, Duration::from_secs(2))
+            .await
+            .err()
+            .expect("no identity and no password refuses");
+        assert_eq!(failure.code, RemoteFailureCode::AuthNotConfigured);
+        assert!(!fake.capture.exists(), "refusal must not spawn ssh");
     }
 }

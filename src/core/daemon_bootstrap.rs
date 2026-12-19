@@ -15,9 +15,13 @@
 //!   4. recover_jobs (prior-generation attempts -> Interrupted/requeue)
 //!   5. reconcile_git_index_publications (unresolved index publications
 //!      -> committed / aborted / ambiguous, from the recorded evidence)
+//!   6. start_remote_host_supervisor (active durable SSH hosts reconnect
+//!      from scratch; tombstones stay hidden)
 //!
-//! Socket/daemon entry points (`crates/codegg-cli/src/main.rs`) currently run steps 2-4 without
-//! step 1. Do not reorder startup merely because extraction makes it possible.
+//! Socket/daemon entry points (`crates/codegg-cli/src/main.rs`) run the
+//! bridge, recovery, reconciliation and remote host startup without step 1
+//! (workspace hydration). Do not reorder startup merely because extraction
+//! makes it possible.
 //! ```
 
 use std::sync::Arc;
@@ -603,6 +607,12 @@ impl CoreDaemon {
         self.event_log.replay_from(from_event_seq, filter).await
     }
 
+    /// Start the remote host supervisor once. Active durable hosts each get
+    /// one background reconnect worker; tombstones are never loaded.
+    pub fn start_remote_host_supervisor(self: &Arc<Self>) {
+        self.remote_hosts.start();
+    }
+
     pub fn start_event_bridge(self: &Arc<Self>) {
         self.start_attention_forwarder();
         let daemon = Arc::clone(self);
@@ -1007,6 +1017,7 @@ impl CoreDaemon {
             tracing::error!("durable job recovery produced no report during core initialization");
         }
         self.reconcile_git_index_publications().await;
+        self.start_remote_host_supervisor();
         Ok(())
     }
 
@@ -1014,13 +1025,14 @@ impl CoreDaemon {
     ///
     /// Pinned by `bootstrap_phases_match_documented_order`.
     #[cfg(test)]
-    pub(crate) fn bootstrap_phase_names() -> [&'static str; 5] {
+    pub(crate) fn bootstrap_phase_names() -> [&'static str; 6] {
         [
             "hydrate_workspace_registry",
             "start_event_bridge",
             "recover_state",
             "recover_jobs",
             "reconcile_git_index_publications",
+            "start_remote_host_supervisor",
         ]
     }
 }
@@ -1167,6 +1179,7 @@ mod tests {
                 "recover_state",
                 "recover_jobs",
                 "reconcile_git_index_publications",
+                "start_remote_host_supervisor",
             ]
         );
     }
