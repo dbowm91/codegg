@@ -345,6 +345,10 @@ fn map_mutation_error(error: LspMutationApplyError) -> ToolError {
 
 #[async_trait]
 impl Tool for LspPreviewApplyTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "lsp_preview_apply"
     }

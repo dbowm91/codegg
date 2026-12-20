@@ -304,6 +304,10 @@ impl SelectionKind {
 
 #[async_trait]
 impl Tool for CommitTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "commit"
     }

@@ -4629,6 +4629,9 @@ mod advisor_interception_tests {
 
     #[async_trait::async_trait]
     impl Tool for RegistrySpy {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             crate::advisor::ADVISOR_TOOL_NAME
         }

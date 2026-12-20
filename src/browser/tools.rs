@@ -635,6 +635,10 @@ async fn set_review_viewport(page: &Page, width: u32, height: u32) -> Result<(),
 
 #[async_trait::async_trait]
 impl Tool for BrowserTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "browser"
     }
@@ -828,6 +832,10 @@ impl BrowserActTool {
 
 #[async_trait::async_trait]
 impl Tool for BrowserActTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "browser_act"
     }

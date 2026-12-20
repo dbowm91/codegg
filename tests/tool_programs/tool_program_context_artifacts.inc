@@ -94,6 +94,9 @@ struct MockReadTool;
 
 #[async_trait]
 impl Tool for MockReadTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "read"
     }
@@ -134,6 +137,9 @@ struct MockGrepTool;
 
 #[async_trait]
 impl Tool for MockGrepTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "grep"
     }

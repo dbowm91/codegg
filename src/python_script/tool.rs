@@ -457,6 +457,10 @@ impl PythonScriptTool {
 
 #[async_trait]
 impl Tool for PythonScriptTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "python_script"
     }

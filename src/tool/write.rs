@@ -61,6 +61,10 @@ impl WriteTool {
 
 #[async_trait]
 impl Tool for WriteTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "write"
     }

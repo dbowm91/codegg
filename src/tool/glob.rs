@@ -46,6 +46,10 @@ impl Default for GlobTool {
 
 #[async_trait]
 impl Tool for GlobTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "glob"
     }

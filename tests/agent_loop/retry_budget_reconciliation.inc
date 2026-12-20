@@ -94,6 +94,9 @@ struct FlakyReadTool {
 
 #[async_trait]
 impl Tool for FlakyReadTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "flaky_read"
     }
@@ -137,6 +140,9 @@ struct FlakyIdempotentWriteTool {
 
 #[async_trait]
 impl Tool for FlakyIdempotentWriteTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "idempotent_write"
     }
@@ -180,6 +186,9 @@ struct AlwaysUncertainTool {
 
 #[async_trait]
 impl Tool for AlwaysUncertainTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "risky_action"
     }
@@ -209,6 +218,9 @@ struct RawShellTool {
 
 #[async_trait]
 impl Tool for RawShellTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "raw_shell"
     }
@@ -241,6 +253,9 @@ struct DeniedTool;
 
 #[async_trait]
 impl Tool for DeniedTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "denied_tool"
     }

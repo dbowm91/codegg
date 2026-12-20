@@ -24,6 +24,10 @@ impl ExtensionInstallRequestTool {
 
 #[async_trait]
 impl Tool for ExtensionInstallRequestTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "extension_install_request"
     }
@@ -103,6 +107,10 @@ impl ExtensionSearchTool {
 
 #[async_trait]
 impl Tool for ExtensionSearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "extension_search"
     }

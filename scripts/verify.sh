@@ -130,6 +130,8 @@ plain python3 scripts/check_adr_integrity.py
 plain python3 scripts/check_execution_ownership.py
 self-test python3 scripts/check_tool_broker_boundary.py --self-test
 plain python3 scripts/check_tool_broker_boundary.py
+self-test python3 scripts/check_remote_tool_classification.py --self-test
+plain python3 scripts/check_remote_tool_classification.py
 self-test python3 scripts/check_advisor_consultation.py --self-test
 plain python3 scripts/check_advisor_consultation.py
 self-test python3 scripts/check_agent_roster_consistency.py --self-test

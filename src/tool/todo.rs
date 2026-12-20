@@ -242,6 +242,10 @@ impl TodoWriteTool {
 
 #[async_trait]
 impl Tool for TodoWriteTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "todowrite"
     }
@@ -533,6 +537,10 @@ impl TodoReadTool {
 
 #[async_trait]
 impl Tool for TodoReadTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "todoread"
     }

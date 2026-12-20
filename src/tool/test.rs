@@ -113,6 +113,10 @@ impl Default for TestTool {
 
 #[async_trait]
 impl Tool for TestTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "test"
     }

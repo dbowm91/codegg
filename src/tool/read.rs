@@ -334,6 +334,10 @@ impl Default for ReadTool {
 
 #[async_trait]
 impl Tool for ReadTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "read"
     }

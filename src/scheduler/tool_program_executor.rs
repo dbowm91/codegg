@@ -2530,6 +2530,9 @@ mod tests {
         struct BespokeTool;
         #[async_trait::async_trait]
         impl crate::tool::Tool for BespokeTool {
+            fn remote_class(&self) -> crate::tool::RemoteToolClass {
+                crate::tool::RemoteToolClass::CoordinatorOnly
+            }
             fn name(&self) -> &str {
                 "bespoke_fixture_tool"
             }

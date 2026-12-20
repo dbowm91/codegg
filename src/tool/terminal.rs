@@ -176,6 +176,10 @@ impl Default for TerminalTool {
 
 #[async_trait]
 impl Tool for TerminalTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "terminal"
     }

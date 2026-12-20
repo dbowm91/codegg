@@ -170,6 +170,10 @@ impl ExecutionMode {
 
 #[async_trait]
 impl Tool for ToolProgramTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::MustRefuse
+    }
+
     fn name(&self) -> &str {
         "tool_program"
     }

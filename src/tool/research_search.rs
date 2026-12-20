@@ -37,6 +37,10 @@ impl ResearchSearchTool {
 
 #[async_trait]
 impl Tool for ResearchSearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "research_search"
     }

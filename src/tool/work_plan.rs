@@ -108,6 +108,10 @@ impl WorkPlanGetTool {
 
 #[async_trait]
 impl Tool for WorkPlanGetTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "work_plan_get"
     }
@@ -265,6 +269,10 @@ impl WorkPlanUpdateItemTool {
 
 #[async_trait]
 impl Tool for WorkPlanUpdateItemTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "work_plan_update_item"
     }

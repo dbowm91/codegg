@@ -2616,6 +2616,10 @@ impl LspTool {
 
 #[async_trait]
 impl Tool for LspTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "lsp"
     }

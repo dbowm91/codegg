@@ -897,6 +897,10 @@ pub struct AdvisorTool;
 
 #[async_trait::async_trait]
 impl crate::tool::Tool for AdvisorTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         ADVISOR_TOOL_NAME
     }

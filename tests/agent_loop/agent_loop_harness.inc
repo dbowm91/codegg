@@ -370,6 +370,9 @@ struct CountedWriteTool(Arc<AtomicUsize>);
 
 #[async_trait]
 impl Tool for CountedWriteTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "write"
     }
@@ -405,6 +408,9 @@ impl EchoArgsTool {
 
 #[async_trait]
 impl Tool for EchoArgsTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "echo_args"
     }
@@ -444,6 +450,9 @@ impl SlowEchoTool {
 
 #[async_trait]
 impl Tool for SlowEchoTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "slow_echo"
     }
@@ -500,6 +509,9 @@ fn update_peak(peak: &AtomicUsize, current: usize) {
 
 #[async_trait]
 impl Tool for BatchOwnerTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -542,6 +554,9 @@ impl ParallelTool {
 
 #[async_trait]
 impl Tool for ParallelTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         &self.tool_name
     }
@@ -598,6 +613,9 @@ impl QuestionTool {
 
 #[async_trait]
 impl Tool for QuestionTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "question"
     }
@@ -1501,6 +1519,9 @@ struct ReadProbeTool;
 
 #[async_trait]
 impl Tool for ReadProbeTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "probe_read"
     }
@@ -1540,6 +1561,9 @@ struct LargeSourceReadTool;
 
 #[async_trait]
 impl Tool for LargeSourceReadTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "read"
     }
@@ -1578,6 +1602,9 @@ struct FailingBuildTool;
 
 #[async_trait]
 impl Tool for FailingBuildTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "probe_build"
     }
@@ -1617,6 +1644,9 @@ struct ShellProbeTool;
 
 #[async_trait]
 impl Tool for ShellProbeTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "probe_shell"
     }
@@ -1659,6 +1689,9 @@ struct DeferredSchemaTool;
 
 #[async_trait]
 impl Tool for DeferredSchemaTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "deferred_probe"
     }
@@ -7021,6 +7054,9 @@ impl ProvenanceRecordingTool {
 
 #[async_trait]
 impl Tool for ProvenanceRecordingTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "record_provenance"
     }
@@ -7457,6 +7493,9 @@ impl M001CountingTool {
 
 #[async_trait]
 impl Tool for M001CountingTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "counting_tool"
     }

@@ -248,6 +248,10 @@ impl LspReadTool {
 
 #[async_trait]
 impl Tool for LspReadTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "lsp_read"
     }

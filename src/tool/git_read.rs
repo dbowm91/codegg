@@ -96,6 +96,10 @@ impl GitQueryTool {
 
 #[async_trait]
 impl Tool for GitQueryTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "git_query"
     }
@@ -368,6 +372,10 @@ fn truncate_display(text: String) -> (String, bool) {
 
 #[async_trait]
 impl Tool for GitReadTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "git_read"
     }

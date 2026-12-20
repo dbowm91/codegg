@@ -156,6 +156,10 @@ impl Default for GitTool {
 
 #[async_trait]
 impl Tool for GitTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "git"
     }

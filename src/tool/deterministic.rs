@@ -70,6 +70,10 @@ impl EggsactTool {
 
 #[async_trait]
 impl Tool for EggsactTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         self.codegg_name
     }

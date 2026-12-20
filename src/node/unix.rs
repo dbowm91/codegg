@@ -1210,10 +1210,11 @@ fn attach(
         .unwrap_or(IsolationProfile::WorkspaceWrite);
     let (registry, tool_count) =
         build_registry(&root, &working_directory, scratch, requested_isolation);
-    if tool_count == 0 {
+    let tools = crate::tool::remote::registry_remote_tool_descriptors(&registry);
+    if tool_count == 0 || tools.len() != tool_count {
         return Err(NodeError::new(
             ErrorClass::Internal,
-            "canonical tool factory constructed an empty registry",
+            "canonical tool factory constructed an empty or inconsistent registry",
         ));
     }
     let obtained_isolation = IsolationFacts {
@@ -1237,6 +1238,7 @@ fn attach(
         tool_count,
         requested_isolation,
         obtained_isolation,
+        tools,
     };
     let mut attached = state
         .attached
@@ -2687,6 +2689,60 @@ mod tests {
             !workspace.path().join(".codegg/runs").exists(),
             "run store must not be rooted in the workspace"
         );
+    }
+
+    #[test]
+    fn attach_reports_sorted_tool_descriptors_with_remote_classes() {
+        let workspace = tempdir().expect("workspace");
+        let scratch = tempdir().expect("node scratch");
+        let state = NodeState::new(scratch.path().join("outputs"));
+        let runtime = RuntimeInfo {
+            backend: "tested-backend".to_owned(),
+            helper: PathBuf::from("/fixture/helper"),
+        };
+        let result = attach(
+            AttachParams {
+                root: workspace.path().to_string_lossy().into_owned(),
+                working_directory: None,
+                requested_isolation: Some(IsolationProfile::ReadOnly),
+            },
+            &state,
+            &runtime,
+            scratch.path(),
+        )
+        .expect("registry attach");
+        assert_eq!(result.tools.len(), result.tool_count);
+        let names: Vec<&str> = result.tools.iter().map(|tool| tool.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted);
+        let read = result
+            .tools
+            .iter()
+            .find(|tool| tool.name == "read")
+            .expect("read descriptor");
+        assert_eq!(read.remote_class, "forwarded");
+        assert_eq!(read.category, "read_only");
+        assert_eq!(read.parameters["required"], json!(["path"]));
+        assert_eq!(
+            read.contract
+                .as_ref()
+                .and_then(|contract| contract["name"].as_str()),
+            Some("read")
+        );
+        let write = result
+            .tools
+            .iter()
+            .find(|tool| tool.name == "write")
+            .expect("write descriptor");
+        assert_eq!(write.remote_class, "forwarded");
+        let bash = result
+            .tools
+            .iter()
+            .find(|tool| tool.name == "bash")
+            .expect("bash descriptor");
+        assert_eq!(bash.remote_class, "forwarded_process");
+        assert_eq!(bash.category, "shell_exec");
     }
 
     #[test]

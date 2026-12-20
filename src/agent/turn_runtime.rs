@@ -2501,6 +2501,9 @@ mod tool_contract_summary_tests {
 
     #[async_trait::async_trait]
     impl Tool for ProbeTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             "probe_read"
         }

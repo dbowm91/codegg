@@ -25,6 +25,10 @@ impl SecuritySearchTool {
 
 #[async_trait]
 impl Tool for SecuritySearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "security_search"
     }

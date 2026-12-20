@@ -165,6 +165,9 @@ struct FlakyIdempotentWrite {
 
 #[async_trait]
 impl Tool for FlakyIdempotentWrite {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "m008_idempotent_write"
     }
@@ -207,6 +210,9 @@ struct AlwaysUncertain {
 
 #[async_trait]
 impl Tool for AlwaysUncertain {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "m008_risky"
     }
@@ -235,6 +241,9 @@ struct FlakyRead {
 
 #[async_trait]
 impl Tool for FlakyRead {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "m008_flaky_read"
     }

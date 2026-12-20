@@ -59,6 +59,10 @@ impl Default for GrepTool {
 
 #[async_trait]
 impl Tool for GrepTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "grep"
     }

@@ -215,6 +215,7 @@ struct HostRuntime {
     cancel_tx: watch::Sender<bool>,
     wake_tx: watch::Sender<u64>,
     connection: Option<Arc<dyn RemoteNodeConnection>>,
+    attachments: HashMap<String, crate::tool::remote::RemoteAttachment>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -399,6 +400,19 @@ impl RemoteHostSupervisor {
         host: &RemoteHostRef,
         root: &TargetRoot,
     ) -> Result<TargetRoot, RemoteWorkspaceAttachError> {
+        Ok(self.attach_workspace(host, root).await?.canonical_root)
+    }
+
+    /// Ask the connected node to canonicalize and attach one remote root,
+    /// returning the full attachment (canonical root, working directory,
+    /// reported tool metadata and isolation facts) bound to the live
+    /// connection. The attachment is cached for session launch lookup until
+    /// the host connection is replaced or lost.
+    pub async fn attach_workspace(
+        &self,
+        host: &RemoteHostRef,
+        root: &TargetRoot,
+    ) -> Result<crate::tool::remote::RemoteAttachment, RemoteWorkspaceAttachError> {
         let Some(store) = self.inner.active_store() else {
             return Err(RemoteWorkspaceAttachError::HostUnavailable);
         };
@@ -433,8 +447,24 @@ impl RemoteHostSupervisor {
             .map_err(attach_error_from_client)?;
         let result: AttachResult = serde_json::from_value(value)
             .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)?;
-        TargetRoot::new(result.canonical_root)
-            .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)
+        let attachment = crate::tool::remote::RemoteAttachment::from_attach_result(
+            host.as_str(),
+            Arc::clone(&connection),
+            result,
+        )
+        .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)?;
+        self.inner.cache_attachment(&attachment);
+        Ok(attachment)
+    }
+
+    /// Attachment metadata cached by the last successful node attach for this
+    /// host and canonical root, bound to the current connection.
+    pub fn cached_attachment(
+        &self,
+        host_id: &str,
+        canonical_root: &str,
+    ) -> Option<crate::tool::remote::RemoteAttachment> {
+        self.inner.cached_attachment(host_id, canonical_root)
     }
 }
 
@@ -680,6 +710,35 @@ impl RemoteHostInner {
             .and_then(|runtime| runtime.connection.clone())
     }
 
+    fn cache_attachment(&self, attachment: &crate::tool::remote::RemoteAttachment) {
+        let mut state = self.state.lock();
+        if let Some(runtime) = state.get_mut(&attachment.host_id) {
+            let current = runtime
+                .connection
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &attachment.connection));
+            if current && runtime.status == RemoteHostStatus::Connected {
+                runtime.attachments.insert(
+                    attachment.canonical_root.as_str().to_string(),
+                    attachment.clone(),
+                );
+            }
+        }
+    }
+
+    fn cached_attachment(
+        &self,
+        host_id: &str,
+        canonical_root: &str,
+    ) -> Option<crate::tool::remote::RemoteAttachment> {
+        let state = self.state.lock();
+        let runtime = state.get(host_id)?;
+        if runtime.status != RemoteHostStatus::Connected {
+            return None;
+        }
+        runtime.attachments.get(canonical_root).cloned()
+    }
+
     async fn shutdown(&self) {
         if self.shut_down.swap(true, Ordering::SeqCst) {
             return;
@@ -738,6 +797,7 @@ impl RemoteHostInner {
                     cancel_tx,
                     wake_tx,
                     connection: None,
+                    attachments: HashMap::new(),
                     task: None,
                 },
             )
@@ -860,6 +920,7 @@ impl RemoteHostInner {
         match state.get_mut(host_id) {
             Some(runtime) if runtime.generation == generation => {
                 runtime.connection = Some(Arc::clone(connection));
+                runtime.attachments.clear();
                 true
             }
             _ => false,
@@ -871,6 +932,7 @@ impl RemoteHostInner {
         if let Some(runtime) = state.get_mut(host_id) {
             if runtime.generation == generation {
                 runtime.connection = None;
+                runtime.attachments.clear();
             }
         }
     }
@@ -3674,8 +3736,92 @@ mod tests {
                 guarantees: Vec::new(),
                 limits: Vec::new(),
             },
+            tools: Vec::new(),
         })
         .expect("attach result serializes")
+    }
+
+    #[tokio::test]
+    async fn attach_workspace_caches_tool_metadata_for_session_lookup() {
+        let pool = in_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let connection = FakeConnection::new();
+        let descriptor = codegg_node_protocol::RemoteToolDescriptor {
+            name: "read".to_string(),
+            description: "read tool".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {"path": {"type": "string"}}
+            }),
+            category: "read_only".to_string(),
+            remote_class: "forwarded".to_string(),
+            contract: None,
+            expose_in_definitions: true,
+            defer_loading: false,
+            has_functional_backend: true,
+        };
+        let result = serde_json::to_value(AttachResult {
+            canonical_root: "/srv/project".to_string(),
+            working_directory: "/srv/project".to_string(),
+            tool_count: 1,
+            requested_isolation: codegg_node_protocol::IsolationProfile::WorkspaceWrite,
+            obtained_isolation: codegg_node_protocol::IsolationFacts {
+                backend: "none".to_string(),
+                abi: None,
+                guarantees: Vec::new(),
+                limits: Vec::new(),
+            },
+            tools: vec![descriptor],
+        })
+        .expect("attach result");
+        connection.queue_attach(Ok(result));
+        let connector = FakeConnector::new([open(&connection)]);
+        let (sleeper, _) = RecordingSleeper::new();
+        let daemon = test_daemon(pool.clone(), &data_dir, connector, sleeper);
+        let added = send_request(
+            &daemon,
+            "req-add",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("Build box", "builder.example.com", 22, None, None),
+            },
+        )
+        .await;
+        let host_id = match added {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        wait_until("the host to connect", || {
+            daemon.remote_hosts.status(&host_id) == RemoteHostStatus::Connected
+        })
+        .await;
+        let host = RemoteHostRef::parse(&host_id).expect("host ref");
+        let root = TargetRoot::new("/srv/project").expect("root");
+        let attachment = daemon
+            .remote_hosts
+            .attach_workspace(&host, &root)
+            .await
+            .expect("attach workspace");
+        assert_eq!(attachment.host_id, host_id);
+        assert_eq!(attachment.canonical_root.as_str(), "/srv/project");
+        assert_eq!(attachment.tool_count, 1);
+        assert_eq!(attachment.tools.len(), 1);
+        assert_eq!(attachment.tools[0].name, "read");
+        assert_eq!(attachment.tools[0].remote_class, "forwarded");
+        let cached = daemon
+            .remote_hosts
+            .cached_attachment(&host_id, "/srv/project")
+            .expect("cached attachment");
+        assert_eq!(cached.tools, attachment.tools);
+        assert!(daemon
+            .remote_hosts
+            .cached_attachment(&host_id, "/srv/other")
+            .is_none());
+        daemon.remote_hosts.shutdown().await;
+        assert!(daemon
+            .remote_hosts
+            .cached_attachment(&host_id, "/srv/project")
+            .is_none());
     }
 
     fn register_remote_request(host_id: &str, root: &str) -> CoreRequest {

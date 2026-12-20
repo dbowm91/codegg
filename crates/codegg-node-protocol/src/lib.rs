@@ -219,7 +219,29 @@ pub struct IsolationFacts {
     pub guarantees: Vec<String>,
     pub limits: Vec<String>,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One tool the node exposes for proxy registration at attach.
+///
+/// The descriptor is metadata only: it carries no authority. The node keeps
+/// executing the real tool implementation through its attached registry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteToolDescriptor {
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub parameters: Value,
+    pub category: String,
+    pub remote_class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<Value>,
+    #[serde(default)]
+    pub expose_in_definitions: bool,
+    #[serde(default)]
+    pub defer_loading: bool,
+    #[serde(default)]
+    pub has_functional_backend: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachResult {
     pub canonical_root: String,
@@ -227,6 +249,11 @@ pub struct AttachResult {
     pub tool_count: usize,
     pub requested_isolation: IsolationProfile,
     pub obtained_isolation: IsolationFacts,
+    /// Tool metadata reported by the node registry. An older node omits the
+    /// field; it then decodes as an empty list and the coordinator reports a
+    /// typed missing-tool refusal instead of silently exposing no proxy tools.
+    #[serde(default)]
+    pub tools: Vec<RemoteToolDescriptor>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -621,6 +648,54 @@ mod tests {
         let error = validate_capabilities(&["teleport".to_owned()]).unwrap_err();
         assert_eq!(error.class, ErrorClass::UnsupportedCapability);
         assert!(error.message.contains("teleport"));
+    }
+
+    #[test]
+    fn attach_result_carries_tool_metadata_and_accepts_older_nodes() {
+        let descriptor = RemoteToolDescriptor {
+            name: "read".to_owned(),
+            description: "Read a file".to_owned(),
+            parameters: serde_json::json!({"type": "object"}),
+            category: "read_only".to_owned(),
+            remote_class: "forwarded".to_owned(),
+            contract: Some(serde_json::json!({"name": "read"})),
+            expose_in_definitions: true,
+            defer_loading: false,
+            has_functional_backend: true,
+        };
+        let result = AttachResult {
+            canonical_root: "/srv/app".to_owned(),
+            working_directory: "/srv/app".to_owned(),
+            tool_count: 1,
+            requested_isolation: IsolationProfile::WorkspaceWrite,
+            obtained_isolation: IsolationFacts {
+                backend: "landlock".to_owned(),
+                abi: Some(6),
+                guarantees: vec!["fs".to_owned()],
+                limits: Vec::new(),
+            },
+            tools: vec![descriptor],
+        };
+        let encoded = serde_json::to_value(&result).expect("encode attach result");
+        assert_eq!(encoded["tools"][0]["name"], "read");
+        assert_eq!(encoded["tools"][0]["remoteClass"], "forwarded");
+        let decoded: AttachResult = serde_json::from_value(encoded).expect("decode attach");
+        assert_eq!(decoded, result);
+
+        let older: AttachResult = serde_json::from_value(serde_json::json!({
+            "canonicalRoot": "/srv/app",
+            "workingDirectory": "/srv/app",
+            "toolCount": 0,
+            "requestedIsolation": "workspace_write",
+            "obtainedIsolation": {
+                "backend": "none",
+                "abi": null,
+                "guarantees": [],
+                "limits": []
+            }
+        }))
+        .expect("older node without tools decodes");
+        assert!(older.tools.is_empty());
     }
 
     #[test]

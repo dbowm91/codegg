@@ -13,6 +13,10 @@ pub struct InvalidTool;
 
 #[async_trait]
 impl Tool for InvalidTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "invalid"
     }

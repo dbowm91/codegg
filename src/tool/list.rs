@@ -57,6 +57,10 @@ impl Default for ListTool {
 
 #[async_trait]
 impl Tool for ListTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "list"
     }

@@ -19,6 +19,9 @@ struct ValidReadOnlyTool;
 
 #[async_trait]
 impl Tool for ValidReadOnlyTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "valid_read"
     }
@@ -49,6 +52,9 @@ struct DirectOnlyTool;
 
 #[async_trait]
 impl Tool for DirectOnlyTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "direct_only"
     }
@@ -71,6 +77,9 @@ struct NoSchemaTool;
 
 #[async_trait]
 impl Tool for NoSchemaTool {
+    fn remote_class(&self) -> codegg::tool::RemoteToolClass {
+        codegg::tool::RemoteToolClass::CoordinatorOnly
+    }
     fn name(&self) -> &str {
         "no_schema"
     }

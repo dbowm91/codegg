@@ -343,6 +343,10 @@ fn meets_search_threshold(
 
 #[async_trait]
 impl Tool for ToolSearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "tool_search"
     }
@@ -699,6 +703,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for MockTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             self.name
         }

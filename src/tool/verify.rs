@@ -382,6 +382,10 @@ impl VerifyTool {
 
 #[async_trait]
 impl Tool for VerifyTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::ForwardedProcess
+    }
+
     fn name(&self) -> &str {
         "verify"
     }

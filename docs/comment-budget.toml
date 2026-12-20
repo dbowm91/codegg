@@ -13,9 +13,9 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 145350
-max_comment_words = 1300302
-max_ratio = 0.1218
+max_comment_lines = 145421
+max_comment_words = 1301007
+max_ratio = 0.1216
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
 # recorded here. A file that crosses the unlisted floor must be added.
@@ -594,7 +594,7 @@ max_ratio = 0.1218
 "src/agent/subagent_names/generated.rs" = { max_comment_lines = 20, max_ratio = 0.0695 }
 "src/agent/subagent_names/registry.rs" = { max_comment_lines = 218, max_ratio = 0.4405 }
 "src/agent/title.rs" = { max_comment_lines = 150, max_ratio = 0.1765 }
-"src/agent/tool_batch.rs" = { max_comment_lines = 615, max_ratio = 0.127 }
+"src/agent/tool_batch.rs" = { max_comment_lines = 615, max_ratio = 0.1269 }
 "src/agent/tool_inspect.rs" = { max_comment_lines = 82, max_ratio = 0.1559 }
 "src/agent/tool_program_recovery.rs" = { max_comment_lines = 118, max_ratio = 0.1232 }
 "src/agent/tool_surface.rs" = { max_comment_lines = 24, max_ratio = 0.0384 }
@@ -602,7 +602,7 @@ max_ratio = 0.1218
 "src/agent/transcript_capture.rs" = { max_comment_lines = 111, max_ratio = 0.2984 }
 "src/agent/transcript_publisher.rs" = { max_comment_lines = 265, max_ratio = 0.3376 }
 "src/agent/turn_completion.rs" = { max_comment_lines = 128, max_ratio = 0.1267 }
-"src/agent/turn_runtime.rs" = { max_comment_lines = 333, max_ratio = 0.1588 }
+"src/agent/turn_runtime.rs" = { max_comment_lines = 333, max_ratio = 0.1586 }
 "src/agent/worker.rs" = { max_comment_lines = 494, max_ratio = 0.1571 }
 "src/auth/cli.rs" = { max_comment_lines = 59, max_ratio = 0.1746 }
 "src/auth/oauth.rs" = { max_comment_lines = 39, max_ratio = 0.0152 }
@@ -660,7 +660,7 @@ max_ratio = 0.1218
 "src/core/project_activation.rs" = { max_comment_lines = 41, max_ratio = 0.0585 }
 "src/core/provider_connections.rs" = { max_comment_lines = 35, max_ratio = 0.0561 }
 "src/core/provider_qualification.rs" = { max_comment_lines = 29, max_ratio = 0.3373 }
-"src/core/remote_hosts.rs" = { max_comment_lines = 28, max_ratio = 0.0071 }
+"src/core/remote_hosts.rs" = { max_comment_lines = 35, max_ratio = 0.0085 }
 "src/core/remote_targets.rs" = { max_comment_lines = 88, max_ratio = 0.3683 }
 "src/core/runtime_deps.rs" = { max_comment_lines = 204, max_ratio = 0.3985 }
 "src/core/scratch_sweep.rs" = { max_comment_lines = 326, max_ratio = 0.2437 }
@@ -736,7 +736,7 @@ max_ratio = 0.1218
 "src/python_script/projection.rs" = { max_comment_lines = 20, max_ratio = 0.0397 }
 "src/python_script/sandbox.rs" = { max_comment_lines = 36, max_ratio = 0.0623 }
 "src/python_script/source_store.rs" = { max_comment_lines = 49, max_ratio = 0.1937 }
-"src/python_script/tool.rs" = { max_comment_lines = 71, max_ratio = 0.0978 }
+"src/python_script/tool.rs" = { max_comment_lines = 71, max_ratio = 0.0974 }
 "src/python_script/types.rs" = { max_comment_lines = 109, max_ratio = 0.2053 }
 "src/remote/node_client.rs" = { max_comment_lines = 36, max_ratio = 0.0362 }
 "src/research/coordinator.rs" = { max_comment_lines = 94, max_ratio = 0.1081 }
@@ -767,7 +767,7 @@ max_ratio = 0.1218
 "src/scheduler/scheduler.rs" = { max_comment_lines = 412, max_ratio = 0.217 }
 "src/scheduler/snapshot.rs" = { max_comment_lines = 21, max_ratio = 0.1545 }
 "src/scheduler/submission.rs" = { max_comment_lines = 153, max_ratio = 0.0707 }
-"src/scheduler/tool_program_executor.rs" = { max_comment_lines = 249, max_ratio = 0.1052 }
+"src/scheduler/tool_program_executor.rs" = { max_comment_lines = 249, max_ratio = 0.105 }
 "src/scheduler/tool_program_notifications.rs" = { max_comment_lines = 170, max_ratio = 0.1554 }
 "src/scheduler/types.rs" = { max_comment_lines = 26, max_ratio = 0.2889 }
 "src/scratch.rs" = { max_comment_lines = 485, max_ratio = 0.2209 }
@@ -818,59 +818,60 @@ max_ratio = 0.1218
 "src/theme/native.rs" = { max_comment_lines = 26, max_ratio = 0.0826 }
 "src/theme/registry.rs" = { max_comment_lines = 82, max_ratio = 0.0951 }
 "src/theme/schema.rs" = { max_comment_lines = 44, max_ratio = 0.3166 }
-"src/tool/apply_patch.rs" = { max_comment_lines = 89, max_ratio = 0.0819 }
+"src/tool/apply_patch.rs" = { max_comment_lines = 89, max_ratio = 0.0816 }
 "src/tool/authorization.rs" = { max_comment_lines = 27, max_ratio = 0.1813 }
 "src/tool/backend.rs" = { max_comment_lines = 245, max_ratio = 0.2566 }
-"src/tool/bash.rs" = { max_comment_lines = 275, max_ratio = 0.1511 }
+"src/tool/bash.rs" = { max_comment_lines = 275, max_ratio = 0.1508 }
 "src/tool/bash/output.rs" = { max_comment_lines = 57, max_ratio = 0.1597 }
 "src/tool/bash/policy.rs" = { max_comment_lines = 182, max_ratio = 0.1461 }
 "src/tool/bash/process.rs" = { max_comment_lines = 255, max_ratio = 0.1265 }
 "src/tool/bash/tests/git_fixture.rs" = { max_comment_lines = 28, max_ratio = 1.1667 }
-"src/tool/broker.rs" = { max_comment_lines = 366, max_ratio = 0.203 }
-"src/tool/catalog.rs" = { max_comment_lines = 85, max_ratio = 0.1275 }
-"src/tool/commit.rs" = { max_comment_lines = 82, max_ratio = 0.1053 }
+"src/tool/broker.rs" = { max_comment_lines = 370, max_ratio = 0.2049 }
+"src/tool/catalog.rs" = { max_comment_lines = 86, max_ratio = 0.1269 }
+"src/tool/commit.rs" = { max_comment_lines = 82, max_ratio = 0.1049 }
 "src/tool/contract.rs" = { max_comment_lines = 175, max_ratio = 0.3881 }
 "src/tool/destructive.rs" = { max_comment_lines = 112, max_ratio = 0.4015 }
-"src/tool/deterministic.rs" = { max_comment_lines = 161, max_ratio = 0.077 }
-"src/tool/diff.rs" = { max_comment_lines = 48, max_ratio = 0.0726 }
-"src/tool/disabled.rs" = { max_comment_lines = 56, max_ratio = 0.32 }
+"src/tool/deterministic.rs" = { max_comment_lines = 161, max_ratio = 0.0769 }
+"src/tool/diff.rs" = { max_comment_lines = 48, max_ratio = 0.0722 }
+"src/tool/disabled.rs" = { max_comment_lines = 56, max_ratio = 0.3044 }
 "src/tool/disclosure.rs" = { max_comment_lines = 114, max_ratio = 0.3373 }
-"src/tool/edit.rs" = { max_comment_lines = 28, max_ratio = 0.0283 }
+"src/tool/edit.rs" = { max_comment_lines = 28, max_ratio = 0.0282 }
 "src/tool/factory.rs" = { max_comment_lines = 135, max_ratio = 0.3507 }
-"src/tool/git.rs" = { max_comment_lines = 194, max_ratio = 0.131 }
-"src/tool/git_read.rs" = { max_comment_lines = 74, max_ratio = 0.1652 }
+"src/tool/git.rs" = { max_comment_lines = 194, max_ratio = 0.1308 }
+"src/tool/git_read.rs" = { max_comment_lines = 74, max_ratio = 0.163 }
 "src/tool/integrated_config.rs" = { max_comment_lines = 34, max_ratio = 0.1269 }
-"src/tool/job.rs" = { max_comment_lines = 71, max_ratio = 0.1054 }
+"src/tool/job.rs" = { max_comment_lines = 71, max_ratio = 0.1049 }
 "src/tool/lsp.rs" = { max_comment_lines = 490, max_ratio = 0.0592 }
-"src/tool/lsp_preview_apply.rs" = { max_comment_lines = 47, max_ratio = 0.0603 }
-"src/tool/lsp_read.rs" = { max_comment_lines = 79, max_ratio = 0.2338 }
-"src/tool/mod.rs" = { max_comment_lines = 590, max_ratio = 0.2346 }
-"src/tool/present.rs" = { max_comment_lines = 139, max_ratio = 0.1367 }
+"src/tool/lsp_preview_apply.rs" = { max_comment_lines = 47, max_ratio = 0.0601 }
+"src/tool/lsp_read.rs" = { max_comment_lines = 79, max_ratio = 0.2317 }
+"src/tool/mod.rs" = { max_comment_lines = 598, max_ratio = 0.2368 }
+"src/tool/present.rs" = { max_comment_lines = 139, max_ratio = 0.1363 }
 "src/tool/process_admission.rs" = { max_comment_lines = 111, max_ratio = 0.4353 }
 "src/tool/process_capability.rs" = { max_comment_lines = 81, max_ratio = 0.5705 }
 "src/tool/program_cache.rs" = { max_comment_lines = 25, max_ratio = 0.1147 }
-"src/tool/program_manifest.rs" = { max_comment_lines = 25, max_ratio = 0.1009 }
-"src/tool/read.rs" = { max_comment_lines = 26, max_ratio = 0.0301 }
-"src/tool/replace.rs" = { max_comment_lines = 57, max_ratio = 0.1183 }
-"src/tool/repo_map.rs" = { max_comment_lines = 23, max_ratio = 0.05 }
-"src/tool/repo_search.rs" = { max_comment_lines = 61, max_ratio = 0.1729 }
-"src/tool/research.rs" = { max_comment_lines = 51, max_ratio = 0.197 }
+"src/tool/program_manifest.rs" = { max_comment_lines = 25, max_ratio = 0.0973 }
+"src/tool/read.rs" = { max_comment_lines = 26, max_ratio = 0.03 }
+"src/tool/remote.rs" = { max_comment_lines = 44, max_ratio = 0.0231 }
+"src/tool/replace.rs" = { max_comment_lines = 57, max_ratio = 0.1176 }
+"src/tool/repo_map.rs" = { max_comment_lines = 23, max_ratio = 0.0497 }
+"src/tool/repo_search.rs" = { max_comment_lines = 61, max_ratio = 0.1714 }
+"src/tool/research.rs" = { max_comment_lines = 51, max_ratio = 0.1947 }
 "src/tool/retry.rs" = { max_comment_lines = 74, max_ratio = 0.1384 }
-"src/tool/review.rs" = { max_comment_lines = 71, max_ratio = 0.1019 }
+"src/tool/review.rs" = { max_comment_lines = 71, max_ratio = 0.1015 }
 "src/tool/risk.rs" = { max_comment_lines = 26, max_ratio = 0.0516 }
-"src/tool/skill_proposal.rs" = { max_comment_lines = 34, max_ratio = 0.126 }
+"src/tool/skill_proposal.rs" = { max_comment_lines = 34, max_ratio = 0.1246 }
 "src/tool/task.rs" = { max_comment_lines = 343, max_ratio = 0.0638 }
-"src/tool/terminal.rs" = { max_comment_lines = 59, max_ratio = 0.1245 }
-"src/tool/test.rs" = { max_comment_lines = 108, max_ratio = 0.0795 }
-"src/tool/tool_program.rs" = { max_comment_lines = 92, max_ratio = 0.1109 }
+"src/tool/terminal.rs" = { max_comment_lines = 59, max_ratio = 0.1237 }
+"src/tool/test.rs" = { max_comment_lines = 108, max_ratio = 0.0793 }
+"src/tool/tool_program.rs" = { max_comment_lines = 92, max_ratio = 0.1105 }
 "src/tool/tool_program_context.rs" = { max_comment_lines = 53, max_ratio = 0.171 }
 "src/tool/tool_program_ledger.rs" = { max_comment_lines = 41, max_ratio = 0.0808 }
 "src/tool/tool_program_result.rs" = { max_comment_lines = 49, max_ratio = 0.117 }
-"src/tool/tool_search.rs" = { max_comment_lines = 81, max_ratio = 0.0867 }
+"src/tool/tool_search.rs" = { max_comment_lines = 81, max_ratio = 0.0861 }
 "src/tool/util.rs" = { max_comment_lines = 157, max_ratio = 0.2968 }
-"src/tool/work_order.rs" = { max_comment_lines = 107, max_ratio = 0.0744 }
-"src/tool/work_plan.rs" = { max_comment_lines = 47, max_ratio = 0.0781 }
-"src/tool/write.rs" = { max_comment_lines = 47, max_ratio = 0.0706 }
+"src/tool/work_order.rs" = { max_comment_lines = 107, max_ratio = 0.0743 }
+"src/tool/work_plan.rs" = { max_comment_lines = 47, max_ratio = 0.0774 }
+"src/tool/write.rs" = { max_comment_lines = 47, max_ratio = 0.0703 }
 "src/tool/writer_fence.rs" = { max_comment_lines = 226, max_ratio = 0.6551 }
 "src/tool_advisor/causal_active.rs" = { max_comment_lines = 79, max_ratio = 0.3225 }
 "src/tool_advisor/causal_frontier.rs" = { max_comment_lines = 786, max_ratio = 0.1346 }
@@ -886,7 +887,7 @@ max_ratio = 0.1218
 "src/work_plan_evidence.rs" = { max_comment_lines = 24, max_ratio = 0.1106 }
 "src/work_plan_repository_binding.rs" = { max_comment_lines = 320, max_ratio = 0.136 }
 "src/work_plan_todo_sync.rs" = { max_comment_lines = 30, max_ratio = 0.3 }
-"tests/agent_loop/agent_loop_harness.inc" = { max_comment_lines = 532, max_ratio = 0.0709 }
+"tests/agent_loop/agent_loop_harness.inc" = { max_comment_lines = 532, max_ratio = 0.0706 }
 "tests/agent_loop/blackboard_economics_m008.inc" = { max_comment_lines = 125, max_ratio = 0.2536 }
 "tests/agent_loop/blackboard_trajectory_m008.inc" = { max_comment_lines = 157, max_ratio = 0.1913 }
 "tests/agent_loop/causal_active_m005.inc" = { max_comment_lines = 118, max_ratio = 0.15 }
@@ -899,8 +900,8 @@ max_ratio = 0.1218
 "tests/agent_loop/habit_skill_promotion.inc" = { max_comment_lines = 43, max_ratio = 0.0552 }
 "tests/agent_loop/long_horizon_trajectory_qualification.inc" = { max_comment_lines = 158, max_ratio = 0.0614 }
 "tests/agent_loop/opencode_go_connection_trajectory.inc" = { max_comment_lines = 74, max_ratio = 0.093 }
-"tests/agent_loop/reliability_qualification_m008.inc" = { max_comment_lines = 108, max_ratio = 0.0862 }
-"tests/agent_loop/retry_budget_reconciliation.inc" = { max_comment_lines = 39, max_ratio = 0.0572 }
+"tests/agent_loop/reliability_qualification_m008.inc" = { max_comment_lines = 108, max_ratio = 0.0856 }
+"tests/agent_loop/retry_budget_reconciliation.inc" = { max_comment_lines = 39, max_ratio = 0.056 }
 "tests/agent_loop/subagent.inc" = { max_comment_lines = 94, max_ratio = 0.0693 }
 "tests/agent_loop/tool_surface_minimization.inc" = { max_comment_lines = 58, max_ratio = 0.117 }
 "tests/agent_loop/work_plan_eggplan_differential.inc" = { max_comment_lines = 51, max_ratio = 0.0488 }
@@ -1034,7 +1035,7 @@ max_ratio = 0.1218
 "tests/security_permission/permission.inc" = { max_comment_lines = 49, max_ratio = 0.0418 }
 "tests/security_permission/preflight_integration.inc" = { max_comment_lines = 54, max_ratio = 0.0493 }
 "tests/security_permission/process_denial_c005.inc" = { max_comment_lines = 54, max_ratio = 0.1103 }
-"tests/security_permission/reviewer_broker_boundary.inc" = { max_comment_lines = 44, max_ratio = 0.2515 }
+"tests/security_permission/reviewer_broker_boundary.inc" = { max_comment_lines = 44, max_ratio = 0.2472 }
 "tests/security_permission/sandbox_containment.inc" = { max_comment_lines = 147, max_ratio = 0.0836 }
 "tests/security_permission/sandbox_landlock.inc" = { max_comment_lines = 64, max_ratio = 0.1517 }
 "tests/security_permission/sandbox_policy_wiring.inc" = { max_comment_lines = 44, max_ratio = 0.0972 }
@@ -1061,15 +1062,15 @@ max_ratio = 0.1218
 "tests/tool_programs/python_sandbox_adversarial.inc" = { max_comment_lines = 51, max_ratio = 0.0685 }
 "tests/tool_programs/python_scheduler_execution.inc" = { max_comment_lines = 24, max_ratio = 0.0344 }
 "tests/tool_programs/python_script_completion_wakeup.inc" = { max_comment_lines = 33, max_ratio = 0.375 }
-"tests/tool_programs/tool_broker_integration.inc" = { max_comment_lines = 41, max_ratio = 0.0478 }
+"tests/tool_programs/tool_broker_integration.inc" = { max_comment_lines = 41, max_ratio = 0.047 }
 "tests/tool_programs/tool_execution.inc" = { max_comment_lines = 89, max_ratio = 0.0904 }
 "tests/tool_programs/tool_program_build_test_matrix.inc" = { max_comment_lines = 27, max_ratio = 0.0928 }
 "tests/tool_programs/tool_program_c002_delegated_ceiling.inc" = { max_comment_lines = 40, max_ratio = 0.1653 }
-"tests/tool_programs/tool_program_cache.inc" = { max_comment_lines = 24, max_ratio = 0.0741 }
+"tests/tool_programs/tool_program_cache.inc" = { max_comment_lines = 24, max_ratio = 0.0734 }
 "tests/tool_programs/tool_program_chaos.inc" = { max_comment_lines = 35, max_ratio = 0.0685 }
 "tests/tool_programs/tool_program_child_jobs.inc" = { max_comment_lines = 26, max_ratio = 0.05 }
 "tests/tool_programs/tool_program_child_recovery.inc" = { max_comment_lines = 29, max_ratio = 0.0958 }
-"tests/tool_programs/tool_program_context_artifacts.inc" = { max_comment_lines = 26, max_ratio = 0.0694 }
+"tests/tool_programs/tool_program_context_artifacts.inc" = { max_comment_lines = 26, max_ratio = 0.0683 }
 "tests/tool_programs/tool_program_diff_palette.inc" = { max_comment_lines = 58, max_ratio = 0.0797 }
 "tests/tool_programs/tool_program_fault_injection.inc" = { max_comment_lines = 83, max_ratio = 0.0926 }
 "tests/tool_programs/tool_program_git_lsp_palette.inc" = { max_comment_lines = 78, max_ratio = 0.0641 }
@@ -1088,7 +1089,7 @@ max_ratio = 0.1218
 "tests/tool_programs/tool_program_m013_process_recovery.inc" = { max_comment_lines = 59, max_ratio = 0.1549 }
 "tests/tool_programs/tool_program_m013_replay.inc" = { max_comment_lines = 56, max_ratio = 0.0854 }
 "tests/tool_programs/tool_program_m013_results.inc" = { max_comment_lines = 25, max_ratio = 0.0689 }
-"tests/tool_programs/tool_program_m014_artifacts.inc" = { max_comment_lines = 22, max_ratio = 0.045 }
+"tests/tool_programs/tool_program_m014_artifacts.inc" = { max_comment_lines = 22, max_ratio = 0.0448 }
 "tests/tool_programs/tool_program_m014_checkpoint_recovery.inc" = { max_comment_lines = 35, max_ratio = 0.0989 }
 "tests/tool_programs/tool_program_m014_daemon_recovery.inc" = { max_comment_lines = 51, max_ratio = 0.3334 }
 "tests/tool_programs/tool_program_m014_lineage_migration.inc" = { max_comment_lines = 24, max_ratio = 0.1138 }

@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19944
+ceiling = 19955
 banked_on = "2026-12-20"
-banked_at = "5bba0c67d6fbe235335fcd923abb984d6f7f6d60"
-reason = "R005 WP-A adds node protocol and execution-node tests for invoke, cancel, dedupe, artifact fetch, disconnect resume, and directory RPCs"
+banked_at = "c923cfd606435b64dc64e1a3551e7b95aa59297d"
+reason = "R005 WP-B: remote proxy/registry, broker gating, attach descriptors, and remote-host attachment cache tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -20,6 +20,10 @@ impl GoalGetTool {
 
 #[async_trait]
 impl Tool for GoalGetTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "goal_get"
     }
@@ -93,6 +97,10 @@ impl GoalUpdateProgressTool {
 
 #[async_trait]
 impl Tool for GoalUpdateProgressTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "goal_update_progress"
     }
@@ -222,6 +230,10 @@ impl GoalRequestCompletionTool {
 
 #[async_trait]
 impl Tool for GoalRequestCompletionTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "goal_request_completion"
     }

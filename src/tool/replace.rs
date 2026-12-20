@@ -81,6 +81,10 @@ impl Default for ReplaceTool {
 
 #[async_trait]
 impl Tool for ReplaceTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "replace"
     }

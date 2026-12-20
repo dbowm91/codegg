@@ -852,7 +852,11 @@ impl ToolBroker {
         let tool = registry
             .get(tool_name)
             .ok_or_else(|| BrokerError::NotFound(tool_name.to_string()))?;
-        if !ctx.cwd.is_dir() {
+        // Remote-workspace registries route forwarded tools to the node. The
+        // coordinator cwd is not a local directory for those calls, and local
+        // path rewriting is disabled because the remote registry clears its
+        // default working directory. Local registries keep the directory check.
+        if !registry.is_remote() && !ctx.cwd.is_dir() {
             return Err(BrokerError::Execution(format!(
                 "broker working directory is not a directory: {}",
                 ctx.cwd.display()
@@ -1679,6 +1683,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl super::super::Tool for TestTool {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             &self.name
         }

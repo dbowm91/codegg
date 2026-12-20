@@ -614,6 +614,10 @@ impl Default for BashTool {
 
 #[async_trait]
 impl Tool for BashTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::ForwardedProcess
+    }
+
     fn name(&self) -> &str {
         "bash"
     }

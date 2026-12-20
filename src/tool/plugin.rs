@@ -27,6 +27,10 @@ impl PluginToolAdapter {
 
 #[async_trait]
 impl Tool for PluginToolAdapter {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     #[allow(clippy::misnamed_getters)]
     fn name(&self) -> &str {
         &self.descriptor.canonical_name

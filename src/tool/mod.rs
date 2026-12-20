@@ -51,6 +51,7 @@ pub mod program_cache;
 pub mod program_manifest;
 pub mod question;
 pub mod read;
+pub mod remote;
 pub mod replace;
 pub mod repo_fetch;
 pub mod repo_map;
@@ -115,6 +116,10 @@ pub use contract::{
     ToolContract, ToolContractCatalog, ToolEffectClass, ToolProjectionPolicy, ToolRetryPolicy,
     ToolTerminalStatus, ToolValue,
 };
+pub use remote::{
+    RemoteAttachment, RemoteAttachmentIdentity, RemoteProxyTool, RemoteRefusalTool,
+    RemoteRegistryError, RemoteToolClass,
+};
 
 /// Turn-local, explicitly owned preview registry shared by the model-facing
 /// LSP tool and a future sibling adapter. The handle is never global or
@@ -165,6 +170,14 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters(&self) -> serde_json::Value;
     async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError>;
+
+    /// How this tool behaves on a remote workspace (ADR-0072 D8).
+    ///
+    /// Every implementation must declare exactly one class. There is no
+    /// default: adding a `Tool` without deciding its remote class is a
+    /// compile error, and `scripts/check_remote_tool_classification.py`
+    /// independently verifies the declaration in production source.
+    fn remote_class(&self) -> RemoteToolClass;
 
     /// Tool's safety category. The default is `Mutating` (conservative).
     /// Override in tools that have no side effects (`ReadOnly`) or only
@@ -283,6 +296,10 @@ impl Tool for Box<dyn Tool> {
         self.as_ref().category()
     }
 
+    fn remote_class(&self) -> RemoteToolClass {
+        self.as_ref().remote_class()
+    }
+
     fn set_available_tools(&mut self, tools: Vec<String>) {
         self.as_mut().set_available_tools(tools);
     }
@@ -361,6 +378,9 @@ pub struct ToolRegistry {
     plan_corpus_binding:
         Option<crate::tool::plan_corpus_repository_binding::PlanCorpusRepositoryBinding>,
     plan_corpus_pool: Option<sqlx::SqlitePool>,
+    /// Present only after `ToolRegistry::into_remote_registry` converts this
+    /// registry into a remote-workspace proxy registry.
+    remote_attachment: Option<remote::RemoteAttachmentIdentity>,
 }
 
 impl Default for ToolRegistry {
@@ -596,6 +616,7 @@ impl ToolRegistry {
             default_working_directory: None,
             plan_corpus_binding: None,
             plan_corpus_pool: None,
+            remote_attachment: None,
         }
     }
 

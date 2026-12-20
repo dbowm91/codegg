@@ -59,6 +59,10 @@ impl Default for EditTool {
 
 #[async_trait]
 impl Tool for EditTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "edit"
     }

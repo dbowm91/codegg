@@ -281,6 +281,10 @@ fn render_structured_diff(diff: &DiffResultPayload) -> String {
 
 #[async_trait]
 impl Tool for ReviewTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::PerTarget
+    }
+
     fn name(&self) -> &str {
         "review"
     }

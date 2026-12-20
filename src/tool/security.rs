@@ -23,6 +23,10 @@ impl Default for SecurityTool {
 
 #[async_trait]
 impl Tool for SecurityTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "security"
     }

@@ -65,6 +65,10 @@ impl Default for ApplyPatchTool {
 
 #[async_trait]
 impl Tool for ApplyPatchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::Forwarded
+    }
+
     fn name(&self) -> &str {
         "apply_patch"
     }

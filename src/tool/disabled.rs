@@ -45,6 +45,10 @@ impl DisabledTool {
 
 #[async_trait]
 impl Tool for DisabledTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         self.name
     }
@@ -109,6 +113,10 @@ impl UnrootedTool {
 
 #[async_trait]
 impl Tool for UnrootedTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        self.inner.remote_class()
+    }
+
     fn name(&self) -> &str {
         self.inner.name()
     }
@@ -207,6 +215,9 @@ mod tests {
 
     #[async_trait]
     impl Tool for Probe {
+        fn remote_class(&self) -> crate::tool::RemoteToolClass {
+            crate::tool::RemoteToolClass::CoordinatorOnly
+        }
         fn name(&self) -> &str {
             "read"
         }

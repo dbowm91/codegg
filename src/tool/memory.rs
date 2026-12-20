@@ -37,6 +37,10 @@ fn parse_scope(input: &serde_json::Value) -> codegg_core::memory::MemoryScopeKin
 
 #[async_trait]
 impl Tool for MemorySearchTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "memory_search"
     }
@@ -123,6 +127,10 @@ impl MemoryGetTool {
 
 #[async_trait]
 impl Tool for MemoryGetTool {
+    fn remote_class(&self) -> crate::tool::RemoteToolClass {
+        crate::tool::RemoteToolClass::CoordinatorOnly
+    }
+
     fn name(&self) -> &str {
         "memory_get"
     }
