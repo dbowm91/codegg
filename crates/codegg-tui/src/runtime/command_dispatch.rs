@@ -3772,6 +3772,34 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app, request_id, parent, entry, error,
             );
         }
+        TuiCommand::SshHostsLoaded {
+            generation,
+            hosts,
+            error,
+        } => {
+            super::super::commands::ssh::apply_hosts_loaded(app, generation, hosts, error);
+        }
+        TuiCommand::SshAddFinished {
+            request_id,
+            host,
+            error,
+        } => {
+            super::super::commands::ssh::apply_add_finished(app, request_id, host, error);
+        }
+        TuiCommand::SshDeleteFinished {
+            request_id,
+            host_id,
+            error,
+        } => {
+            super::super::commands::ssh::apply_delete_finished(app, request_id, host_id, error);
+        }
+        TuiCommand::SshConnectFinished {
+            request_id,
+            host_id,
+            error,
+        } => {
+            super::super::commands::ssh::apply_connect_finished(app, request_id, host_id, error);
+        }
     }
 }
 

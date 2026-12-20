@@ -302,8 +302,8 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Version 22 adds `/snippet` and its `SnippetTitles` argument source;
-    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`.
-    version: 26,
+    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`; v27 adds `/ssh`.
+    version: 27,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1208,6 +1208,25 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                 argument_hint: "",
                 argument_required: false,
                 summary: "Browse repositories and sessions",
+                capability: None,
+                argument_source: None,
+            }],
+        },
+        CommandDescriptor {
+            command_id: "ssh",
+            name: "/ssh",
+            aliases: &[],
+            description: "Manage SSH hosts",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "Manage SSH hosts",
                 capability: None,
                 argument_source: None,
             }],
@@ -3166,8 +3185,8 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_version_includes_retry_and_repos() {
-        assert_eq!(catalog_version(), 26);
+    fn the_catalog_version_includes_retry_repos_and_ssh() {
+        assert_eq!(catalog_version(), 27);
     }
 
     #[test]

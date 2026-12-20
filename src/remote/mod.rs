@@ -185,6 +185,12 @@ impl RemoteFailure {
         self.unauthenticated_fingerprints = fingerprints.into_iter().take(8).collect();
         self
     }
+
+    /// Unauthenticated SHA256 host-key fingerprints collected for an
+    /// `unknown_host_key` failure. Always empty for other failure codes.
+    pub fn unauthenticated_fingerprints(&self) -> &[String] {
+        &self.unauthenticated_fingerprints
+    }
 }
 
 impl fmt::Display for RemoteFailure {
@@ -420,11 +426,39 @@ impl RemoteConnectionManager {
         auth: launcher::NodeAuth<'_>,
         handshake_timeout: Duration,
     ) -> Result<node_client::NodeClient, RemoteFailure> {
-        let process = self
+        let process = match self
             .launcher
             .spawn_node_proxy(host, node_binary, auth)
-            .await?;
-        node_client::NodeClient::handshake(process, handshake_timeout).await
+            .await
+        {
+            Ok(process) => process,
+            Err(failure) => return Err(self.annotate_unknown_host_key(host, failure).await),
+        };
+        match node_client::NodeClient::handshake(process, handshake_timeout).await {
+            Ok(client) => Ok(client),
+            Err(failure) => Err(self.annotate_unknown_host_key(host, failure).await),
+        }
+    }
+
+    /// Best-effort unauthenticated fingerprint collection for an
+    /// `unknown_host_key` failure, matching the probe path. Other failure
+    /// codes (including a changed host key) never run a key scan.
+    async fn annotate_unknown_host_key(
+        &self,
+        host: &HostDescriptor,
+        failure: RemoteFailure,
+    ) -> RemoteFailure {
+        if failure.code != RemoteFailureCode::UnknownHostKey
+            || !failure.unauthenticated_fingerprints().is_empty()
+        {
+            return failure;
+        }
+        match self.launcher.scan_host_keys(host).await {
+            Ok(keys) => {
+                failure.with_fingerprints(keys.into_iter().map(|key| key.fingerprint).collect())
+            }
+            Err(_) => failure,
+        }
     }
 
     #[cfg(test)]
@@ -781,6 +815,35 @@ exit 0
 
     fn hands_off_removed(tmp: &tempfile::TempDir) -> bool {
         handoff_files(tmp).is_empty()
+    }
+
+    #[tokio::test]
+    async fn unknown_host_key_failure_carries_unauthenticated_fingerprints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let capture = tmp.path().join("capture.txt");
+        let ssh = tmp.path().join("ssh-fake");
+        write_fake_ssh(&ssh, &fake_script(&capture, "hostkey"));
+        let keyscan = tmp.path().join("keyscan-fake");
+        write_fake_ssh(
+            &keyscan,
+            "#!/bin/sh\nprintf 'node.invalid ssh-ed25519 AQIDBA==\\n'\n",
+        );
+        let manager = RemoteConnectionManager::with_programs_for_tests(
+            tmp.path().to_path_buf(),
+            ssh,
+            keyscan,
+        );
+        let host = host_with_identity(&tmp);
+        let failure = manager
+            .connect_node(&host, None, Some(SECRET), Duration::from_secs(3))
+            .await
+            .err()
+            .expect("host key refusal");
+        assert_eq!(failure.code, RemoteFailureCode::UnknownHostKey);
+        assert_eq!(failure.unauthenticated_fingerprints().len(), 1);
+        assert!(failure.unauthenticated_fingerprints()[0].starts_with("SHA256:"));
+        assert!(!failure.unauthenticated_fingerprints()[0].contains("AQIDBA=="));
+        assert_eq!(invocation_count(&fs::read_to_string(&capture).unwrap()), 1);
     }
 
     #[tokio::test]

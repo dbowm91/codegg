@@ -610,6 +610,11 @@ pub struct RemoteHostSummaryDto {
     /// Typed failure code when `status == "error"`; never raw stderr.
     #[serde(default)]
     pub status_detail: Option<String>,
+    /// Unauthenticated SHA256 host-key fingerprints shown for an
+    /// `unknown_host_key` failure so the reader can compare them and run
+    /// `codegg remote trust`. Empty for every other status and never persisted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unauthenticated_fingerprints: Vec<String>,
 }
 
 /// Bounded repositories-panel snapshot (ADR-0103 D1).

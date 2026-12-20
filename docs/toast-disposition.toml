@@ -2375,6 +2375,78 @@ rule = "Missable failure; the snippet box cannot open on a failed list, so the r
 messages = ["&format!(\"Snippet list unavailable: {reason}\")"]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "add_host"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The add-host request never reached the daemon; retain the cause so the operator knows the host was not saved."
+messages = ["\"Could not add SSH host: Core unavailable — check daemon status with /doctor\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "apply_add_finished"
+constructor = "error"
+count = 2
+disposition = "alert"
+rule = "Host add failed asynchronously with a bounded typed daemon error or no returned host; the add form stays open and /toast history keeps the cause."
+messages = ["\"Could not add SSH host: daemon returned no host\"", "&format!(\"Could not add SSH host: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "apply_add_finished"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "A durable host was added or revived asynchronously; retain the confirmation in /toast history."
+messages = ["&format!(\"Added SSH host {label}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "apply_connect_finished"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Forced connect failed asynchronously; retain the typed cause in /toast history while live status continues through events."
+messages = ["&format!(\"Could not connect SSH host: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "apply_delete_finished"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "Host delete failed asynchronously and the host stays visible; retain the typed cause in /toast history."
+messages = ["&format!(\"Could not delete SSH host: {error}\")"]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "apply_delete_finished"
+constructor = "info"
+count = 1
+disposition = "alert"
+rule = "A host connection was deleted and tombstoned asynchronously; retain the confirmation in /toast history."
+messages = ["\"Removed SSH host\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "connect_host"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The forced-connect request never reached the daemon; retain the cause so the operator knows no reconnect attempt was queued."
+messages = ["\"Could not connect SSH host: Core unavailable — check daemon status with /doctor\""]
+
+[[site]]
+path = "crates/codegg-tui/src/commands/ssh.rs"
+symbol = "delete_host"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The delete-host request never reached the daemon; retain the cause so the operator knows the host was not removed."
+messages = ["\"Could not delete SSH host: Core unavailable — check daemon status with /doctor\""]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/subagent_steer.rs"
 symbol = "apply_subagent_steer_finished"
 constructor = "info"

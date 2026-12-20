@@ -2991,33 +2991,22 @@ fn worktree_detail(option: &RepoWorktreeOptionDto) -> String {
     }
 }
 
-/// Traffic-light status colors for the panel, independent of a theme's
-/// semantic status slots: the default Cyber Red theme maps success to crimson
-/// and error to the same blue as the accent, which would make completed and
-/// partial indistinguishable from error.
+/// Traffic-light status colours for the panel (RP001 bubbles and host status
+/// glyphs), independent of a theme's semantic slots.
 fn activity_bubble_color(bubble: ReposActivityBubble, theme: &Theme) -> Color {
-    let light_background = match theme.background {
-        Color::Rgb(r, g, b) => {
-            (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000 > 140
-        }
-        _ => false,
-    };
-    match (bubble, light_background) {
-        (ReposActivityBubble::Completed, false) => Color::Rgb(80, 200, 120),
-        (ReposActivityBubble::Completed, true) => Color::Rgb(24, 128, 60),
-        (ReposActivityBubble::Partial, false) => Color::Rgb(120, 180, 255),
-        (ReposActivityBubble::Partial, true) => Color::Rgb(28, 92, 190),
-        (ReposActivityBubble::Error, false) => Color::Rgb(255, 80, 80),
-        (ReposActivityBubble::Error, true) => Color::Rgb(190, 36, 36),
-        (ReposActivityBubble::Open, _) => Color::Rgb(100, 100, 110),
+    match bubble {
+        ReposActivityBubble::Completed => crate::theme::traffic_light::good(theme),
+        ReposActivityBubble::Partial => crate::theme::traffic_light::partial(theme),
+        ReposActivityBubble::Error => crate::theme::traffic_light::error(theme),
+        ReposActivityBubble::Open => crate::theme::traffic_light::inactive(),
     }
 }
 
 fn host_status_display(status: &str, theme: &Theme) -> (&'static str, Color) {
     match status {
-        "connected" => ("●", theme.success),
-        "error" => ("✕", theme.error),
-        _ => ("○", theme.muted),
+        "connected" => ("●", crate::theme::traffic_light::good(theme)),
+        "error" => ("✕", crate::theme::traffic_light::error(theme)),
+        _ => ("○", crate::theme::traffic_light::inactive()),
     }
 }
 
@@ -4350,6 +4339,52 @@ mod tests {
         assert!(colors.contains(&gray), "open bubble is gray");
         assert_ne!(green, red);
         assert_ne!(blue, red);
+    }
+
+    #[test]
+    fn remote_host_status_glyphs_use_traffic_light_policy_colors() {
+        let theme = Theme::dark();
+        assert_eq!(
+            host_status_display("connected", &theme),
+            ("●", Color::Rgb(80, 200, 120))
+        );
+        assert_eq!(
+            host_status_display("error", &theme),
+            ("✕", Color::Rgb(255, 80, 80))
+        );
+        assert_eq!(
+            host_status_display("disconnected", &theme),
+            ("○", Color::Rgb(100, 100, 110))
+        );
+        assert_eq!(host_status_display("anything", &theme).0, "○");
+
+        let mut red_theme = Theme::dark();
+        red_theme.background = Color::Rgb(10, 0, 0);
+        red_theme.success = Color::Rgb(215, 5, 63);
+        red_theme.error = Color::Rgb(193, 222, 255);
+        red_theme.muted = Color::Rgb(131, 73, 89);
+        assert_eq!(
+            host_status_display("connected", &red_theme),
+            ("●", Color::Rgb(80, 200, 120))
+        );
+        assert_eq!(
+            host_status_display("error", &red_theme),
+            ("✕", Color::Rgb(255, 80, 80))
+        );
+        assert_eq!(
+            host_status_display("disconnected", &red_theme),
+            ("○", Color::Rgb(100, 100, 110))
+        );
+
+        let light = Theme::light();
+        assert_eq!(
+            host_status_display("connected", &light),
+            ("●", Color::Rgb(24, 128, 60))
+        );
+        assert_eq!(
+            host_status_display("error", &light),
+            ("✕", Color::Rgb(190, 36, 36))
+        );
     }
 
     #[test]

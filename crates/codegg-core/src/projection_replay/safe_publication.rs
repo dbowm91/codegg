@@ -709,6 +709,7 @@ mod tests {
                 host_id: "rh_1".into(),
                 status: "error".into(),
                 status_detail: Some("auth_failed".into()),
+                unauthenticated_fingerprints: Vec::new(),
             },
             CoreEvent::RemoteHostRemoved {
                 host_id: "rh_1".into(),
@@ -784,6 +785,7 @@ mod tests {
                 host_id: "rh_1".into(),
                 status: "connected".into(),
                 status_detail: None,
+                unauthenticated_fingerprints: Vec::new(),
             },
             CoreEvent::RemoteHostRemoved {
                 host_id: "rh_1".into(),

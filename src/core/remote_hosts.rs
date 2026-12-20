@@ -213,6 +213,9 @@ impl RetrySleeper for TokioRetrySleeper {
 struct HostRuntime {
     generation: u64,
     status: RemoteHostStatus,
+    /// Unauthenticated host-key fingerprints paired with an
+    /// `unknown_host_key` error status; cleared whenever status changes.
+    error_fingerprints: Vec<String>,
     cancel_tx: watch::Sender<bool>,
     wake_tx: watch::Sender<u64>,
     connection: Option<Arc<dyn RemoteNodeConnection>>,
@@ -338,6 +341,11 @@ impl RemoteHostSupervisor {
 
     pub fn status(&self, host_id: &str) -> RemoteHostStatus {
         self.inner.status(host_id)
+    }
+
+    /// Unauthenticated fingerprints attached to the host's error status.
+    pub fn error_fingerprints(&self, host_id: &str) -> Vec<String> {
+        self.inner.error_fingerprints(host_id)
     }
 
     pub fn connection(&self, host_id: &str) -> Option<Arc<dyn RemoteNodeConnection>> {
@@ -698,22 +706,27 @@ impl RemoteHostInner {
             return Err(RemoteHostSupervisorError::Unavailable);
         };
         let records = store.list_active().await?;
-        let statuses: HashMap<String, RemoteHostStatus> = {
+        let statuses: HashMap<String, (RemoteHostStatus, Vec<String>)> = {
             let state = self.state.lock();
             state
                 .iter()
-                .map(|(id, runtime)| (id.clone(), runtime.status))
+                .map(|(id, runtime)| {
+                    (
+                        id.clone(),
+                        (runtime.status, runtime.error_fingerprints.clone()),
+                    )
+                })
                 .collect()
         };
         Ok(records
             .into_iter()
             .take(MAX_REMOTE_HOST_LIST)
             .map(|record| {
-                let status = statuses
+                let (status, fingerprints) = statuses
                     .get(record.id.as_str())
-                    .copied()
-                    .unwrap_or(RemoteHostStatus::Disconnected);
-                summary_from_record(&record, status)
+                    .cloned()
+                    .unwrap_or((RemoteHostStatus::Disconnected, Vec::new()));
+                summary_from_record(&record, status, fingerprints)
             })
             .collect())
     }
@@ -739,6 +752,14 @@ impl RemoteHostInner {
             .get(host_id)
             .map(|runtime| runtime.status)
             .unwrap_or(RemoteHostStatus::Disconnected)
+    }
+
+    fn error_fingerprints(&self, host_id: &str) -> Vec<String> {
+        self.state
+            .lock()
+            .get(host_id)
+            .map(|runtime| runtime.error_fingerprints.clone())
+            .unwrap_or_default()
     }
 
     fn connection(&self, host_id: &str) -> Option<Arc<dyn RemoteNodeConnection>> {
@@ -923,6 +944,7 @@ impl RemoteHostInner {
                 HostRuntime {
                     generation,
                     status: RemoteHostStatus::Disconnected,
+                    error_fingerprints: Vec::new(),
                     cancel_tx,
                     wake_tx,
                     connection: None,
@@ -1001,9 +1023,13 @@ impl RemoteHostInner {
                         connection.shutdown().await;
                         return;
                     }
-                    if self.set_status_if_current(&host_id, generation, RemoteHostStatus::Connected)
-                    {
-                        self.publish_status(&host_id, RemoteHostStatus::Connected)
+                    if self.set_status_if_current(
+                        &host_id,
+                        generation,
+                        RemoteHostStatus::Connected,
+                        Vec::new(),
+                    ) {
+                        self.publish_status(&host_id, RemoteHostStatus::Connected, Vec::new())
                             .await;
                     }
                     let closed = tokio::select! {
@@ -1012,8 +1038,8 @@ impl RemoteHostInner {
                     };
                     self.clear_connection_if_current(&host_id, generation);
                     let status = RemoteHostStatus::Error(closed);
-                    if self.set_status_if_current(&host_id, generation, status) {
-                        self.publish_status(&host_id, status).await;
+                    if self.set_status_if_current(&host_id, generation, status, Vec::new()) {
+                        self.publish_status(&host_id, status, Vec::new()).await;
                     }
                     attempt = 0;
                     if !self
@@ -1025,8 +1051,14 @@ impl RemoteHostInner {
                 }
                 Err(failure) => {
                     let status = RemoteHostStatus::Error(failure.code);
-                    if self.set_status_if_current(&host_id, generation, status) {
-                        self.publish_status(&host_id, status).await;
+                    let fingerprints = failure.unauthenticated_fingerprints().to_vec();
+                    if self.set_status_if_current(
+                        &host_id,
+                        generation,
+                        status,
+                        fingerprints.clone(),
+                    ) {
+                        self.publish_status(&host_id, status, fingerprints).await;
                     }
                     if !self
                         .wait_backoff(&mut cancel_rx, &mut wake_rx, &mut last_wake, &mut attempt)
@@ -1071,19 +1103,29 @@ impl RemoteHostInner {
         host_id: &str,
         generation: u64,
         status: RemoteHostStatus,
+        unauthenticated_fingerprints: Vec<String>,
     ) -> bool {
         let mut state = self.state.lock();
         let Some(runtime) = state.get_mut(host_id) else {
             return false;
         };
-        if runtime.generation != generation || runtime.status == status {
+        if runtime.generation != generation
+            || (runtime.status == status
+                && runtime.error_fingerprints == unauthenticated_fingerprints)
+        {
             return false;
         }
         runtime.status = status;
+        runtime.error_fingerprints = unauthenticated_fingerprints;
         true
     }
 
-    async fn publish_status(&self, host_id: &str, status: RemoteHostStatus) {
+    async fn publish_status(
+        &self,
+        host_id: &str,
+        status: RemoteHostStatus,
+        unauthenticated_fingerprints: Vec<String>,
+    ) {
         self.event_log
             .publish(
                 None,
@@ -1092,6 +1134,7 @@ impl RemoteHostInner {
                     host_id: host_id.to_string(),
                     status: status.wire().to_string(),
                     status_detail: status.detail(),
+                    unauthenticated_fingerprints,
                 },
             )
             .await;
@@ -1146,6 +1189,7 @@ async fn wait_cancel(receiver: &mut watch::Receiver<bool>) {
 fn summary_from_record(
     record: &RemoteHostRecord,
     status: RemoteHostStatus,
+    unauthenticated_fingerprints: Vec<String>,
 ) -> RemoteHostSummaryDto {
     let (identity_kind, identity_path) = match &record.identity {
         None => (None, None),
@@ -1169,6 +1213,7 @@ fn summary_from_record(
         has_password: record.has_password,
         status: status.wire().to_string(),
         status_detail: status.detail(),
+        unauthenticated_fingerprints,
     }
 }
 
@@ -1555,7 +1600,8 @@ impl crate::core::daemon::CoreDaemon {
         {
             Ok(record) => {
                 let status = self.remote_hosts.status(record.id.as_str());
-                let summary = summary_from_record(&record, status);
+                let fingerprints = self.remote_hosts.error_fingerprints(record.id.as_str());
+                let summary = summary_from_record(&record, status, fingerprints);
                 let mut success = HostAuditMeta::from_record(&record);
                 success.status = Some(status.wire().to_string());
                 self.emit_remote_host_audit(
@@ -2957,7 +3003,8 @@ mod tests {
         assert!(!supervisor.inner.set_status_if_current(
             &host_id,
             stale,
-            RemoteHostStatus::Connected
+            RemoteHostStatus::Connected,
+            Vec::new()
         ));
         assert_eq!(supervisor.status(&host_id), RemoteHostStatus::Disconnected);
         assert!(supervisor.connection(&host_id).is_none());
@@ -2968,17 +3015,20 @@ mod tests {
         assert!(supervisor.inner.set_status_if_current(
             &host_id,
             generation,
-            RemoteHostStatus::Connected
+            RemoteHostStatus::Connected,
+            Vec::new()
         ));
         assert!(!supervisor.inner.set_status_if_current(
             &host_id,
             generation,
-            RemoteHostStatus::Connected
+            RemoteHostStatus::Connected,
+            Vec::new()
         ));
         assert!(!supervisor.inner.set_status_if_current(
             &host_id,
             stale,
-            RemoteHostStatus::Error(RemoteFailureCode::AuthFailed)
+            RemoteHostStatus::Error(RemoteFailureCode::AuthFailed),
+            Vec::new()
         ));
         assert_eq!(supervisor.status(&host_id), RemoteHostStatus::Connected);
 

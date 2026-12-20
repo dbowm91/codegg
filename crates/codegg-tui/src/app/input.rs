@@ -1212,6 +1212,21 @@ impl App {
             TuiMsg::ReposDirectorySelect { path, label } => {
                 crate::commands::repos::request_add_confirmation(self, path, label);
             }
+            TuiMsg::SshRefresh => {
+                crate::commands::ssh::refresh(self);
+            }
+            TuiMsg::SshConnect { host_id } => {
+                crate::commands::ssh::connect_host(self, host_id);
+            }
+            TuiMsg::SshDelete { host_id } => {
+                crate::commands::ssh::delete_host(self, host_id);
+            }
+            TuiMsg::SshAddSubmit { request } => {
+                crate::commands::ssh::add_host(self, request);
+            }
+            TuiMsg::SshClose => {
+                crate::commands::ssh::close_ssh_box(self);
+            }
             TuiMsg::Snippet(intent) => {
                 crate::commands::snippet::handle_intent(self, intent);
             }

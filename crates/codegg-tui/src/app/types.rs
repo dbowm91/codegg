@@ -23,6 +23,7 @@ pub enum Dialog {
     Tree,
     Files,
     Repos,
+    Ssh,
     Theme,
     Question,
     Permission,
@@ -121,6 +122,7 @@ impl Dialog {
                 | Self::Tree
                 | Self::Files
                 | Self::Repos
+                | Self::Ssh
                 | Self::Agents
                 | Self::Theme
                 | Self::Question
@@ -982,6 +984,22 @@ pub enum TuiMsg {
         path: String,
         label: String,
     },
+    /// `/ssh`: request a fresh remote-host list.
+    SshRefresh,
+    /// `/ssh`: ask the daemon to wake the host and connect now.
+    SshConnect {
+        host_id: String,
+    },
+    /// `/ssh`: delete the host connection (stops it, tombstones, keeps repos).
+    SshDelete {
+        host_id: String,
+    },
+    /// `/ssh`: submit the add-host form; carries any write-only password.
+    SshAddSubmit {
+        request: codegg::protocol::dto::RemoteHostAddRequestDto,
+    },
+    /// `/ssh`: close the box (`q`/`Shift+Q`); inert when another modal is on top.
+    SshClose,
     Snippet(crate::commands::snippet::SnippetIntent),
     Skill {
         name: String,

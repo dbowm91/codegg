@@ -596,6 +596,8 @@ impl CommandRegistry {
                 .with_description("Browse project files"),
             Command::new("/repos", CommandCategory::System, CommandAction::Dialog(Dialog::Repos))
                 .with_description("Browse repositories and sessions"),
+            Command::new("/ssh", CommandCategory::System, CommandAction::Dialog(Dialog::Ssh))
+                .with_description("Manage SSH hosts"),
             Command::new("/editor", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Editor)).with_description("Open editor"),
             Command::new(
                 "/open",
@@ -1033,8 +1035,8 @@ mod tests {
         // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
         // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
         // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84,
-        // `/repos` 85.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 85);
+        // `/repos` 85, `/ssh` 86.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 86);
     }
 
     /// `/Statusline` is the footer's element picker, and the two halves of
@@ -1603,7 +1605,7 @@ mod tests {
         // `/files` is the remaining third dialog authority. `/models` left
         // this list when the fold made it a two-kind family: its picker is
         // reached through the form-aware built-in arm, not a dialog row.
-        for name in ["/mcps", "/keybinds", "/files", "/repos"] {
+        for name in ["/mcps", "/keybinds", "/files", "/repos", "/ssh"] {
             let cmd = registry.find_by_name_or_alias(name).unwrap();
             assert!(
                 matches!(cmd.action, CommandAction::Dialog(_)),

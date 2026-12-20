@@ -354,6 +354,26 @@ impl App {
         crate::commands::repos::refresh(self);
     }
 
+    /// Open the remote SSH host manager (`/ssh`).
+    ///
+    /// Opening starts one generation-fenced daemon host-list query so the
+    /// first frame is not empty for a tick. The box adopts the app-owned
+    /// host cache and request fences each frame.
+    pub fn open_ssh_dialog(&mut self) {
+        use crate::components::dialogs::ssh::SshDialog;
+        if self
+            .focus_manager
+            .has_dialog(crate::components::component::DialogType::Ssh)
+        {
+            self.ui_state.dialog = Dialog::Ssh;
+            crate::commands::ssh::refresh(self);
+            return;
+        }
+        let dialog = SshDialog::new();
+        self.push_dialog(Dialog::Ssh, Box::new(dialog));
+        crate::commands::ssh::refresh(self);
+    }
+
     pub fn open_file_picker(&mut self) {
         use crate::components::dialogs::files::FilesDialog;
         let active_root = self.active_workspace_root();
@@ -500,6 +520,9 @@ impl App {
             }
             Dialog::Repos => {
                 self.open_repos_picker();
+            }
+            Dialog::Ssh => {
+                self.open_ssh_dialog();
             }
             Dialog::Agents => {
                 // An empty roster on purpose: `open_agents_box` loads it before

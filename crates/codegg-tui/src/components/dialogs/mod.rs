@@ -35,6 +35,7 @@ pub mod session_panel_sections;
 pub mod share;
 pub mod snippet;
 pub mod source_preview;
+pub mod ssh;
 pub mod status_line;
 pub mod task_schedule;
 pub mod task_view;

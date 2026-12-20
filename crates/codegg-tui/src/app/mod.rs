@@ -799,6 +799,9 @@ pub struct App {
     /// (ADR-0103). Painting and keys read only this cache; every mutation is
     /// an intent the command layer turns into a daemon request.
     pub repos_state: crate::app::state::repos::ReposState,
+
+    /// Daemon-owned remote SSH host cache and request fences for `/ssh`.
+    pub ssh_state: crate::app::state::ssh::SshState,
 }
 
 const MAX_SNIPPET_COMPLETION_ROWS: usize = 64;
@@ -1500,6 +1503,7 @@ impl App {
                 );
                 state
             },
+            ssh_state: crate::app::state::ssh::SshState::default(),
         };
         crate::commands::appearance::seed_session_panel_sections(
             &mut app,
@@ -2091,6 +2095,7 @@ impl App {
                 crate::app::state::workspace_changes::WorkspaceChangesState::default(),
             change_review_state: crate::app::state::change_review::ChangeReviewState::default(),
             repos_state: crate::app::state::repos::ReposState::default(),
+            ssh_state: crate::app::state::ssh::SshState::default(),
         }
     }
 
@@ -2981,6 +2986,25 @@ impl App {
                 self.messages_state
                     .toasts
                     .warning(&format!("{phrase}: {label}"));
+                true
+            }
+            E::RemoteHostStatusChanged {
+                host_id,
+                status,
+                status_detail,
+                unauthenticated_fingerprints,
+            } => {
+                crate::commands::ssh::apply_status_changed(
+                    self,
+                    host_id,
+                    status,
+                    status_detail,
+                    unauthenticated_fingerprints,
+                );
+                true
+            }
+            E::RemoteHostRemoved { host_id } => {
+                crate::commands::ssh::apply_removed(self, host_id);
                 true
             }
             _ => false,
@@ -4407,6 +4431,7 @@ impl App {
     pub fn reset_state(&mut self) {
         self.workspace_changes_state.reset();
         self.repos_state.reset();
+        self.ssh_state.reset();
         self.close_space_menu();
         self.ui_state.dialog = Dialog::None;
         self.ui_state.command_mode = false;
@@ -5534,6 +5559,7 @@ impl App {
                     Dialog::Mcp => A::OpenMcpDialog,
                     Dialog::Files => A::OpenFilesPanel,
                     Dialog::Repos => A::OpenReposPanel,
+                    Dialog::Ssh => A::OpenSshDialog,
                     Dialog::Keybind => A::OpenKeybindDialog,
                     Dialog::Review => A::OpenReviewDialog,
                     _ => unreachable!("unmapped CommandAction::Dialog value"),
@@ -5736,6 +5762,7 @@ impl App {
             A::OpenMcpDialog => self.open_dialog(Dialog::Mcp),
             A::OpenFilesPanel => self.open_dialog(Dialog::Files),
             A::OpenReposPanel => self.open_dialog(Dialog::Repos),
+            A::OpenSshDialog => self.open_dialog(Dialog::Ssh),
             A::OpenKeybindDialog => self.open_dialog(Dialog::Keybind),
             A::ShowStatusLine => crate::commands::appearance::dispatch_statusline(self),
             A::InsertCommandTemplate => {
@@ -7116,6 +7143,16 @@ impl App {
         }
         if closing_dialog == Dialog::JobDetail {
             self.dialog_state.job_detail_request.cancel();
+        }
+        if closing_dialog == Dialog::Ssh {
+            // The live FocusManager copy may hold a typed password the
+            // stored dialog never saw; forget it before dismissal so closing
+            // the box never leaves a credential behind.
+            self.focus_manager
+                .with_dialog_mut::<crate::components::dialogs::ssh::SshDialog, _>(
+                    crate::components::component::DialogType::Ssh,
+                    |live| live.clear_secret(),
+                );
         }
 
         // Cancel background tasks and async request state scoped to
@@ -18794,6 +18831,7 @@ mod catalog_frontend_command_dispatch_tests {
             ("/mcps", Dialog::Mcp),
             ("/files", Dialog::Files),
             ("/repos", Dialog::Repos),
+            ("/ssh", Dialog::Ssh),
             ("/keybinds", Dialog::Keybind),
         ] {
             let mut app = App::new_for_testing("/tmp".into());

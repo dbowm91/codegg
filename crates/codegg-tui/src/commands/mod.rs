@@ -59,6 +59,7 @@ pub(super) mod shell;
 pub(super) mod skills;
 pub(super) mod skills_sidebar;
 pub mod snippet;
+pub(super) mod ssh;
 pub(super) mod startup_panels;
 /// The composer's subagent addressee and the `TurnSteer` it
 /// issues. Public so the `TuiCommand` completion variant and the

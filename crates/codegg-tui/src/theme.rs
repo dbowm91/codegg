@@ -877,6 +877,52 @@ impl Default for Theme {
     }
 }
 
+/// True when the theme background is light enough that traffic-light status
+/// colours need their darker variants for contrast.
+pub(crate) fn is_light_background(theme: &Theme) -> bool {
+    match theme.background {
+        Color::Rgb(r, g, b) => {
+            (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000 > 140
+        }
+        _ => false,
+    }
+}
+
+/// Fixed traffic-light status colours, independent of a theme's semantic
+/// status slots: the default Cyber Red theme maps `success` to crimson and
+/// `error` to blue, which would invert green/red status meaning.
+pub(crate) mod traffic_light {
+    use super::{is_light_background, Color, Theme};
+
+    pub(crate) fn good(theme: &Theme) -> Color {
+        if is_light_background(theme) {
+            Color::Rgb(24, 128, 60)
+        } else {
+            Color::Rgb(80, 200, 120)
+        }
+    }
+
+    pub(crate) fn partial(theme: &Theme) -> Color {
+        if is_light_background(theme) {
+            Color::Rgb(28, 92, 190)
+        } else {
+            Color::Rgb(120, 180, 255)
+        }
+    }
+
+    pub(crate) fn error(theme: &Theme) -> Color {
+        if is_light_background(theme) {
+            Color::Rgb(190, 36, 36)
+        } else {
+            Color::Rgb(255, 80, 80)
+        }
+    }
+
+    pub(crate) fn inactive() -> Color {
+        Color::Rgb(100, 100, 110)
+    }
+}
+
 pub fn all_themes() -> Vec<Theme> {
     THEMES.iter().map(|t| t.to_theme()).collect()
 }

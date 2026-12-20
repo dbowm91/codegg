@@ -59,6 +59,8 @@ dialog_map! {
     Tree: Dialog::Tree => Dialog::Tree => Some(SidePanelId::Tree),
     Files: Dialog::Files => Dialog::Files => Some(SidePanelId::Files),
     Repos: Dialog::Repos => Dialog::Repos => Some(SidePanelId::Repos),
+    // `/ssh` is a modal host manager; no side panel hosts it.
+    Ssh: Dialog::Ssh => Dialog::Ssh => None,
     Theme: Dialog::Theme => Dialog::Theme => Some(SidePanelId::Themes),
     Permission: Dialog::Permission => Dialog::Permission => None,
     PanelManager: Dialog::PanelManager => Dialog::PanelManager => None,

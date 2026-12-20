@@ -776,6 +776,7 @@ impl App {
         // surface **before** any of them is drawn.
         self.refresh_file_tree_surfaces();
         self.refresh_repos_surfaces();
+        self.refresh_ssh_surfaces();
         // One rect per *occupied* edge, named rather than positional: the
         // transcript reads `regions.main` whatever the panels do, so adding a
         // second column cannot renumber the thing underneath it.
@@ -1762,6 +1763,20 @@ impl App {
             });
         self.panel_host
             .with_hosted_mut::<ReposDialog, ()>(SidePanelId::Repos, |dialog| {
+                dialog.adopt(state);
+            });
+    }
+
+    /// Push the cached SSH host list and request fences into the mounted
+    /// `/ssh` box once per frame. Adoption is revision-fenced, so an
+    /// unchanged list costs nothing.
+    fn refresh_ssh_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::ssh::SshDialog;
+
+        let state = &self.ssh_state;
+        self.focus_manager
+            .with_dialog_mut::<SshDialog, ()>(DialogType::Ssh, |dialog| {
                 dialog.adopt(state);
             });
     }

@@ -24,6 +24,7 @@ pub enum DialogType {
     Tree,
     Files,
     Repos,
+    Ssh,
     Theme,
     Permission,
     PanelManager,
@@ -103,6 +104,14 @@ pub enum DialogEscDisposition {
 pub trait Component: Send + Any + AsAny {
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg>;
     fn dialog_esc_disposition(&self) -> DialogEscDisposition;
+    /// Whether this box consumes `Tab` itself for in-box field focus.
+    ///
+    /// Default false: `FocusManager` rotates the box's focus ring on `Tab`
+    /// (ADR-0042). A multi-field form whose `Tab` moves between its own
+    /// fields overrides this and handles `Tab` in `handle_key`.
+    fn handles_tab(&self) -> bool {
+        false
+    }
     /// Whether the panel host may intercept the docking gesture for this box.
     ///
     /// Default false: a box with a composer, filter or mode must answer the

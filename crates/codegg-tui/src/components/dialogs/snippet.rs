@@ -722,6 +722,10 @@ impl Component for SnippetDialog {
         DialogEscDisposition::PreserveInsert
     }
 
+    fn handles_tab(&self) -> bool {
+        true
+    }
+
     fn keymap_hint_line(&self) -> Option<HintLine> {
         Some(self.hint_for_mode())
     }

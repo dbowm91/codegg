@@ -5412,10 +5412,12 @@ The recorded residue is **four rows**, each carrying a `reason` the guard
 requires and rejects the absence of:
 
 - `Model`/`Tab` and `WorkspaceDashboard`/`Tab` — `FocusManager::handle_key`
-  intercepts `Tab` before any dialog sees it (ADR-0042), so the dialog's own arm
+  intercepts `Tab` before any dialog sees it (ADR-0042) unless the mounted
+  component declares `Component::handles_tab()`, so the dialog's own arm
   is unreachable through production dispatch. A focus-ring rotation would not
   deliver either advertised verb, so this is the ownership contract, not a
-  missing widget feature.
+  missing widget feature. Multi-field forms (`Snippets`, the `SshDialog` add
+  form) own `Tab` through that hook.
 - `SecurityReview`/`H` — the verb copies a hunk to the **system clipboard**. A
   render measurement must not mutate the operator's pasteboard, and it has no
   injection point, so the key cannot be exercised.
@@ -5631,11 +5633,17 @@ remote host groups (reserved for RP003) and `Repositories` in snapshot order
 with expandable per-repo session rows. A repository label is the basename of
 its root (`daemon_repos.rs::repo_label_for_root`). Session rows show the
 activity bubble and a single-line spinner toward the right border while a turn
-is active; `components/dialogs/repos.rs::activity_bubble_color` uses fixed
-traffic-light colours independent of the active theme — completed green
-`#50c878`, partial blue `#78b4ff`, error red `#ff5050`, open gray `#64646e`
-(light-background variants are darker) — and the spinner uses `#c1deff` on the
-100 ms `components::spinner` cadence. `src/core/repos_activity.rs::ReposActivityRegistry`
+is active; `crates/codegg-tui/src/theme.rs::traffic_light` owns the fixed
+traffic-light policy independent of a theme's semantic slots (the default Cyber
+Red theme maps `success` to crimson and `error` to blue, which would invert
+green/red meaning): good green `#50c878`, partial blue `#78b4ff`, error red
+`#ff5050`, inactive gray `#64646e` (light-background variants are darker). The
+same policy colours session bubbles
+(`components/dialogs/repos.rs::activity_bubble_color`), `/ssh` host status
+glyphs (`●` connected, `✕` error, `○` disconnected via
+`components/dialogs/ssh.rs::status_glyph`) and repos remote-host groups
+(`repos.rs::host_status_display`); the spinner uses `#c1deff` on the 100 ms
+`components::spinner` cadence. `src/core/repos_activity.rs::ReposActivityRegistry`
 is memory-only (`observe` on turn/subagent events, `snapshot` per session), so
 a daemon restart reports every previously active outcome as open/gray until
 new live events arrive.
@@ -5711,6 +5719,41 @@ Core validation/refusals and authorization/audit for these requests live in
 `src/core/daemon_repos.rs::handle_repos_request` and the authorization policy
 descriptors; the panel projection is bounded by
 `MAX_REPOS_PANEL_SESSIONS = 2000`.
+
+### SSH hosts box (RP003, ADR-0104, ADR-0105)
+
+`/ssh` (`crates/codegg-core/src/command_catalog.rs`, `FrontendAction::OpenSshDialog`)
+opens `Dialog::Ssh`/`DialogType::Ssh` (`components/dialogs/ssh.rs::SshDialog`), a
+modal box over `CoreRequest::RemoteHost{List,Add,Delete,Connect}`. `app/state/ssh.rs::SshState`
+owns the cached `RemoteHostSummaryDto` list, request fences (`SshMutationSlot`),
+delete/connect error slots and the revision `SshDialog::adopt` reconciles, so stale
+list replies and errors for older requests are discarded. `commands/ssh.rs` owns the
+`spawn_registered_tui_task` requests and toasts; no SSH process, key read or secret
+storage exists in the TUI.
+
+Rows show display name, endpoint (`user@host:port`) and status (`connected`,
+`error`, `disconnected`) with the shared `theme.rs::traffic_light` status glyphs
+(`●` green, `✕` red, `○` gray) independent of theme semantic tokens. Browse mode
+supports j/k/Up/Down, PageUp/PageDown/Ctrl+u/d, h/l/Left/Right detail
+collapse/expand, `Enter` forced connect, `d` immediate delete request (no TUI
+confirm; R003 stops/removes the credential/tombstones with no archive), `a` add form,
+`i` shared `ListFilter` NOR/INS filtering (Enter returns Normal keeping the query;
+Normal Esc closes), `r`/Ctrl+r refresh, and `q`/Shift+Q close. Expanded detail lines
+show endpoint, auth mode, config source and status, typed error detail
+(`host.status_detail`), and for `unknown_host_key` or non-empty
+`unauthenticated_fingerprints` the unauthenticated fingerprints plus a
+`codegg remote trust` CLI hint; there is no in-dialog trust action.
+
+The add form (`SshMode::Add`) holds nine fields (Name, Host, Port, User, Password,
+Identity kind, Identity path, Config source, Node binary) with
+`Component::handles_tab() == true` only in Add mode so `FocusManager` forwards
+`Tab`; Tab/Up/Down/BackTab walk fields, Left/Right/Space cycle selectable enums,
+Enter submits and Esc cancels. The write-only password lives only in the
+`SshAddForm` buffer, renders as a fixed eight-bullet mask, and is cleared on submit,
+cancel, close and error; validation errors stay in the form. Submitting sends
+`RemoteHostAdd` through `SshAddSubmit`; daemon status events
+(`CoreEvent::RemoteHostStatusChanged`) update status, detail and
+`unauthenticated_fingerprints` without polling.
 
 ### Temporary panel toggles and focus view (RP002)
 
@@ -6696,6 +6739,7 @@ canonical lifecycle identity is the live component's `DialogType`; the
 ```rust
 pub trait Component: Send + Any + AsAny {
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg>;
+    fn handles_tab(&self) -> bool { false }
     fn docks_as_viewer(&self) -> bool { false }
     fn keymap_hint(&self) -> Option<String> { None }
     fn render_in_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
@@ -6719,8 +6763,12 @@ pub trait Component: Send + Any + AsAny {
 }
 ```
 
-Three of these defaults are load-bearing:
+Four of these defaults are load-bearing:
 
+- `handles_tab` — `FocusManager::handle_key` forwards `Tab` to the mounted box
+  when this is `true` instead of rotating its focus ring; a multi-field form
+  moving its own field focus owns `Tab` this way (ADR-0042's interception stays
+  the default).
 - `docks_as_viewer` — `App::handle_dialog_key` intercepts `Shift+←/→/↑/↓`
   **only** when this is `true`, which is how the plain viewer boxes dock into
   the side column without each re-implementing the check. A dialog with a
@@ -10953,3 +11001,19 @@ and the render tests in `crates/codegg-tui/tests/tui_render/tui_panel_placement.
 `focused_panel_and_modal_own_the_panel_toggle_keys`) and
 `crates/codegg-tui/tests/tui_render/tui_panel_docking.inc::every_viewer_box_docks_from_the_one_shared_gesture`.
 The bespoke/hosted split was re-read from `SidePanelId::is_bespoke` (4 bespoke, 30 hosted of `SidePanelId::ALL`).
+
+Checked 2026-12-20 for RP003 WP-A `/ssh`: `Component::handles_tab` in
+`crates/codegg-tui/src/components/component.rs`; `FocusManager::handle_key`
+forwarding in `crates/codegg-tui/src/components/component/focus.rs::FocusManager::handle_key`;
+`SnippetDialog::handles_tab`; `SshDialog::{handles_tab,handle_key}`; the
+`tab_is_forwarded_when_the_component_owns_tab_fields` focus test; and the `/ssh`
+add-form focus path.
+
+Checked 2026-12-20 for the `/ssh` hosts box and shared status colours:
+`crates/codegg-tui/src/theme.rs::{traffic_light,is_light_background}`;
+`crates/codegg-tui/src/components/dialogs/ssh.rs::{SshDialog,status_glyph,status_label,host_detail_lines,trust_command,SshAddForm,handle_browse_key,handle_input_key,handles_tab}`;
+`crates/codegg-tui/src/components/dialogs/repos.rs::{activity_bubble_color,host_status_display}`;
+`crates/codegg-tui/src/app/state/ssh.rs::{SshState,SshMutationSlot}`;
+`crates/codegg-tui/src/commands/ssh.rs`;
+`rendered_host_glyphs_keep_traffic_light_colors_under_cyber_red_theme` and
+`remote_host_status_glyphs_use_traffic_light_policy_colors`.

@@ -26,6 +26,7 @@ pub mod session;
 pub mod session_work;
 pub mod snapshot;
 pub mod space_menu;
+pub mod ssh;
 pub mod subagent_addressee;
 pub mod subagents;
 pub mod tasks;

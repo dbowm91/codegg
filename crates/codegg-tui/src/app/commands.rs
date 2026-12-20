@@ -2137,6 +2137,30 @@ pub enum TuiCommand {
         entry: Option<codegg::protocol::dto::ReposDirectoryEntryDto>,
         error: Option<String>,
     },
+    /// `/ssh`: host list completion (generation-fenced).
+    SshHostsLoaded {
+        generation: u64,
+        hosts: Option<Vec<codegg::protocol::dto::RemoteHostSummaryDto>>,
+        error: Option<String>,
+    },
+    /// `/ssh`: host add completion.
+    SshAddFinished {
+        request_id: u64,
+        host: Option<codegg::protocol::dto::RemoteHostSummaryDto>,
+        error: Option<String>,
+    },
+    /// `/ssh`: host delete completion.
+    SshDeleteFinished {
+        request_id: u64,
+        host_id: String,
+        error: Option<String>,
+    },
+    /// `/ssh`: forced-connect completion.
+    SshConnectFinished {
+        request_id: u64,
+        host_id: String,
+        error: Option<String>,
+    },
 }
 
 /// Send a command on the bounded TUI effect channel.

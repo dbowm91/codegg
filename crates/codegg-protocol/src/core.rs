@@ -5334,6 +5334,10 @@ pub enum CoreEvent {
         status: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         status_detail: Option<String>,
+        /// Unauthenticated SHA256 host-key fingerprints for an
+        /// `unknown_host_key` failure; empty otherwise.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unauthenticated_fingerprints: Vec<String>,
     },
     /// One remote host was removed (tombstoned). Bound workspaces and
     /// sessions are preserved.
@@ -6659,6 +6663,7 @@ mod tests {
             has_password: true,
             status: "connected".to_string(),
             status_detail: None,
+            unauthenticated_fingerprints: Vec::new(),
         };
         let response = CoreResponse::RemoteHostAdded { host: summary };
         let json = serde_json::to_string(&response).expect("the response encodes");
@@ -6672,6 +6677,7 @@ mod tests {
             host_id: "rh_123".to_string(),
             status: "error".to_string(),
             status_detail: Some("auth_failed".to_string()),
+            unauthenticated_fingerprints: Vec::new(),
         };
         let encoded = serde_json::to_value(&status).expect("the event encodes");
         assert_eq!(encoded["type"], "remote_host_status_changed");

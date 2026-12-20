@@ -71,6 +71,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/retry` | Retry the last failed turn; unavailable while a turn is running |
 | `/files` | Browse project files |
 | `/repos` | Browse pinned sessions and repositories; rename, pin, archive, delete, fork and start sessions; add or remove repositories |
+| `/ssh` | List SSH hosts with status icons; filter, force connect, add or delete hosts |
 | `/terminal` | Open an interactive terminal |
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
@@ -318,6 +319,28 @@ Worktree choices are **New worktree**, existing managed worktrees, and **Local r
 **Status bubbles.** Completed sessions show a green bubble, partially completed (subagent-in-progress) sessions blue, errored sessions red, and open or idle sessions gray. An active session shows a single-line spinner at the right border. Status is live: if the daemon restarts, previously completed, errored or partial rows show as open/gray until new turns run.
 
 The Repositories panel is also a full-interface panel in `/panels`; `Shift+H/J/K/L` docks the box while you are not typing in an inline field (rename, filter, branch target or new-folder field keeps its letters as text). In the main composer's Normal mode, `[` temporarily puts Repositories on the left edge and a second `[` restores the previous left panel, including a hidden edge; see [Panels](#panels) for `]` and `\`.
+
+## SSH hosts
+
+`/ssh` opens the **SSH Hosts** box listing saved remote hosts sorted by display name. Each host row shows a status icon, display name, endpoint (`user@host:port`) and status label: green `●` connected, red `✕` error, or gray `○` disconnected. The icon colours are fixed traffic-light colours independent of the active theme. While connecting, the selected row shows `connecting…`. Expanding a host (`l`/Right) shows its endpoint, auth mode, config source, typed error detail and — for an untrusted host key — each unauthenticated fingerprint with the `codegg remote trust …` CLI command; the box never trusts a key itself.
+
+Host list keys (Normal mode):
+
+| Key | Action |
+|---|---|
+| `j`/`k`, Up/Down | Move between hosts |
+| `Ctrl+d`/`Ctrl+u`, PageDown/PageUp | Page the list |
+| `h`/`l`, Left/Right | Collapse/expand host detail |
+| `i` | Enter the list filter (INS); type to narrow, `Enter` returns to Normal keeping the query, `Esc` leaves filter mode |
+| `Enter` | Force a connection attempt for the selected host |
+| `a` | Open the add form |
+| `d` | Delete the selected host immediately (stops its connection, removes its credential and tombstones the host; remote repositories and sessions are neither archived nor deleted and return when the same endpoint is added again) |
+| `r`, `Ctrl+r` | Refresh the host list |
+| `q`, `Esc` (Normal) | Close the box |
+
+**Add form.** `a` opens `SSH Hosts · Add` with fields Name, Host (required), Port (default `22`), User, Password, Identity (`none`/`file`/`agent_socket`), Identity path, Config source (`codegg` default / `system`) and Node binary. `Tab`/`Down` and `BackTab`/`Up` move between fields; `Left`/`Right` or `Space` cycle Identity and Config source; `Enter` saves and `Esc` cancels. The password field is masked as `••••••••`, write-only, and cleared on submit or cancel; it is never shown in the list, transcript, toast, audit or logs. Validation errors stay in the form (for example `Host cannot be empty`); a daemon refusal keeps the fields, clears the password, and shows the typed error. Adding a host triggers the daemon's automatic connect with retry/backoff.
+
+**Trust and security.** The TUI never spawns SSH or reads key files. Every operation is a daemon request, and the daemon owns host storage, credentials, connection state and audit. A host with an untrusted key shows its unauthenticated fingerprint and the CLI trust hint; trust is only established through `codegg remote trust`, never in the dialog.
 
 ## Workspace view
 
@@ -1581,3 +1604,10 @@ Checked 2026-12-19 the temporary panel toggles and focus view against
 `crates/codegg-tui/src/input.rs::{ActionKey::ToggleLeftRepos,ActionKey::ToggleRightSession,ActionKey::ToggleFocusView,default_help_entries}`,
 `crates/codegg-tui/src/app/mod.rs::App::main_composer_normal_context`, and
 `crates/codegg-tui/tests/tui_render/tui_panel_placement.inc`.
+
+Checked 2026-12-20 the SSH hosts box section, keys, add form, status icons and
+trust hint against
+`crates/codegg-tui/src/components/dialogs/ssh.rs::{SshDialog,status_glyph,host_detail_lines,trust_command,SshAddForm,handle_browse_key,handle_input_key}`,
+`crates/codegg-tui/src/commands/ssh.rs`, `crates/codegg-tui/src/app/state/ssh.rs::SshState`,
+`crates/codegg-tui/src/theme.rs::traffic_light`, `crates/codegg-tui/src/command.rs` (`/ssh`),
+and `crates/codegg-core/src/command_catalog.rs` (`/ssh`).
