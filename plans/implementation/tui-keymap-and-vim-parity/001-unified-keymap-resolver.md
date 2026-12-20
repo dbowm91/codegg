@@ -1,6 +1,6 @@
 # TUI Keymap and VIM Parity Milestone 001 — Unified Keymap Resolver and Configurable Editor Normal Mode
 
-Status: proposed
+Status: active
 
 Repository baseline: `11758c2d9` on `feat/auto-20261217-8ab62ae2`
 

@@ -1,6 +1,6 @@
 # ADR-0106: Unified Focus-Scoped Helix-Format Keymap and VIM Profile
 
-Status: proposed
+Status: accepted
 
 Date: 2026-12-20
 

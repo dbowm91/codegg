@@ -1,6 +1,6 @@
 # TUI Keymap and VIM Parity Milestone 003 — Tandem Helix and VIM Parity Audit
 
-Status: proposed
+Status: active
 
 Repository baseline: `11758c2d9` on `feat/auto-20261217-8ab62ae2`
 

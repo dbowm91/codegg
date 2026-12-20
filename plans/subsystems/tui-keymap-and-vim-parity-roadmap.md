@@ -1,6 +1,6 @@
 # TUI Keymap and VIM Parity Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 
