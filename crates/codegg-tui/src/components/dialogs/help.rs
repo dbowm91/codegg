@@ -65,7 +65,13 @@ impl HelpRow {
 
     /// The single rendered line for this row, matching `build_help_lines`
     /// formatting so an unfiltered row looks exactly as it used to.
+    ///
+    /// A row with no key is a header line (the profile banner) and renders its
+    /// action verbatim, so the filtered view matches the unfiltered one.
     fn render_line(&self) -> String {
+        if self.key.is_empty() {
+            return self.action.clone();
+        }
         let condition_note = match self.condition.as_deref() {
             Some(c) if !c.is_empty() => format!(" ({c})"),
             _ => String::new(),
@@ -266,9 +272,13 @@ impl HelpDialog {
         self.scroll = 0;
     }
 
-    /// Number of rows the filter currently admits.
+    /// Number of displayed lines or rows the current view admits.
+    ///
+    /// An unfiltered structured view paints the section headers and blank
+    /// separators from `help_lines`, so its scroll space is the line count,
+    /// not the entry count. Only a filtered view paints one row per match.
     fn result_count(&self) -> usize {
-        if self.rows.is_empty() {
+        if self.rows.is_empty() || self.query.trim().is_empty() {
             self.help_lines.len()
         } else {
             self.visible_rows().len()
@@ -358,7 +368,7 @@ fn searchable_help_rows(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
 
     let mut out = Vec::new();
     out.push(HelpRow {
-        key: "profile".to_string(),
+        key: String::new(),
         action: format!("Editor profile: {}", if vim_mode { "VIM" } else { "Helix" }),
         condition: None,
         section: "Profile".to_string(),

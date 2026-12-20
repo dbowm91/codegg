@@ -77,6 +77,8 @@ struct Effect {
     /// way. The panel is where the message actually lands.
     panel: String,
     tts: bool,
+    /// The active editor profile on both the UI and editor surfaces.
+    vim_mode: (bool, bool),
 }
 
 fn effect(app: &mut App) -> Effect {
@@ -112,6 +114,7 @@ fn effect(app: &mut App) -> Effect {
         timestamps: app.ui_state.show_timestamps,
         panel: format!("{:?}", app.panel_host.active()),
         tts: app.ui_state.tts_enabled,
+        vim_mode: (app.ui_state.vim_mode, app.editor_state.vim_mode),
     }
 }
 
@@ -189,6 +192,17 @@ const IDLE_TURN_NO_EFFECT: &[(&str, &str)] = &[
     ),
 ];
 
+/// The actions that legitimately change nothing on the fixture's starting profile.
+///
+/// The fixture starts in the Helix profile, so `/helix` is idempotent: it
+/// rewrites the same bindings and help lines and has no open editor to
+/// annotate. `/vim` is its observable counterpart.
+const PROFILE_ALREADY_ACTIVE_NO_EFFECT: &[(&str, &str)] = &[(
+    "Helix",
+    "the fixture already uses the Helix profile and has no open editor, so \
+     switching to Helix is idempotent",
+)];
+
 /// The actions that legitimately change nothing in this fixture.
 ///
 /// Each needs a surface the fixture does not own: an observation in flight, a
@@ -231,6 +245,7 @@ async fn every_builtin_action_reaches_a_handler() {
         match DAEMON_ONLY_NO_EFFECT
             .iter()
             .chain(IDLE_TURN_NO_EFFECT.iter())
+            .chain(PROFILE_ALREADY_ACTIVE_NO_EFFECT.iter())
             .chain(SURFACE_NOT_IN_THIS_FIXTURE.iter())
             .find(|(recorded, _)| *recorded == name)
         {

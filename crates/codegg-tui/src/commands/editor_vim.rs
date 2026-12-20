@@ -29,6 +29,7 @@ pub enum VimPending {
     #[default]
     None,
     Goto,
+    View,
     TextObject {
         around: bool,
     },
@@ -46,6 +47,11 @@ pub enum VimOperator {
     Delete,
     Change,
     Yank,
+    Indent,
+    Outdent,
+    CaseFlip,
+    CaseLower,
+    CaseUpper,
 }
 
 /// Visual selection granularity.
@@ -183,6 +189,13 @@ enum VimMotion {
     PageUp,
     LineDown,
     LineUp,
+    PreviousWordEnd {
+        big: bool,
+    },
+    Underline,
+    LastNonBlank,
+    NextSentence,
+    PrevSentence,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -284,6 +297,44 @@ fn last_reachable_line(snapshot: &DocumentSnapshot) -> usize {
         0
     } else {
         editor::cursor_line(snapshot, bytes - 1)
+    }
+}
+
+fn previous_word_end(snapshot: &DocumentSnapshot, cursor: usize, big: bool) -> usize {
+    let cursor = normal_cursor(snapshot, cursor);
+    if cursor == 0 {
+        return 0;
+    }
+    let mut pos = cursor;
+    if is_wn_char(snapshot, cursor) {
+        let previous = editor::prev_char_boundary(snapshot, pos);
+        if is_wn_char(snapshot, previous) && word_same_class(snapshot, previous, cursor, big) {
+            while pos > 0 {
+                let candidate = editor::prev_char_boundary(snapshot, pos);
+                if !is_wn_char(snapshot, candidate)
+                    || !word_same_class(snapshot, candidate, cursor, big)
+                {
+                    break;
+                }
+                pos = candidate;
+            }
+            if pos == 0 {
+                return 0;
+            }
+            pos = editor::prev_char_boundary(snapshot, pos);
+        } else {
+            pos = previous;
+        }
+    } else {
+        pos = editor::prev_char_boundary(snapshot, pos);
+    }
+    while pos > 0 && !is_wn_char(snapshot, pos) {
+        pos = editor::prev_char_boundary(snapshot, pos);
+    }
+    if is_wn_char(snapshot, pos) {
+        pos
+    } else {
+        0
     }
 }
 
@@ -653,6 +704,495 @@ fn not_editable_notice(state: &mut EditorState) {
     state.set_notice(notice);
 }
 
+fn transform_case(operator: VimOperator, text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match operator {
+            VimOperator::CaseFlip => {
+                if ch.is_lowercase() {
+                    out.extend(ch.to_uppercase());
+                } else if ch.is_uppercase() {
+                    out.extend(ch.to_lowercase());
+                } else {
+                    out.push(ch);
+                }
+            }
+            VimOperator::CaseLower => out.extend(ch.to_lowercase()),
+            VimOperator::CaseUpper => out.extend(ch.to_uppercase()),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn ranges_covered_lines(
+    snapshot: &DocumentSnapshot,
+    ranges: &[Range<usize>],
+) -> Option<(usize, usize)> {
+    let len = snapshot.len_bytes();
+    if len == 0 {
+        return None;
+    }
+    let last_line = editor::last_line_of(snapshot);
+    let mut covered: Option<(usize, usize)> = None;
+    for range in ranges {
+        if range.start >= range.end {
+            continue;
+        }
+        let start = editor::clamp_offset(snapshot, range.start.min(len));
+        let end = editor::clamp_offset(snapshot, (range.end - 1).min(len - 1));
+        let first = editor::cursor_line(snapshot, start).min(last_line);
+        let last = editor::cursor_line(snapshot, end).min(last_line);
+        covered = Some(match covered {
+            Some((f, l)) => (f.min(first), l.max(last)),
+            None => (first, last),
+        });
+    }
+    covered
+}
+
+fn apply_char_case(
+    state: &mut EditorState,
+    snapshot: &DocumentSnapshot,
+    operator: VimOperator,
+    ranges: &[Range<usize>],
+    _fallback_cursor: usize,
+    window: usize,
+) -> BufferKey {
+    if !super::editor::editable(state) {
+        not_editable_notice(state);
+        return BufferKey::Consumed;
+    }
+    let ranges: Vec<Range<usize>> = ranges
+        .iter()
+        .filter(|range| range.start < range.end)
+        .cloned()
+        .collect();
+    if ranges.is_empty() {
+        return BufferKey::Consumed;
+    }
+    let first = ranges[0].start;
+    let mut edits: Vec<TextEdit> = Vec::new();
+    for range in &ranges {
+        let Ok(original) = snapshot.read_bytes(range.start, range.end) else {
+            continue;
+        };
+        let transformed = transform_case(operator, &original);
+        if transformed != original {
+            edits.push(TextEdit::new(range.clone(), transformed));
+        }
+    }
+    if edits.is_empty() {
+        settle_cursor(state, first, None, window);
+        return BufferKey::Consumed;
+    }
+    if let Some(edit) = build_custom_edit(snapshot, edits, first, false) {
+        if super::editor::submit_edit(state, edit) {
+            settle_cursor(state, first, None, window);
+        }
+    }
+    BufferKey::Consumed
+}
+
+fn apply_line_case(
+    state: &mut EditorState,
+    snapshot: &DocumentSnapshot,
+    operator: VimOperator,
+    first: usize,
+    last: usize,
+    collapsed: bool,
+    window: usize,
+) -> BufferKey {
+    if !super::editor::editable(state) {
+        not_editable_notice(state);
+        return BufferKey::Consumed;
+    }
+    let last_line = editor::last_line_of(snapshot);
+    let first = first.min(last_line);
+    let last = last.min(last_line);
+    let (first, last) = if first <= last {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    let old_cursor = normal_cursor(snapshot, cursor_of(state));
+    let old_line = editor::cursor_line(snapshot, old_cursor);
+    let mut edits: Vec<TextEdit> = Vec::new();
+    for line in first..=last {
+        let Some(start) = editor::line_start(snapshot, line) else {
+            continue;
+        };
+        let end = editor::line_content_end(snapshot, line).unwrap_or(start);
+        if end <= start {
+            continue;
+        }
+        let original = snapshot.read_bytes(start, end).unwrap_or_default();
+        let transformed = transform_case(operator, &original);
+        if transformed != original {
+            edits.push(TextEdit::new(start..end, transformed));
+        }
+    }
+    let mut applied = edits.is_empty();
+    if !edits.is_empty() {
+        if let Some(edit) = build_custom_edit(snapshot, edits, old_cursor, false) {
+            if super::editor::submit_edit(state, edit) {
+                applied = true;
+            }
+        }
+    }
+    if applied {
+        if collapsed || old_line != first {
+            settle_at_line(state, first, window);
+        } else {
+            settle_cursor(state, old_cursor, None, window);
+        }
+    }
+    BufferKey::Consumed
+}
+
+fn apply_line_indent(
+    state: &mut EditorState,
+    first: usize,
+    last: usize,
+    outdent: bool,
+    window: usize,
+) -> BufferKey {
+    if !super::editor::editable(state) {
+        not_editable_notice(state);
+        return BufferKey::Consumed;
+    }
+    let Some(snapshot) = snapshot_of(state) else {
+        return BufferKey::Consumed;
+    };
+    let last_line = editor::last_line_of(&snapshot);
+    let first = first.min(last_line);
+    let last = last.min(last_line);
+    let (first, last) = if first <= last {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    let (unit, detected) = editor::detect_indent_unit(&snapshot);
+    let mut edits: Vec<TextEdit> = Vec::new();
+    let mut first_edited: Option<(usize, usize, isize)> = None;
+    for line in first..=last {
+        let Some(start) = editor::line_start(&snapshot, line) else {
+            continue;
+        };
+        if start >= snapshot.len_bytes() {
+            continue;
+        }
+        let content_end = editor::line_content_end(&snapshot, line).unwrap_or(start);
+        if outdent {
+            let remove = editor::outdent_bytes(&snapshot, start, content_end, unit);
+            if remove > 0 {
+                if first_edited.is_none() {
+                    first_edited = Some((line, start, -(remove as isize)));
+                }
+                edits.push(TextEdit::new(start..start + remove, String::new()));
+            }
+        } else {
+            if content_end <= start {
+                continue;
+            }
+            let insertion = unit.insertion();
+            if first_edited.is_none() {
+                first_edited = Some((line, start, insertion.len() as isize));
+            }
+            edits.push(TextEdit::new(start..start, insertion));
+        }
+    }
+    if edits.is_empty() {
+        if !outdent {
+            state.set_notice(EditorNotice::Note(format!(
+                "no line to indent (indent unit: {}, {})",
+                unit.describe(),
+                if detected {
+                    "detected from the file"
+                } else {
+                    "default"
+                }
+            )));
+        }
+        return BufferKey::Consumed;
+    }
+    let (cursor_line, first_line_start, delta) = first_edited.unwrap_or((first, 0, 0));
+    let old_nb = line_first_nonblank(&snapshot, cursor_line);
+    let cursor_after = if delta >= 0 {
+        old_nb.saturating_add(delta as usize)
+    } else {
+        old_nb
+            .saturating_sub((-delta) as usize)
+            .max(first_line_start)
+    };
+    if let Some(edit) = build_custom_edit(&snapshot, edits, cursor_after, false) {
+        if super::editor::submit_edit(state, edit) {
+            settle_cursor(state, cursor_after, None, window);
+        }
+    }
+    BufferKey::Consumed
+}
+
+fn line_last_nonblank(snapshot: &DocumentSnapshot, line: usize) -> usize {
+    let line = line.min(editor::last_line_of(snapshot));
+    let start = editor::line_start(snapshot, line).unwrap_or(0);
+    let end = editor::line_content_end(snapshot, line).unwrap_or(start);
+    let mut pos = end;
+    while pos > start {
+        let prev = editor::prev_char_boundary(snapshot, pos).max(start);
+        let next = editor::next_char_boundary(snapshot, prev)
+            .unwrap_or(pos)
+            .min(end);
+        let ch = snapshot
+            .read_bytes(prev, next)
+            .ok()
+            .and_then(|text| text.chars().next());
+        match ch {
+            Some(c) if c == ' ' || c == '\t' => pos = prev,
+            Some(_) => return prev,
+            None => return prev,
+        }
+    }
+    start
+}
+
+fn sentence_boundaries(snapshot: &DocumentSnapshot) -> Vec<usize> {
+    let mut boundaries: Vec<usize> = Vec::new();
+    let last_line = last_reachable_line(snapshot);
+    let budget = editor::MAX_PARAGRAPH_SCAN_BYTES;
+    let mut next_line_starts = true;
+    for line in 0..=last_line {
+        let Some(start) = editor::line_start(snapshot, line) else {
+            break;
+        };
+        if start > budget {
+            break;
+        }
+        let end = editor::line_content_end(snapshot, line).unwrap_or(start);
+        let text = snapshot.read_bytes(start, end).unwrap_or_default();
+        let bytes = text.as_bytes();
+        let blank = bytes.iter().all(|byte| byte.is_ascii_whitespace());
+        if blank {
+            if boundaries.last().copied() != Some(start) {
+                boundaries.push(start);
+            }
+            next_line_starts = true;
+            continue;
+        }
+        let first_nb = bytes
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .unwrap_or(0);
+        if next_line_starts {
+            let boundary = start + first_nb;
+            if boundaries.last().copied() != Some(boundary) {
+                boundaries.push(boundary);
+            }
+        }
+        let mut i = 0usize;
+        let mut ends_line = false;
+        while i < bytes.len() {
+            let byte = bytes[i];
+            if matches!(byte, b'.' | b'!' | b'?') {
+                let mut j = i + 1;
+                while j < bytes.len() && matches!(bytes[j], b')' | b']' | b'"' | b'\'') {
+                    j += 1;
+                }
+                if j >= bytes.len() || bytes[j].is_ascii_whitespace() {
+                    let mut k = j;
+                    while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < bytes.len() {
+                        let boundary = start + k;
+                        if boundaries.last().copied() != Some(boundary) {
+                            boundaries.push(boundary);
+                        }
+                        ends_line = false;
+                    } else {
+                        ends_line = true;
+                    }
+                    i = j.max(i + 1);
+                    continue;
+                }
+                i = j.max(i + 1);
+                continue;
+            }
+            i += 1;
+        }
+        next_line_starts = ends_line;
+    }
+    boundaries
+}
+
+fn doc_last_offset(snapshot: &DocumentSnapshot) -> usize {
+    let line = last_reachable_line(snapshot);
+    let start = editor::line_start(snapshot, line).unwrap_or(0);
+    let end = editor::line_content_end(snapshot, line).unwrap_or(start);
+    if end > start {
+        editor::prev_char_boundary(snapshot, end)
+    } else {
+        start
+    }
+}
+
+pub(super) fn increment_number_at_cursor(
+    state: &mut EditorState,
+    delta: i64,
+    count: usize,
+    window: usize,
+) -> bool {
+    if !super::editor::editable(state) {
+        not_editable_notice(state);
+        return false;
+    }
+    let Some(snapshot) = snapshot_of(state) else {
+        return false;
+    };
+    let cursor = normal_cursor(&snapshot, cursor_of(state));
+    let line = editor::cursor_line(&snapshot, cursor);
+    let start = editor::line_start(&snapshot, line).unwrap_or(0);
+    let end = editor::line_content_end(&snapshot, line).unwrap_or(start);
+    let text = snapshot.read_bytes(start, end).unwrap_or_default();
+    let bytes = text.as_bytes();
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        let signed_hex = byte == b'-'
+            && i + 3 < bytes.len()
+            && bytes[i + 1] == b'0'
+            && matches!(bytes[i + 2], b'x' | b'X')
+            && bytes[i + 3].is_ascii_hexdigit();
+        let starts_number = if byte == b'-' {
+            (i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) || signed_hex
+        } else if byte == b'0'
+            && i + 2 < bytes.len()
+            && matches!(bytes[i + 1], b'x' | b'X')
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            true
+        } else {
+            byte.is_ascii_digit()
+        };
+        if !starts_number {
+            i += 1;
+            continue;
+        }
+        let token_start = i;
+        if byte == b'-' {
+            i += 1;
+        }
+        if i + 2 < bytes.len()
+            && bytes[i] == b'0'
+            && matches!(bytes[i + 1], b'x' | b'X')
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            i += 2;
+            while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+                i += 1;
+            }
+        } else if i < bytes.len() && bytes[i].is_ascii_digit() {
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        } else {
+            i = token_start + 1;
+            continue;
+        }
+        tokens.push((token_start, i));
+        i += 1;
+    }
+    if tokens.is_empty() {
+        return false;
+    }
+    let cursor_local = cursor.saturating_sub(start);
+    let chosen = tokens
+        .iter()
+        .copied()
+        .find(|(token_start, token_end)| {
+            cursor_local >= *token_start && cursor_local < *token_end
+        })
+        .or_else(|| {
+            tokens
+                .iter()
+                .copied()
+                .find(|(token_start, _)| *token_start >= cursor_local)
+        })
+        .unwrap_or(tokens[0]);
+    let (token_start, token_end) = chosen;
+    let raw = &text[token_start..token_end];
+    let negative = raw.starts_with('-');
+    let body = if negative { &raw[1..] } else { raw };
+    // Vim preserves the digit width of hex and octal tokens (0x10 -> 0x0f,
+    // 010 -> 011) while decimal output is unpadded (009 -> 10).
+    let (prefix, magnitude, radix, width) = if body.len() >= 3
+        && (body.starts_with("0x") || body.starts_with("0X"))
+        && body[2..].chars().all(|ch| ch.is_ascii_hexdigit())
+    {
+        let prefix = &body[..2];
+        let parsed = i128::from_str_radix(&body[2..], 16).unwrap_or(0);
+        (prefix.to_string(), parsed, 16u32, body.len() - 2)
+    } else if body.len() > 1
+        && body.starts_with('0')
+        && body.bytes().all(|byte| (b'0'..=b'7').contains(&byte))
+    {
+        let parsed = i128::from_str_radix(body, 8).unwrap_or(0);
+        (String::new(), parsed, 8u32, body.len())
+    } else {
+        (String::new(), body.parse::<i128>().unwrap_or(0), 10u32, 0)
+    };
+    let value = if negative { -magnitude } else { magnitude };
+    let step = (delta as i128).saturating_mul(count.max(1) as i128);
+    let next = value.saturating_add(step);
+    let replacement = match radix {
+        16 => {
+            let digits = next.unsigned_abs();
+            let body = format!("{digits:0width$x}", width = width);
+            if next < 0 {
+                format!("-{prefix}{body}")
+            } else {
+                format!("{prefix}{body}")
+            }
+        }
+        8 => {
+            let digits = next.unsigned_abs();
+            let body = format!("{digits:0width$o}", width = width);
+            if next < 0 {
+                format!("-{body}")
+            } else {
+                body
+            }
+        }
+        _ => next.to_string(),
+    };
+    if replacement == raw {
+        return false;
+    }
+    let edit_start = start + token_start;
+    let edit_end = start + token_end;
+    let last_len = replacement
+        .chars()
+        .last()
+        .map(char::len_utf8)
+        .unwrap_or(1);
+    let cursor_after = edit_start + replacement.len().saturating_sub(last_len);
+    let Some(edit) = build_custom_edit(
+        &snapshot,
+        vec![TextEdit::new(edit_start..edit_end, replacement)],
+        cursor_after,
+        false,
+    ) else {
+        return false;
+    };
+    if super::editor::submit_edit(state, edit) {
+        settle_cursor(state, cursor_after, None, window);
+        true
+    } else {
+        false
+    }
+}
+
 fn apply_char_operator(
     state: &mut EditorState,
     operator: VimOperator,
@@ -666,6 +1206,30 @@ fn apply_char_operator(
     let Some(snapshot) = snapshot_of(state) else {
         return BufferKey::Consumed;
     };
+    match operator {
+        VimOperator::Indent | VimOperator::Outdent => {
+            let outdent = operator == VimOperator::Outdent;
+            return match ranges_covered_lines(&snapshot, &ranges) {
+                Some((first, last)) => apply_line_indent(state, first, last, outdent, window),
+                None => {
+                    let cursor = normal_cursor(&snapshot, fallback_cursor);
+                    let line = editor::cursor_line(&snapshot, cursor);
+                    apply_line_indent(state, line, line, outdent, window)
+                }
+            };
+        }
+        VimOperator::CaseFlip | VimOperator::CaseLower | VimOperator::CaseUpper => {
+            return apply_char_case(
+                state,
+                &snapshot,
+                operator,
+                &ranges,
+                fallback_cursor,
+                window,
+            );
+        }
+        _ => {}
+    }
     let target_register = register.unwrap_or(RegisterName::Unnamed);
     let text = if block {
         block_yank_text(&snapshot, &ranges)
@@ -766,6 +1330,11 @@ fn apply_char_operator(
                 BufferKey::Consumed
             }
         }
+        VimOperator::Indent
+        | VimOperator::Outdent
+        | VimOperator::CaseFlip
+        | VimOperator::CaseLower
+        | VimOperator::CaseUpper => BufferKey::Consumed,
     }
 }
 
@@ -806,6 +1375,18 @@ fn apply_line_operator(
     } else {
         (last, first)
     };
+    match operator {
+        VimOperator::Indent => {
+            return apply_line_indent(state, first, last, false, window);
+        }
+        VimOperator::Outdent => {
+            return apply_line_indent(state, first, last, true, window);
+        }
+        VimOperator::CaseFlip | VimOperator::CaseLower | VimOperator::CaseUpper => {
+            return apply_line_case(state, &snapshot, operator, first, last, false, window);
+        }
+        _ => {}
+    }
     let target_register = register.unwrap_or(RegisterName::Unnamed);
     let text = linewise_text(&snapshot, first, last);
     if register_refused(state, target_register) {
@@ -896,6 +1477,11 @@ fn apply_line_operator(
                 BufferKey::Consumed
             }
         }
+        VimOperator::Indent
+        | VimOperator::Outdent
+        | VimOperator::CaseFlip
+        | VimOperator::CaseLower
+        | VimOperator::CaseUpper => BufferKey::Consumed,
     }
 }
 
@@ -1085,6 +1671,103 @@ fn motion_result(
             })
             .unwrap_or(cursor);
             let range = cursor..char_after(snapshot, target);
+            Some(MotionOutcome {
+                landing: MotionLanding::Offset(target),
+                desired: None,
+                charwise: Some(range),
+                linewise: None,
+            })
+        }
+        VimMotion::Underline => {
+            let target_line = current_line
+                .saturating_add(line_count.unwrap_or(1).max(1) - 1)
+                .min(last_line);
+            Some(MotionOutcome {
+                landing: MotionLanding::Line(target_line),
+                desired: None,
+                charwise: None,
+                linewise: Some((current_line.min(target_line), current_line.max(target_line))),
+            })
+        }
+        VimMotion::LastNonBlank => {
+            let target_line = current_line
+                .saturating_add(line_count.unwrap_or(1).max(1) - 1)
+                .min(last_line);
+            let target = line_last_nonblank(snapshot, target_line);
+            let range = if target > cursor {
+                cursor..char_after(snapshot, target)
+            } else if target < cursor {
+                target..char_after(snapshot, cursor)
+            } else {
+                cursor..cursor
+            };
+            Some(MotionOutcome {
+                landing: MotionLanding::Offset(target),
+                desired: None,
+                charwise: Some(range),
+                linewise: None,
+            })
+        }
+        VimMotion::PreviousWordEnd { big } => {
+            let target = repeat_word_step(snapshot, cursor, count, |snap, pos| {
+                Some(previous_word_end(snap, pos, big))
+            })
+            .unwrap_or(cursor);
+            let range = if target > cursor {
+                cursor..char_after(snapshot, target)
+            } else if target < cursor {
+                target..char_after(snapshot, cursor)
+            } else {
+                cursor..cursor
+            };
+            Some(MotionOutcome {
+                landing: MotionLanding::Offset(target),
+                desired: None,
+                charwise: Some(range),
+                linewise: None,
+            })
+        }
+        VimMotion::NextSentence | VimMotion::PrevSentence => {
+            let forward = matches!(motion, VimMotion::NextSentence);
+            let boundaries = sentence_boundaries(snapshot);
+            let mut pos = cursor;
+            for _ in 0..count {
+                if forward {
+                    match boundaries
+                        .iter()
+                        .copied()
+                        .filter(|boundary| *boundary > pos)
+                        .min()
+                    {
+                        Some(next) => pos = next,
+                        None => {
+                            pos = doc_last_offset(snapshot);
+                            break;
+                        }
+                    }
+                } else {
+                    match boundaries
+                        .iter()
+                        .copied()
+                        .filter(|boundary| *boundary < pos)
+                        .max()
+                    {
+                        Some(prev) => pos = prev,
+                        None => {
+                            pos = 0;
+                            break;
+                        }
+                    }
+                }
+            }
+            let target = normal_cursor(snapshot, pos);
+            let range = if forward && target > cursor {
+                cursor..target
+            } else if !forward && target < cursor {
+                target..cursor
+            } else {
+                cursor..cursor
+            };
             Some(MotionOutcome {
                 landing: MotionLanding::Offset(target),
                 desired: None,
@@ -1287,6 +1970,7 @@ fn apply_motion_outcome(
 fn count_mode_for(motion: VimMotion) -> u8 {
     match motion {
         VimMotion::GotoFirst | VimMotion::GotoLast => 1,
+        VimMotion::Underline | VimMotion::LastNonBlank => 1,
         VimMotion::GotoPercent => 2,
         VimMotion::ScreenHigh | VimMotion::ScreenMiddle | VimMotion::ScreenLow => 0,
         VimMotion::HalfPageDown
@@ -1331,20 +2015,22 @@ fn motion_for_key(key: VimKey) -> Option<VimMotion> {
         VimKey::Char('L') => VimMotion::ScreenLow,
         VimKey::Char('{') => VimMotion::PrevParagraph,
         VimKey::Char('}') => VimMotion::NextParagraph,
+        VimKey::Char('_') => VimMotion::Underline,
+        VimKey::Char('(') => VimMotion::PrevSentence,
+        VimKey::Char(')') => VimMotion::NextSentence,
         VimKey::Char('+') => VimMotion::LineDown,
         VimKey::Char('-') => VimMotion::LineUp,
         _ => return None,
     })
 }
 
-fn run_motion_key(
+fn run_motion(
     state: &mut EditorState,
     vim: &mut VimState,
     snapshot: &DocumentSnapshot,
-    key: VimKey,
+    motion: VimMotion,
     window: usize,
-) -> Option<BufferKey> {
-    let motion = motion_for_key(key)?;
+) -> BufferKey {
     let mode = count_mode_for(motion);
     let after = vim.count.unwrap_or(1);
     let op_count = vim.operator_count.unwrap_or(1);
@@ -1372,7 +2058,18 @@ fn run_motion_key(
         desired_column,
     };
     let outcome = motion_result(&ctx, motion, count, line_count, vim.operator);
-    Some(apply_motion_outcome(state, vim, snapshot, outcome, window))
+    apply_motion_outcome(state, vim, snapshot, outcome, window)
+}
+
+fn run_motion_key(
+    state: &mut EditorState,
+    vim: &mut VimState,
+    snapshot: &DocumentSnapshot,
+    key: VimKey,
+    window: usize,
+) -> Option<BufferKey> {
+    let motion = motion_for_key(key)?;
+    Some(run_motion(state, vim, snapshot, motion, window))
 }
 
 fn find_char_in_line(
@@ -1554,7 +2251,13 @@ fn replace_char_at_cursor(
     }
 }
 
-fn join_lines(state: &mut EditorState, vim: &mut VimState, count: usize, window: usize) {
+fn join_lines(
+    state: &mut EditorState,
+    vim: &mut VimState,
+    count: usize,
+    no_space: bool,
+    window: usize,
+) {
     let Some(snapshot) = snapshot_of(state) else {
         return;
     };
@@ -1566,6 +2269,10 @@ fn join_lines(state: &mut EditorState, vim: &mut VimState, count: usize, window:
     if end_line <= start_line {
         return;
     }
+    if !super::editor::editable(state) {
+        not_editable_notice(state);
+        return;
+    }
     let line_content = |line: usize| -> String {
         let start = editor::line_start(&snapshot, line).unwrap_or(0);
         let end = editor::line_content_end(&snapshot, line).unwrap_or(start);
@@ -1574,19 +2281,25 @@ fn join_lines(state: &mut EditorState, vim: &mut VimState, count: usize, window:
     let first_content = line_content(start_line);
     let first_len = first_content.len();
     let mut joined = first_content;
-    for line in (start_line + 1)..=end_line {
-        let next = line_content(line);
-        let trimmed = next.trim_start_matches([' ', '\t']);
-        if trimmed.is_empty() {
-            continue;
+    if no_space {
+        for line in (start_line + 1)..=end_line {
+            joined.push_str(&line_content(line));
         }
-        let needs_space = !joined.is_empty()
-            && !joined.ends_with([' ', '\t'])
-            && !trimmed.starts_with([')', ']', '}', ',', '.', ';', ':']);
-        if needs_space {
-            joined.push(' ');
+    } else {
+        for line in (start_line + 1)..=end_line {
+            let next = line_content(line);
+            let trimmed = next.trim_start_matches([' ', '\t']);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let needs_space = !joined.is_empty()
+                && !joined.ends_with([' ', '\t'])
+                && !trimmed.starts_with([')', ']', '}', ',', '.', ';', ':']);
+            if needs_space {
+                joined.push(' ');
+            }
+            joined.push_str(trimmed);
         }
-        joined.push_str(trimmed);
     }
     let start = editor::line_start(&snapshot, start_line).unwrap_or(0);
     let end = editor::line_content_end(&snapshot, end_line).unwrap_or(start);
@@ -2597,6 +3310,138 @@ fn apply_visual_case(state: &mut EditorState, vim: &mut VimState, mode: VisualCa
     }
 }
 
+fn visual_covered_lines(
+    snapshot: &DocumentSnapshot,
+    vim: &VimState,
+    cursor: usize,
+) -> Option<(usize, usize)> {
+    let anchor = vim.visual_anchor?;
+    let last_line = editor::last_line_of(snapshot);
+    let anchor_line = editor::cursor_line(snapshot, normal_cursor(snapshot, anchor));
+    let cursor_line = editor::cursor_line(snapshot, normal_cursor(snapshot, cursor));
+    Some((
+        anchor_line.min(cursor_line).min(last_line),
+        anchor_line.max(cursor_line).min(last_line),
+    ))
+}
+
+fn apply_visual_line_delete(state: &mut EditorState, vim: &mut VimState, window: usize) -> BufferKey {
+    let Some(snapshot) = snapshot_of(state) else {
+        vim.clear_visual();
+        return BufferKey::Consumed;
+    };
+    let cursor = normal_cursor(&snapshot, cursor_of(state));
+    let register = vim.register.take();
+    let lines = visual_covered_lines(&snapshot, vim, cursor);
+    vim.clear_visual();
+    clear_visual_presentation(state);
+    let Some((first, last)) = lines else {
+        return BufferKey::Consumed;
+    };
+    apply_line_operator(
+        state,
+        VimOperator::Delete,
+        first,
+        last,
+        register,
+        window,
+        false,
+    )
+}
+
+fn apply_visual_indent(
+    state: &mut EditorState,
+    vim: &mut VimState,
+    outdent: bool,
+    window: usize,
+) {
+    let Some(snapshot) = snapshot_of(state) else {
+        vim.clear_visual();
+        return;
+    };
+    let cursor = normal_cursor(&snapshot, cursor_of(state));
+    let lines = visual_covered_lines(&snapshot, vim, cursor);
+    vim.clear_visual();
+    clear_visual_presentation(state);
+    if let Some((first, last)) = lines {
+        let _ = apply_line_indent(state, first, last, outdent, window);
+    }
+}
+
+fn replace_visual_char(
+    state: &mut EditorState,
+    vim: &mut VimState,
+    snapshot: &DocumentSnapshot,
+    ch: char,
+    window: usize,
+) {
+    let cursor = normal_cursor(snapshot, cursor_of(state));
+    let target = visual_target(snapshot, vim, cursor);
+    vim.clear_visual();
+    clear_visual_presentation(state);
+    let Some(target) = target else {
+        return;
+    };
+    if !super::editor::editable(state) {
+        not_editable_notice(state);
+        return;
+    }
+    let ranges: Vec<Range<usize>> = match target {
+        VisualTarget::Char { ranges, .. } => ranges,
+        VisualTarget::Line { first, last } => {
+            let last_line = editor::last_line_of(snapshot);
+            let mut ranges = Vec::new();
+            for line in first.min(last_line)..=last.min(last_line) {
+                let start = editor::line_start(snapshot, line).unwrap_or(0);
+                let end = editor::line_content_end(snapshot, line).unwrap_or(start);
+                if end > start {
+                    ranges.push(start..end);
+                }
+            }
+            ranges
+        }
+    };
+    if ranges.is_empty() {
+        return;
+    }
+    let mut edits: Vec<TextEdit> = Vec::new();
+    let mut first_start: Option<usize> = None;
+    for range in ranges {
+        if range.start >= range.end {
+            continue;
+        }
+        let Ok(original) = snapshot.read_bytes(range.start, range.end) else {
+            continue;
+        };
+        let mut transformed = String::new();
+        let mut changed = false;
+        for current in original.chars() {
+            if current == '\n' || current == '\r' {
+                transformed.push(current);
+            } else {
+                transformed.push(ch);
+                changed = changed || current != ch;
+            }
+        }
+        if changed {
+            if first_start.is_none() {
+                first_start = Some(range.start);
+            }
+            edits.push(TextEdit::new(range, transformed));
+        }
+    }
+    let cursor_after = first_start.unwrap_or(cursor);
+    if edits.is_empty() {
+        settle_cursor(state, cursor_after, None, window);
+        return;
+    }
+    if let Some(edit) = build_custom_edit(snapshot, edits, cursor_after, false) {
+        if super::editor::submit_edit(state, edit) {
+            settle_cursor(state, cursor_after, None, window);
+        }
+    }
+}
+
 fn visual_paste_register(state: &mut EditorState, vim: &mut VimState, window: usize) {
     let target_register = vim.register.take().unwrap_or(RegisterName::Unnamed);
     let read = {
@@ -3108,10 +3953,17 @@ fn step_operator_pending(
             }
             return run_bracket_motion(state, vim, &snapshot, window);
         }
-        VimKey::Char(ch) if matches!(ch, 'd' | 'c' | 'y') => {
+        VimKey::Char(ch) if matches!(ch, 'd' | 'c' | 'y' | '>' | '<' | '~' | 'u' | 'U') => {
             let same = matches!(
                 (operator, ch),
-                (VimOperator::Delete, 'd') | (VimOperator::Change, 'c') | (VimOperator::Yank, 'y')
+                (VimOperator::Delete, 'd')
+                    | (VimOperator::Change, 'c')
+                    | (VimOperator::Yank, 'y')
+                    | (VimOperator::Indent, '>')
+                    | (VimOperator::Outdent, '<')
+                    | (VimOperator::CaseFlip, '~')
+                    | (VimOperator::CaseLower, 'u')
+                    | (VimOperator::CaseUpper, 'U')
             );
             if !same {
                 vim.clear_pending_only();
@@ -3127,6 +3979,12 @@ fn step_operator_pending(
             let last = line.saturating_add(total.saturating_sub(1)).min(last_line);
             vim.operator = None;
             vim.pending = VimPending::None;
+            if matches!(
+                operator,
+                VimOperator::CaseFlip | VimOperator::CaseLower | VimOperator::CaseUpper
+            ) {
+                return apply_line_case(state, &snapshot, operator, line, last, true, window);
+            }
             return apply_line_operator(state, operator, line, last, register, window, false);
         }
         _ => {}
@@ -3180,10 +4038,27 @@ fn step_visual(
         VimKey::Char('d') | VimKey::Char('x') => {
             apply_visual_operator(state, vim, VimOperator::Delete, window)
         }
-        VimKey::Char('c') | VimKey::Char('s') => {
+        VimKey::Char('D') | VimKey::Char('X') => {
+            apply_visual_line_delete(state, vim, window)
+        }
+        VimKey::Char('c') | VimKey::Char('s') | VimKey::Char('C') | VimKey::Char('S') => {
             apply_visual_operator(state, vim, VimOperator::Change, window)
         }
-        VimKey::Char('y') => apply_visual_operator(state, vim, VimOperator::Yank, window),
+        VimKey::Char('y') | VimKey::Char('Y') => {
+            apply_visual_operator(state, vim, VimOperator::Yank, window)
+        }
+        VimKey::Char('>') => {
+            apply_visual_indent(state, vim, false, window);
+            BufferKey::Consumed
+        }
+        VimKey::Char('<') => {
+            apply_visual_indent(state, vim, true, window);
+            BufferKey::Consumed
+        }
+        VimKey::Char('r') => {
+            vim.pending = VimPending::ReplaceChar;
+            BufferKey::Consumed
+        }
         VimKey::Char('~') => {
             apply_visual_case(state, vim, VisualCase::Flip, window);
             BufferKey::Consumed
@@ -3295,6 +4170,15 @@ fn step_normal(
             history_step(state, vim, true, window);
             BufferKey::Consumed
         }
+        VimKey::Ctrl('a') | VimKey::Ctrl('x') => {
+            let delta = if key == VimKey::Ctrl('a') { 1 } else { -1 };
+            let after = vim.count.take().unwrap_or(1);
+            let op_count = vim.operator_count.unwrap_or(1);
+            vim.clear_pending_only();
+            let count = after.saturating_mul(op_count).clamp(1, editor::MAX_COUNT);
+            increment_number_at_cursor(state, delta, count, window);
+            BufferKey::Consumed
+        }
         VimKey::Ctrl('d') | VimKey::Ctrl('u') | VimKey::Ctrl('f') | VimKey::Ctrl('b') => {
             let motion = match key {
                 VimKey::Ctrl('d') => VimMotion::HalfPageDown,
@@ -3367,6 +4251,16 @@ fn step_normal(
             vim.pending = VimPending::None;
             BufferKey::Consumed
         }
+        VimKey::Char('>') | VimKey::Char('<') => {
+            vim.operator = Some(if key == VimKey::Char('>') {
+                VimOperator::Indent
+            } else {
+                VimOperator::Outdent
+            });
+            vim.operator_count = vim.count.take();
+            vim.pending = VimPending::None;
+            BufferKey::Consumed
+        }
         VimKey::Char('v') => {
             toggle_visual_kind(state, vim, VimVisual::Char, window);
             BufferKey::Consumed
@@ -3417,6 +4311,10 @@ fn step_normal(
             vim.pending = VimPending::Goto;
             BufferKey::Consumed
         }
+        VimKey::Char('z') => {
+            vim.pending = VimPending::View;
+            BufferKey::Consumed
+        }
         VimKey::Char('%') => {
             if vim.count.is_some() {
                 return run_motion_key(state, vim, &snapshot, key, window)
@@ -3462,7 +4360,7 @@ fn step_normal(
         }
         VimKey::Char('J') => {
             let count = vim.count.take().unwrap_or(1);
-            join_lines(state, vim, count, window);
+            join_lines(state, vim, count, false, window);
             BufferKey::Consumed
         }
         VimKey::Char('~') => {
@@ -3640,7 +4538,12 @@ fn step_key(state: &mut EditorState, vim: &mut VimState, key: VimKey, window: us
                     vim.clear_pending_only();
                     return BufferKey::Consumed;
                 };
-                replace_char_at_cursor(state, vim, &snapshot, ch, window);
+                vim.pending = VimPending::None;
+                if vim.visual != VimVisual::None {
+                    replace_visual_char(state, vim, &snapshot, ch, window);
+                } else {
+                    replace_char_at_cursor(state, vim, &snapshot, ch, window);
+                }
                 return BufferKey::Consumed;
             }
             VimPending::Register => {
@@ -3663,7 +4566,7 @@ fn step_key(state: &mut EditorState, vim: &mut VimState, key: VimKey, window: us
                 return BufferKey::Consumed;
             }
             VimPending::Goto => {
-                let VimKey::Char('g') = key else {
+                let VimKey::Char(ch) = key else {
                     vim.pending = VimPending::None;
                     return BufferKey::Consumed;
                 };
@@ -3671,26 +4574,72 @@ fn step_key(state: &mut EditorState, vim: &mut VimState, key: VimKey, window: us
                     vim.pending = VimPending::None;
                     return BufferKey::Consumed;
                 };
-                let line_count = vim.count.or(vim.operator_count);
-                let (viewport_line, desired_column) = state
-                    .session
-                    .as_ref()
-                    .map(|session| {
-                        let presentation = session.presentation();
-                        (presentation.viewport_line, presentation.desired_column)
-                    })
-                    .unwrap_or((0, None));
-                let ctx = MotionCtx {
-                    snapshot: &snapshot,
-                    cursor: cursor_of(state),
-                    viewport_line,
-                    window,
-                    desired_column,
+                return match ch {
+                    'g' | 'e' | 'E' | '_' | 'j' | 'k' | '0' | '$' => {
+                        let motion = match ch {
+                            'g' => VimMotion::GotoFirst,
+                            'e' => VimMotion::PreviousWordEnd { big: false },
+                            'E' => VimMotion::PreviousWordEnd { big: true },
+                            '_' => VimMotion::LastNonBlank,
+                            'j' => VimMotion::Down,
+                            'k' => VimMotion::Up,
+                            '0' => VimMotion::LineStart,
+                            _ => VimMotion::LineEnd,
+                        };
+                        vim.pending = VimPending::None;
+                        run_motion(state, vim, &snapshot, motion, window)
+                    }
+                    'J' => {
+                        if vim.operator.is_some() {
+                            vim.clear_pending_only();
+                            return BufferKey::Consumed;
+                        }
+                        let count = vim.count.take().unwrap_or(1);
+                        vim.pending = VimPending::None;
+                        join_lines(state, vim, count, true, window);
+                        BufferKey::Consumed
+                    }
+                    '~' | 'u' | 'U' if vim.operator.is_none() => {
+                        vim.operator = Some(match ch {
+                            '~' => VimOperator::CaseFlip,
+                            'u' => VimOperator::CaseLower,
+                            _ => VimOperator::CaseUpper,
+                        });
+                        vim.operator_count = vim.count.take();
+                        vim.pending = VimPending::None;
+                        BufferKey::Consumed
+                    }
+                    _ => {
+                        vim.clear_pending_only();
+                        BufferKey::Consumed
+                    }
                 };
-                let outcome =
-                    motion_result(&ctx, VimMotion::GotoFirst, 1, line_count, vim.operator);
-                vim.pending = VimPending::None;
-                return apply_motion_outcome(state, vim, &snapshot, outcome, window);
+            }
+            VimPending::View => {
+                let VimKey::Char(ch) = key else {
+                    vim.pending = VimPending::None;
+                    return BufferKey::Consumed;
+                };
+                let Some(snapshot) = snapshot_of(state) else {
+                    vim.pending = VimPending::None;
+                    return BufferKey::Consumed;
+                };
+                let align = match ch {
+                    'z' => editor::ViewAlign::Center,
+                    't' => editor::ViewAlign::Top,
+                    'b' => editor::ViewAlign::Bottom,
+                    _ => {
+                        vim.clear_pending_only();
+                        return BufferKey::Consumed;
+                    }
+                };
+                let cursor = normal_cursor(&snapshot, cursor_of(state));
+                let target = editor::view_align_line(&snapshot, cursor, align, window);
+                if let Some(session) = state.session.as_mut() {
+                    session.presentation_mut().view_scroll = Some(target);
+                }
+                vim.clear_pending_only();
+                return BufferKey::Consumed;
             }
             VimPending::TextObject { .. } => return step_text_object(state, vim, key, window),
             VimPending::None => {}

@@ -4815,7 +4815,7 @@ fn join_lines(
 
 /// The indentation unit `>` and `<` use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IndentUnit {
+pub(crate) enum IndentUnit {
     /// `width` spaces.
     Spaces(usize),
     /// One tab.
@@ -4824,7 +4824,7 @@ enum IndentUnit {
 
 impl IndentUnit {
     /// The bytes one unit inserts at the start of a line.
-    fn insertion(self) -> String {
+    pub(crate) fn insertion(self) -> String {
         match self {
             Self::Spaces(width) => " ".repeat(width),
             Self::Tab => "\t".to_string(),
@@ -4832,7 +4832,7 @@ impl IndentUnit {
     }
 
     /// How the unit reads in a notice.
-    fn describe(self) -> String {
+    pub(crate) fn describe(self) -> String {
         match self {
             Self::Spaces(1) => "1 space".to_string(),
             Self::Spaces(width) => format!("{width} spaces"),
@@ -4871,7 +4871,7 @@ impl IndentUnit {
 /// no indentation at all falls back to four spaces. The fallback is disclosed
 /// through [`HelixVerb::IndentSelection`]'s notice whenever a gesture changes
 /// nothing, so a reader is never left guessing which width the editor chose.
-fn detect_indent_unit(snapshot: &DocumentSnapshot) -> (IndentUnit, bool) {
+pub(crate) fn detect_indent_unit(snapshot: &DocumentSnapshot) -> (IndentUnit, bool) {
     let window_end = bounded_prefix_end(snapshot, 0, snapshot.len_bytes());
     let mut tab_lines = 0usize;
     let mut space_lines = 0usize;
@@ -5043,7 +5043,7 @@ fn indent_selections(
 /// The loop stops at the first character that is not whitespace and never
 /// counts past one unit's columns, which is why `<` cannot eat content: a line
 /// indented with less than a unit loses exactly what it has and no more.
-fn outdent_bytes(
+pub(crate) fn outdent_bytes(
     snapshot: &DocumentSnapshot,
     start: usize,
     content_end: usize,
@@ -6354,7 +6354,7 @@ pub fn reveal_cursor(
 ///
 /// Helix's view mode, and the one thing a cursor-bound viewport cannot do:
 /// the page moves and the cursor stays where it is.
-fn view_align_line(
+pub(crate) fn view_align_line(
     snapshot: &DocumentSnapshot,
     cursor: usize,
     align: ViewAlign,

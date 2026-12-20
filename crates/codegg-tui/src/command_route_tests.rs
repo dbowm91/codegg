@@ -1308,7 +1308,7 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
     }
     // Pinned so a lost route cannot hide: a form whose kind flips to
     // `DaemonEffect` leaves the loop early, and a dropped form is never seen.
-    assert_eq!(checked, 72, "72 forms are frontend effects");
+    assert_eq!(checked, 75, "75 forms are frontend effects");
 }
 
 // ── The projection consumption ─────────────────────────────────────────────

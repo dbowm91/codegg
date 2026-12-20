@@ -6047,6 +6047,22 @@ fn handle_insert_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             editor_motion(state, EditorCommand::MoveDown, visible_lines);
             true
         }
+        (KeyModifiers::NONE, KeyCode::Home) => {
+            editor_motion(state, EditorCommand::LineStart, visible_lines);
+            true
+        }
+        (KeyModifiers::NONE, KeyCode::End) => {
+            editor_motion(state, EditorCommand::LineEnd, visible_lines);
+            true
+        }
+        (KeyModifiers::NONE, KeyCode::PageUp) => {
+            editor_motion(state, EditorCommand::PageUp, visible_lines);
+            true
+        }
+        (KeyModifiers::NONE, KeyCode::PageDown) => {
+            editor_motion(state, EditorCommand::PageDown, visible_lines);
+            true
+        }
         (KeyModifiers::NONE, KeyCode::Enter) | (KeyModifiers::SHIFT, KeyCode::Enter) => {
             editor_insert_literal(state, "\n");
             true
@@ -6807,6 +6823,24 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             helix_motion(state, EditorCommand::HalfPageUp, visible_lines);
             BufferKey::Consumed
         }
+        (KeyModifiers::CONTROL, KeyCode::Char('b')) => {
+            helix_motion(state, EditorCommand::PageUp, visible_lines);
+            BufferKey::Consumed
+        }
+        (KeyModifiers::CONTROL, KeyCode::Char('f')) => {
+            helix_motion(state, EditorCommand::PageDown, visible_lines);
+            BufferKey::Consumed
+        }
+        (KeyModifiers::CONTROL, KeyCode::Char('a')) => {
+            let count = pending_count.unwrap_or(1).clamp(1, editor::MAX_COUNT);
+            super::editor_vim::increment_number_at_cursor(state, 1, count, visible_lines);
+            BufferKey::Consumed
+        }
+        (KeyModifiers::CONTROL, KeyCode::Char('x')) => {
+            let count = pending_count.unwrap_or(1).clamp(1, editor::MAX_COUNT);
+            super::editor_vim::increment_number_at_cursor(state, -1, count, visible_lines);
+            BufferKey::Consumed
+        }
         (m, KeyCode::Char('u')) if m == ctrl_alt => BufferKey::RequestInlineApprove,
         (m, KeyCode::Char('v')) if m == ctrl_alt => BufferKey::RequestInlineDiscard,
         (m, KeyCode::Char('j')) | (m, KeyCode::Down) if m == none || m == shift => {
@@ -6832,6 +6866,14 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
         }
         (m, KeyCode::PageUp) if m == none => {
             helix_motion(state, EditorCommand::PageUp, visible_lines);
+            BufferKey::Consumed
+        }
+        (m, KeyCode::Home) if m == none || m == shift => {
+            helix_motion(state, EditorCommand::LineStart, visible_lines);
+            BufferKey::Consumed
+        }
+        (m, KeyCode::End) if m == none || m == shift => {
+            helix_motion(state, EditorCommand::LineEnd, visible_lines);
             BufferKey::Consumed
         }
         // ── The count ─────────────────────────────────────────────────────

@@ -1923,16 +1923,11 @@ async fn insert_mode_types_into_the_buffer_and_esc_only_leaves_insert() {
 #[tokio::test]
 async fn a_letter_the_buffer_does_not_own_falls_through_in_normal_mode() {
     let (mut state, _daemon) = opened_writer("base").await;
-    // `?` was on this list until it was claimed as the reverse search.
-    // `q` takes its place: macro recording could claim it and deliberately
-    // does not, so the key is still
-    // the buffer's to give back.
-    for code in [
-        KeyCode::Char('q'),
-        KeyCode::F(5),
-        KeyCode::Home,
-        KeyCode::End,
-    ] {
+    // `?` was on this list until it was claimed as the reverse search, and
+    // Home/End until Helix Normal claimed them as line motions. `q` takes
+    // their place: macro recording could claim it and deliberately does
+    // not, so the key is still the buffer's to give back.
+    for code in [KeyCode::Char('q'), KeyCode::F(5)] {
         assert_eq!(
             normal(&mut state, code),
             BufferKey::Unhandled,
@@ -5191,8 +5186,8 @@ async fn ctrl_j_inserts_a_newline() {
 }
 
 #[tokio::test]
-async fn ctrl_x_is_an_insert_mode_chord_only() {
-    // Insert mode: the editor claims it, and the mode does not change.
+async fn ctrl_x_completes_in_insert_and_decrements_in_normal_mode() {
+    // Insert mode: the editor claims it for completion, and the mode does not change.
     let (mut state, _daemon) = opened_writer("hello\n").await;
     assert_eq!(
         normal(&mut state, KeyCode::Char('i')),
@@ -5212,16 +5207,18 @@ async fn ctrl_x_is_an_insert_mode_chord_only() {
         "and it stays in insert mode"
     );
 
-    // Normal mode: the chord is not the editor's to take.
-    let (state, _daemon) = opened_writer("hello\n").await;
+    // Normal mode: Helix Normal claims the chord as the decrement verb.
+    let (state, _daemon) = opened_writer("value 41\n").await;
     let mut app = app_on_the_editor_route(state).await;
     assert!(
-        !handle_editor_key(
+        handle_editor_key(
             &mut app,
             KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)
         ),
-        "in normal mode `Ctrl-x` is a global action, and the editor must not shadow it"
+        "in normal mode `Ctrl-x` is the Helix decrement verb"
     );
+    assert_eq!(editor_text(&app.editor_state), "value 40\n");
+    assert_eq!(app.editor_state.mode(), EditorMode::Normal);
 }
 
 #[tokio::test]
@@ -12279,4 +12276,882 @@ mod editor_vim {
             "Y stores the whole line"
         );
     }
+
+    #[tokio::test]
+    async fn vim_goto_leaves_move_by_word_line_and_join_without_spaces() {
+        let (mut state, _daemon) = vim_writer("one two\nthree\n").await;
+        park(&mut state, 9);
+        vim_chars(&mut state, "ge");
+        assert_eq!(cursor(&state), 6, "ge lands on the end of the previous word");
+        let (mut state, _daemon) = vim_writer("one two\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "2ge");
+        assert_eq!(cursor(&state), 0, "2ge at the start of the buffer stays put");
+
+        let (mut state, _daemon) = vim_writer("one two.three four\n").await;
+        park(&mut state, 9);
+        vim_chars(&mut state, "gE");
+        assert_eq!(
+            cursor(&state),
+            2,
+            "gE jumps back over a punctuation-joined WORD"
+        );
+
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 8);
+        vim_chars(&mut state, "dge");
+        assert_eq!(
+            editor_text(&state),
+            "one twhree\n",
+            "dge deletes back to the previous word end"
+        );
+        assert_eq!(cursor(&state), 6);
+
+        let (mut state, _daemon) = vim_writer("one two.three four\n").await;
+        park(&mut state, 9);
+        vim_chars(&mut state, "dgE");
+        assert_eq!(
+            editor_text(&state),
+            "onree four\n",
+            "dgE deletes through the previous WORD end"
+        );
+        assert_eq!(cursor(&state), 2);
+
+        let (mut state, _daemon) = vim_writer("  one two\n  three\nfour\n").await;
+        park(&mut state, 6);
+        vim_chars(&mut state, "g0");
+        assert_eq!(cursor(&state), 0, "g0 lands on the first byte of the line");
+        vim_chars(&mut state, "g$");
+        assert_eq!(
+            cursor(&state),
+            8,
+            "g$ lands on the last character of the line"
+        );
+
+        let (mut state, _daemon) = vim_writer("abcd\nabcd\nabcd\n").await;
+        park(&mut state, 1);
+        vim_chars(&mut state, "gj");
+        assert_eq!(cursor(&state), 6, "gj moves down one display line");
+        vim_chars(&mut state, "gk");
+        assert_eq!(cursor(&state), 1, "gk moves back up");
+
+        let (mut state, _daemon) = vim_writer("  one two\n  three\nfour\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "d2_");
+        assert_eq!(
+            editor_text(&state),
+            "four\n",
+            "d2_ deletes two whole lines"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one two three  \nfour\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "dg_");
+        assert_eq!(
+            editor_text(&state),
+            "  \nfour\n",
+            "dg_ leaves the trailing spaces"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("abc  \nfour\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "yg_");
+        assert_eq!(
+            editor_text(&state),
+            "abc  \nfour\n",
+            "yg_ copies without editing"
+        );
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .read_register(RegisterName::Unnamed)
+                .expect("yanked"),
+            "abc",
+            "yg_ stops at the last non-blank"
+        );
+        assert_eq!(cursor(&state), 0, "a yank keeps the cursor in place");
+    }
+
+    #[tokio::test]
+    async fn vim_g_j_joins_without_spaces_and_keeps_cursor_at_first_line_end() {
+        let (mut state, _daemon) = vim_writer("one\n  two\nthree\n").await;
+        park(&mut state, 0);
+        assert_eq!(vim_chars(&mut state, "gJ"), BufferKey::Consumed);
+        assert_eq!(
+            editor_text(&state),
+            "one  two\nthree\n",
+            "gJ concatenates without adding or trimming spaces"
+        );
+        assert_eq!(cursor(&state), 3, "the cursor rests at the end of the first line");
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "2gJ");
+        assert_eq!(
+            editor_text(&state),
+            "onetwo\nthree\n",
+            "2gJ joins two lines without a space"
+        );
+        assert_eq!(cursor(&state), 3);
+    }
+
+    #[tokio::test]
+    async fn vim_case_operators_transform_words_ranges_and_lines() {
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "g~w");
+        assert_eq!(
+            editor_text(&state),
+            "ONE two three\n",
+            "g~w flips the case of one word"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "gUiw");
+        assert_eq!(
+            editor_text(&state),
+            "one TWO three\n",
+            "gUiw upper-cases the inner word"
+        );
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "gUw");
+        assert_eq!(
+            editor_text(&state),
+            "one TWO three\n",
+            "gUw upper-cases to the next word"
+        );
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "gUe");
+        assert_eq!(
+            editor_text(&state),
+            "ONE two three\n",
+            "gUe upper-cases through the word end"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one two\n").await;
+        park(&mut state, 2);
+        vim_chars(&mut state, "gU$");
+        assert_eq!(
+            editor_text(&state),
+            "onE TWO\n",
+            "gU$ upper-cases from the cursor to the line end"
+        );
+        assert_eq!(cursor(&state), 2);
+
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "gU2w");
+        assert_eq!(
+            editor_text(&state),
+            "ONE TWO three\n",
+            "gU2w applies the motion count"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one two\nthree four\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "gUj");
+        assert_eq!(
+            editor_text(&state),
+            "ONE TWO\nTHREE FOUR\n",
+            "gUj upper-cases both covered lines"
+        );
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("one two\nthree four\n").await;
+        park(&mut state, 2);
+        vim_chars(&mut state, "g~j");
+        assert_eq!(
+            editor_text(&state),
+            "ONE TWO\nTHREE FOUR\n",
+            "g~j flips both covered lines"
+        );
+        assert_eq!(cursor(&state), 2);
+
+        let (mut state, _daemon) = vim_writer("one two\nthree four\n").await;
+        park(&mut state, 2);
+        vim_chars(&mut state, "gUG");
+        assert_eq!(
+            editor_text(&state),
+            "ONE TWO\nTHREE FOUR\n",
+            "gUG upper-cases to the end of the buffer"
+        );
+        assert_eq!(cursor(&state), 2);
+
+        let (mut state, _daemon) = vim_writer("one two\nthree four\n").await;
+        park(&mut state, 10);
+        vim_chars(&mut state, "gUgg");
+        assert_eq!(
+            editor_text(&state),
+            "ONE TWO\nTHREE FOUR\n",
+            "gUgg upper-cases back to the top"
+        );
+        assert_eq!(cursor(&state), 0);
+    }
+
+    #[tokio::test]
+    async fn vim_doubled_case_operations_and_visual_case_cover_lines() {
+        let (mut state, _daemon) = vim_writer("one two\nthree four\n").await;
+        park(&mut state, 1);
+        vim_chars(&mut state, "gUU");
+        assert_eq!(
+            editor_text(&state),
+            "ONE TWO\nthree four\n",
+            "gUU upper-cases the current line"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("ONE TWO\nthree four\n").await;
+        park(&mut state, 3);
+        vim_chars(&mut state, "guu");
+        assert_eq!(
+            editor_text(&state),
+            "one two\nthree four\n",
+            "guu lower-cases the current line"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("  One Two  \n").await;
+        park(&mut state, 5);
+        vim_chars(&mut state, "g~~");
+        assert_eq!(
+            editor_text(&state),
+            "  oNE tWO  \n",
+            "g~~ flips the current line"
+        );
+        assert_eq!(cursor(&state), 2);
+
+        let (mut state, _daemon) = vim_writer("one two\nthree four\n").await;
+        park(&mut state, 1);
+        vim_chars(&mut state, "vj~");
+        assert_eq!(
+            editor_text(&state),
+            "oNE TWO\nTHree four\n",
+            "visual ~ flips every selected character"
+        );
+        assert_eq!(cursor(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn vim_sentence_motions_and_operators_cover_terminators_and_counts() {
+        let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, ")");
+        assert_eq!(cursor(&state), 9);
+        vim_chars(&mut state, ")");
+        assert_eq!(cursor(&state), 21);
+        vim_chars(&mut state, ")");
+        assert_eq!(
+            cursor(&state),
+            25,
+            "a sentence motion past the last sentence lands on the last character"
+        );
+        vim_chars(&mut state, ")");
+        assert_eq!(
+            cursor(&state),
+            25,
+            "a repeated forward sentence motion stays at the end"
+        );
+
+        let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
+        park(&mut state, 25);
+        vim_chars(&mut state, "(");
+        assert_eq!(cursor(&state), 21);
+        vim_chars(&mut state, "(");
+        assert_eq!(cursor(&state), 9);
+        vim_chars(&mut state, "(");
+        assert_eq!(cursor(&state), 0);
+        vim_chars(&mut state, "(");
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "2)");
+        assert_eq!(cursor(&state), 21, "2) skips to the second following sentence");
+        park(&mut state, 25);
+        vim_chars(&mut state, "2(");
+        assert_eq!(cursor(&state), 9, "2( walks back two sentences");
+
+        let (mut state, _daemon) = vim_writer("One two.\nThree four.\n").await;
+        park(&mut state, 7);
+        vim_chars(&mut state, ")");
+        assert_eq!(
+            cursor(&state),
+            9,
+            "a sentence ending at a line break starts the next line"
+        );
+        park(&mut state, 12);
+        vim_chars(&mut state, "(");
+        assert_eq!(
+            cursor(&state),
+            9,
+            "( returns to the start of the current sentence across a line"
+        );
+
+        let (mut state, _daemon) = vim_writer("Mr. Smith went. Home.\n").await;
+        park(&mut state, 3);
+        vim_chars(&mut state, ")");
+        assert_eq!(
+            cursor(&state),
+            4,
+            "the motion follows punctuation followed by a space"
+        );
+
+        let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "d)");
+        assert_eq!(
+            editor_text(&state),
+            "Three four. Five.\n",
+            "d) deletes through the next sentence start"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
+        park(&mut state, 10);
+        vim_chars(&mut state, "d(");
+        assert_eq!(
+            editor_text(&state),
+            "One two. hree four. Five.\n",
+            "d( deletes up to but not including the cursor"
+        );
+        assert_eq!(cursor(&state), 9);
+
+        let mut app = app_vim("One two. Three four. Five.\n", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('c'))));
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char(')'))));
+        assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "Three four. Five.\n",
+            "c) changes the sentence range and opens Insert"
+        );
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(editor_text(&app.editor_state), "XThree four. Five.\n");
+    }
+
+    #[tokio::test]
+    async fn vim_indent_operators_use_the_detected_unit_on_lines_and_motions() {
+        let (mut state, _daemon) = vim_writer("  one\ntwo\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, ">>");
+        assert_eq!(
+            editor_text(&state),
+            "    one\ntwo\n",
+            ">> adds the detected two-space unit"
+        );
+        assert_eq!(
+            cursor(&state),
+            4,
+            "the cursor shifts with the indented first non-blank"
+        );
+
+        let (mut state, _daemon) = vim_writer("    one\ntwo\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "<<");
+        assert_eq!(
+            editor_text(&state),
+            "one\ntwo\n",
+            "<< removes one detected four-space unit"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one two\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, ">w");
+        assert_eq!(
+            editor_text(&state),
+            "    one two\n",
+            ">w indents the line the motion covers with the default unit"
+        );
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "2>>");
+        assert_eq!(
+            editor_text(&state),
+            "    one\n    two\nthree\n",
+            "2>> indents two lines"
+        );
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "d>>");
+        assert_eq!(
+            editor_text(&state),
+            "one\ntwo\nthree\n",
+            "d>> is not a Vim delete motion and leaves the lines alone"
+        );
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, ">j");
+        assert_eq!(
+            editor_text(&state),
+            "    one\n    two\nthree\n",
+            ">j indents the lines the motion crosses"
+        );
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\n\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, ">ip");
+        assert_eq!(
+            editor_text(&state),
+            "    one\n    two\n\nthree\n",
+            ">ip indents every paragraph line"
+        );
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("\none\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, ">>");
+        assert_eq!(
+            editor_text(&state),
+            "\none\n",
+            "an empty line has nothing to indent"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("  \none\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "<<");
+        assert_eq!(
+            editor_text(&state),
+            "\none\n",
+            "an all-blank indented line outdents to empty"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "Vj>");
+        assert_eq!(
+            editor_text(&state),
+            "    one\n    two\nthree\n",
+            "visual > indents every covered line"
+        );
+        assert_eq!(state.mode(), EditorMode::Normal);
+        assert_eq!(cursor(&state), 4);
+
+        let (mut state, _daemon) = vim_writer("    one\n    two\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "Vj<");
+        assert_eq!(
+            editor_text(&state),
+            "one\ntwo\nthree\n",
+            "visual < outdents every covered line"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one two\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "gq");
+        assert_eq!(
+            editor_text(&state),
+            "one two\n",
+            "gq is not a bound reflow operator and leaves text alone"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_visual_uppercase_commands_and_replace_cover_lines_and_blocks() {
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "VjD");
+        assert_eq!(
+            editor_text(&state),
+            "three\n",
+            "visual D deletes every covered line"
+        );
+        assert_eq!(state.mode(), EditorMode::Normal);
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "VjX");
+        assert_eq!(
+            editor_text(&state),
+            "three\n",
+            "visual X is the same linewise delete"
+        );
+
+        let (mut state, _daemon) = vim_writer("abcd\n").await;
+        park(&mut state, 1);
+        assert_eq!(vim_chars(&mut state, "vlC"), BufferKey::EnterInsert);
+        assert_eq!(
+            editor_text(&state),
+            "ad\n",
+            "visual C removes the selection and opens Insert"
+        );
+        assert_eq!(state.mode(), EditorMode::Insert);
+
+        let (mut state, _daemon) = vim_writer("wxyz\n").await;
+        park(&mut state, 1);
+        assert_eq!(vim_chars(&mut state, "vlS"), BufferKey::EnterInsert);
+        assert_eq!(editor_text(&state), "wz\n", "visual S aliases visual C");
+        assert_eq!(state.mode(), EditorMode::Insert);
+
+        let (mut state, _daemon) = vim_writer("abcd\n").await;
+        park(&mut state, 1);
+        vim_chars(&mut state, "vlY");
+        assert_eq!(
+            editor_text(&state),
+            "abcd\n",
+            "visual Y leaves the buffer alone"
+        );
+        assert_eq!(state.mode(), EditorMode::Normal);
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .read_register(RegisterName::Unnamed)
+                .expect("yanked"),
+            "bc",
+            "visual Y yanks the selection"
+        );
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "VjY");
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .read_register(RegisterName::Unnamed)
+                .expect("yanked"),
+            "one\ntwo\n",
+            "visual Y yanks whole lines when the selection is linewise"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("one two\n").await;
+        park(&mut state, 1);
+        vim_chars(&mut state, "vlrX");
+        assert_eq!(
+            editor_text(&state),
+            "oXX two\n",
+            "visual r replaces every selected character"
+        );
+        assert_eq!(cursor(&state), 1);
+
+        let (mut state, _daemon) = vim_writer("abc\nde\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "VjrX");
+        assert_eq!(
+            editor_text(&state),
+            "XXX\nXX\n",
+            "visual line r preserves the line breaks"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("ab\ncd\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "Vjr ");
+        assert_eq!(
+            editor_text(&state),
+            "  \n  \n",
+            "visual line r accepts a space replacement"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("abcd\nefgh\n").await;
+        park(&mut state, 1);
+        vim_ctrl(&mut state, 'v');
+        vim_chars(&mut state, "jlrx");
+        assert_eq!(
+            editor_text(&state),
+            "axxd\nexxh\n",
+            "visual block r replaces the block columns"
+        );
+        assert_eq!(cursor(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn vim_increment_and_decrement_edit_numbers_with_counts_and_hex() {
+        let (mut state, _daemon) = vim_writer("val 41 end\n").await;
+        park(&mut state, 0);
+        assert_eq!(vim_ctrl(&mut state, 'a'), BufferKey::Consumed);
+        assert_eq!(editor_text(&state), "val 42 end\n");
+        assert_eq!(cursor(&state), 5, "Ctrl+a lands on the last digit");
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(
+            editor_text(&state),
+            "val 43 end\n",
+            "a second Ctrl+a increments the number under the cursor"
+        );
+
+        let (mut state, _daemon) = vim_writer("n 10 x\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "3");
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(
+            editor_text(&state),
+            "n 13 x\n",
+            "a count multiplies the increment"
+        );
+        assert_eq!(cursor(&state), 3);
+        vim_ctrl(&mut state, 'x');
+        assert_eq!(
+            editor_text(&state),
+            "n 12 x\n",
+            "Ctrl+x decrements the number under the cursor"
+        );
+        assert_eq!(cursor(&state), 3);
+
+        let (mut state, _daemon) = vim_writer("n 10 x\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'x');
+        assert_eq!(editor_text(&state), "n 9 x\n");
+        assert_eq!(
+            cursor(&state),
+            2,
+            "the cursor follows the shortened number"
+        );
+
+        let (mut state, _daemon) = vim_writer("x -3\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(
+            editor_text(&state),
+            "x -2\n",
+            "Ctrl+a increments a negative number towards zero"
+        );
+        assert_eq!(cursor(&state), 3);
+
+        let (mut state, _daemon) = vim_writer("009\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(
+            editor_text(&state),
+            "10\n",
+            "leading zeros do not make the result octal"
+        );
+        assert_eq!(cursor(&state), 1);
+
+        let (mut state, _daemon) = vim_writer("0x0f\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(editor_text(&state), "0x10\n", "Ctrl+a keeps the hex prefix");
+        assert_eq!(cursor(&state), 3);
+
+        let (mut state, _daemon) = vim_writer("0x10\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'x');
+        assert_eq!(
+            editor_text(&state),
+            "0x0f\n",
+            "Ctrl+x keeps the hex prefix and pads the digit width"
+        );
+        assert_eq!(cursor(&state), 3);
+
+        let (mut state, _daemon) = vim_writer("0x0010\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'x');
+        assert_eq!(
+            editor_text(&state),
+            "0x000f\n",
+            "Ctrl+x preserves the full width of a padded hex token"
+        );
+        assert_eq!(cursor(&state), 5);
+
+        let (mut state, _daemon) = vim_writer("010\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(
+            editor_text(&state),
+            "011\n",
+            "a leading-zero octal token keeps its width"
+        );
+        assert_eq!(cursor(&state), 2);
+
+        let (mut state, _daemon) = vim_writer("abc\n").await;
+        park(&mut state, 1);
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(
+            editor_text(&state),
+            "abc\n",
+            "a line without a number is left alone"
+        );
+        assert_eq!(cursor(&state), 1, "and the cursor does not move");
+
+        let (mut state, _daemon) = opened_reader("val 41\n").await;
+        state.vim_mode = true;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'a');
+        assert_eq!(
+            editor_text(&state),
+            "val 41\n",
+            "increment refuses a read-only attachment"
+        );
+        assert!(
+            notice_of(&state).is_some_and(|note| note.contains("Read-only")),
+            "{:?}",
+            notice_of(&state)
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_view_commands_align_the_viewport_without_moving_the_cursor() {
+        let text: String = (0..40).map(|index| format!("line {index:02}\n")).collect();
+        let (mut state, _daemon) = vim_writer(&text).await;
+        state
+            .session
+            .as_mut()
+            .unwrap()
+            .presentation_mut()
+            .visible_lines = 20;
+        let line25 = editor::line_start(&snapshot_of(&state), 25).expect("line 25");
+        park(&mut state, line25);
+        let view_scroll = |state: &EditorState| {
+            state
+                .session
+                .as_ref()
+                .expect("open")
+                .presentation()
+                .view_scroll
+        };
+        vim_chars(&mut state, "zz");
+        assert_eq!(view_scroll(&state), Some(15), "zz centres the cursor line");
+        assert_eq!(cursor(&state), line25, "the cursor does not move");
+        vim_chars(&mut state, "zt");
+        assert_eq!(
+            view_scroll(&state),
+            Some(21),
+            "zt puts the cursor line at the top, clamped to the last page"
+        );
+        vim_chars(&mut state, "zb");
+        assert_eq!(
+            view_scroll(&state),
+            Some(6),
+            "zb puts the cursor line at the bottom"
+        );
+        assert_eq!(cursor(&state), line25);
+    }
+}
+
+#[tokio::test]
+async fn helix_normal_home_end_and_page_chords_move_the_cursor() {
+    let (mut state, _daemon) = opened_writer("  one two\n  three four\n").await;
+    park(&mut state, 5);
+    assert_eq!(normal(&mut state, KeyCode::Home), BufferKey::Consumed);
+    assert_eq!(cursor(&state), 0, "Home lands on the line start");
+    park(&mut state, 5);
+    assert_eq!(normal(&mut state, KeyCode::End), BufferKey::Consumed);
+    assert_eq!(cursor(&state), 9, "End lands on the first line content end");
+    park(&mut state, 15);
+    assert_eq!(normal(&mut state, KeyCode::Home), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        10,
+        "Home moves to the start of the second line"
+    );
+    assert_eq!(normal(&mut state, KeyCode::End), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        22,
+        "End moves to the end of the second line"
+    );
+
+    let (mut state, _daemon) = opened_writer(&numbered_lines(60)).await;
+    let ctrl = |ch: char| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    assert_eq!(
+        normal_event(&mut state, ctrl('f')),
+        BufferKey::Consumed,
+        "Ctrl+f"
+    );
+    assert_eq!(cursor(&state), 140, "Ctrl+f moves a full page down");
+    assert_eq!(
+        normal_event(&mut state, ctrl('b')),
+        BufferKey::Consumed,
+        "Ctrl+b"
+    );
+    assert_eq!(cursor(&state), 0, "Ctrl+b moves a full page up");
+}
+
+#[tokio::test]
+async fn helix_normal_ctrl_a_and_ctrl_x_increment_numbers_with_counts() {
+    let (mut state, _daemon) = opened_writer("value 41\n").await;
+    let ctrl = |ch: char| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    assert_eq!(normal_event(&mut state, ctrl('a')), BufferKey::Consumed);
+    assert_eq!(editor_text(&state), "value 42\n");
+    assert_eq!(cursor(&state), 7, "Ctrl+a lands on the last digit");
+    assert_eq!(normal_event(&mut state, ctrl('x')), BufferKey::Consumed);
+    assert_eq!(editor_text(&state), "value 41\n");
+
+    let (mut state, _daemon) = opened_writer("n 10 x\n").await;
+    assert_eq!(normal(&mut state, KeyCode::Char('3')), BufferKey::Consumed);
+    assert_eq!(normal_event(&mut state, ctrl('a')), BufferKey::Consumed);
+    assert_eq!(
+        editor_text(&state),
+        "n 13 x\n",
+        "a count multiplies the increment"
+    );
+    assert_eq!(cursor(&state), 3);
+
+    let (mut state, _daemon) = opened_reader("value 41\n").await;
+    assert_eq!(normal_event(&mut state, ctrl('a')), BufferKey::Consumed);
+    assert_eq!(
+        editor_text(&state),
+        "value 41\n",
+        "a read-only attachment refuses increment"
+    );
+    assert!(
+        notice_of(&state).is_some_and(|note| note.contains("Read-only")),
+        "{:?}",
+        notice_of(&state)
+    );
+}
+
+#[tokio::test]
+async fn insert_mode_home_end_and_page_keys_move_the_cursor() {
+    let (mut state, _daemon) = opened_writer(&numbered_lines(60)).await;
+    park(&mut state, 73);
+    assert_eq!(insert(&mut state, KeyCode::Home), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        70,
+        "Home moves to the line start in Insert mode"
+    );
+    park(&mut state, 73);
+    assert_eq!(insert(&mut state, KeyCode::End), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        76,
+        "End moves to the line content end in Insert mode"
+    );
+    park(&mut state, 73);
+    assert_eq!(insert(&mut state, KeyCode::PageDown), BufferKey::Consumed);
+    assert_eq!(
+        editor::cursor_line(&snapshot_of(&state), cursor(&state)),
+        30,
+        "PageDown moves a page down in Insert mode"
+    );
+    assert_eq!(insert(&mut state, KeyCode::PageUp), BufferKey::Consumed);
+    assert_eq!(
+        editor::cursor_line(&snapshot_of(&state), cursor(&state)),
+        10,
+        "PageUp moves a page up in Insert mode"
+    );
 }
