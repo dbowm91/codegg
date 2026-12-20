@@ -638,18 +638,26 @@ space menu is not opened there. Insert mode still types ordinary text, and
 `Esc` returns to Normal.
 
 VIM supports counts and the stock motions `h j k l` and arrows, `w b e W B E`,
-`0 ^ $`, `gg G`, `f F t T` with `;` and `,`, `%`, `{ }`, `H M L`,
-`Ctrl+d`/`Ctrl+u`/`Ctrl+f`/`Ctrl+b`, and `Ctrl+v` block selection. Operators
-`d`, `c` and `y` take motions, counts, doubled forms (`dd`, `cc`, `yy`) and text
-objects: words (`iw`/`aw`, `iW`/`aW`), pairs (`i(`/`a(`, `i[`/`a[`, `i{`/`a{`,
-`i<`/`a<` and their closing aliases including `b` and `B`), quotes (double,
-single and backtick pairs), sentences (`is`/`as`) and paragraphs (`ip`/`ap`).
-The other Normal edits are `x X r J ~ p P`, `u` and `Ctrl+r` for undo and redo,
-`.` to repeat the last insert, `/` and `?` search with `n N * #`, `:` command
-lines, and `i I a A o O` to enter Insert. Visual mode has character (`v`), line
-(`V`) and block (`Ctrl+v`) selections; `o`/`O` swap the selection ends, and
-`d x c s y ~ u U p P` operate on the selection, with text objects selecting the
-object directly.
+`ge`/`gE`, `_`/`g_`, `0 ^ $`, `gg G`, `g0`/`g$`/`gj`/`gk`, `f F t T` with
+`;` and `,`, `%`, `{ }`, `( )`, `H M L`, `Ctrl+d`/`Ctrl+u`/`Ctrl+f`/`Ctrl+b`,
+and `Ctrl+v` block selection. Operators `d`, `c`, `y`, `>`, `<`, `g~`, `gu` and
+`gU` take motions, counts, doubled forms (`dd`, `cc`, `yy`, `>>`, `<<`, `g~~`,
+`guu`, `gUU`) and text objects: words (`iw`/`aw`, `iW`/`aW`), pairs
+(`i(`/`a(`, `i[`/`a[`, `i{`/`a{`, `i<`/`a<` and their closing aliases including
+`b` and `B`), quotes (double, single and backtick pairs), sentences
+(`is`/`as`) and paragraphs (`ip`/`ap`). `J` joins with one space and `gJ` joins
+without a space. The other Normal edits are `x X D C Y S s r ~ p P`, `Ctrl+a`
+and `Ctrl+x` to increment and decrement the number under the cursor, `u` and
+`Ctrl+r` for undo and redo, `.` to repeat the last insert, `/` and `?` search
+with `n N * #`, `:` command lines, `zz`/`zt`/`zb` view alignment, and `i I a A
+o O` to enter Insert. Visual mode has character (`v`), line (`V`) and block
+(`Ctrl+v`) selections; `o`/`O` swap the selection ends, and `d x D X c s C S y
+Y > < r ~ u U p P` operate on the selection, with text objects selecting the
+object directly. Indent operators use the document's detected indent unit (four
+spaces when the file has none); a `>`/`<` operator with an empty range indents
+the cursor line. `Ctrl+a`/`Ctrl+x` preserve the digit width of hexadecimal and
+leading-zero octal numbers and leave decimal output unpadded; a leading-zero
+number containing `8` or `9` is decimal.
 
 All VIM edits use the editor's single undo/redo history, edit funnel and
 register store. Registers are the unnamed register (`""`), named registers
@@ -664,6 +672,36 @@ The Helix profile's keys, space menu and configured `editor.toml` bindings are
 unchanged when the profile is Helix, including the default configuration.
 VIM's grammar is a separate dispatch layer; `editor.toml` keymap bindings still
 apply to Helix Normal mode and to the global, composer and panel maps.
+
+### Parity and deliberate divergences
+
+Both profiles were audited against stock Helix 25.07 and Vim 9.1; the audit
+matrix and local comparisons live in
+`/Users/davidbowman/projects/screenshots/workorder6/receipts/k003-parity/`.
+Helix Normal mode adds `Home`/`End` line bounds, `Ctrl+b`/`Ctrl+f` full-page
+motion and `Ctrl+a`/`Ctrl+x` number increment/decrement (sharing the VIM
+helper and rules); Insert mode adds `Home`/`End`/`PageUp`/`PageDown`.
+
+These stock behaviors remain deliberate divergences and are not implemented:
+
+- Vimscript, plugins, Helix crates/plugins, VIM macros (`q`/`@`) and marks
+  (`m`/`'`), and VIM's numbered/special registers beyond the named (`a`–`z`),
+  unnamed, blackhole and read-only search registers.
+- VIM replace mode (`R` is unbound in VIM; Helix `R` still replaces from the
+  register), `.` repeating only the last insert rather than an operator change,
+  increment/decrement in Visual mode, the full ex command language beyond the
+  editor's own `:` commands, and window commands such as `Ctrl+w`.
+- Jumplist stepping `Ctrl+o`/`Ctrl+i` (terminal input cannot distinguish them
+  from existing bindings), and in Insert mode `Ctrl+r` register insertion
+  (reserved for replica resync; `Ctrl+x` opens completion).
+- Helix `Ctrl+s` saves the buffer rather than selecting all matches; `g|` (go to
+  column), sticky view `Z`, horizontal-centre `zm`, `gw` labels, tree-sitter
+  navigation (`Alt+p/n/a/I/e/b` and the unimpaired families beyond the
+  documented diagnostics), the changed-file picker `space g`, global search
+  `space /`, window mode `space w` and debug `space G` are not bound.
+  Unsupported space-menu leaves report why rather than acting.
+- Multi-selection and tree-sitter features stay Helix-only; VIM runs one cursor
+  and does not run Helix tree-sitter motions.
 
 ### History gestures
 
@@ -1591,6 +1629,8 @@ Re-verified 2026-12-03 for the refusal paragraph: the messages were read from
 `crates/codegg-tui/src/app/mod.rs`. The paragraph names only preconditions those
 sites actually refuse on, and points at `/doctor` because that is the wording the
 daemon-unavailable message carries.
+
+Checked 2026-12-20 for the Helix/VIM parity audit: `crates/codegg-tui/src/commands/editor.rs::{handle_normal_key,handle_insert_key}`, `crates/codegg-tui/src/commands/editor_vim.rs::{VimPending,VimOperator,VimMotion,transform_case,apply_char_operator,apply_line_operator,motion_result,increment_number_at_cursor,step_operator_pending,step_visual,step_normal,step_key,join_lines}`, `crates/codegg-tui/src/editor.rs::{IndentUnit,detect_indent_unit,view_align_line}`, the K003 tests in `crates/codegg-tui/src/commands/editor_tests.rs`, and the stock Vim 9.1 / Helix 25.07 comparison receipt `/Users/davidbowman/projects/screenshots/workorder6/receipts/k003-parity/`.
 
 Checked 2026-12-04 against `crates/codegg-tui/src/panels/hosted.rs`
 (`PanelBody`): a hosted panel without an adopted box reports loading, empty

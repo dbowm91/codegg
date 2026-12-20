@@ -8486,30 +8486,51 @@ uses the editor's Select presentation while the App's input mode stays Normal.
 `pending_prefix` field remain the one prefix machine; blur clears VIM's
 partial gesture and attaching a different document resets `VimState`.
 
-**Grammar coverage.** Motions cover `h/j/k/l`, arrows, `w/W/b/B/e/E`, `0`,
-`^`, `$`, `gg/G/count+%/`, `f/F/t/T` with `;` and `,`, `{`/`}`, `H/M/L`,
-`Ctrl+d/u/f/b`, and counts (with VIM's doubled-operator line ranges).
-Operators `d`, `c` and `y` take motions, text objects or a doubled key
-(`dd/cc/yy`); text objects are `iw/aw`, `iW/aW`, `i(/a(/i)/a)/ib/ab`,
-`i[/a[/i]/a]`, `i{/a{/i}/a}/iB/aB`, `i</a</i>/a>`, `i"/a"`,
-`i'/a'`, ``i`/a` ``, `ip/ap` and `is/as`. Direct edits are
-`x/X/D/C/Y/S/s/r/J/~` and `p/P`; insert entries are `i/I/a/A/o/O` (`o/O`
+**Grammar coverage.** Motions cover `h/j/k/l`, arrows, `w/W/b/B/e/E`,
+`ge/gE`, `0`, `^`, `$`, `_`, `g_`, `gg/G/count+%/`, `g0/g$/gj/gk`,
+`f/F/t/T` with `;` and `,`, `(/`/`)`, `{/}`, `H/M/L`, `Ctrl+d/u/f/b`, and
+counts (with VIM's doubled-operator line ranges). Operators `d`, `c`,
+`y`, `>`, `<`, `g~`, `gu` and `gU` take motions, text objects or a doubled
+key (`dd/cc/yy`, `>>/<<`, `g~~/guu/gUU`); text objects are `iw/aw`,
+`iW/aW`, `i(/a(/i)/a)/ib/ab`, `i[/a[/i]/a]`, `i{/a{/i}/a}/iB/aB`,
+`i</a</i>/a>`, `i"/a"`, `i'/a'`, ``i`/a` ``, `ip/ap` and `is/as`.
+Direct edits are `x/X/D/C/Y/S/s/r/J/~`, `gJ` (join without a space),
+`Ctrl+a`/`Ctrl+x` and `p/P`; insert entries are `i/I/a/A/o/O` (`o/O`
 reuse `editor_open_line`). Visual char/line/block (`v/V/Ctrl+v`) accepts
-`o/O` end swap, `i/a` text objects, `d/x/c/s/y`, `~/u/U` case changes and
-`p/P`. Registers use the existing register store (`"` target, named,
-unnamed, black-hole, system clipboard); the search register is refused with
-the read-only notice and oversized writes report a truncation notice. Search
-is `/ ? n N * #`, the command line is `: ` (including the editor's
-commands and the profile switches below), history is `u` and `Ctrl+r`,
-`.` returns `BufferKey::RepeatInsert` through the existing repeat path, and
-`Esc` exits Visual or cancels a pending gesture. Leaving Insert runs
-`finish_insert` to clear the gesture and step the cursor back onto the last
-inserted character, matching Vim's cursor convention. Every mutation goes
-through `submit_edit` / `editable` and the existing undo funnel; a read-only
-document refuses mutating entries with the existing read-only notice.
-Line motions clamp to `last_reachable_line`, the last line the cursor can
-occupy rather than the phantom line after a trailing newline; `count+%`
-uses VIM's ceiling rounding.
+`o/O` end swap, `i/a` text objects, `d/x/D/X/c/s/C/S/y/Y`, `></<`
+indent/outdent, `r<char>` replace, `~/u/U` case changes, `p/P` and
+`zz/zt/zb` view alignment. Registers use the existing register store (`"`
+target, named, unnamed, black-hole, system clipboard); the search register is
+refused with the read-only notice and oversized writes report a truncation
+notice. Search is `/ ? n N * #`, the command line is `: ` (including the
+editor's commands and the profile switches below), history is `u` and
+`Ctrl+r`, `.` returns `BufferKey::RepeatInsert` through the existing repeat
+path, `z` followed by `z/t/b` sets the viewport through
+`editor::view_align_line` without moving the cursor, and `Esc` exits Visual
+or cancels a pending gesture. Leaving Insert runs `finish_insert` to clear
+the gesture and step the cursor back onto the last inserted character,
+matching Vim's cursor convention. Every mutation goes through `submit_edit` /
+`editable` and the existing undo funnel; a read-only document refuses mutating
+entries with the existing read-only notice. Line motions clamp to
+`last_reachable_line`, the last line the cursor can occupy rather than the
+phantom line after a trailing newline; `count+%` uses VIM's ceiling rounding.
+
+**Parity extensions and deliberate limits.** The tandem parity audit shares
+helpers between profiles: `editor::detect_indent_unit` (four-space fallback)
+drives `>`/`<`, `editor_vim::increment_number_at_cursor` drives
+`Ctrl+a`/`Ctrl+x` in both Helix and VIM (preserving hex/octal digit width and
+leaving decimal output unpadded), and `transform_case` plus
+`apply_char_operator`/`apply_line_operator` and the visual helpers own the
+case, indent and visual-line commands. An indent operator with an empty range
+falls back to the cursor line; delete-plus-indent doubled sequences such as
+`d>>` stay no-ops as in stock Vim. Helix Normal adds `Home`/`End`/`Ctrl+b`/`Ctrl+f`
+and Insert adds `Home`/`End`/`PageUp`/`PageDown`. VIM's `.` repeats only the
+last insert, `R` is unbound in VIM (Helix `R` still replaces from the
+register), and macros, marks, numbered registers, the full ex language,
+window commands and Visual increment remain out of scope. Helix-only
+multi-selection and tree-sitter surfaces stay Helix-only. Stock divergences
+are recorded in `docs/tui.md` and the K003 parity receipt; do not silently bind
+one without updating this contract.
 
 **Switching is immediate, global and persisted.** The profile switch is
 `commands/editor_vim.rs::switch_vim_profile`, which calls
@@ -11200,3 +11221,11 @@ Checked 2026-12-20 the VIM profile and global switch against
 `crates/codegg-core/src/command_catalog.rs`, `crates/codegg-core/src/frontend_action.rs::{FrontendAction::EnableVimMode,FrontendAction::DisableVimMode}`,
 `docs/tui.md`, `.opencode/skills/tui/SKILL.md`, and the K002 VIM tests in
 `crates/codegg-tui/src/commands/editor_tests.rs`.
+
+Checked 2026-12-20 for the Helix/VIM parity audit against
+`crates/codegg-tui/src/commands/editor_vim.rs::{VimPending,VimOperator,VimMotion,transform_case,ranges_covered_lines,apply_char_operator,apply_line_operator,motion_result,increment_number_at_cursor,step_operator_pending,step_visual,step_normal,step_key,join_lines,replace_visual_char}`,
+`crates/codegg-tui/src/commands/editor.rs::{handle_normal_key,handle_insert_key}`,
+`crates/codegg-tui/src/editor.rs::{IndentUnit,detect_indent_unit,outdent_bytes,view_align_line}`,
+the K003 tests in `crates/codegg-tui/src/commands/editor_tests.rs`, and the
+stock Vim 9.1 / Helix 25.07 comparison receipt
+`/Users/davidbowman/projects/screenshots/workorder6/receipts/k003-parity/`.
