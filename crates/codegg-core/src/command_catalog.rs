@@ -302,8 +302,8 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Version 22 adds `/snippet` and its `SnippetTitles` argument source;
-    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`; v27 adds `/ssh`.
-    version: 27,
+    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`; v27 adds `/ssh`; v28 adds `/vim` and `/helix`.
+    version: 28,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -1227,6 +1227,44 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
                 argument_hint: "",
                 argument_required: false,
                 summary: "Manage SSH hosts",
+                capability: None,
+                argument_source: None,
+            }],
+        },
+        CommandDescriptor {
+            command_id: "vim",
+            name: "/vim",
+            aliases: &[],
+            description: "Switch the editor to the VIM keymap profile",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "Switch the editor to the VIM keymap profile",
+                capability: None,
+                argument_source: None,
+            }],
+        },
+        CommandDescriptor {
+            command_id: "helix",
+            name: "/helix",
+            aliases: &["/hx"],
+            description: "Switch the editor to the Helix keymap profile",
+            category: CommandCategory::System,
+            domain: CommandDomain::System,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[CommandForm {
+                form: "",
+                kind: CommandKind::FrontendEffect,
+                argument_hint: "",
+                argument_required: false,
+                summary: "Switch the editor to the Helix keymap profile",
                 capability: None,
                 argument_source: None,
             }],
@@ -3186,7 +3224,7 @@ mod tests {
 
     #[test]
     fn the_catalog_version_includes_retry_repos_and_ssh() {
-        assert_eq!(catalog_version(), 27);
+        assert_eq!(catalog_version(), 28);
     }
 
     #[test]

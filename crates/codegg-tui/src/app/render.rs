@@ -1648,6 +1648,11 @@ impl App {
         let search_count = presentation.search_matches.len();
         let search_partial = presentation.search_partial;
         let scope = self.editor_state.scope;
+        let profile = if self.ui_state.vim_mode {
+            "VIM"
+        } else {
+            "HELIX"
+        };
         let path = self
             .editor_state
             .path
@@ -1666,6 +1671,7 @@ impl App {
         if let Some(session) = self.editor_state.session.as_mut() {
             crate::components::editor::EditorWidget {
                 path: &path,
+                profile,
                 changed_lines,
                 status: status.label(),
                 status_caveat: status.is_caveat(),

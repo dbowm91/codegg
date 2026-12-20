@@ -69,6 +69,7 @@ const CHROME_ROWS: u16 = 1;
 enum ClusterWeight {
     Busy,
     Modified,
+    Profile,
     Server,
     Writable,
     Scope,
@@ -161,6 +162,8 @@ fn cut_group<'a>(group: &ClusterGroup<'a>, budget: usize) -> Vec<Span<'a>> {
 pub struct EditorWidget<'a> {
     /// Workspace-relative path shown in the title.
     pub path: &'a str,
+    /// Active editor keymap profile (`VIM` or `HELIX`).
+    pub profile: &'a str,
     /// Inclusive 1-based changed-line ranges from the daemon projection.
     /// Only the numeric gutter cell of covered lines is recoloured.
     pub changed_lines: &'a [codegg_protocol::git::GitLineRangeDto],
@@ -663,6 +666,13 @@ impl EditorWidget<'_> {
                     theme.muted
                 }),
             ));
+            if !self.profile.is_empty() {
+                groups.push(ClusterGroup::one(
+                    ClusterWeight::Profile,
+                    format!("{} ", self.profile),
+                    Style::default().fg(theme.muted),
+                ));
+            }
             // Server readiness is a separate fact from the local document's
             // modified state. It shares this row and its existing drop-order.
             if let Some(word) = crate::editor_lsp::editor_server_status_word(
@@ -3370,6 +3380,7 @@ mod tests {
                 EditorWidget {
                     changed_lines: options.changed_lines,
                     path: "src/lib.rs",
+                    profile: "",
                     status: options.status,
                     status_caveat: options.status_caveat,
                     notice: options.notice,
@@ -3455,6 +3466,7 @@ mod tests {
                 EditorWidget {
                     changed_lines: &[],
                     path: "src/lib.rs",
+                    profile: "",
                     status: "synced",
                     status_caveat: false,
                     notice: None,
@@ -3577,6 +3589,7 @@ mod tests {
                 EditorWidget {
                     changed_lines: options.changed_lines,
                     path: "src/lib.rs",
+                    profile: "",
                     status: options.status,
                     status_caveat: options.status_caveat,
                     notice: options.notice,
@@ -4941,6 +4954,7 @@ mod tests {
                 EditorWidget {
                     changed_lines: &[],
                     path: "src/lib.rs",
+                    profile: "",
                     status: options.status,
                     status_caveat: options.status_caveat,
                     notice: options.notice,
@@ -5104,6 +5118,7 @@ mod tests {
                 EditorWidget {
                     changed_lines: &[],
                     path: "src/lib.rs",
+                    profile: "",
                     status: options.status,
                     status_caveat: options.status_caveat,
                     notice: options.notice,
@@ -5435,6 +5450,7 @@ mod tests {
         let mut widget = EditorWidget {
             changed_lines: &[],
             path: "src/lib.rs",
+            profile: "",
             status: "synced",
             notice: None,
             status_caveat: false,
@@ -5574,6 +5590,7 @@ mod tests {
         let mut widget = EditorWidget {
             changed_lines: &[],
             path: "src/lib.rs",
+            profile: "",
             status: "synced",
             notice: None,
             status_caveat: false,
@@ -5847,6 +5864,7 @@ mod tests {
         let widget = EditorWidget {
             changed_lines: &[],
             path: "src/lib.rs",
+            profile: "",
             status: "synced",
             notice: None,
             status_caveat: false,

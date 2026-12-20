@@ -722,6 +722,8 @@ impl EditorCommandName {
             Self::RenamePreview => "rename_preview",
             Self::GotoLine => "goto_line",
             Self::LlmInsert => "llm_insert",
+            Self::VimMode => "vim",
+            Self::HelixMode => "helix",
         }
     }
 

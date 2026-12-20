@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20026
+ceiling = 20048
 banked_on = "2026-12-20"
-banked_at = "3a4e747367917823a896ef00bb0a88cac06a387b"
-reason = "Add K001 unified keymap resolver tests (config parser, resolver diagnostics, configured editor dispatch, help rows)"
+banked_at = "8b27edeadcec9d9ce26e9727f687d04bcf5e162d"
+reason = "Add K002 VIM profile grammar, motion, operator, visual, register, search and profile-switch tests (22 new tests)"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

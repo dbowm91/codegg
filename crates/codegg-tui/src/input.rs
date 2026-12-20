@@ -2171,6 +2171,11 @@ pub fn help_entries_for_mode(mode: HelpMode) -> Vec<HelpEntry> {
 pub fn build_help_lines(vim_mode: bool, active_mode: HelpMode, _route: HelpRoute) -> Vec<String> {
     let all_entries: Vec<HelpEntry> = default_help_entries();
     let mut lines = Vec::new();
+    lines.push(format!(
+        "Editor profile: {}",
+        if vim_mode { "VIM" } else { "Helix" }
+    ));
+    lines.push(String::new());
 
     // Helper to format a section
     let mut add_section = |mode: HelpMode, header: &str| {

@@ -226,6 +226,10 @@ pub enum BuiltinSlashAction {
     /// the palette, and a key would give it none of those.
     SubagentSend,
     Snippet,
+    /// `/vim`: switch the editor to the VIM keymap profile.
+    Vim,
+    /// `/helix` / `/hx`: switch the editor to the Helix keymap profile.
+    Helix,
 }
 
 /// Typed executable authority for a registry entry.
@@ -599,6 +603,11 @@ impl CommandRegistry {
             Command::new("/ssh", CommandCategory::System, CommandAction::Dialog(Dialog::Ssh))
                 .with_description("Manage SSH hosts"),
             Command::new("/editor", CommandCategory::Agent, CommandAction::Builtin(BuiltinSlashAction::Editor)).with_description("Open editor"),
+            Command::new("/vim", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Vim))
+                .with_description("Switch the editor to the VIM keymap profile"),
+            Command::new("/helix", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Helix))
+                .with_aliases(&["/hx"])
+                .with_description("Switch the editor to the Helix keymap profile"),
             Command::new(
                 "/open",
                 CommandCategory::Session,
@@ -1035,8 +1044,8 @@ mod tests {
         // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
         // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
         // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84,
-        // `/repos` 85, `/ssh` 86.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 86);
+        // `/repos` 85, `/ssh` 86, `/vim` 87, `/helix` 88.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 88);
     }
 
     /// `/Statusline` is the footer's element picker, and the two halves of
@@ -1383,6 +1392,8 @@ mod tests {
             B::Plugin,
             B::Terminal,
             B::Snippet,
+            B::Vim,
+            B::Helix,
         ]
     }
 

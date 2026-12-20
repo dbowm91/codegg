@@ -546,6 +546,8 @@ pub struct App {
     /// would rewrite a developer's actual `codegg.json` as a test side
     /// effect. `new_for_testing` leaves this `false`.
     pub persist_theme_to_config: bool,
+    /// Whether editor-profile switches write the global config. False in tests.
+    pub persist_vim_mode_to_config: bool,
     pub subagent_pool: Option<Arc<codegg::agent::worker::SubAgentPool>>,
     pub undo_session_id: Option<String>,
     pub streaming_active: bool,
@@ -1403,6 +1405,7 @@ impl App {
             ),
             theme_registry,
             persist_theme_to_config: true,
+            persist_vim_mode_to_config: true,
             preferences: None,
             subagent_pool: None,
             undo_session_id: None,
@@ -1492,6 +1495,7 @@ impl App {
             workspace_focus: crate::app::state::WorkspaceFocus::default(),
             editor_state: crate::app::state::EditorState {
                 keymap: editor_keymap,
+                vim_mode,
                 ..Default::default()
             },
             file_tree_state: crate::app::state::file_tree::FileTreeState::default(),
@@ -2247,6 +2251,7 @@ impl App {
             theme_registry: Arc::new(codegg::theme::ThemeRegistry::load_builtins()),
             // Never let a test write a real codegg.json. See the field doc.
             persist_theme_to_config: false,
+            persist_vim_mode_to_config: false,
             preferences: None,
             subagent_pool: None,
             undo_session_id: None,
@@ -4972,11 +4977,25 @@ impl App {
             // editor's Normal mode claims P for paste-after. The editor branch
             // runs before the global binding map, so without this the chord
             // would paste into the document instead of leaving it.
-            let tab_chord = crate::input::handle_key_with_bindings(
-                key,
-                Some(&self.ui_state.bindings),
-                self.ui_state.input_mode,
-            );
+            // VIM owns Normal *and* Visual keys; Visual keeps the editor
+            // presentation in Select while the App's input mode stays Normal,
+            // so only Insert hands a key back to the global map.
+            let vim_normal = self.ui_state.vim_mode
+                && self.ui_state.input_mode == InputMode::Normal
+                && self.editor_state.is_open()
+                && self.editor_state.mode() != crate::editor::EditorMode::Insert
+                && !key.modifiers.intersects(
+                    crossterm::event::KeyModifiers::CONTROL | crossterm::event::KeyModifiers::ALT,
+                );
+            let tab_chord = if vim_normal {
+                None
+            } else {
+                crate::input::handle_key_with_bindings(
+                    key,
+                    Some(&self.ui_state.bindings),
+                    self.ui_state.input_mode,
+                )
+            };
             match tab_chord {
                 Some(InputAction::NextCenterTab) => {
                     self.process_msg(TuiMsg::NextCenterTab);
@@ -5994,6 +6013,14 @@ impl App {
                 self.prompt_state.prompt.set_text(argument.to_string());
                 self.prompt_state.show_completions = false;
             }
+            A::EnableVimMode => {
+                crate::commands::close_command_mode(self);
+                crate::commands::editor_vim::switch_vim_profile(self, true);
+            }
+            A::DisableVimMode => {
+                crate::commands::close_command_mode(self);
+                crate::commands::editor_vim::switch_vim_profile(self, false);
+            }
             _ => {}
         }
     }
@@ -6128,6 +6155,14 @@ impl App {
             }
             B::Worktree => crate::commands::worktree_picker::dispatch(self, argument),
             B::Editor => editor::dispatch_editor(self),
+            B::Vim => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::EnableVimMode,
+                argument,
+            ),
+            B::Helix => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::DisableVimMode,
+                argument,
+            ),
             B::OpenDocument => editor::dispatch_open_document(self, argument),
             B::Loop => tasks::dispatch_loop(self, argument),
             B::Tasks => work_orders::dispatch_tasks(self),

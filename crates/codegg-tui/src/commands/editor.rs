@@ -2947,7 +2947,7 @@ fn typing_run_continues(forward: &codegg_document::TextTransaction, cursor_after
 /// open-line verbs need it: a mode transition decided on a rejected
 /// transaction would leave the editor in Insert mode over an unchanged
 /// document, which is a worse state than the one they are repairing.
-fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> bool {
+pub(super) fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> bool {
     let editor::EditorEdit {
         transaction,
         inverse,
@@ -3101,7 +3101,7 @@ fn submit_edit(state: &mut EditorState, edit: editor::EditorEdit) -> bool {
 }
 
 /// Whether the editor may accept a local edit right now.
-fn editable(state: &EditorState) -> bool {
+pub(super) fn editable(state: &EditorState) -> bool {
     state.is_open() && !state.is_busy() && state.is_writer() && !state.status.blocks_edits()
 }
 
@@ -3169,7 +3169,7 @@ fn submit_range_delete(
 /// disagree about what "the selection's text" means. An unreadable member is
 /// skipped rather than losing the whole verb: the alternative is a yank that
 /// produces nothing for a selection the reader can plainly see highlighted.
-fn read_range_text(
+pub(super) fn read_range_text(
     snapshot: &codegg_document::DocumentSnapshot,
     ranges: &[std::ops::Range<usize>],
 ) -> String {
@@ -4254,6 +4254,10 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     if !is_editor_view_active(app) {
         return false;
     }
+    // The global profile is the source of truth: a document opened or restored
+    // after `/vim` (or a config that started with `vim_mode = true`) follows
+    // the active profile on its next key instead of falling back to Helix.
+    app.editor_state.vim_mode = app.ui_state.vim_mode;
     // The tree pane claims keys only while it is focused, and only
     // the ones it owns. Anything else falls through, so a focused tree never
     // silently swallows composer or editor input.
@@ -4395,6 +4399,11 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         if app.ui_state.input_mode == crate::input::InputMode::Insert {
             enter_editor_normal(app);
             app.editor_state.clear_notice();
+            if app.ui_state.vim_mode {
+                super::editor_vim::finish_insert(&mut app.editor_state);
+            }
+        } else if app.ui_state.vim_mode {
+            super::editor_vim::escape_normal(&mut app.editor_state);
         } else if app.editor_state.mode() == EditorMode::Select {
             // Select mode is a *verb* mode. `Esc` leaves it but keeps the held
             // highlight; the next Normal-mode movement collapses it.
@@ -4413,7 +4422,7 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     // buffer keymap, which would otherwise read `L`/`H` as an unknown
     // normal-mode verb. Normal mode only: in Insert those letters are
     // document text.
-    if app.ui_state.input_mode == crate::input::InputMode::Normal {
+    if app.ui_state.input_mode == crate::input::InputMode::Normal && !app.ui_state.vim_mode {
         if let Some(action) = app.editor_state.keymap.global_action_for(key) {
             if app.run_keymap_global_action(action) {
                 return true;
@@ -4709,6 +4718,9 @@ fn replay_recorded_keys(app: &mut App, keys: &[RecordedKey]) {
     // repeats produced.
     if app.ui_state.input_mode == crate::input::InputMode::Insert {
         enter_editor_normal(app);
+    }
+    if app.ui_state.vim_mode {
+        super::editor_vim::finish_insert(&mut app.editor_state);
     }
     end_replay(app);
 }
@@ -5164,6 +5176,8 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
         // `:complete` takes no argument; the parser already refuses one.
         EditorCommandName::Complete => start_editor_completion(app),
         EditorCommandName::LlmInsert => open_inline_prompt(app),
+        EditorCommandName::VimMode => super::editor_vim::switch_vim_profile(app, true),
+        EditorCommandName::HelixMode => super::editor_vim::switch_vim_profile(app, false),
         // The three regex selection verbs. They are **commands** rather than a
         // prompt because a prompt would need its own input mode, its own
         // pending state, and its own disarm contract on buffer switch, reload
@@ -5520,7 +5534,7 @@ fn editor_word_at_cursor(state: &EditorState) -> Option<String> {
 /// differs. It is **not** a fourth [`ClipboardVerb`]: that enum says where the
 /// text is inserted, and a register is not a place in the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum YankTarget {
+pub(super) enum YankTarget {
     /// `y` — the register `"` selected (the unnamed one when none was), the
     /// unnamed register, and the system clipboard. `_` discards all three and
     /// `/` is refused before anything is read.
@@ -5537,7 +5551,7 @@ enum YankTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum BufferKey {
+pub(super) enum BufferKey {
     /// The editor handled the key; nothing else should see it.
     Consumed,
     /// The editor does not claim the key, so the composer may.
@@ -5833,7 +5847,7 @@ fn handle_search_line_key(
 /// A pattern that matches nothing leaves the cursor exactly where it was: a
 /// failed search is information, and yanking the reader to the top of the
 /// file to deliver that information is not it.
-fn run_editor_search(state: &mut EditorState, visible_lines: usize) {
+pub(super) fn run_editor_search(state: &mut EditorState, visible_lines: usize) {
     let Some(cursor) = state
         .session
         .as_ref()
@@ -5923,7 +5937,11 @@ fn editor_search_from_selection(state: &mut EditorState, visible_lines: usize, l
 }
 
 /// Step the cursor to the next/previous `/` match, wrapping.
-fn step_editor_search(state: &mut EditorState, forward: bool, visible_lines: usize) -> bool {
+pub(super) fn step_editor_search(
+    state: &mut EditorState,
+    forward: bool,
+    visible_lines: usize,
+) -> bool {
     let Some(session) = state.session.as_mut() else {
         return false;
     };
@@ -6666,6 +6684,15 @@ fn editor_buffer_key(
     // chord's observable effect, so a collision fails the suite instead of
     // quietly disabling a binding.
     //
+    // VIM Normal/Visual owns `Ctrl+r` for redo; Insert keeps resync below.
+    // The wrapped header keeps the line from matching the guard-block shape.
+    if state.vim_mode
+        && mode != crate::input::InputMode::Insert
+        && key.modifiers == KeyModifiers::CONTROL
+        && key.code == KeyCode::Char('r')
+    {
+        return super::editor_vim::vim_buffer_key(state, key, visible_line_estimate());
+    }
     // Save and resync are mode-independent and always available. They are the
     // lifecycle round trips: the buffer reports the request and the App layer
     // issues it, so neither may depend on which mode the route is in.
@@ -6684,6 +6711,9 @@ fn editor_buffer_key(
         } else {
             BufferKey::Unhandled
         };
+    }
+    if state.vim_mode {
+        return super::editor_vim::vim_buffer_key(state, key, visible_lines);
     }
     handle_normal_key(state, key, visible_lines)
 }
@@ -8223,7 +8253,7 @@ fn enter_insert(state: &mut EditorState, command: EditorCommand) -> BufferKey {
 /// key is claimed and the reason is shown. Returning `Unhandled` instead would
 /// put the `o` in the composer, which reads as the editor ignoring a verb it
 /// owns.
-fn editor_open_line(state: &mut EditorState, command: EditorCommand) -> BufferKey {
+pub(super) fn editor_open_line(state: &mut EditorState, command: EditorCommand) -> BufferKey {
     if !editable(state) {
         state.set_notice(EditorNotice::from_error(&DocumentControllerError::ReadOnly));
         return BufferKey::Consumed;

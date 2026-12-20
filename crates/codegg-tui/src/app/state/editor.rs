@@ -359,6 +359,10 @@ pub struct EditorState {
     pub completion_debounce: Option<EditorCompletionDebounce>,
     pub inline_assist: crate::editor_inline_assist::InlineAssistState,
     pub keymap: crate::editor_keymap::EditorKeymap,
+    /// Whether the VIM keymap profile is active.
+    pub vim_mode: bool,
+    /// Pending VIM gesture state: counts, operator, register, visual anchor.
+    pub vim: crate::commands::editor_vim::VimState,
     /// Server-free syntax highlighting for the attached document.
     ///
     /// The always-available floor under the LSP semantic tokens: a bounded
@@ -393,6 +397,8 @@ impl Default for EditorState {
             locator_suppressed: false,
             inline_assist: crate::editor_inline_assist::InlineAssistState::default(),
             keymap: crate::editor_keymap::EditorKeymap::defaults(),
+            vim_mode: false,
+            vim: crate::commands::editor_vim::VimState::default(),
             highlight: crate::editor_highlight::EditorHighlight::default(),
         }
     }
@@ -525,6 +531,7 @@ impl EditorState {
         if let Some(session) = self.session.as_mut() {
             session.presentation_mut().disarm_prefix();
         }
+        self.vim.clear_pending_only();
     }
 
     /// Invalidate every in-flight completion and detach the session.
@@ -586,6 +593,7 @@ impl EditorState {
         // hand the new document the previous one's colors. Detaching is the
         // one point that unambiguously means "a different document".
         self.highlight.reset();
+        self.vim = crate::commands::editor_vim::VimState::default();
     }
 }
 

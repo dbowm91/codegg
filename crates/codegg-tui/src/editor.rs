@@ -1669,6 +1669,10 @@ pub enum EditorCommandName {
     GotoLine,
     /// `:llm-insert` — ask the model for an insertion at the cursor.
     LlmInsert,
+    /// `:vim` — switch the editor to the VIM keymap profile.
+    VimMode,
+    /// `:helix` / `:hx` — switch the editor to the Helix keymap profile.
+    HelixMode,
 }
 
 impl EditorCommandName {
@@ -1691,6 +1695,8 @@ impl EditorCommandName {
             Self::RenamePreview => "rename-preview",
             Self::GotoLine => "goto",
             Self::LlmInsert => "llm-insert",
+            Self::VimMode => "vim",
+            Self::HelixMode => "helix",
         }
     }
 
@@ -1713,6 +1719,8 @@ impl EditorCommandName {
             Self::RenamePreview => "preview renaming the symbol under the cursor",
             Self::GotoLine => "jump to a line number",
             Self::LlmInsert => "ask the model for an insertion at the cursor",
+            Self::VimMode => "switch the editor to the VIM keymap profile",
+            Self::HelixMode => "switch the editor to the Helix keymap profile",
         }
     }
 
@@ -1755,6 +1763,8 @@ impl EditorCommandName {
         Self::RenamePreview,
         Self::GotoLine,
         Self::LlmInsert,
+        Self::VimMode,
+        Self::HelixMode,
     ];
 }
 
@@ -1808,6 +1818,8 @@ pub fn parse_editor_command(line: &str) -> Option<(EditorCommandName, Option<Str
         "rename-preview" => EditorCommandName::RenamePreview,
         "goto" => EditorCommandName::GotoLine,
         "llm-insert" | "llm_insert" => EditorCommandName::LlmInsert,
+        "vim" => EditorCommandName::VimMode,
+        "helix" | "hx" => EditorCommandName::HelixMode,
         _ => return None,
     };
     let argument = argument.filter(|value| !value.is_empty());

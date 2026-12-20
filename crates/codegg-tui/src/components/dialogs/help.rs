@@ -357,6 +357,12 @@ fn searchable_help_rows(vim_mode: bool, active_mode: HelpMode, route: HelpRoute)
     }
 
     let mut out = Vec::new();
+    out.push(HelpRow {
+        key: "profile".to_string(),
+        action: format!("Editor profile: {}", if vim_mode { "VIM" } else { "Helix" }),
+        condition: None,
+        section: "Profile".to_string(),
+    });
     for mode in order {
         let section = match mode {
             HelpMode::Insert => "Insert Mode",

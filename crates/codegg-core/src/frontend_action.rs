@@ -109,6 +109,10 @@ pub enum FrontendAction {
     ShowNotifications,
     OpenAdvisorPicker,
     ShowTestHistory,
+    /// `/vim`: switch the editor to the VIM keymap profile.
+    EnableVimMode,
+    /// `/helix` / `/hx`: switch the editor to the Helix keymap profile.
+    DisableVimMode,
 }
 
 impl FrontendAction {
@@ -176,6 +180,8 @@ impl FrontendAction {
             Self::ShowNotifications => "show_notifications",
             Self::OpenAdvisorPicker => "open_advisor_picker",
             Self::ShowTestHistory => "show_test_history",
+            Self::EnableVimMode => "enable_vim_mode",
+            Self::DisableVimMode => "disable_vim_mode",
         }
     }
 
@@ -242,6 +248,8 @@ impl FrontendAction {
         FrontendAction::ShowNotifications,
         FrontendAction::OpenAdvisorPicker,
         FrontendAction::ShowTestHistory,
+        FrontendAction::EnableVimMode,
+        FrontendAction::DisableVimMode,
     ];
 }
 
@@ -603,6 +611,16 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::ShowTestHistory,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("test", "history")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::EnableVimMode,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("vim", "")],
+    },
+    FrontendActionDeclaration {
+        action: FrontendAction::DisableVimMode,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[("helix", "")],
     },
 ];
 

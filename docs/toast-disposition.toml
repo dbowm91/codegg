@@ -881,6 +881,15 @@ rule = "Alert: this actionable failure or async completion remains in retained t
 messages = ["\"LSP is unavailable: no project document is open\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/editor_vim.rs"
+symbol = "apply_vim_profile_with"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "the profile switch takes effect immediately, so a failed config write must be reported or the user would expect the switch to survive restart and be surprised"
+messages = ["&failure"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/file_tree.rs"
 symbol = "rebuild"
 constructor = "warning"

@@ -8929,17 +8929,18 @@ async fn every_space_leaf_glyph_types_text_in_insert_mode() {
     }
 }
 
-/// The space gesture is editor-local, so the global keymap's own
-/// configuration cannot change it.
+/// The space gesture is editor-local, so the global binding table — even one
+/// built for the VIM global keymap — cannot change what `space f` does in the
+/// Helix editor profile.
 #[tokio::test]
 async fn the_space_gesture_is_the_same_under_the_default_and_vim_global_keymaps() {
-    for vim_mode in [false, true] {
+    for vim_bindings in [false, true] {
         let (state, _daemon) = opened_writer("hello").await;
         let mut app = app_on_the_editor_route(state).await;
         let root = std::path::PathBuf::from("/tmp/codegg-m010-keymap");
         bind_workspace(&mut app, &root);
-        app.ui_state.vim_mode = vim_mode;
-        app.ui_state.bindings = crate::input::build_bindings(None, vim_mode);
+        app.ui_state.vim_mode = false;
+        app.ui_state.bindings = crate::input::build_bindings(None, vim_bindings);
 
         app.on_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
         app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE));
@@ -8947,7 +8948,7 @@ async fn the_space_gesture_is_the_same_under_the_default_and_vim_global_keymaps(
         assert!(
             app.focus_manager
                 .has_dialog(crate::components::component::DialogType::Files),
-            "space f opens the browser under the global keymap (vim_mode = {vim_mode})"
+            "space f opens the browser under the global bindings (vim_bindings = {vim_bindings})"
         );
     }
 }
@@ -11135,4 +11136,1147 @@ async fn panel_toggle_keys_do_not_steal_the_editor_route_bindings() {
         "backslash cannot toggle focus view while the editor route holds the keyboard"
     );
     assert_eq!(app.panel_host.any_visible(), visible_before);
+}
+
+mod editor_vim {
+    use super::*;
+
+    // ── VIM profile grammar ──────────────────────────────────────────
+
+    /// An attached writer opened with the VIM profile active.
+    async fn vim_writer(text: &str) -> (EditorState, Arc<FakeDaemon>) {
+        let (mut state, daemon) = opened_writer(text).await;
+        state.vim_mode = true;
+        (state, daemon)
+    }
+
+    /// Dispatch one key through the VIM profile in Normal or Visual grammar.
+    fn vim_key(state: &mut EditorState, code: KeyCode) -> BufferKey {
+        state.vim_mode = true;
+        normal(state, code)
+    }
+
+    fn vim_ctrl(state: &mut EditorState, ch: char) -> BufferKey {
+        press(state, KeyCode::Char(ch), KeyModifiers::CONTROL)
+    }
+
+    fn vim_chars(state: &mut EditorState, keys: &str) -> BufferKey {
+        let mut result = BufferKey::Consumed;
+        for ch in keys.chars() {
+            result = vim_key(state, KeyCode::Char(ch));
+        }
+        result
+    }
+
+    /// App opened on the editor route with the VIM profile switched on through
+    /// the production switch, so both profile flags and the bindings agree.
+    async fn app_vim(text: &str, offset: usize) -> App {
+        let (mut state, _daemon) = opened_writer(text).await;
+        park(&mut state, offset);
+        let mut app = app_on_the_editor_route(state).await;
+        crate::commands::editor_vim::apply_vim_profile_with(&mut app, true, false, |_| Ok(()));
+        app.editor_state.clear_notice();
+        app
+    }
+
+    fn vim_app_type(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            assert!(handle_editor_key(app, key(KeyCode::Char(ch))));
+        }
+    }
+
+    #[tokio::test]
+    async fn vim_motions_cover_words_lines_and_file_goto() {
+        let (mut state, _daemon) = vim_writer("alpha beta\n  gamma delta\nomega\n").await;
+        park(&mut state, 0);
+        assert_eq!(vim_key(&mut state, KeyCode::Char('l')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 1, "l moves one character right");
+        vim_chars(&mut state, "w");
+        assert_eq!(cursor(&state), 6, "w lands on the next word start");
+        vim_chars(&mut state, "2w");
+        assert_eq!(
+            cursor(&state),
+            19,
+            "2w crosses the line break to the second word"
+        );
+        vim_chars(&mut state, "b");
+        assert_eq!(cursor(&state), 13, "b lands on the start of gamma");
+        vim_chars(&mut state, "e");
+        assert_eq!(cursor(&state), 17, "e lands on the last character of gamma");
+        assert_eq!(vim_key(&mut state, KeyCode::Char('$')), BufferKey::Consumed);
+        assert_eq!(
+            cursor(&state),
+            23,
+            "$ lands on the last character of the line"
+        );
+        assert_eq!(vim_key(&mut state, KeyCode::Char('0')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 11, "0 lands on the line start");
+        assert_eq!(vim_key(&mut state, KeyCode::Char('^')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 13, "^ lands on the first non-blank");
+        assert_eq!(vim_key(&mut state, KeyCode::Char('G')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 25, "G lands on the last line");
+        vim_chars(&mut state, "gg");
+        assert_eq!(cursor(&state), 0, "gg returns to the first line");
+        assert_eq!(vim_key(&mut state, KeyCode::Char('2')), BufferKey::Consumed);
+        assert_eq!(vim_key(&mut state, KeyCode::Char('G')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 13, "2G jumps to line two");
+        assert_eq!(editor_text(&state), "alpha beta\n  gamma delta\nomega\n");
+    }
+
+    #[tokio::test]
+    async fn vim_find_till_and_repeat_advance_across_targets() {
+        let (mut state, _daemon) = vim_writer("a,b,c,d\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "f,");
+        assert_eq!(cursor(&state), 1, "f, lands on the comma");
+        vim_chars(&mut state, ";");
+        assert_eq!(cursor(&state), 3, "; repeats forward to the next comma");
+        vim_chars(&mut state, ",");
+        assert_eq!(cursor(&state), 1, ", repeats in the opposite direction");
+        vim_chars(&mut state, "t,");
+        assert_eq!(cursor(&state), 2, "t, lands before the next comma");
+        vim_chars(&mut state, ";");
+        assert_eq!(
+            cursor(&state),
+            4,
+            "; past an adjacent match advances to the next"
+        );
+        let (mut state, _daemon) = vim_writer("a,b,c,d\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "df,");
+        assert_eq!(
+            editor_text(&state),
+            "b,c,d\n",
+            "df, deletes through the comma"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_line_operators_delete_yank_and_paste_with_counts() {
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\nfour\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "2dd");
+        assert_eq!(
+            editor_text(&state),
+            "one\nfour\n",
+            "2dd removes two whole lines"
+        );
+        let register = state
+            .session
+            .as_ref()
+            .expect("open")
+            .presentation()
+            .read_register(RegisterName::Unnamed)
+            .expect("the deleted lines were stored")
+            .to_string();
+        assert_eq!(
+            register, "two\nthree\n",
+            "a linewise delete writes whole lines"
+        );
+        assert_eq!(
+            cursor(&state),
+            4,
+            "the cursor settles on the line that moved up"
+        );
+        vim_chars(&mut state, "p");
+        assert_eq!(
+            editor_text(&state),
+            "one\nfour\ntwo\nthree\n",
+            "p pastes the deleted lines after the current line"
+        );
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "yy");
+        assert_eq!(
+            editor_text(&state),
+            "one\ntwo\nthree\n",
+            "yy copies without editing"
+        );
+        vim_chars(&mut state, "P");
+        assert_eq!(
+            editor_text(&state),
+            "one\ntwo\ntwo\nthree\n",
+            "P pastes the copied line above the current one"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_word_operators_handle_counts_change_and_escape_cancel() {
+        let (mut state, _daemon) = vim_writer("one two three four\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "2dw");
+        assert_eq!(
+            editor_text(&state),
+            "three four\n",
+            "2dw removes two words and their gaps"
+        );
+        assert_eq!(cursor(&state), 0);
+        let (mut state, _daemon) = vim_writer("alpha beta gamma\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "de");
+        assert_eq!(
+            editor_text(&state),
+            " beta gamma\n",
+            "de removes through the word end"
+        );
+        let (mut state, _daemon) = vim_writer("alpha beta\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "d");
+        assert_eq!(vim_key(&mut state, KeyCode::Esc), BufferKey::Consumed);
+        vim_chars(&mut state, "w");
+        assert_eq!(
+            editor_text(&state),
+            "alpha beta\n",
+            "Esc cancels a pending operator"
+        );
+        assert_eq!(cursor(&state), 6, "the next w is a plain motion");
+
+        let mut app = app_vim("alpha beta\n", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('c'))));
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('w'))));
+        assert_eq!(
+            app.ui_state.input_mode,
+            InputMode::Insert,
+            "cw enters Insert"
+        );
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "X beta\n",
+            "cw replaces the word"
+        );
+        assert_eq!(app.ui_state.input_mode, InputMode::Normal);
+        assert_eq!(app.editor_state.mode(), EditorMode::Normal);
+    }
+
+    #[tokio::test]
+    async fn vim_x_and_replace_delete_characters_without_crossing_lines() {
+        let (mut state, _daemon) = vim_writer("abcd\nef\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "x");
+        assert_eq!(
+            editor_text(&state),
+            "bcd\nef\n",
+            "x deletes the character under the cursor"
+        );
+        vim_chars(&mut state, "2x");
+        assert_eq!(
+            editor_text(&state),
+            "d\nef\n",
+            "2x deletes two characters on the line"
+        );
+        assert_eq!(cursor(&state), 0);
+        vim_chars(&mut state, "x");
+        assert_eq!(editor_text(&state), "\nef\n", "x stops at the line end");
+
+        let (mut state, _daemon) = vim_writer("abcd\n").await;
+        park(&mut state, 3);
+        vim_chars(&mut state, "2X");
+        assert_eq!(
+            editor_text(&state),
+            "ad\n",
+            "2X deletes the two characters before the cursor"
+        );
+        assert_eq!(vim_key(&mut state, KeyCode::Char('0')), BufferKey::Consumed);
+        vim_chars(&mut state, "X");
+        assert_eq!(
+            editor_text(&state),
+            "ad\n",
+            "X at the line start is a no-op"
+        );
+
+        let (mut state, _daemon) = vim_writer("abc\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "rX");
+        assert_eq!(
+            editor_text(&state),
+            "Xbc\n",
+            "r replaces the character under the cursor"
+        );
+        let (mut state, _daemon) = vim_writer("abc\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "3rZ");
+        assert_eq!(
+            editor_text(&state),
+            "ZZZ\n",
+            "3rZ replaces three characters"
+        );
+        assert_eq!(
+            cursor(&state),
+            2,
+            "the cursor rests on the last replacement"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_text_objects_cover_words_pairs_quotes_sentences_and_paragraphs() {
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "daw");
+        assert_eq!(
+            editor_text(&state),
+            "one three\n",
+            "daw removes the word and its trailing gap"
+        );
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 5);
+        vim_chars(&mut state, "diw");
+        assert_eq!(
+            editor_text(&state),
+            "one  three\n",
+            "diw removes only the word"
+        );
+
+        let (mut state, _daemon) = vim_writer("let (alpha beta) = 1;\n").await;
+        park(&mut state, 12);
+        vim_chars(&mut state, "di(");
+        assert_eq!(
+            editor_text(&state),
+            "let () = 1;\n",
+            "di( clears the inside of the pair"
+        );
+        let (mut state, _daemon) = vim_writer("let (alpha beta) = 1;\n").await;
+        park(&mut state, 12);
+        vim_chars(&mut state, "da(");
+        assert_eq!(
+            editor_text(&state),
+            "let  = 1;\n",
+            "da( removes the delimiters too"
+        );
+
+        let (mut state, _daemon) = vim_writer("say \"hi there\";\n").await;
+        park(&mut state, 6);
+        vim_chars(&mut state, "di\"");
+        assert_eq!(
+            editor_text(&state),
+            "say \"\";\n",
+            "di double-quote clears a quoted string"
+        );
+
+        let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
+        park(&mut state, 11);
+        vim_chars(&mut state, "dis");
+        assert_eq!(
+            editor_text(&state),
+            "One two.  Five.\n",
+            "dis removes one sentence"
+        );
+        let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
+        park(&mut state, 11);
+        vim_chars(&mut state, "das");
+        assert_eq!(
+            editor_text(&state),
+            "One two. Five.\n",
+            "das removes the sentence and its trailing space"
+        );
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\n\nthree\nfour\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "dip");
+        assert_eq!(
+            editor_text(&state),
+            "\nthree\nfour\n",
+            "dip removes the paragraph lines"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_visual_modes_select_and_operate_on_char_line_and_block() {
+        let (mut state, _daemon) = vim_writer("abcde\nfghij\n").await;
+        park(&mut state, 1);
+        vim_chars(&mut state, "vl");
+        assert_eq!(
+            state.mode(),
+            EditorMode::Select,
+            "v enters visual selection"
+        );
+        assert_eq!(
+            held_ranges(&state),
+            vec![1..3],
+            "the char selection covers both characters"
+        );
+        vim_chars(&mut state, "d");
+        assert_eq!(
+            editor_text(&state),
+            "ade\nfghij\n",
+            "visual d deletes the selected characters"
+        );
+        assert_eq!(state.mode(), EditorMode::Normal);
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "Vj");
+        assert_eq!(state.mode(), EditorMode::Select);
+        vim_chars(&mut state, "d");
+        assert_eq!(
+            editor_text(&state),
+            "three\n",
+            "linewise visual d removes every touched line"
+        );
+
+        let (mut state, _daemon) = vim_writer("abc\nabcdef\ndef\n").await;
+        park(&mut state, 0);
+        vim_ctrl(&mut state, 'v');
+        vim_chars(&mut state, "2j");
+        assert_eq!(state.mode(), EditorMode::Select);
+        vim_chars(&mut state, "d");
+        assert_eq!(
+            editor_text(&state),
+            "bc\nbcdef\nef\n",
+            "block visual d removes the same column from each line"
+        );
+
+        let (mut state, _daemon) = vim_writer("abc\ndef\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "VjU");
+        assert_eq!(
+            editor_text(&state),
+            "ABC\nDEF\n",
+            "line visual U upper-cases the touched lines"
+        );
+        assert_eq!(state.mode(), EditorMode::Normal);
+    }
+
+    #[tokio::test]
+    async fn vim_visual_text_object_selects_the_object_range() {
+        let (mut state, _daemon) = vim_writer("one two three\n").await;
+        park(&mut state, 4);
+        vim_chars(&mut state, "viw");
+        assert_eq!(state.mode(), EditorMode::Select);
+        assert_eq!(
+            held_ranges(&state),
+            vec![4..7],
+            "viw selects the word under the cursor"
+        );
+        vim_chars(&mut state, "d");
+        assert_eq!(editor_text(&state), "one  three\n");
+    }
+
+    #[tokio::test]
+    async fn vim_registers_named_blackhole_and_search_refusal() {
+        let (mut state, _daemon) = vim_writer("one\ntwo\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "\"ayy");
+        let stored = state
+            .session
+            .as_ref()
+            .unwrap()
+            .presentation()
+            .read_register(RegisterName::Named('a'))
+            .expect("named register")
+            .to_string();
+        assert_eq!(stored, "one\n");
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .read_register(RegisterName::Unnamed)
+                .expect("unnamed"),
+            "one\n",
+            "a named yank also fills the unnamed register"
+        );
+        vim_chars(&mut state, "j\"ap");
+        assert_eq!(
+            editor_text(&state),
+            "one\ntwo\none\n",
+            "a named linewise paste lands after the current line"
+        );
+
+        let (mut state, _daemon) = vim_writer("one\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "yy\"_x");
+        assert_eq!(
+            editor_text(&state),
+            "ne\n",
+            "the blackhole delete removes text without storing it"
+        );
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .read_register(RegisterName::Unnamed)
+                .expect("unnamed kept"),
+            "one\n",
+            "the blackhole leaves the unnamed register alone"
+        );
+        vim_chars(&mut state, "p");
+        assert_eq!(
+            editor_text(&state),
+            "ne\none\n",
+            "p still pastes the earlier yank"
+        );
+        assert_eq!(cursor(&state), 3, "the cursor lands on the pasted line");
+
+        let (mut state, _daemon) = vim_writer("one\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "\"/x");
+        assert_eq!(
+            editor_text(&state),
+            "one\n",
+            "the read-only search register refuses a delete"
+        );
+        assert!(
+            notice_of(&state).is_some_and(|note| note.contains("search register is read-only")),
+            "{:?}",
+            notice_of(&state)
+        );
+        state.clear_notice();
+        vim_chars(&mut state, "\"!");
+        assert!(
+            notice_of(&state).is_some_and(|note| note.contains("not a register name")),
+            "{:?}",
+            notice_of(&state)
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_search_slash_question_star_hash_and_repeat() {
+        let (mut state, _daemon) = vim_writer("alpha beta alpha\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "/");
+        assert!(search_open(&state), "slash opens the search line");
+        assert_eq!(search_text(&state), "", "the VIM search line starts empty");
+        vim_chars(&mut state, "alpha");
+        assert_eq!(vim_key(&mut state, KeyCode::Enter), BufferKey::Consumed);
+        assert!(!search_open(&state));
+        assert_eq!(
+            cursor(&state),
+            0,
+            "the accepted pattern adopts the match at the cursor"
+        );
+        vim_chars(&mut state, "n");
+        assert_eq!(cursor(&state), 11, "n walks to the next match");
+        vim_chars(&mut state, "n");
+        assert_eq!(cursor(&state), 0, "n wraps to the first match");
+        vim_chars(&mut state, "N");
+        assert_eq!(cursor(&state), 11, "N walks the other way and wraps");
+        vim_chars(&mut state, "?");
+        assert_eq!(
+            search_text(&state),
+            "alpha",
+            "question seeds the last pattern"
+        );
+        assert_eq!(vim_key(&mut state, KeyCode::Esc), BufferKey::Consumed);
+        assert!(!search_open(&state));
+
+        let (mut state, _daemon) = vim_writer("alpha beta alpha\n").await;
+        park(&mut state, 5);
+        vim_chars(&mut state, "?");
+        assert_eq!(
+            search_text(&state),
+            "",
+            "question with no history opens empty"
+        );
+        vim_chars(&mut state, "alpha");
+        assert_eq!(vim_key(&mut state, KeyCode::Enter), BufferKey::Consumed);
+        assert_eq!(
+            cursor(&state),
+            0,
+            "question adopts the previous match backwards"
+        );
+
+        let (mut state, _daemon) = vim_writer("alpha beta alpha\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "*");
+        assert_eq!(cursor(&state), 11, "star searches forward for the word");
+        assert_eq!(editor_text(&state), "alpha beta alpha\n");
+        vim_chars(&mut state, "#");
+        assert_eq!(cursor(&state), 0, "hash searches backward for the word");
+        assert_eq!(editor_text(&state), "alpha beta alpha\n");
+    }
+
+    #[tokio::test]
+    async fn vim_undo_redo_and_dot_repeat_edits() {
+        let (mut state, _daemon) = vim_writer("one\ntwo\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "dd");
+        assert_eq!(editor_text(&state), "two\n");
+        vim_chars(&mut state, "u");
+        assert_eq!(
+            editor_text(&state),
+            "one\ntwo\n",
+            "u undoes the line delete"
+        );
+        assert_eq!(vim_ctrl(&mut state, 'r'), BufferKey::Consumed);
+        assert_eq!(
+            editor_text(&state),
+            "two\n",
+            "Ctrl+r redoes the line delete"
+        );
+
+        let mut app = app_vim("one\ntwo\n", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('o'))));
+        assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+        vim_app_type(&mut app, "x");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(editor_text(&app.editor_state), "one\nx\ntwo\n");
+        assert_eq!(app.ui_state.input_mode, InputMode::Normal);
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('.'))));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "one\nx\nx\ntwo\n",
+            "dot repeats the whole insert gesture"
+        );
+        assert_eq!(app.ui_state.input_mode, InputMode::Normal);
+    }
+
+    #[tokio::test]
+    async fn vim_insert_entries_and_escape_settle_the_cursor() {
+        let mut app = app_vim("abc", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('i'))));
+        assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(editor_text(&app.editor_state), "Xabc");
+        assert_eq!(
+            cursor(&app.editor_state),
+            0,
+            "Esc lands on the last inserted character"
+        );
+        assert_eq!(app.editor_state.mode(), EditorMode::Normal);
+
+        let mut app = app_vim("abc", 1).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('a'))));
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "abXc",
+            "a inserts after the cursor"
+        );
+        assert_eq!(cursor(&app.editor_state), 2);
+
+        let mut app = app_vim("  abc", 5).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('I'))));
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "  Xabc",
+            "I inserts at the first non-blank"
+        );
+        assert_eq!(cursor(&app.editor_state), 2);
+
+        let mut app = app_vim("abc", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('A'))));
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "abcX",
+            "A inserts at the line end"
+        );
+        assert_eq!(cursor(&app.editor_state), 3);
+
+        let mut app = app_vim("abc", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('o'))));
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "abc\nX\n",
+            "o opens a terminated line below"
+        );
+        assert_eq!(cursor(&app.editor_state), 4);
+
+        let mut app = app_vim("abc", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('O'))));
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "X\nabc",
+            "O opens a line above"
+        );
+        assert_eq!(cursor(&app.editor_state), 0);
+    }
+
+    #[tokio::test]
+    async fn vim_read_only_attachment_refuses_edits_visibly() {
+        let (mut state, _daemon) = opened_reader("abc\n").await;
+        state.vim_mode = true;
+        park(&mut state, 0);
+        assert_eq!(vim_key(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
+        assert_eq!(
+            editor_text(&state),
+            "abc\n",
+            "x cannot edit a read-only attachment"
+        );
+        assert!(
+            notice_of(&state).is_some_and(|note| note.contains("Read-only")),
+            "{:?}",
+            notice_of(&state)
+        );
+        vim_chars(&mut state, "yy");
+        assert_eq!(
+            editor_text(&state),
+            "abc\n",
+            "yy still copies without an edit"
+        );
+        state.clear_notice();
+        assert_eq!(vim_key(&mut state, KeyCode::Char('p')), BufferKey::Consumed);
+        assert_eq!(editor_text(&state), "abc\n", "p is refused too");
+        assert!(
+            notice_of(&state).is_some_and(|note| note.contains("Read-only")),
+            "{:?}",
+            notice_of(&state)
+        );
+        state.clear_notice();
+        assert_eq!(vim_key(&mut state, KeyCode::Char('i')), BufferKey::Consumed);
+        assert_eq!(
+            state.mode(),
+            EditorMode::Normal,
+            "i cannot enter Insert without a writer lease"
+        );
+        assert!(
+            notice_of(&state).is_some_and(|note| note.contains("Read-only")),
+            "{:?}",
+            notice_of(&state)
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_profile_switch_updates_bindings_help_notice_and_persists_through_the_writer() {
+        let (state, _daemon) = opened_writer("hello").await;
+        let mut app = app_on_the_editor_route(state).await;
+        let before_help = app.ui_state.help_lines.clone();
+        let before_bindings = app.ui_state.bindings.clone();
+        let mut saved = None;
+        crate::commands::editor_vim::apply_vim_profile_with(&mut app, true, true, |flag| {
+            saved = Some(flag);
+            Ok(())
+        });
+        assert_eq!(
+            saved,
+            Some(true),
+            "the switch offered the new value to the config writer"
+        );
+        assert!(app.ui_state.vim_mode && app.editor_state.vim_mode);
+        assert!(
+            app.ui_state
+                .help_lines
+                .iter()
+                .any(|line| line.contains("Editor profile: VIM")),
+            "{:?}",
+            app.ui_state.help_lines.iter().take(2).collect::<Vec<_>>()
+        );
+        assert_ne!(app.ui_state.help_lines, before_help, "help text is rebuilt");
+        assert_ne!(
+            app.ui_state.bindings, before_bindings,
+            "the global binding table follows the profile"
+        );
+        assert_eq!(
+            notice_of(&app.editor_state).as_deref(),
+            Some("Editor profile switched to VIM")
+        );
+        let mut saved = None;
+        crate::commands::editor_vim::apply_vim_profile_with(&mut app, false, true, |flag| {
+            saved = Some(flag);
+            Ok(())
+        });
+        assert_eq!(saved, Some(false));
+        assert!(!app.ui_state.vim_mode && !app.editor_state.vim_mode);
+        assert!(app
+            .ui_state
+            .help_lines
+            .iter()
+            .any(|line| line.contains("Editor profile: Helix")));
+        assert_eq!(
+            notice_of(&app.editor_state).as_deref(),
+            Some("Editor profile switched to Helix")
+        );
+        crate::commands::editor_vim::apply_vim_profile_with(&mut app, true, true, |_| {
+            Err("disk full".to_string())
+        });
+        assert!(
+            app.ui_state.vim_mode && app.editor_state.vim_mode,
+            "the live switch survives a refused config write"
+        );
+        assert!(notice_of(&app.editor_state)
+            .as_deref()
+            .is_some_and(|note| note.contains("failed to save config: disk full")));
+        assert!(
+            app.messages_state
+                .toasts
+                .history()
+                .any(|record| record.message.contains("failed to save config: disk full")),
+            "the persistence failure is surfaced as a toast"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_profile_switches_from_slash_commands_and_editor_ex_commands() {
+        let (state, _daemon) = opened_writer("hello").await;
+        let mut app = app_on_the_editor_route(state).await;
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Vim, None);
+        assert!(
+            app.ui_state.vim_mode && app.editor_state.vim_mode,
+            "/vim switches the profile on"
+        );
+        assert_eq!(
+            notice_of(&app.editor_state).as_deref(),
+            Some("Editor profile switched to VIM")
+        );
+        app.dispatch_builtin_command(crate::command::BuiltinSlashAction::Helix, None);
+        assert!(
+            !app.ui_state.vim_mode && !app.editor_state.vim_mode,
+            "/helix switches it back off"
+        );
+        assert_eq!(
+            notice_of(&app.editor_state).as_deref(),
+            Some("Editor profile switched to Helix")
+        );
+
+        for ch in ":vim".chars() {
+            assert!(handle_editor_key(&mut app, key(KeyCode::Char(ch))));
+        }
+        assert!(handle_editor_key(&mut app, key(KeyCode::Enter)));
+        assert!(
+            app.ui_state.vim_mode && app.editor_state.vim_mode,
+            ":vim switches through the editor command line"
+        );
+        for ch in ":hx".chars() {
+            assert!(handle_editor_key(&mut app, key(KeyCode::Char(ch))));
+        }
+        assert!(handle_editor_key(&mut app, key(KeyCode::Enter)));
+        assert!(
+            !app.ui_state.vim_mode && !app.editor_state.vim_mode,
+            ":hx aliases :helix"
+        );
+        for ch in ":vim".chars() {
+            assert!(handle_editor_key(&mut app, key(KeyCode::Char(ch))));
+        }
+        assert!(handle_editor_key(&mut app, key(KeyCode::Enter)));
+        for ch in ":helix".chars() {
+            assert!(handle_editor_key(&mut app, key(KeyCode::Char(ch))));
+        }
+        assert!(handle_editor_key(&mut app, key(KeyCode::Enter)));
+        assert!(
+            !app.ui_state.vim_mode && !app.editor_state.vim_mode,
+            ":helix switches back off from VIM"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_profile_switch_mid_insert_returns_to_normal_and_owns_paste() {
+        let (state, _daemon) = opened_writer("abc").await;
+        let mut app = app_on_the_editor_route(state).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('i'))));
+        assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('X'))));
+        assert_eq!(editor_text(&app.editor_state), "Xabc");
+        crate::commands::editor_vim::apply_vim_profile_with(&mut app, true, false, |_| Ok(()));
+        assert_eq!(
+            app.ui_state.input_mode,
+            InputMode::Normal,
+            "switching to VIM mid-insert returns to Normal"
+        );
+        assert_eq!(app.editor_state.mode(), EditorMode::Normal);
+        assert_eq!(
+            cursor(&app.editor_state),
+            0,
+            "the cursor settles from the insert position"
+        );
+
+        let mut app = app_vim("one\ntwo\n", 0).await;
+        app.on_key(key(KeyCode::Char('y')));
+        app.on_key(key(KeyCode::Char('y')));
+        app.on_key(KeyEvent::new(KeyCode::Char('P'), KeyModifiers::SHIFT));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "one\none\ntwo\n",
+            "Shift+P pastes before the cursor line instead of switching center tabs"
+        );
+        assert!(matches!(
+            app.ui_state.routes.current(),
+            crate::route::Route::Editor
+        ));
+    }
+
+    #[tokio::test]
+    async fn vim_profile_only_dispatch_differs_from_helix_and_owns_space() {
+        let (mut helix, _daemon) = opened_writer("abc\n").await;
+        park(&mut helix, 0);
+        assert_eq!(normal(&mut helix, KeyCode::Char('x')), BufferKey::Consumed);
+        assert_eq!(
+            editor_text(&helix),
+            "abc\n",
+            "Helix x selects the line instead of deleting a character"
+        );
+        assert_eq!(selection_count(&helix), 1);
+
+        let (mut vim, _daemon) = vim_writer("abc\n").await;
+        park(&mut vim, 0);
+        vim_chars(&mut vim, "x");
+        assert_eq!(editor_text(&vim), "bc\n", "VIM x deletes the character");
+
+        let mut app = app_vim("abc\n", 0).await;
+        app.on_key(key(KeyCode::Char(' ')));
+        app.on_key(key(KeyCode::Char('f')));
+        assert!(
+            !app.focus_manager
+                .has_dialog(crate::components::component::DialogType::Files),
+            "space f in VIM does not open the Helix file browser"
+        );
+        assert_eq!(
+            cursor(&app.editor_state),
+            1,
+            "space is a one-character motion in VIM Normal"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_bracket_paragraph_page_and_screen_motions() {
+        let (mut state, _daemon) = vim_writer("(abc)").await;
+        park(&mut state, 0);
+        assert_eq!(vim_key(&mut state, KeyCode::Char('%')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 4, "% jumps to the matching close bracket");
+        assert_eq!(vim_key(&mut state, KeyCode::Char('%')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 0, "% jumps back to the open bracket");
+        let (mut state, _daemon) = vim_writer("(abc)").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "d%");
+        assert_eq!(
+            editor_text(&state),
+            "",
+            "d% deletes through the matching bracket"
+        );
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\n\nthree\nfour\n").await;
+        park(&mut state, 0);
+        assert_eq!(vim_key(&mut state, KeyCode::Char('}')), BufferKey::Consumed);
+        assert!(
+            cursor(&state) > 0,
+            "}} moves to the next paragraph boundary"
+        );
+        assert_eq!(vim_key(&mut state, KeyCode::Char('{')), BufferKey::Consumed);
+        assert_eq!(
+            cursor(&state),
+            0,
+            "{{ returns to the previous paragraph boundary"
+        );
+
+        let (mut state, _daemon) = vim_writer("l0\nl1\nl2\nl3\nl4\nl5\n").await;
+        park(&mut state, 3);
+        {
+            let presentation = state.session.as_mut().unwrap().presentation_mut();
+            presentation.visible_lines = 4;
+            presentation.viewport_line = 0;
+        }
+        assert_eq!(vim_key(&mut state, KeyCode::Char('H')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 0, "H moves to the top visible line");
+        assert_eq!(vim_key(&mut state, KeyCode::Char('M')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 6, "M moves to the middle visible line");
+        assert_eq!(vim_key(&mut state, KeyCode::Char('L')), BufferKey::Consumed);
+        assert_eq!(cursor(&state), 9, "L moves to the bottom visible line");
+
+        let (mut state, _daemon) = vim_writer("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n").await;
+        park(&mut state, 0);
+        state
+            .session
+            .as_mut()
+            .unwrap()
+            .presentation_mut()
+            .visible_lines = 4;
+        let line_now =
+            |state: &EditorState| editor::cursor_line(&snapshot_of(state), cursor(state));
+        assert_eq!(vim_ctrl(&mut state, 'd'), BufferKey::Consumed);
+        assert_eq!(line_now(&state), 2, "Ctrl+d moves half a page down");
+        assert_eq!(vim_ctrl(&mut state, 'u'), BufferKey::Consumed);
+        assert_eq!(line_now(&state), 0, "Ctrl+u moves half a page up");
+        assert_eq!(vim_ctrl(&mut state, 'f'), BufferKey::Consumed);
+        assert_eq!(line_now(&state), 4, "Ctrl+f moves one page down");
+        assert_eq!(vim_ctrl(&mut state, 'b'), BufferKey::Consumed);
+        assert_eq!(line_now(&state), 0, "Ctrl+b moves one page up");
+        assert_eq!(
+            editor_text(&state),
+            "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n",
+            "paging never edits the document"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_paste_handles_empty_buffers_and_charwise_before_after() {
+        let (mut state, _daemon) = vim_writer("").await;
+        state
+            .session
+            .as_mut()
+            .unwrap()
+            .presentation_mut()
+            .write_register(RegisterName::Unnamed, "line\n");
+        park(&mut state, 0);
+        vim_chars(&mut state, "p");
+        assert_eq!(
+            editor_text(&state),
+            "line\n",
+            "a linewise paste on an empty buffer has no leading blank line"
+        );
+        assert_eq!(cursor(&state), 0);
+
+        let (mut state, _daemon) = vim_writer("abc\n").await;
+        state
+            .session
+            .as_mut()
+            .unwrap()
+            .presentation_mut()
+            .write_register(RegisterName::Unnamed, "XY");
+        park(&mut state, 1);
+        vim_chars(&mut state, "p");
+        assert_eq!(
+            editor_text(&state),
+            "abXYc\n",
+            "p inserts after the character under the cursor"
+        );
+        assert_eq!(
+            cursor(&state),
+            3,
+            "the cursor rests on the last pasted character"
+        );
+        let (mut state, _daemon) = vim_writer("abc\n").await;
+        state
+            .session
+            .as_mut()
+            .unwrap()
+            .presentation_mut()
+            .write_register(RegisterName::Unnamed, "XY");
+        park(&mut state, 0);
+        vim_chars(&mut state, "P");
+        assert_eq!(
+            editor_text(&state),
+            "XYabc\n",
+            "P inserts before the character under the cursor"
+        );
+        assert_eq!(cursor(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn vim_colon_opens_the_command_line_and_escape_closes_it() {
+        let (mut state, _daemon) = vim_writer("hello\n").await;
+        park(&mut state, 0);
+        assert_eq!(vim_key(&mut state, KeyCode::Char(':')), BufferKey::Consumed);
+        assert!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .command_active,
+            "colon opens the editor command line"
+        );
+        vim_chars(&mut state, "w");
+        assert_eq!(normal(&mut state, KeyCode::Esc), BufferKey::Consumed);
+        assert!(
+            !state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .command_active,
+            "Escape closes the command line"
+        );
+        assert_eq!(editor_text(&state), "hello\n");
+    }
+
+    #[tokio::test]
+    async fn vim_tilde_and_join_edit_characters_and_lines() {
+        let (mut state, _daemon) = vim_writer("abc\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "3~");
+        assert_eq!(editor_text(&state), "ABC\n", "3~ flips three characters");
+        assert_eq!(
+            cursor(&state),
+            2,
+            "the cursor rests on the last flipped character"
+        );
+
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "J");
+        assert_eq!(
+            editor_text(&state),
+            "one two\nthree\n",
+            "J joins the current line with the next"
+        );
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "3J");
+        assert_eq!(
+            editor_text(&state),
+            "one two three\n",
+            "3J joins three lines"
+        );
+        let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
+        park(&mut state, 0);
+        vim_chars(&mut state, "2J");
+        assert_eq!(
+            editor_text(&state),
+            "one two\nthree\n",
+            "2J joins the minimum two lines"
+        );
+    }
+
+    #[tokio::test]
+    async fn vim_line_change_and_yank_shortcuts_edit_to_line_end() {
+        let mut app = app_vim("abc def\n", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('C'))));
+        assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+        vim_app_type(&mut app, "new");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "new\n",
+            "C clears to the line end and enters Insert"
+        );
+
+        let mut app = app_vim("one\ntwo\n", 0).await;
+        assert!(handle_editor_key(&mut app, key(KeyCode::Char('S'))));
+        assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+        vim_app_type(&mut app, "X");
+        assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+        assert_eq!(
+            editor_text(&app.editor_state),
+            "X\ntwo\n",
+            "S replaces the whole line"
+        );
+
+        let (mut state, _daemon) = vim_writer("abc def\n").await;
+        park(&mut state, 2);
+        vim_chars(&mut state, "D");
+        assert_eq!(
+            editor_text(&state),
+            "ab\n",
+            "D deletes from the cursor to the line end"
+        );
+        assert_eq!(
+            cursor(&state),
+            1,
+            "the cursor clamps onto the remaining text"
+        );
+
+        let (mut state, _daemon) = vim_writer("abc def\n").await;
+        park(&mut state, 2);
+        vim_chars(&mut state, "Y");
+        assert_eq!(
+            editor_text(&state),
+            "abc def\n",
+            "Y leaves the buffer alone"
+        );
+        assert_eq!(
+            state
+                .session
+                .as_ref()
+                .unwrap()
+                .presentation()
+                .read_register(RegisterName::Unnamed)
+                .expect("line yanked"),
+            "abc def\n",
+            "Y stores the whole line"
+        );
+    }
 }
