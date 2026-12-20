@@ -625,9 +625,12 @@ the save failed.
 
 The editor's bottom row names the active profile — `VIM` or `HELIX` — beside the
 document status, and help opens with `Editor profile: VIM` or `Editor profile:
-Helix`. Switching while the editor is in Insert mode returns it to Normal on the
-character you just typed; switching from a Visual selection clears the selection.
-A document opened or restored after the switch follows the active profile.
+Helix`. A transient editor notice (for example the profile-switch confirmation)
+can take the row instead, and the profile label returns after the next edit
+clears it. Switching while the editor is in Insert mode returns it to Normal on
+the character you just typed; switching from a Visual selection clears the
+selection. A document opened or restored after the switch follows the active
+profile.
 
 In the VIM profile, Normal and Visual keys belong to VIM. The editor's global
 tab chords do not take a key from VIM Normal or Visual mode, and the Helix

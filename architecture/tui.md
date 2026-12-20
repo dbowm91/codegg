@@ -8534,8 +8534,10 @@ and the TUI's `BuiltinSlashAction::Vim`/`Helix` dispatch to the same switch.
 The editor ex command line parses `:vim` and `:helix`/`:hx` as
 `EditorCommandName::VimMode` and `HelixMode`. The editor chrome shows the
 active profile through `EditorWidget.profile` (weighted as
-`ClusterWeight::Profile`), and help shows `Editor profile: VIM|Helix` in both
-the static help lines (`build_help_lines`) and the searchable help rows
+`ClusterWeight::Profile`); a transient editor notice takes the row ahead of it
+and the profile label returns after the next edit clears the notice. Help shows
+`Editor profile: VIM|Helix` in both the static help lines (`build_help_lines`)
+and the searchable help rows
 (`components/dialogs/help.rs::searchable_help_rows`).
 
 ### The editor's Helix UX surface
