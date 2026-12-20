@@ -13,9 +13,9 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 145347
-max_comment_words = 1300279
-max_ratio = 0.122
+max_comment_lines = 145350
+max_comment_words = 1300302
+max_ratio = 0.1218
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
 # recorded here. A file that crosses the unlisted floor must be added.
@@ -738,7 +738,7 @@ max_ratio = 0.122
 "src/python_script/source_store.rs" = { max_comment_lines = 49, max_ratio = 0.1937 }
 "src/python_script/tool.rs" = { max_comment_lines = 71, max_ratio = 0.0978 }
 "src/python_script/types.rs" = { max_comment_lines = 109, max_ratio = 0.2053 }
-"src/remote/node_client.rs" = { max_comment_lines = 36, max_ratio = 0.0366 }
+"src/remote/node_client.rs" = { max_comment_lines = 36, max_ratio = 0.0362 }
 "src/research/coordinator.rs" = { max_comment_lines = 94, max_ratio = 0.1081 }
 "src/research/extract.rs" = { max_comment_lines = 51, max_ratio = 0.1083 }
 "src/research/service.rs" = { max_comment_lines = 99, max_ratio = 0.2319 }

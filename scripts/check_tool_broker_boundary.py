@@ -34,7 +34,10 @@ never a finding.
 
 Recorded exceptions
 -------------------
-One production caller reaches the registry outside the broker, and it has to:
+Two production callers reach tools outside the broker, and each is recorded
+here with a named owner rather than solved by a routing change that would be
+an authorization change.
+
 `src/permission/reviewer.rs`. The Automatic approval reviewer adjudicates an
 approval request, and it investigates that request with a bounded read-only
 tool palette *without* re-entering the approval path. Routing its call
@@ -43,10 +46,15 @@ the very ApprovalRouter the reviewer is servicing — so the reviewer would
 have to approve its own investigation. `scripts/check_approval_reviewer.py`
 already forbids the reviewer module from naming `ApprovalRouter` at all.
 
-The exception is therefore recorded here, with a named owner, rather than
-solved by a routing change that would be an authorization change. It is
-scoped to ONE call in ONE function of ONE file: widening it requires editing
-this guard, which is a decision someone has to make on purpose.
+`src/node/unix.rs`. ADR-0072 D5 makes the execution node an execution
+substrate with no approval, policy, audit, session, or scheduler authority:
+the coordinator's `ToolBroker` already authorized the call and forwarded the
+invocation. The node runs that forwarded invocation against the attached
+real tool registry in `execute_tool_call()` — one tool-instance dispatch,
+never a registry lookup of its own.
+
+Each exception is scoped to ONE call in ONE function of ONE file: widening it
+requires editing this guard, which is a decision someone has to make on purpose.
 
 Scope
 -----
@@ -111,8 +119,8 @@ class Exception_:
         self.max_calls = max_calls
 
 
-# The one recorded exception. See the module docstring for why routing the
-# reviewer's call through the broker would be an authorization change.
+# Recorded exceptions. See the module docstring for the authority boundary
+# each one preserves.
 RECORDED_EXCEPTIONS: dict[str, Exception_] = {
     "src/permission/reviewer.rs": Exception_(
         owner="M006 Automatic approval reviewer "
@@ -126,6 +134,19 @@ RECORDED_EXCEPTIONS: dict[str, Exception_] = {
             "the reviewer approve its own investigation"
         ),
         function="investigate",
+        max_calls=1,
+    ),
+    "src/node/unix.rs": Exception_(
+        owner="R005 execution-node invocation runtime "
+        "(src/node/unix.rs, architecture/remote-workspace.md, ADR-0072 D5)",
+        reason=(
+            "the execution node is an execution substrate with no approval, policy, "
+            "audit, session, or scheduler authority; the coordinator's ToolBroker "
+            "already authorized the invocation and the node must execute the "
+            "forwarded call against the attached real tool registry without "
+            "re-entering coordinator authority"
+        ),
+        function="execute_tool_call",
         max_calls=1,
     ),
 }
@@ -349,6 +370,60 @@ def _self_test() -> int:
             )
             return 1
         print("  ok: widened recorded exception rejected")
+
+        # Injected violation 4: the execution-node exception. `execute_tool_call`
+        # may hold ONE tool-instance dispatch; the same call in another function
+        # or a second call in the allowed function is a finding.
+        (staged_src / "permission" / "reviewer.rs").unlink()
+        (staged_src / "node").mkdir(parents=True)
+        (staged_src / "node" / "unix.rs").write_text(
+            "async fn execute_tool_call(tool: &Tool, input: Value, ctx: Context) -> Result<String, NodeError> {\n"
+            "    match tool.execute_structured(input, Some(ctx)).await {\n"
+            "        Ok(result) => Ok(result.output),\n"
+            "        Err(error) => Err(error),\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        violations = find_violations(staged_src, staged_root)
+        if violations:
+            print(f"  FAIL: the node exception did not cover its own call: {violations}")
+            return 1
+        print("  ok: node exception covers its single call")
+
+        (staged_src / "node" / "unix.rs").write_text(
+            "async fn execute_tool_call(tool: &Tool, input: Value, ctx: Context) -> Result<String, NodeError> {\n"
+            "    tool.execute_structured(input, Some(ctx)).await\n"
+            "}\n"
+            "async fn widened(tool: &Tool, input: Value, ctx: Context) -> Result<String, NodeError> {\n"
+            "    tool.execute_structured(input, Some(ctx)).await\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        violations = find_violations(staged_src, staged_root)
+        if not any("widened()" in message for message in violations):
+            print(
+                "  FAIL: the node exception widened silently into another function: "
+                f"{violations}"
+            )
+            return 1
+        print("  ok: node exception in another function rejected")
+
+        (staged_src / "node" / "unix.rs").write_text(
+            "async fn execute_tool_call(tool: &Tool, input: Value, ctx: Context) -> Result<String, NodeError> {\n"
+            "    tool.execute_structured(input, Some(ctx)).await\n"
+            "    tool.execute_structured(input, Some(ctx)).await\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        violations = find_violations(staged_src, staged_root)
+        if not any("execute_tool_call()" in message for message in violations):
+            print(
+                "  FAIL: a second call in the node exception's function was accepted: "
+                f"{violations}"
+            )
+            return 1
+        print("  ok: second call in the node exception's function rejected")
 
     # And the unmodified tree must still pass, so the self-test proves the
     # guard rejects rather than being broken.

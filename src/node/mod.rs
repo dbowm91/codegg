@@ -1,8 +1,11 @@
-//! Local execution-node lifecycle and stdio proxy.
+//! Local execution-node listener and stdio proxy.
 //!
-//! R003a deliberately implements lifecycle only. There is no tool invocation
-//! dispatch in this module; the registry is constructed on attach to prove the
-//! host-side factory binding and report its size.
+//! The node owns a private Unix socket, builds the real tool registry for each
+//! attached workspace, and executes coordinator-authorized invocations against
+//! it with bounded output, process-group cancellation, and runtime-only
+//! invocation state. It holds no approval, policy, audit, session, or scheduler
+//! authority; the coordinator's `ToolBroker` remains the authority boundary.
+//! See `architecture/remote-workspace.md`.
 
 use std::path::PathBuf;
 use std::time::Duration;

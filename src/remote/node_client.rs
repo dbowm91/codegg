@@ -60,12 +60,24 @@ impl NodeClientError {
                     RemoteFailureCode::SandboxUnavailable
                 }
                 ErrorClass::RemoteLost => RemoteFailureCode::RemoteNodeLost,
+                ErrorClass::Timeout => RemoteFailureCode::Timeout,
                 ErrorClass::WorkspaceUnavailable
                 | ErrorClass::PathEscape
                 | ErrorClass::Cancelled
                 | ErrorClass::Busy
                 | ErrorClass::PeerRejected
-                | ErrorClass::Internal => RemoteFailureCode::TransportFailure,
+                | ErrorClass::Internal
+                | ErrorClass::AttachmentNotFound
+                | ErrorClass::ToolNotFound
+                | ErrorClass::ToolFailed
+                | ErrorClass::InvocationConflict
+                | ErrorClass::InvocationNotFound
+                | ErrorClass::ArtifactTooLarge
+                | ErrorClass::OutputNotFound
+                | ErrorClass::NotFound
+                | ErrorClass::NotADirectory
+                | ErrorClass::PermissionDenied
+                | ErrorClass::AlreadyExists => RemoteFailureCode::TransportFailure,
             },
             Self::Closed(code) => *code,
             Self::Timeout => RemoteFailureCode::Timeout,

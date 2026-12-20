@@ -383,7 +383,7 @@ reason = "Bounded installation diagnostics only: --version identity probe of the
 [[site]]
 path = "src/node/unix.rs"
 owner = "standalone_compat"
-reason = "Unix-only local execution-node lifecycle owns its private listener, bounded connection threads and detached same-binary auto-start; lifecycle-only, no tool invocation or scheduler job"
+reason = "Unix-only local execution-node listener and invocation runtime own the private socket, bounded connection threads, detached same-binary auto-start, coordinator-authorized tool invocation against the attached registry, process-group cancellation, and bounded output artifacts; no scheduler job and no coordinator authority"
 
 [[site]]
 path = "src/tool_advisor/sequence_qualification.rs"

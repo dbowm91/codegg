@@ -1231,10 +1231,10 @@ scope = "non-checkout"
 disposition = "out-of-contract"
 mediation = "none"
 owner = "LocalExecutionNode"
-locator = "private per-user node directory at the selected Unix socket parent"
-lifetime = "node listener survives proxy disconnects and exits after shutdown or bounded idle timeout"
+locator = "private per-user node directory at the selected Unix socket parent; private 0700 outputs directory beneath it for invocation artifacts"
+lifetime = "node listener survives proxy disconnects and exits after shutdown or bounded idle timeout; invocation state is runtime-only and artifacts expire after the invocation TTL"
 kind = "process"
-note = "R003a lifecycle-only node. Its detached child is the same CodeGG executable, it binds only a private Unix socket, and it constructs but never invokes the real tool registry; the only persistent state is node-local scratch, lock, and socket outside a checkout."
+note = "R005 execution-node runtime. Its detached child is the same CodeGG executable and it binds only a private Unix socket; it executes coordinator-authorized tool invocations against the attached real tool registry with bounded output, runtime-only invocation state, and private 0600 output artifacts under the node outputs directory. Tool writes to an attached workspace are performed by the tool layer, not by this module; the node holds no approval, policy, audit, session, or scheduler authority, and its persistent state is node-local scratch, lock, socket, and expiring artifacts outside every checkout."
 
 [[root]]
 id = "module.config_write"

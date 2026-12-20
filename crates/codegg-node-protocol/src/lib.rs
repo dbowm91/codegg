@@ -8,7 +8,19 @@ use std::io::{self, BufRead, Write};
 
 pub const API_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
-pub const CAPABILITIES: &[&str] = &["lifecycle"];
+pub const CAPABILITIES: &[&str] = &["lifecycle", "invoke", "cancel", "directory"];
+
+pub const MAX_INVOCATION_ID_BYTES: usize = 128;
+pub const MAX_TOOL_NAME_BYTES: usize = 128;
+pub const DEFAULT_INVOKE_TIMEOUT_MS: u64 = 120_000;
+pub const MAX_INVOKE_TIMEOUT_MS: u64 = 3_600_000;
+pub const DEFAULT_MAX_INLINE_OUTPUT_BYTES: usize = 64 * 1024;
+pub const MAX_INLINE_OUTPUT_BYTES: usize = 512 * 1024;
+pub const MAX_ARTIFACT_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_OUTPUT_CHUNK_BYTES: usize = 128 * 1024;
+pub const MAX_DIRECTORY_ENTRIES: usize = 500;
+pub const MAX_DIRECTORY_PATH_BYTES: usize = 4096;
+pub const MAX_DIRECTORY_NAME_BYTES: usize = 255;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -18,6 +30,12 @@ pub enum Method {
     Detach,
     Health,
     Shutdown,
+    Invoke,
+    Cancel,
+    InvokeStatus,
+    FetchOutput,
+    DirectoryList,
+    DirectoryCreate,
 }
 
 impl Method {
@@ -28,6 +46,12 @@ impl Method {
             Self::Detach => "detach",
             Self::Health => "health",
             Self::Shutdown => "shutdown",
+            Self::Invoke => "invoke",
+            Self::Cancel => "cancel",
+            Self::InvokeStatus => "invoke_status",
+            Self::FetchOutput => "fetch_output",
+            Self::DirectoryList => "directory.list",
+            Self::DirectoryCreate => "directory.create",
         }
     }
 }
@@ -49,6 +73,18 @@ pub enum ErrorClass {
     PeerRejected,
     UnsupportedPlatform,
     Internal,
+    AttachmentNotFound,
+    ToolNotFound,
+    ToolFailed,
+    Timeout,
+    InvocationConflict,
+    InvocationNotFound,
+    ArtifactTooLarge,
+    OutputNotFound,
+    NotFound,
+    NotADirectory,
+    PermissionDenied,
+    AlreadyExists,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,6 +123,18 @@ impl ErrorClass {
             Self::PeerRejected => "peer_rejected",
             Self::UnsupportedPlatform => "unsupported_platform",
             Self::Internal => "internal",
+            Self::AttachmentNotFound => "attachment_not_found",
+            Self::ToolNotFound => "tool_not_found",
+            Self::ToolFailed => "tool_failed",
+            Self::Timeout => "timeout",
+            Self::InvocationConflict => "invocation_conflict",
+            Self::InvocationNotFound => "invocation_not_found",
+            Self::ArtifactTooLarge => "artifact_too_large",
+            Self::OutputNotFound => "output_not_found",
+            Self::NotFound => "not_found",
+            Self::NotADirectory => "not_a_directory",
+            Self::PermissionDenied => "permission_denied",
+            Self::AlreadyExists => "already_exists",
         }
     }
 }
@@ -202,6 +250,231 @@ pub struct ShutdownResult {
     pub shutting_down: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvokeParams {
+    pub root: String,
+    pub invocation_id: String,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Value,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_inline_bytes: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InvocationState {
+    Running,
+    Completed,
+    Cancelled,
+}
+
+impl InvocationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputArtifactRef {
+    pub total_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvokeResult {
+    pub invocation_id: String,
+    pub state: InvocationState,
+    #[serde(default)]
+    pub is_error: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_artifact: Option<OutputArtifactRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<NodeError>,
+}
+
+impl InvokeResult {
+    pub fn running(invocation_id: impl Into<String>) -> Self {
+        Self {
+            invocation_id: invocation_id.into(),
+            state: InvocationState::Running,
+            is_error: false,
+            output: None,
+            output_artifact: None,
+            error: None,
+        }
+    }
+
+    pub fn completed(
+        invocation_id: impl Into<String>,
+        output: String,
+        is_error: bool,
+        error: Option<NodeError>,
+    ) -> Self {
+        Self {
+            invocation_id: invocation_id.into(),
+            state: InvocationState::Completed,
+            is_error,
+            output: Some(output),
+            output_artifact: None,
+            error,
+        }
+    }
+
+    pub fn failed(invocation_id: impl Into<String>, error: NodeError) -> Self {
+        Self {
+            invocation_id: invocation_id.into(),
+            state: InvocationState::Completed,
+            is_error: true,
+            output: None,
+            output_artifact: None,
+            error: Some(error),
+        }
+    }
+
+    pub fn completed_artifact(invocation_id: impl Into<String>, total_bytes: usize) -> Self {
+        Self {
+            invocation_id: invocation_id.into(),
+            state: InvocationState::Completed,
+            is_error: false,
+            output: None,
+            output_artifact: Some(OutputArtifactRef { total_bytes }),
+            error: None,
+        }
+    }
+
+    pub fn cancelled(invocation_id: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            invocation_id: invocation_id.into(),
+            state: InvocationState::Cancelled,
+            is_error: true,
+            output: None,
+            output_artifact: None,
+            error: Some(NodeError::new(ErrorClass::Cancelled, message)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InvocationRefParams {
+    pub root: String,
+    pub invocation_id: String,
+}
+
+pub type CancelParams = InvocationRefParams;
+pub type InvokeStatusParams = InvocationRefParams;
+pub type InvokeStatusResult = InvokeResult;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelResult {
+    pub acknowledged: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<InvocationState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchOutputParams {
+    pub root: String,
+    pub invocation_id: String,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchOutputResult {
+    pub invocation_id: String,
+    pub offset: usize,
+    pub total_bytes: usize,
+    pub data: String,
+    #[serde(default)]
+    pub next_offset: Option<usize>,
+    pub eof: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryListParams {
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryListResult {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub entries: Vec<DirectoryEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryCreateParams {
+    pub parent: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryCreateResult {
+    pub entry: DirectoryEntry,
+}
+
+pub fn validate_invocation_id(value: &str) -> Result<(), NodeError> {
+    let valid = !value.is_empty()
+        && value.len() <= MAX_INVOCATION_ID_BYTES
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'));
+    if valid {
+        Ok(())
+    } else {
+        Err(NodeError::new(
+            ErrorClass::InvalidParams,
+            "invocation id must be 1..=128 ASCII letters, digits, '-', '_', '.', or ':'",
+        ))
+    }
+}
+
+pub fn validate_tool_name(value: &str) -> Result<(), NodeError> {
+    let valid = !value.is_empty()
+        && value.len() <= MAX_TOOL_NAME_BYTES
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    if valid {
+        Ok(())
+    } else {
+        Err(NodeError::new(
+            ErrorClass::InvalidParams,
+            "tool name must be 1..=128 ASCII letters, digits, '-', '_', or '.'",
+        ))
+    }
+}
+
 pub fn validate_capabilities(requested: &[String]) -> Result<Vec<String>, NodeError> {
     for capability in requested {
         if !CAPABILITIES.contains(&capability.as_str()) {
@@ -298,6 +571,12 @@ mod tests {
             Method::Detach,
             Method::Health,
             Method::Shutdown,
+            Method::Invoke,
+            Method::Cancel,
+            Method::InvokeStatus,
+            Method::FetchOutput,
+            Method::DirectoryList,
+            Method::DirectoryCreate,
         ] {
             let request = Request {
                 jsonrpc: "2.0".to_owned(),
@@ -339,7 +618,153 @@ mod tests {
     }
     #[test]
     fn capabilities_refuse_unknown_values() {
-        let error = validate_capabilities(&["invoke".to_owned()]).unwrap_err();
+        let error = validate_capabilities(&["teleport".to_owned()]).unwrap_err();
         assert_eq!(error.class, ErrorClass::UnsupportedCapability);
+        assert!(error.message.contains("teleport"));
+    }
+
+    #[test]
+    fn capabilities_advertise_invoke_cancel_and_directory() {
+        for required in ["lifecycle", "invoke", "cancel", "directory"] {
+            assert!(CAPABILITIES.contains(&required), "missing {required}");
+        }
+        let accepted = validate_capabilities(&[
+            "lifecycle".to_owned(),
+            "invoke".to_owned(),
+            "cancel".to_owned(),
+            "directory".to_owned(),
+        ])
+        .expect("known capabilities accepted");
+        assert_eq!(accepted.len(), 4);
+    }
+
+    #[test]
+    fn invoke_wire_uses_camel_case_and_omits_absent_fields() {
+        let params = InvokeParams {
+            root: "/srv/app".to_owned(),
+            invocation_id: "inv-1".to_owned(),
+            tool: "read".to_owned(),
+            arguments: serde_json::json!({"path": "README.md"}),
+            timeout_ms: Some(1500),
+            max_inline_bytes: Some(1024),
+        };
+        let encoded = serde_json::to_value(&params).expect("encode invoke params");
+        assert_eq!(encoded["invocationId"], "inv-1");
+        assert_eq!(encoded["timeoutMs"], 1500);
+        assert_eq!(encoded["maxInlineBytes"], 1024);
+        let decoded: InvokeParams = serde_json::from_value(encoded).expect("decode params");
+        assert_eq!(decoded, params);
+
+        let running = InvokeResult::running("inv-1");
+        let encoded = serde_json::to_value(&running).expect("encode running result");
+        assert_eq!(encoded["state"], "running");
+        assert!(encoded.get("output").is_none());
+        assert!(encoded.get("outputArtifact").is_none());
+        assert!(encoded.get("error").is_none());
+
+        let artifact = InvokeResult::completed_artifact("inv-2", 2048);
+        let encoded = serde_json::to_value(&artifact).expect("encode artifact result");
+        assert_eq!(encoded["state"], "completed");
+        assert_eq!(encoded["outputArtifact"]["totalBytes"], 2048);
+        let decoded: InvokeResult = serde_json::from_value(encoded).expect("decode artifact");
+        assert_eq!(decoded, artifact);
+    }
+
+    #[test]
+    fn cancel_status_fetch_and_directory_types_round_trip() {
+        let cancel: CancelResult = serde_json::from_value(serde_json::json!({
+            "acknowledged": true,
+            "state": "cancelled"
+        }))
+        .expect("decode cancel result");
+        assert!(cancel.acknowledged);
+        assert_eq!(cancel.state, Some(InvocationState::Cancelled));
+        let no_state: CancelResult =
+            serde_json::from_value(serde_json::json!({"acknowledged": false}))
+                .expect("state is optional");
+        assert_eq!(no_state.state, None);
+
+        let fetch = FetchOutputResult {
+            invocation_id: "inv-3".to_owned(),
+            offset: 0,
+            total_bytes: 100,
+            data: "chunk".to_owned(),
+            next_offset: Some(5),
+            eof: false,
+        };
+        let encoded = serde_json::to_value(&fetch).expect("encode fetch result");
+        assert_eq!(encoded["totalBytes"], 100);
+        assert_eq!(encoded["nextOffset"], 5);
+        let decoded: FetchOutputResult = serde_json::from_value(encoded).expect("decode fetch");
+        assert_eq!(decoded, fetch);
+
+        let list = DirectoryListResult {
+            path: "/home/tester".to_owned(),
+            parent: Some("/home".to_owned()),
+            entries: vec![DirectoryEntry {
+                name: "app".to_owned(),
+                path: "/home/tester/app".to_owned(),
+                is_dir: true,
+            }],
+            truncated: false,
+        };
+        let encoded = serde_json::to_value(&list).expect("encode listing");
+        assert_eq!(encoded["entries"][0]["isDir"], true);
+        let decoded: DirectoryListResult = serde_json::from_value(encoded).expect("decode list");
+        assert_eq!(decoded, list);
+
+        let create: DirectoryCreateParams = serde_json::from_value(serde_json::json!({
+            "parent": "/home/tester",
+            "name": "new-project"
+        }))
+        .expect("decode create params");
+        assert_eq!(create.name, "new-project");
+        let params: DirectoryListParams =
+            serde_json::from_value(serde_json::json!({})).expect("path defaults to none");
+        assert_eq!(params.path, None);
+    }
+
+    #[test]
+    fn invocation_and_tool_names_are_bounded_and_restricted() {
+        validate_invocation_id("turn-1:inv_2.3").expect("valid invocation id");
+        assert_eq!(
+            validate_invocation_id("").unwrap_err().class,
+            ErrorClass::InvalidParams
+        );
+        assert_eq!(
+            validate_invocation_id("has space").unwrap_err().class,
+            ErrorClass::InvalidParams
+        );
+        assert_eq!(
+            validate_invocation_id("../escape").unwrap_err().class,
+            ErrorClass::InvalidParams
+        );
+        assert_eq!(
+            validate_invocation_id(&"a".repeat(MAX_INVOCATION_ID_BYTES + 1))
+                .unwrap_err()
+                .class,
+            ErrorClass::InvalidParams
+        );
+        validate_tool_name("apply_patch").expect("valid tool name");
+        assert_eq!(
+            validate_tool_name("bad/tool").unwrap_err().class,
+            ErrorClass::InvalidParams
+        );
+        assert_eq!(
+            validate_tool_name(&"t".repeat(MAX_TOOL_NAME_BYTES + 1))
+                .unwrap_err()
+                .class,
+            ErrorClass::InvalidParams
+        );
+    }
+
+    #[test]
+    fn oversized_outbound_frame_is_refused() {
+        let huge = serde_json::json!({"data": "a".repeat(MAX_FRAME_BYTES)});
+        let mut bytes = Vec::new();
+        assert!(matches!(
+            write_frame(&mut bytes, &huge),
+            Err(FrameError::TooLarge)
+        ));
     }
 }
