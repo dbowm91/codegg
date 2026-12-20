@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20048
+ceiling = 20060
 banked_on = "2026-12-20"
-banked_at = "8b27edeadcec9d9ce26e9727f687d04bcf5e162d"
-reason = "Add K002 VIM profile grammar, motion, operator, visual, register, search and profile-switch tests (22 new tests)"
+banked_at = "2b034dcd3cba3cec92dba3708c9daf27874dde03"
+reason = "K003 Helix and VIM parity fixes add 12 regression tests covering motions, case/indent/visual operators, incremental number edits, sentence ranges and viewport alignment."
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

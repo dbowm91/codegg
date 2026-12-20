@@ -1,6 +1,6 @@
 # TUI Keymap and VIM Parity Milestone 003 — Tandem Helix and VIM Parity Audit
 
-Status: active
+Status: closed (implemented) — closure `plans/closure/tui-keymap-and-vim-parity/003-status.md`; implementation commits `2ed8669e4`, `4afa5d68f`, `2b034dcd3`; live receipt `/Users/davidbowman/projects/screenshots/workorder6/receipts/k003-parity/`
 
 Repository baseline: `11758c2d9` on `feat/auto-20261217-8ab62ae2`
 

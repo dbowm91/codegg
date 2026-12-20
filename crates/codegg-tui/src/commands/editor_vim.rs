@@ -189,9 +189,7 @@ enum VimMotion {
     PageUp,
     LineDown,
     LineUp,
-    PreviousWordEnd {
-        big: bool,
-    },
+    PreviousWordEnd { big: bool },
     Underline,
     LastNonBlank,
     NextSentence,
@@ -1110,9 +1108,7 @@ pub(super) fn increment_number_at_cursor(
     let chosen = tokens
         .iter()
         .copied()
-        .find(|(token_start, token_end)| {
-            cursor_local >= *token_start && cursor_local < *token_end
-        })
+        .find(|(token_start, token_end)| cursor_local >= *token_start && cursor_local < *token_end)
         .or_else(|| {
             tokens
                 .iter()
@@ -1171,11 +1167,7 @@ pub(super) fn increment_number_at_cursor(
     }
     let edit_start = start + token_start;
     let edit_end = start + token_end;
-    let last_len = replacement
-        .chars()
-        .last()
-        .map(char::len_utf8)
-        .unwrap_or(1);
+    let last_len = replacement.chars().last().map(char::len_utf8).unwrap_or(1);
     let cursor_after = edit_start + replacement.len().saturating_sub(last_len);
     let Some(edit) = build_custom_edit(
         &snapshot,
@@ -1219,14 +1211,7 @@ fn apply_char_operator(
             };
         }
         VimOperator::CaseFlip | VimOperator::CaseLower | VimOperator::CaseUpper => {
-            return apply_char_case(
-                state,
-                &snapshot,
-                operator,
-                &ranges,
-                fallback_cursor,
-                window,
-            );
+            return apply_char_case(state, &snapshot, operator, &ranges, fallback_cursor, window);
         }
         _ => {}
     }
@@ -3325,7 +3310,11 @@ fn visual_covered_lines(
     ))
 }
 
-fn apply_visual_line_delete(state: &mut EditorState, vim: &mut VimState, window: usize) -> BufferKey {
+fn apply_visual_line_delete(
+    state: &mut EditorState,
+    vim: &mut VimState,
+    window: usize,
+) -> BufferKey {
     let Some(snapshot) = snapshot_of(state) else {
         vim.clear_visual();
         return BufferKey::Consumed;
@@ -3349,12 +3338,7 @@ fn apply_visual_line_delete(state: &mut EditorState, vim: &mut VimState, window:
     )
 }
 
-fn apply_visual_indent(
-    state: &mut EditorState,
-    vim: &mut VimState,
-    outdent: bool,
-    window: usize,
-) {
+fn apply_visual_indent(state: &mut EditorState, vim: &mut VimState, outdent: bool, window: usize) {
     let Some(snapshot) = snapshot_of(state) else {
         vim.clear_visual();
         return;
@@ -4038,9 +4022,7 @@ fn step_visual(
         VimKey::Char('d') | VimKey::Char('x') => {
             apply_visual_operator(state, vim, VimOperator::Delete, window)
         }
-        VimKey::Char('D') | VimKey::Char('X') => {
-            apply_visual_line_delete(state, vim, window)
-        }
+        VimKey::Char('D') | VimKey::Char('X') => apply_visual_line_delete(state, vim, window),
         VimKey::Char('c') | VimKey::Char('s') | VimKey::Char('C') | VimKey::Char('S') => {
             apply_visual_operator(state, vim, VimOperator::Change, window)
         }

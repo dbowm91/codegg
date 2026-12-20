@@ -12282,11 +12282,19 @@ mod editor_vim {
         let (mut state, _daemon) = vim_writer("one two\nthree\n").await;
         park(&mut state, 9);
         vim_chars(&mut state, "ge");
-        assert_eq!(cursor(&state), 6, "ge lands on the end of the previous word");
+        assert_eq!(
+            cursor(&state),
+            6,
+            "ge lands on the end of the previous word"
+        );
         let (mut state, _daemon) = vim_writer("one two\nthree\n").await;
         park(&mut state, 0);
         vim_chars(&mut state, "2ge");
-        assert_eq!(cursor(&state), 0, "2ge at the start of the buffer stays put");
+        assert_eq!(
+            cursor(&state),
+            0,
+            "2ge at the start of the buffer stays put"
+        );
 
         let (mut state, _daemon) = vim_writer("one two.three four\n").await;
         park(&mut state, 9);
@@ -12338,11 +12346,7 @@ mod editor_vim {
         let (mut state, _daemon) = vim_writer("  one two\n  three\nfour\n").await;
         park(&mut state, 4);
         vim_chars(&mut state, "d2_");
-        assert_eq!(
-            editor_text(&state),
-            "four\n",
-            "d2_ deletes two whole lines"
-        );
+        assert_eq!(editor_text(&state), "four\n", "d2_ deletes two whole lines");
         assert_eq!(cursor(&state), 0);
 
         let (mut state, _daemon) = vim_writer("one two three  \nfour\n").await;
@@ -12387,7 +12391,11 @@ mod editor_vim {
             "one  two\nthree\n",
             "gJ concatenates without adding or trimming spaces"
         );
-        assert_eq!(cursor(&state), 3, "the cursor rests at the end of the first line");
+        assert_eq!(
+            cursor(&state),
+            3,
+            "the cursor rests at the end of the first line"
+        );
 
         let (mut state, _daemon) = vim_writer("one\ntwo\nthree\n").await;
         park(&mut state, 0);
@@ -12581,7 +12589,11 @@ mod editor_vim {
         let (mut state, _daemon) = vim_writer("One two. Three four. Five.\n").await;
         park(&mut state, 0);
         vim_chars(&mut state, "2)");
-        assert_eq!(cursor(&state), 21, "2) skips to the second following sentence");
+        assert_eq!(
+            cursor(&state),
+            21,
+            "2) skips to the second following sentence"
+        );
         park(&mut state, 25);
         vim_chars(&mut state, "2(");
         assert_eq!(cursor(&state), 9, "2( walks back two sentences");
@@ -12924,11 +12936,7 @@ mod editor_vim {
         park(&mut state, 0);
         vim_ctrl(&mut state, 'x');
         assert_eq!(editor_text(&state), "n 9 x\n");
-        assert_eq!(
-            cursor(&state),
-            2,
-            "the cursor follows the shortened number"
-        );
+        assert_eq!(cursor(&state), 2, "the cursor follows the shortened number");
 
         let (mut state, _daemon) = vim_writer("x -3\n").await;
         park(&mut state, 0);
