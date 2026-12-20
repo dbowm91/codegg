@@ -1,6 +1,6 @@
 # TUI Keymap and VIM Parity Milestone 002 — VIM Profile and Global Switch
 
-Status: active
+Status: closed (implemented) — closure `plans/closure/tui-keymap-and-vim-parity/002-status.md`; implementation commits `db18a6cf8`, `83c10b062`, `3ad5d69c1`, `be7bfd887`; live receipt `/Users/davidbowman/projects/screenshots/workorder6/receipts/k002-live/`
 
 Repository baseline: `11758c2d9` on `feat/auto-20261217-8ab62ae2`
 
@@ -189,3 +189,5 @@ scripts/verify.sh quick
 ## Source verification
 
 **2026-12-20** — baseline repository state `11758c2d9` and files cited in §3.
+
+**2026-12-20** — K002 closure review: checked the implemented VIM module, dispatch/state/help wiring, catalog/actions, docs, tests, guards, quick result, and live receipt against commits `db18a6cf8`, `83c10b062`, `3ad5d69c1`, `be7bfd887`; closure `plans/closure/tui-keymap-and-vim-parity/002-status.md`. No push.
