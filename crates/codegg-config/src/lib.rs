@@ -15,8 +15,8 @@ pub use document::{
 };
 pub use editor::{
     find_project_editor_config_from, global_editor_config_path, load_editor_config,
-    parse_editor_config, EditorConfigFile, EditorSettings, KeyBinding, LoadedEditorConfig,
-    MenuConfig,
+    parse_editor_config, EditorConfigFile, EditorSettings, KeyBinding, KeymapFocus,
+    LoadedEditorConfig, MenuConfig, ScopedKeyBinding,
 };
 pub use error::{AppError, ConfigError};
 pub use paths::{

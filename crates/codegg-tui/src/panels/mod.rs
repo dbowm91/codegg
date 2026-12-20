@@ -934,6 +934,9 @@ pub struct PanelCtx<'a> {
     /// Global vim setting, so a panel that lists mode-gated keys (Help)
     /// describes the mode actually in force.
     pub vim_mode: bool,
+    /// The active keymap resolver, so the Help panel reflects the user's
+    /// configured bindings rather than only the shipped static table.
+    pub keymap: Option<&'a crate::editor_keymap::EditorKeymap>,
     /// Project the chat panel is bound to, if any. Resolved by the command
     /// layer from the active tab or the Workspace selection; a panel never
     /// picks a project itself.

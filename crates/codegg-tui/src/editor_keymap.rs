@@ -3,13 +3,14 @@
 //! The format, the layering, the command names and the shipped defaults
 //! are documented in `architecture/tui.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use codegg::config::editor::{EditorConfigFile, KeyBinding, MenuConfig};
+use codegg::config::editor::{EditorConfigFile, KeymapFocus, ScopedKeyBinding};
 
-use crate::editor::{EditorCommandName, EditorPrefix};
+use crate::editor::{EditorCommand, EditorCommandName, EditorPrefix, HelixVerb};
+use crate::input::{ActionKey, InputAction};
 
 /// How deep a minor mode may nest.
 pub const MAX_MENU_DEPTH: usize = 4;
@@ -171,6 +172,54 @@ impl KeyPattern {
         out
     }
 
+    /// The `(modifiers, code)` tuples a binding map stores this key under.
+    pub fn event_spellings(self) -> Vec<(KeyModifiers, KeyCode)> {
+        let mut base = KeyModifiers::NONE;
+        if self.modifiers.control {
+            base |= KeyModifiers::CONTROL;
+        }
+        if self.modifiers.alt {
+            base |= KeyModifiers::ALT;
+        }
+        let mut out = Vec::new();
+        match (self.glyph, self.named) {
+            (Some(glyph), None) => {
+                if glyph.is_ascii_uppercase() {
+                    out.push((base, KeyCode::Char(glyph)));
+                    out.push((base | KeyModifiers::SHIFT, KeyCode::Char(glyph)));
+                    out.push((
+                        base | KeyModifiers::SHIFT,
+                        KeyCode::Char(glyph.to_ascii_lowercase()),
+                    ));
+                } else {
+                    out.push((base, KeyCode::Char(glyph)));
+                }
+            }
+            (None, Some(named)) => {
+                let code = match named {
+                    NamedKey::Space => KeyCode::Char(' '),
+                    NamedKey::Esc => KeyCode::Esc,
+                    NamedKey::Ret => KeyCode::Enter,
+                    NamedKey::Tab => KeyCode::Tab,
+                    NamedKey::Backspace => KeyCode::Backspace,
+                    NamedKey::Del => KeyCode::Delete,
+                    NamedKey::Ins => KeyCode::Insert,
+                    NamedKey::Left => KeyCode::Left,
+                    NamedKey::Right => KeyCode::Right,
+                    NamedKey::Up => KeyCode::Up,
+                    NamedKey::Down => KeyCode::Down,
+                    NamedKey::Home => KeyCode::Home,
+                    NamedKey::End => KeyCode::End,
+                    NamedKey::PageUp => KeyCode::PageUp,
+                    NamedKey::PageDown => KeyCode::PageDown,
+                };
+                out.push((base, code));
+            }
+            _ => {}
+        }
+        out
+    }
+
     pub fn matches(self, key: KeyEvent) -> bool {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -242,16 +291,348 @@ impl MenuPath {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuAction {
     Command(EditorCommandName),
+    KeyAction(EditorKeyAction),
     Menu(MenuPath),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuEntry {
     pub key: KeyPattern,
     pub action: MenuAction,
+}
+
+/// A stable action name a scoped keymap entry can bind.
+///
+/// The vocabulary is the editor's own names (`EditorCommandName`), the Helix
+/// motion / verb / mode verbs this editor implements, and the global
+/// [`ActionKey`] names for actions the editor delegates to the App.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorKeyAction {
+    Command(EditorCommandName),
+    Motion(EditorCommand),
+    Insert(EditorCommand),
+    OpenLine(EditorCommand),
+    Verb(HelixVerb),
+    Delete,
+    Change,
+    Yank,
+    PasteAfter,
+    PasteBefore,
+    PasteReplace,
+    Undo,
+    Redo,
+    Search,
+    SearchBackward,
+    CommandLine,
+    Save,
+    Resync,
+    RepeatInsert,
+    FormatPreview,
+    ExpandSyntaxSelection,
+    ShrinkSyntaxSelection,
+    InlineApprove,
+    InlineDiscard,
+    Global(ActionKey),
+}
+
+impl EditorKeyAction {
+    pub fn parse(name: &str) -> Option<Self> {
+        if let Some(command) = EditorCommandName::from_config_name(name) {
+            return Some(Self::Command(command));
+        }
+        let motion = match name {
+            "move_char_left" => EditorCommand::MoveLeft,
+            "move_char_right" => EditorCommand::MoveRight,
+            "move_char_up" => EditorCommand::MoveUp,
+            "move_char_down" => EditorCommand::MoveDown,
+            "move_next_word_start" | "move_word_forward" => EditorCommand::WordForward,
+            "move_prev_word_start" | "move_word_backward" => EditorCommand::WordBackward,
+            "move_next_word_end" | "move_word_end" => EditorCommand::WordEnd,
+            "move_next_long_word_start" | "move_long_word_forward" => {
+                EditorCommand::LongWordForward
+            }
+            "move_prev_long_word_start" | "move_long_word_backward" => {
+                EditorCommand::LongWordBackward
+            }
+            "move_next_long_word_end" | "move_long_word_end" => EditorCommand::LongWordEnd,
+            "goto_line_start" => EditorCommand::LineStart,
+            "goto_line_end" => EditorCommand::LineEnd,
+            "goto_file_start" => EditorCommand::BufferStart,
+            "goto_file_end" => EditorCommand::BufferEnd,
+            "goto_first_nonwhitespace" => EditorCommand::FirstNonWhitespace,
+            "page_up" => EditorCommand::PageUp,
+            "page_down" => EditorCommand::PageDown,
+            "half_page_up" => EditorCommand::HalfPageUp,
+            "half_page_down" => EditorCommand::HalfPageDown,
+            _ => return Self::parse_verb_or_global(name),
+        };
+        Some(Self::Motion(motion))
+    }
+
+    fn parse_verb_or_global(name: &str) -> Option<Self> {
+        let action = match name {
+            "insert_mode" => Self::Insert(EditorCommand::InsertBefore),
+            "append_mode" => Self::Insert(EditorCommand::InsertAfter),
+            "insert_at_line_start" => Self::Insert(EditorCommand::InsertLineStart),
+            "insert_at_line_end" => Self::Insert(EditorCommand::InsertLineEnd),
+            "open_below" => Self::OpenLine(EditorCommand::OpenLineBelow),
+            "open_above" => Self::OpenLine(EditorCommand::OpenLineAbove),
+            "select_char" | "select_mode" => Self::Verb(HelixVerb::SelectChar),
+            "select_line" => Self::Verb(HelixVerb::SelectLine),
+            "select_all" => Self::Verb(HelixVerb::SelectAll),
+            "collapse_selection" => Self::Verb(HelixVerb::CollapseSelection),
+            "flip_selections" => Self::Verb(HelixVerb::FlipSelections),
+            "ensure_selections_forward" => Self::Verb(HelixVerb::EnsureSelectionsForward),
+            "keep_primary_selection" => Self::Verb(HelixVerb::KeepPrimarySelection),
+            "remove_primary_selection" => Self::Verb(HelixVerb::RemovePrimarySelection),
+            "extend_to_line_bounds" => Self::Verb(HelixVerb::ExtendToLineBounds),
+            "shrink_to_line_bounds" => Self::Verb(HelixVerb::ShrinkToLineBounds),
+            "trim_selections" => Self::Verb(HelixVerb::TrimSelections),
+            "split_selection_on_newlines" => Self::Verb(HelixVerb::SplitSelectionOnNewlines),
+            "merge_selections" => Self::Verb(HelixVerb::MergeSelections),
+            "merge_consecutive_selections" => Self::Verb(HelixVerb::MergeConsecutiveSelections),
+            "join_lines" => Self::Verb(HelixVerb::JoinLines {
+                select_space: false,
+            }),
+            "join_lines_select_space" => Self::Verb(HelixVerb::JoinLines { select_space: true }),
+            "indent" => Self::Verb(HelixVerb::IndentSelection { outdent: false }),
+            "outdent" => Self::Verb(HelixVerb::IndentSelection { outdent: true }),
+            "align_selections" => Self::Verb(HelixVerb::AlignSelections),
+            "toggle_comments" | "toggle_line_comments" => {
+                Self::Verb(HelixVerb::ToggleComments { block: false })
+            }
+            "toggle_block_comments" => Self::Verb(HelixVerb::ToggleComments { block: true }),
+            "rotate_selections_forward" => {
+                Self::Verb(HelixVerb::RotateSelections { member_delta: 1 })
+            }
+            "rotate_selections_backward" => {
+                Self::Verb(HelixVerb::RotateSelections { member_delta: -1 })
+            }
+            "rotate_selection_contents_forward" => {
+                Self::Verb(HelixVerb::RotateSelectionContents { member_delta: 1 })
+            }
+            "rotate_selection_contents_backward" => {
+                Self::Verb(HelixVerb::RotateSelectionContents { member_delta: -1 })
+            }
+            "copy_selection_on_next_line" => {
+                Self::Verb(HelixVerb::CopySelectionOnLine { line_delta: 1 })
+            }
+            "copy_selection_on_prev_line" => {
+                Self::Verb(HelixVerb::CopySelectionOnLine { line_delta: -1 })
+            }
+            "delete_selection" | "delete" => Self::Delete,
+            "change_selection" | "change" => Self::Change,
+            "yank" | "yank_selection" => Self::Yank,
+            "paste_after" => Self::PasteAfter,
+            "paste_before" => Self::PasteBefore,
+            "replace_with_yanked" => Self::PasteReplace,
+            "undo" => Self::Undo,
+            "redo" => Self::Redo,
+            "search" => Self::Search,
+            "search_backward" => Self::SearchBackward,
+            "command_line" | "command_mode" => Self::CommandLine,
+            "save" => Self::Save,
+            "resync" => Self::Resync,
+            "repeat_insert" | "repeat_last_insert" => Self::RepeatInsert,
+            "format_preview" | "format" => Self::FormatPreview,
+            "expand_selection" | "expand_syntax_selection" => Self::ExpandSyntaxSelection,
+            "shrink_selection" | "shrink_syntax_selection" => Self::ShrinkSyntaxSelection,
+            "inline_approve" => Self::InlineApprove,
+            "inline_discard" => Self::InlineDiscard,
+            _ => return Self::parse_global(name),
+        };
+        Some(action)
+    }
+
+    fn parse_global(name: &str) -> Option<Self> {
+        let encoded = serde_json::to_string(name).ok()?;
+        serde_json::from_str::<ActionKey>(&encoded)
+            .ok()
+            .map(Self::Global)
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Command(command) => command.config_name(),
+            Self::Motion(command) => match command {
+                EditorCommand::MoveLeft => "move_char_left",
+                EditorCommand::MoveRight => "move_char_right",
+                EditorCommand::MoveUp => "move_char_up",
+                EditorCommand::MoveDown => "move_char_down",
+                EditorCommand::WordForward => "move_next_word_start",
+                EditorCommand::WordBackward => "move_prev_word_start",
+                EditorCommand::WordEnd => "move_next_word_end",
+                EditorCommand::LongWordForward => "move_next_long_word_start",
+                EditorCommand::LongWordBackward => "move_prev_long_word_start",
+                EditorCommand::LongWordEnd => "move_next_long_word_end",
+                EditorCommand::LineStart => "goto_line_start",
+                EditorCommand::LineEnd => "goto_line_end",
+                EditorCommand::BufferStart => "goto_file_start",
+                EditorCommand::BufferEnd => "goto_file_end",
+                EditorCommand::FirstNonWhitespace => "goto_first_nonwhitespace",
+                EditorCommand::PageUp => "page_up",
+                EditorCommand::PageDown => "page_down",
+                EditorCommand::HalfPageUp => "half_page_up",
+                EditorCommand::HalfPageDown => "half_page_down",
+                _ => "motion",
+            },
+            Self::Insert(_) => "insert_mode",
+            Self::OpenLine(_) => "open_line",
+            Self::Verb(_) => "selection_verb",
+            Self::Delete => "delete_selection",
+            Self::Change => "change_selection",
+            Self::Yank => "yank",
+            Self::PasteAfter => "paste_after",
+            Self::PasteBefore => "paste_before",
+            Self::PasteReplace => "replace_with_yanked",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Search => "search",
+            Self::SearchBackward => "search_backward",
+            Self::CommandLine => "command_line",
+            Self::Save => "save",
+            Self::Resync => "resync",
+            Self::RepeatInsert => "repeat_insert",
+            Self::FormatPreview => "format_preview",
+            Self::ExpandSyntaxSelection => "expand_selection",
+            Self::ShrinkSyntaxSelection => "shrink_selection",
+            Self::InlineApprove => "inline_approve",
+            Self::InlineDiscard => "inline_discard",
+            Self::Global(action) => action.label(),
+        }
+    }
+}
+
+/// A key sequence waiting to be completed by the configured editor keymap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeymapPath {
+    keys: [KeyPattern; MAX_MENU_DEPTH],
+    len: u8,
+}
+
+impl KeymapPath {
+    pub fn root() -> Self {
+        Self::default()
+    }
+
+    pub fn child(self, key: KeyPattern) -> Option<Self> {
+        if self.len as usize >= MAX_MENU_DEPTH {
+            return None;
+        }
+        let mut next = self;
+        next.keys[next.len as usize] = key;
+        next.len += 1;
+        Some(next)
+    }
+
+    pub fn is_root(self) -> bool {
+        self.len == 0
+    }
+
+    pub fn keys(&self) -> &[KeyPattern] {
+        &self.keys[..self.len as usize]
+    }
+
+    pub fn label(self) -> String {
+        self.keys()
+            .iter()
+            .map(|key| key.label())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// One node of the configured key-sequence tree.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BindingNode {
+    children: Vec<(KeyPattern, BindingNode)>,
+    action: Option<EditorKeyAction>,
+}
+
+/// How one key resolves against the configured editor keymap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyLookup {
+    Action(EditorKeyAction),
+    Pending(KeymapPath),
+}
+
+impl BindingNode {
+    fn child_for_event(&self, key: KeyEvent) -> Option<(KeyPattern, &BindingNode)> {
+        self.children
+            .iter()
+            .find(|(pattern, _)| pattern.matches(key))
+            .map(|(pattern, node)| (*pattern, node))
+    }
+
+    fn child_for_pattern(&self, key: KeyPattern) -> Option<&BindingNode> {
+        self.children
+            .iter()
+            .find(|(pattern, _)| pattern.label() == key.label())
+            .map(|(_, node)| node)
+    }
+
+    fn lookup(&self, path: &KeymapPath, key: KeyEvent) -> Option<KeyLookup> {
+        let mut node = self;
+        for pattern in path.keys() {
+            node = node.child_for_pattern(*pattern)?;
+        }
+        let (pattern, child) = node.child_for_event(key)?;
+        if let Some(action) = &child.action {
+            return Some(KeyLookup::Action(action.clone()));
+        }
+        if child.children.is_empty() {
+            return None;
+        }
+        path.child(pattern).map(KeyLookup::Pending)
+    }
+
+    fn insert(&mut self, keys: &[KeyPattern], action: EditorKeyAction) -> Result<(), String> {
+        let Some((head, rest)) = keys.split_first() else {
+            return Err("empty key sequence".into());
+        };
+        let label = head.label();
+        let existing = self
+            .children
+            .iter()
+            .position(|(pattern, _)| pattern.label() == label);
+        if rest.is_empty() {
+            if let Some(index) = existing {
+                if !self.children[index].1.children.is_empty() {
+                    return Err(format!(
+                        "`{label}` is already the prefix of a longer key sequence"
+                    ));
+                }
+                self.children[index].1.action = Some(action);
+                return Ok(());
+            }
+            self.children.push((
+                *head,
+                BindingNode {
+                    children: Vec::new(),
+                    action: Some(action),
+                },
+            ));
+            self.children.sort_by_key(|(pattern, _)| pattern.label());
+            return Ok(());
+        }
+        if let Some(index) = existing {
+            let child = &mut self.children[index].1;
+            if child.action.is_some() {
+                return Err(format!(
+                    "`{label}` is already bound and cannot also be a prefix"
+                ));
+            }
+            return child.insert(rest, action);
+        }
+        let mut child = BindingNode::default();
+        child.insert(rest, action)?;
+        self.children.push((*head, child));
+        self.children.sort_by_key(|(pattern, _)| pattern.label());
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -278,7 +659,29 @@ pub struct EditorMenuView {
 pub struct EditorKeymap {
     menus: BTreeMap<String, MinorMode>,
     completion_popup: Option<bool>,
+    editor_normal_root: BindingNode,
+    editor_normal_bindings: Vec<(Vec<KeyPattern>, EditorKeyAction)>,
+    global_bindings: Vec<(KeyPattern, ActionKey)>,
+    composer_bindings: Vec<(KeyPattern, ActionKey)>,
+    panel_bindings: Vec<(KeyPattern, ActionKey)>,
     pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppScope {
+    Global,
+    Composer,
+    Panel,
+}
+
+impl AppScope {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Composer => "composer",
+            Self::Panel => "panel",
+        }
+    }
 }
 
 impl EditorPrefix {
@@ -358,78 +761,281 @@ impl EditorKeymap {
         if let Some(flag) = config.editor.completion_popup {
             self.completion_popup = Some(flag);
         }
-        let Some(mode) = config.keys.get("normal") else {
-            return;
-        };
-        for (key_text, binding) in &mode.entries {
-            let Some(key) = KeyPattern::parse(key_text) else {
-                self.problems
-                    .push(format!("`{key_text}` is not a key this editor can press"));
-                continue;
-            };
-            match binding {
-                KeyBinding::Command(name) => self.problems.push(format!(
-                    "`{key_text}` binds `{name}`, and the editor's own Normal-mode \
-                     chords are not configurable yet"
+        for binding in config.flatten_legacy_modes() {
+            match binding.mode.as_str() {
+                "normal" => self.apply_editor_binding(&binding),
+                "insert" | "select" => self.problems.push(format!(
+                    "`keys.{}` is not a mode the editor can configure yet",
+                    binding.mode
                 )),
-                KeyBinding::Menu(sub) => {
-                    if key.label() != "space" {
-                        self.problems.push(format!(
-                            "`{key_text}` opens a menu, and only the space menu is \
-                             reachable today"
-                        ));
-                        continue;
-                    }
-                    self.fill_menu(MenuPath::root(), sub);
-                }
+                _ => {}
             }
+        }
+        for binding in config.flatten_focus(KeymapFocus::Editor) {
+            match binding.mode.as_str() {
+                "normal" => self.apply_editor_binding(&binding),
+                other => self.problems.push(format!(
+                    "`keys.editor.{other}` is not a mode the editor can configure yet"
+                )),
+            }
+        }
+        for binding in config.flatten_focus(KeymapFocus::Global) {
+            self.apply_app_binding(&binding, AppScope::Global);
+        }
+        for binding in config.flatten_focus(KeymapFocus::Composer) {
+            self.apply_app_binding(&binding, AppScope::Composer);
+        }
+        for binding in config.flatten_focus(KeymapFocus::Panel) {
+            self.apply_app_binding(&binding, AppScope::Panel);
         }
     }
 
-    fn fill_menu(&mut self, path: MenuPath, menu: &MenuConfig) {
-        let mut resolved: Vec<(KeyPattern, MenuAction)> = Vec::new();
-        for (key_text, binding) in &menu.entries {
-            let Some(key) = KeyPattern::parse(key_text) else {
+    fn apply_editor_binding(&mut self, binding: &ScopedKeyBinding) {
+        let mut keys = Vec::new();
+        for text in &binding.keys {
+            let Some(key) = KeyPattern::parse(text) else {
                 self.problems
-                    .push(format!("`{key_text}` is not a key this editor can press"));
-                continue;
+                    .push(format!("`{text}` is not a key this editor can press"));
+                return;
             };
-            match binding {
-                KeyBinding::Command(name) => match EditorCommandName::from_config_name(name) {
-                    Some(command) => resolved.push((key, MenuAction::Command(command))),
-                    None => self
-                        .problems
-                        .push(format!("`{name}` is not a command this editor knows")),
-                },
-                KeyBinding::Menu(sub) => {
-                    let Some(child) = path.child(key) else {
-                        self.problems.push(format!(
-                            "`{}` nests deeper than the editor allows",
-                            path.label()
-                        ));
-                        continue;
-                    };
-                    self.fill_menu(child, sub);
-                    resolved.push((key, MenuAction::Menu(child)));
+            keys.push(key);
+        }
+        if keys.len() > MAX_MENU_DEPTH {
+            self.problems.push(format!(
+                "`{}` nests deeper than the editor allows",
+                keys.iter()
+                    .map(|key| key.label())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+            return;
+        }
+        let Some(action) = EditorKeyAction::parse(&binding.action) else {
+            self.problems.push(format!(
+                "`{}` is not an action this editor knows",
+                binding.action
+            ));
+            return;
+        };
+        if keys.len() == 1 && keys[0].label() == "space" {
+            self.problems.push(
+                "`space` opens the editor's minor-mode menu and cannot be bound to a single action"
+                    .into(),
+            );
+            return;
+        }
+        if keys[0].label() == "space" {
+            if let Err(problem) = self.insert_space_action(&keys, action) {
+                self.problems.push(problem);
+            }
+            return;
+        }
+        match self.editor_normal_root.insert(&keys, action.clone()) {
+            Ok(()) => {
+                if let Some(slot) = self
+                    .editor_normal_bindings
+                    .iter_mut()
+                    .find(|(existing, _)| {
+                        existing.len() == keys.len()
+                            && existing
+                                .iter()
+                                .zip(keys.iter())
+                                .all(|(left, right)| left.label() == right.label())
+                    })
+                {
+                    slot.1 = action;
+                } else {
+                    self.editor_normal_bindings.push((keys, action));
                 }
             }
+            Err(problem) => self.problems.push(problem),
         }
+    }
+
+    fn insert_space_action(
+        &mut self,
+        keys: &[KeyPattern],
+        action: EditorKeyAction,
+    ) -> Result<(), String> {
+        let leaf_key = *keys
+            .last()
+            .ok_or_else(|| "empty key sequence".to_string())?;
+        let parent_keys = &keys[1..keys.len() - 1];
+        let mut path = MenuPath::root();
+        for key in parent_keys {
+            let child = path
+                .child(*key)
+                .ok_or_else(|| format!("`{}` nests deeper than the editor allows", path.label()))?;
+            self.set_menu_entry(path, *key, MenuAction::Menu(child));
+            path = child;
+        }
+        let menu_action = match action {
+            EditorKeyAction::Command(command) => MenuAction::Command(command),
+            other => MenuAction::KeyAction(other),
+        };
+        self.set_menu_entry(path, leaf_key, menu_action);
+        Ok(())
+    }
+
+    fn set_menu_entry(&mut self, path: MenuPath, key: KeyPattern, action: MenuAction) {
         let id = path.id();
         let mode = self.menus.entry(id.clone()).or_insert_with(|| MinorMode {
             id,
             entries: Vec::new(),
         });
-        for (key, action) in resolved {
-            match mode
-                .entries
-                .iter_mut()
-                .find(|entry| entry.key.label() == key.label())
-            {
-                Some(entry) => entry.action = action,
-                None => {
-                    mode.entries.push(MenuEntry { key, action });
-                    mode.entries.sort_by_key(|entry| entry.key.label());
-                }
+        match mode
+            .entries
+            .iter_mut()
+            .find(|entry| entry.key.label() == key.label())
+        {
+            Some(entry) => entry.action = action,
+            None => {
+                mode.entries.push(MenuEntry { key, action });
+                mode.entries.sort_by_key(|entry| entry.key.label());
+            }
+        }
+    }
+
+    fn apply_app_binding(&mut self, binding: &ScopedKeyBinding, scope: AppScope) {
+        let focus = scope.name();
+        let supported_mode = match scope {
+            AppScope::Global | AppScope::Composer => {
+                matches!(binding.mode.as_str(), "normal" | "insert")
+            }
+            AppScope::Panel => binding.mode == "normal",
+        };
+        if !supported_mode {
+            self.problems.push(format!(
+                "`keys.{focus}.{}` is not a mode the {focus} scope supports",
+                binding.mode
+            ));
+            return;
+        }
+        if binding.keys.len() != 1 {
+            self.problems.push(format!(
+                "`{}` in the {focus} scope is a multi-key sequence, which the {focus} scope does not support yet",
+                binding.keys.join(" ")
+            ));
+            return;
+        }
+        let Some(pattern) = KeyPattern::parse(&binding.keys[0]) else {
+            self.problems.push(format!(
+                "`{}` is not a key this editor can press",
+                binding.keys[0]
+            ));
+            return;
+        };
+        let encoded = serde_json::to_string(&binding.action).unwrap_or_default();
+        let Some(action) = serde_json::from_str::<ActionKey>(&encoded).ok() else {
+            self.problems
+                .push(format!("`{}` is not a global action", binding.action));
+            return;
+        };
+        let list = match scope {
+            AppScope::Global => &mut self.global_bindings,
+            AppScope::Composer => &mut self.composer_bindings,
+            AppScope::Panel => &mut self.panel_bindings,
+        };
+        if let Some(slot) = list
+            .iter_mut()
+            .find(|(existing, _)| existing.label() == pattern.label())
+        {
+            slot.1 = action;
+        } else {
+            list.push((pattern, action));
+        }
+    }
+
+    /// Look one key up in the configured editor Normal-mode tree.
+    ///
+    /// `None` for `path` starts from the root; `Some(path)` continues a
+    /// sequence already waiting for its next key.
+    pub fn editor_normal_lookup(
+        &self,
+        path: Option<KeymapPath>,
+        key: KeyEvent,
+    ) -> Option<KeyLookup> {
+        let path = path.unwrap_or_else(KeymapPath::root);
+        self.editor_normal_root.lookup(&path, key)
+    }
+
+    pub fn editor_normal_bindings(&self) -> &[(Vec<KeyPattern>, EditorKeyAction)] {
+        &self.editor_normal_bindings
+    }
+
+    pub fn global_action_for(&self, key: KeyEvent) -> Option<ActionKey> {
+        self.global_bindings
+            .iter()
+            .find(|(pattern, _)| pattern.matches(key))
+            .map(|(_, action)| *action)
+    }
+
+    pub fn global_bindings(&self) -> &[(KeyPattern, ActionKey)] {
+        &self.global_bindings
+    }
+
+    pub fn composer_bindings(&self) -> &[(KeyPattern, ActionKey)] {
+        &self.composer_bindings
+    }
+
+    pub fn panel_bindings(&self) -> &[(KeyPattern, ActionKey)] {
+        &self.panel_bindings
+    }
+
+    /// The configured bindings as `(key, action, scope)` rows for help.
+    pub fn help_rows(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for (keys, action) in &self.editor_normal_bindings {
+            let key = keys
+                .iter()
+                .map(|key| key.label())
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push((key, action.label().to_string(), "editor normal".to_string()));
+        }
+        for (pattern, action) in &self.global_bindings {
+            out.push((
+                pattern.label(),
+                action.label().to_string(),
+                "global".to_string(),
+            ));
+        }
+        for (pattern, action) in &self.composer_bindings {
+            out.push((
+                pattern.label(),
+                action.label().to_string(),
+                "composer".to_string(),
+            ));
+        }
+        for (pattern, action) in &self.panel_bindings {
+            out.push((
+                pattern.label(),
+                action.label().to_string(),
+                "panel".to_string(),
+            ));
+        }
+        out
+    }
+
+    pub fn apply_global(&self, map: &mut HashMap<(KeyModifiers, KeyCode), InputAction>) {
+        Self::apply_action_bindings(&self.global_bindings, map);
+    }
+
+    pub fn apply_composer(&self, map: &mut HashMap<(KeyModifiers, KeyCode), InputAction>) {
+        Self::apply_action_bindings(&self.composer_bindings, map);
+    }
+
+    pub fn apply_panel(&self, map: &mut HashMap<(KeyModifiers, KeyCode), InputAction>) {
+        Self::apply_action_bindings(&self.panel_bindings, map);
+    }
+
+    fn apply_action_bindings(
+        list: &[(KeyPattern, ActionKey)],
+        map: &mut HashMap<(KeyModifiers, KeyCode), InputAction>,
+    ) {
+        for (pattern, action) in list {
+            for spelling in pattern.event_spellings() {
+                map.insert(spelling, action.to_input_action());
             }
         }
     }
@@ -470,8 +1076,9 @@ impl EditorKeymap {
             for entry in &mode.entries {
                 let key = entry.key.label();
                 let is_menu = matches!(entry.action, MenuAction::Menu(_));
-                let label = match entry.action {
+                let label = match &entry.action {
                     MenuAction::Command(command) => command.help().to_string(),
+                    MenuAction::KeyAction(action) => action.label().to_string(),
                     MenuAction::Menu(_) => format!("the {key} menu"),
                 };
                 match entries.iter_mut().find(|slot| slot.key == key) {
@@ -518,7 +1125,7 @@ mod tests {
         assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
         let menu = keymap.menu(&space_q().id()).expect("the q menu");
         assert_eq!(menu.entries.len(), 1);
-        let entry = menu.entries[0];
+        let entry = &menu.entries[0];
         assert_eq!(entry.key.label(), "a");
         assert_eq!(
             entry.action,
@@ -570,27 +1177,129 @@ mod tests {
         );
     }
 
+    fn plain_char(ch: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
+    }
+
     #[test]
-    fn a_menu_that_is_not_the_space_menu_is_reported() {
+    fn a_configured_sequence_can_be_rooted_at_any_key() {
         let config =
             parse_editor_config("[keys.normal.x]\na = \"llm_insert\"\n").expect("readable");
         let mut keymap = EditorKeymap::defaults();
         keymap.apply(&config);
-        assert!(keymap
-            .problems
-            .iter()
-            .any(|problem| problem.contains("only the space menu")));
+        assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+        let Some(KeyLookup::Pending(path)) = keymap.editor_normal_lookup(None, plain_char('x'))
+        else {
+            panic!("x opens the configured sequence");
+        };
+        assert_eq!(
+            keymap.editor_normal_lookup(Some(path), plain_char('a')),
+            Some(KeyLookup::Action(EditorKeyAction::Command(
+                EditorCommandName::LlmInsert
+            )))
+        );
     }
 
     #[test]
-    fn the_editors_own_normal_chords_are_reported_as_not_configurable() {
+    fn a_direct_normal_chord_binds_a_configurable_action() {
         let config = parse_editor_config("[keys.normal]\nx = \"llm_insert\"\n").expect("readable");
         let mut keymap = EditorKeymap::defaults();
         keymap.apply(&config);
+        assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+        assert_eq!(
+            keymap.editor_normal_lookup(None, plain_char('x')),
+            Some(KeyLookup::Action(EditorKeyAction::Command(
+                EditorCommandName::LlmInsert
+            )))
+        );
+    }
+
+    #[test]
+    fn canonical_scoped_bindings_override_the_legacy_alias() {
+        let config = parse_editor_config(
+            "[keys.normal]\nx = \"llm_insert\"\n[keys.editor.normal]\nx = \"select_line\"\n",
+        )
+        .expect("readable");
+        let mut keymap = EditorKeymap::defaults();
+        keymap.apply(&config);
+        assert_eq!(
+            keymap.editor_normal_lookup(None, plain_char('x')),
+            Some(KeyLookup::Action(EditorKeyAction::Verb(
+                HelixVerb::SelectLine
+            )))
+        );
+    }
+
+    #[test]
+    fn a_key_cannot_be_both_an_action_and_a_prefix() {
+        let config = parse_editor_config(
+            "[keys.normal]\nx = \"select_line\"\n[keys.editor.normal.x]\na = \"llm_insert\"\n",
+        )
+        .expect("readable");
+        let mut keymap = EditorKeymap::defaults();
+        keymap.apply(&config);
+        assert!(
+            keymap
+                .problems
+                .iter()
+                .any(|problem| problem.contains("already bound")),
+            "{:?}",
+            keymap.problems
+        );
+        assert_eq!(
+            keymap.editor_normal_lookup(None, plain_char('x')),
+            Some(KeyLookup::Action(EditorKeyAction::Verb(
+                HelixVerb::SelectLine
+            )))
+        );
+    }
+
+    #[test]
+    fn unknown_actions_and_unsupported_scopes_are_reported() {
+        let config = parse_editor_config(
+            "[keys.editor.normal]\nx = \"not_an_action\"\n[keys.global.select]\n\"C-x\" = \"help\"\n[keys.global.normal.g]\nx = \"help\"\n",
+        )
+        .expect("readable");
+        let mut keymap = EditorKeymap::defaults();
+        keymap.apply(&config);
+        assert!(keymap.problems.iter().any(|p| p.contains("not_an_action")));
+        assert!(keymap.problems.iter().any(|p| p.contains("global.select")));
         assert!(keymap
             .problems
             .iter()
-            .any(|problem| problem.contains("not configurable yet")));
+            .any(|p| p.contains("multi-key sequence")));
+    }
+
+    #[test]
+    fn global_composer_and_panel_bindings_layer_over_the_static_maps() {
+        let config = parse_editor_config(
+            "[keys.global.normal]\n\"C-t\" = \"help\"\n[keys.composer.normal]\nx = \"cancel\"\n[keys.panel.normal]\nj = \"quit\"\n",
+        )
+        .expect("readable");
+        let mut keymap = EditorKeymap::defaults();
+        keymap.apply(&config);
+        assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+        assert_eq!(
+            keymap.global_action_for(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+            Some(ActionKey::Help)
+        );
+        let mut base = HashMap::new();
+        keymap.apply_global(&mut base);
+        keymap.apply_composer(&mut base);
+        assert_eq!(
+            base.get(&(KeyModifiers::CONTROL, KeyCode::Char('t'))),
+            Some(&InputAction::Help)
+        );
+        assert_eq!(
+            base.get(&(KeyModifiers::NONE, KeyCode::Char('x'))),
+            Some(&InputAction::Cancel)
+        );
+        let mut panel = HashMap::new();
+        keymap.apply_panel(&mut panel);
+        assert_eq!(
+            panel.get(&(KeyModifiers::NONE, KeyCode::Char('j'))),
+            Some(&InputAction::Quit)
+        );
     }
 
     #[test]

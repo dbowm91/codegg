@@ -77,11 +77,15 @@ impl SidePanel for HelpPanel {
         // the common path does no allocation at all.
         if ctx.vim_mode != self.vim_mode || self.dialog.rows_len() == 0 {
             self.vim_mode = ctx.vim_mode;
-            self.dialog = HelpDialog::new_with_mode(
+            let dialog = HelpDialog::new_with_mode(
                 std::sync::Arc::clone(&ctx.theme),
                 self.vim_mode,
                 InputMode::Normal,
             );
+            self.dialog = match ctx.keymap {
+                Some(keymap) => dialog.with_keymap(keymap),
+                None => dialog,
+            };
         }
         // The panel's edge is the shared chrome's: the border, the name and
         // the focus marker all sit on the panel, and the dialog paints its

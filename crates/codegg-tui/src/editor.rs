@@ -184,6 +184,11 @@ pub enum EditorPrefix {
     /// blackhole's sake — [`Self::swallows_unmatched`] explains what happens
     /// to a key outside that set.
     RegisterNamed(char),
+    /// A configured key sequence waiting for its next key.
+    ///
+    /// The matched keys ride in the path, so the configured tree — not a
+    /// second field on the presentation — owns the sequence state.
+    Keymap(crate::editor_keymap::KeymapPath),
 }
 
 /// What the `m` grammar is waiting for.
@@ -382,6 +387,7 @@ impl EditorPrefix {
             EditorPrefix::Match => "m".into(),
             EditorPrefix::Register => "\"".into(),
             EditorPrefix::RegisterNamed(name) => format!("\"{name}").into(),
+            EditorPrefix::Keymap(path) => path.label().into(),
             EditorPrefix::MatchArg(MatchArg::SurroundReplaceTo(from)) => {
                 format!("{} {}", MatchArg::SurroundReplaceFrom.command(), from).into()
             }
@@ -430,7 +436,8 @@ impl EditorPrefix {
             // fits a `PrefixLeaf` row. `commands::editor::resolve_register_verb`.
             | EditorPrefix::Register
             | EditorPrefix::SpaceMenu(_)
-            | EditorPrefix::RegisterNamed(_) => &[],
+            | EditorPrefix::RegisterNamed(_)
+            | EditorPrefix::Keymap(_) => &[],
         }
     }
 

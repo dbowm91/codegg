@@ -45,7 +45,7 @@ use crate::document_session::{
 };
 use crate::editor::{self, EditorCommand, EditorCommandName, EditorMode, EditorPrefix};
 use crate::editor_effect::{ClipboardVerb, EditorPendingEffect};
-use crate::editor_keymap::{MenuAction, MenuPath};
+use crate::editor_keymap::{EditorKeyAction, KeyLookup, KeymapPath, MenuAction, MenuPath};
 use crate::editor_lsp::EditorDiagnosticStep;
 use crate::editor_palette::{EditorCommandPalette, PaletteRow};
 use crate::task_lifecycle::TuiTaskKind;
@@ -4414,6 +4414,11 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
     // normal-mode verb. Normal mode only: in Insert those letters are
     // document text.
     if app.ui_state.input_mode == crate::input::InputMode::Normal {
+        if let Some(action) = app.editor_state.keymap.global_action_for(key) {
+            if app.run_keymap_global_action(action) {
+                return true;
+            }
+        }
         if let Some(action) = crate::input::handle_key_with_bindings(
             key,
             Some(&app.ui_state.bindings),
@@ -4507,6 +4512,10 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         }
         BufferKey::RequestResync => {
             resync_editor(app);
+            true
+        }
+        BufferKey::GlobalAction(action) => {
+            app.run_keymap_global_action(action);
             true
         }
         BufferKey::RequestInlineApprove => {
@@ -5541,6 +5550,8 @@ enum BufferKey {
     RequestSave,
     /// The user asked to resync; the App layer issues the round trip.
     RequestResync,
+    /// A configured editor binding named a global app action.
+    GlobalAction(crate::input::ActionKey),
     /// `d` asked for these ranges to be deleted, and for their bytes to reach
     /// `yank`. The App layer submits the edit and performs the yank, because
     /// only it reaches the controller.
@@ -6351,6 +6362,7 @@ fn resolve_space_menu(
     state: &mut EditorState,
     pending: EditorPrefix,
     key: KeyEvent,
+    visible_lines: usize,
 ) -> Option<PrefixResolution> {
     let path = pending.space_menu_path()?;
     let entry = {
@@ -6358,18 +6370,29 @@ fn resolve_space_menu(
         menu.entries
             .iter()
             .find(|entry| entry.key.matches(key))
-            .copied()
+            .cloned()
     }?;
     Some(match entry.action {
         MenuAction::Command(command) => {
             state.pending_effect = Some(EditorPendingEffect::RunCommand(command));
             PrefixResolution::Handled(BufferKey::Consumed)
         }
+        MenuAction::KeyAction(action) => {
+            PrefixResolution::Handled(execute_key_action(state, action, visible_lines))
+        }
         MenuAction::Menu(child) => {
             arm_space_menu(state, child);
             PrefixResolution::Handled(BufferKey::Consumed)
         }
     })
+}
+
+fn arm_keymap_prefix(state: &mut EditorState, path: KeymapPath) {
+    if let Some(session) = state.session.as_mut() {
+        session
+            .presentation_mut()
+            .arm_prefix(EditorPrefix::Keymap(path));
+    }
 }
 
 fn arm_space_menu(state: &mut EditorState, path: MenuPath) {
@@ -6480,7 +6503,20 @@ fn resolve_pending_prefix(
         return resolve_register_verb(state, register, key);
     }
 
-    if let Some(resolved) = resolve_space_menu(state, pending, key) {
+    if let EditorPrefix::Keymap(path) = pending {
+        return match state.keymap.editor_normal_lookup(Some(path), key) {
+            Some(KeyLookup::Action(action)) => {
+                PrefixResolution::Handled(execute_key_action(state, action, visible_lines))
+            }
+            Some(KeyLookup::Pending(next)) => {
+                arm_keymap_prefix(state, next);
+                PrefixResolution::Handled(BufferKey::Consumed)
+            }
+            None => PrefixResolution::Retry,
+        };
+    }
+
+    if let Some(resolved) = resolve_space_menu(state, pending, key, visible_lines) {
         return resolved;
     }
 
@@ -6692,6 +6728,17 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
             clear_count(state);
             return BufferKey::Consumed;
         }
+    }
+    match state.keymap.editor_normal_lookup(None, key) {
+        Some(KeyLookup::Action(action)) => {
+            clear_count(state);
+            return execute_key_action(state, action, visible_lines);
+        }
+        Some(KeyLookup::Pending(path)) => {
+            arm_keymap_prefix(state, path);
+            return BufferKey::Consumed;
+        }
+        None => {}
     }
     let Some(session) = state.session.as_mut() else {
         return BufferKey::Unhandled;
@@ -7476,6 +7523,132 @@ fn handle_normal_key(state: &mut EditorState, key: KeyEvent, visible_lines: usiz
     settled
 }
 
+/// Run one configured editor Normal-mode action.
+///
+/// The same funnels the built-in Helix arms use: motions through
+/// `helix_motion`, edits through `apply_helix_edit`, insert entries through
+/// `enter_insert`. Nothing here writes the document directly.
+fn execute_key_action(
+    state: &mut EditorState,
+    action: EditorKeyAction,
+    visible_lines: usize,
+) -> BufferKey {
+    match action {
+        EditorKeyAction::Command(command) => {
+            state.pending_effect = Some(EditorPendingEffect::RunCommand(command));
+            BufferKey::Consumed
+        }
+        EditorKeyAction::Motion(command) => {
+            helix_motion(state, command, visible_lines);
+            BufferKey::Consumed
+        }
+        EditorKeyAction::Insert(command) => enter_insert(state, command),
+        EditorKeyAction::OpenLine(command) => editor_open_line(state, command),
+        EditorKeyAction::Verb(verb) => {
+            let is_edit = matches!(
+                verb,
+                editor::HelixVerb::JoinLines { .. }
+                    | editor::HelixVerb::IndentSelection { .. }
+                    | editor::HelixVerb::ToggleComments { .. }
+                    | editor::HelixVerb::RotateSelectionContents { .. }
+                    | editor::HelixVerb::AlignSelections
+            );
+            if is_edit {
+                let _ = apply_helix_edit(state, verb);
+            } else {
+                let _ = apply_helix(state, verb);
+            }
+            BufferKey::Consumed
+        }
+        EditorKeyAction::Delete => match apply_helix(state, editor::HelixVerb::DeleteSelection) {
+            editor::HelixVerbOutcome::DeleteRanges(ranges) => BufferKey::DeleteRanges {
+                ranges,
+                yank: YankTarget::Unnamed,
+            },
+            _ => BufferKey::Consumed,
+        },
+        EditorKeyAction::Change => match apply_helix(state, editor::HelixVerb::ChangeSelection) {
+            editor::HelixVerbOutcome::ChangeRanges(ranges) => BufferKey::ChangeRanges {
+                ranges,
+                yank: YankTarget::Unnamed,
+            },
+            _ => BufferKey::Consumed,
+        },
+        EditorKeyAction::Yank => {
+            let ranges = state.session.as_mut().map(yank_ranges).unwrap_or_default();
+            if ranges.is_empty() {
+                BufferKey::Consumed
+            } else {
+                BufferKey::YankRanges {
+                    ranges,
+                    target: YankTarget::Selected(RegisterName::Unnamed),
+                }
+            }
+        }
+        EditorKeyAction::PasteAfter => BufferKey::Paste {
+            verb: ClipboardVerb::PasteAfter,
+            register: RegisterName::Unnamed,
+        },
+        EditorKeyAction::PasteBefore => BufferKey::Paste {
+            verb: ClipboardVerb::PasteBefore,
+            register: RegisterName::Unnamed,
+        },
+        EditorKeyAction::PasteReplace => BufferKey::Paste {
+            verb: ClipboardVerb::Replace,
+            register: RegisterName::Unnamed,
+        },
+        EditorKeyAction::Undo => {
+            editor_undo(state);
+            BufferKey::Consumed
+        }
+        EditorKeyAction::Redo => {
+            editor_redo(state);
+            BufferKey::Consumed
+        }
+        EditorKeyAction::Search => {
+            let Some(session) = state.session.as_mut() else {
+                return BufferKey::Consumed;
+            };
+            let snapshot = session.try_snapshot();
+            let cursor = session.presentation().cursor_byte;
+            let seed = snapshot
+                .and_then(|snapshot| editor::word_at(&snapshot, cursor))
+                .unwrap_or_default();
+            session.presentation_mut().open_search_line(&seed, true);
+            if !seed.is_empty() {
+                run_editor_search(state, visible_lines);
+            }
+            BufferKey::Consumed
+        }
+        EditorKeyAction::SearchBackward => {
+            let Some(session) = state.session.as_mut() else {
+                return BufferKey::Consumed;
+            };
+            let seed = session.presentation().search_line.clone();
+            session.presentation_mut().open_search_line(&seed, false);
+            if !seed.is_empty() {
+                step_editor_search(state, false, visible_lines);
+                run_editor_search(state, visible_lines);
+            }
+            BufferKey::Consumed
+        }
+        EditorKeyAction::CommandLine => {
+            if let Some(session) = state.session.as_mut() {
+                session.presentation_mut().open_command_line("");
+            }
+            BufferKey::Consumed
+        }
+        EditorKeyAction::Save => BufferKey::RequestSave,
+        EditorKeyAction::Resync => BufferKey::RequestResync,
+        EditorKeyAction::RepeatInsert => BufferKey::RepeatInsert,
+        EditorKeyAction::FormatPreview => BufferKey::LspRead(LspReadOperation::FormatPreview),
+        EditorKeyAction::ExpandSyntaxSelection => BufferKey::ExpandSyntaxSelection,
+        EditorKeyAction::ShrinkSyntaxSelection => BufferKey::ShrinkSyntaxSelection,
+        EditorKeyAction::InlineApprove => BufferKey::RequestInlineApprove,
+        EditorKeyAction::InlineDiscard => BufferKey::RequestInlineDiscard,
+        EditorKeyAction::Global(action) => BufferKey::GlobalAction(action),
+    }
+}
 /// Take the pending count down, if there is one.
 ///
 /// The one call site shape for every clearing path outside the motion body —

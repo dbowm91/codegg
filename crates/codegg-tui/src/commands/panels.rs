@@ -1446,6 +1446,7 @@ fn panel_ctx<'a>(
         chat,
         terminal,
         vim_mode: ui_state.vim_mode,
+        keymap: None,
         chat_project: chat_panel_project.as_deref(),
         area: area.unwrap_or_default(),
         // Supplied by the caller: it holds `panel_host` mutably while the

@@ -117,6 +117,9 @@ pub struct UiState {
     pub help_lines: Vec<String>,
     /// Key bindings map
     pub bindings: HashMap<(crossterm::event::KeyModifiers, crossterm::event::KeyCode), InputAction>,
+    /// Key bindings map for a focused side panel (global + panel scope).
+    pub panel_bindings:
+        HashMap<(crossterm::event::KeyModifiers, crossterm::event::KeyCode), InputAction>,
     /// Raw keybind config (for editing)
     pub keybinds: Option<KeybindConfig>,
     /// Whether vim mode is enabled (affects help text and normal mode bindings)

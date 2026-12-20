@@ -4404,6 +4404,7 @@ impl App {
             chat: &mut self.chat,
             terminal: &mut self.interactive_terminals,
             vim_mode: self.ui_state.vim_mode,
+            keymap: Some(&self.editor_state.keymap),
             chat_project: self.chat_panel_project.as_deref(),
             area,
             focused: self.panel_host.is_focused_at(placement),

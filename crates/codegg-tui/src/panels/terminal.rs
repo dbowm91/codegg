@@ -585,6 +585,7 @@ mod tests {
             chat: &mut chat,
             terminal: &mut terminal,
             vim_mode: false,
+            keymap: None,
             chat_project: None,
             area: Rect::new(0, 0, 40, 10),
             focused: true,

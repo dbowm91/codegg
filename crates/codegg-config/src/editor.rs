@@ -41,6 +41,55 @@ pub enum KeyBinding {
     Menu(MenuConfig),
 }
 
+/// Which input surface a keymap table applies to.
+///
+/// This is the neutral vocabulary shared by every frontend: the TUI resolves
+/// all four, and a future desktop frontend compiles the same model against its
+/// own action catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum KeymapFocus {
+    Global,
+    Editor,
+    Composer,
+    Panel,
+}
+
+impl KeymapFocus {
+    pub const ALL: [Self; 4] = [Self::Global, Self::Editor, Self::Composer, Self::Panel];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "global" => Self::Global,
+            "editor" => Self::Editor,
+            "composer" => Self::Composer,
+            "panel" => Self::Panel,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Editor => "editor",
+            Self::Composer => "composer",
+            Self::Panel => "panel",
+        }
+    }
+}
+
+/// One flattened leaf binding from a scoped keymap table.
+///
+/// `keys` is the key sequence in configuration spelling (`space`, `q`, `a`),
+/// and `action` is the string the file binds it to. A frontend validates the
+/// action against its own catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedKeyBinding {
+    pub focus: KeymapFocus,
+    pub mode: String,
+    pub keys: Vec<String>,
+    pub action: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EditorSettings {
     pub completion_popup: Option<bool>,
@@ -48,8 +97,63 @@ pub struct EditorSettings {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EditorConfigFile {
+    /// Legacy mode-first tables (`[keys.normal...]`).
     pub keys: BTreeMap<String, MenuConfig>,
+    /// Canonical focus/mode-scoped tables (`[keys.<focus>.<mode>...]`).
+    pub scoped: BTreeMap<KeymapFocus, BTreeMap<String, MenuConfig>>,
     pub editor: EditorSettings,
+}
+
+impl EditorConfigFile {
+    /// Flatten one focus's mode tables into leaf bindings.
+    pub fn flatten_focus(&self, focus: KeymapFocus) -> Vec<ScopedKeyBinding> {
+        let mut out = Vec::new();
+        if let Some(modes) = self.scoped.get(&focus) {
+            for (mode, menu) in modes {
+                let mut prefix = Vec::new();
+                flatten_menu(menu, &mut prefix, &mut |keys, action| {
+                    out.push(ScopedKeyBinding {
+                        focus,
+                        mode: mode.clone(),
+                        keys: keys.to_vec(),
+                        action: action.to_string(),
+                    });
+                });
+            }
+        }
+        out
+    }
+
+    /// Flatten the legacy mode-first tables as editor-mode aliases.
+    pub fn flatten_legacy_modes(&self) -> Vec<ScopedKeyBinding> {
+        let mut out = Vec::new();
+        for (mode, menu) in &self.keys {
+            let mut prefix = Vec::new();
+            flatten_menu(menu, &mut prefix, &mut |keys, action| {
+                out.push(ScopedKeyBinding {
+                    focus: KeymapFocus::Editor,
+                    mode: mode.clone(),
+                    keys: keys.to_vec(),
+                    action: action.to_string(),
+                });
+            });
+        }
+        out
+    }
+}
+
+fn flatten_menu<F>(menu: &MenuConfig, prefix: &mut Vec<String>, visit: &mut F)
+where
+    F: FnMut(&[String], &str),
+{
+    for (key, binding) in &menu.entries {
+        prefix.push(key.clone());
+        match binding {
+            KeyBinding::Command(action) => visit(prefix, action),
+            KeyBinding::Menu(sub) => flatten_menu(sub, prefix, visit),
+        }
+        prefix.pop();
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,10 +175,24 @@ pub fn parse_editor_config(content: &str) -> Result<EditorConfigFile, ConfigErro
         let modes = keys
             .as_table()
             .ok_or_else(|| ConfigError::Parse("keys must be a TOML table".into()))?;
-        for (mode, menu) in modes {
-            config
-                .keys
-                .insert(mode.clone(), parse_menu(menu, &format!("keys.{mode}"))?);
+        for (name, value) in modes {
+            if let Some(focus) = KeymapFocus::parse(name) {
+                let table = value.as_table().ok_or_else(|| {
+                    ConfigError::Parse(format!("keys.{name} must be a TOML table of modes"))
+                })?;
+                let mut focus_modes = BTreeMap::new();
+                for (mode, menu) in table {
+                    focus_modes.insert(
+                        mode.clone(),
+                        parse_menu(menu, &format!("keys.{name}.{mode}"))?,
+                    );
+                }
+                config.scoped.insert(focus, focus_modes);
+            } else {
+                config
+                    .keys
+                    .insert(name.clone(), parse_menu(value, &format!("keys.{name}"))?);
+            }
         }
     }
 
@@ -159,6 +277,12 @@ fn load_layer(path: &Path, loaded: &mut LoadedEditorConfig) {
 fn merge_config(base: &mut EditorConfigFile, overlay: EditorConfigFile) {
     for (mode, menu) in overlay.keys {
         base.keys.entry(mode).or_default().merge(&menu);
+    }
+    for (focus, modes) in overlay.scoped {
+        let base_focus = base.scoped.entry(focus).or_default();
+        for (mode, menu) in modes {
+            base_focus.entry(mode).or_default().merge(&menu);
+        }
     }
     if overlay.editor.completion_popup.is_some() {
         base.editor.completion_popup = overlay.editor.completion_popup;
@@ -422,5 +546,98 @@ invalid = "
         }
 
         assert_eq!(loaded, LoadedEditorConfig::default());
+    }
+
+    #[test]
+    fn parses_focus_scoped_tables_and_legacy_modes_separately() {
+        let parsed = parse_editor_config(
+            r#"
+                [keys.global.normal]
+                "C-t" = "toggle_tasks_list"
+
+                [keys.editor.normal]
+                x = "select_line"
+
+                [keys.editor.normal.space.q]
+                a = "llm_insert"
+
+                [keys.composer.insert]
+                "C-x" = "cancel"
+
+                [keys.panel.normal]
+                j = "navigate_down"
+
+                [keys.normal.space.q]
+                b = "llm_insert"
+            "#,
+        )
+        .expect("valid scoped keymap");
+
+        assert_eq!(
+            parsed.flatten_focus(KeymapFocus::Global),
+            vec![ScopedKeyBinding {
+                focus: KeymapFocus::Global,
+                mode: "normal".into(),
+                keys: vec!["C-t".into()],
+                action: "toggle_tasks_list".into(),
+            }]
+        );
+        assert!(parsed.scoped[&KeymapFocus::Editor].contains_key("normal"));
+        assert!(parsed.scoped[&KeymapFocus::Composer].contains_key("insert"));
+        assert!(parsed.scoped[&KeymapFocus::Panel].contains_key("normal"));
+        assert!(parsed.keys.contains_key("normal"));
+        let flattened = parsed.flatten_focus(KeymapFocus::Editor);
+        assert!(flattened.iter().any(|binding| {
+            binding.mode == "normal"
+                && binding.keys == ["space", "q", "a"]
+                && binding.action == "llm_insert"
+        }));
+        assert!(flattened.iter().any(|binding| {
+            binding.mode == "normal" && binding.keys == ["x"] && binding.action == "select_line"
+        }));
+        let legacy = parsed.flatten_legacy_modes();
+        assert!(legacy.iter().any(|binding| {
+            binding.mode == "normal"
+                && binding.keys == ["space", "q", "b"]
+                && binding.action == "llm_insert"
+        }));
+    }
+
+    #[test]
+    fn rejects_a_focus_table_that_is_not_a_mode_table() {
+        let error = parse_editor_config("[keys.editor]\nx = \"write\"").unwrap_err();
+        assert!(error.to_string().contains("keys.editor.x"), "{error}");
+    }
+
+    #[test]
+    fn project_focus_tables_merge_over_global_without_erasing_siblings() {
+        let base = parse_editor_config(
+            r#"
+                [keys.editor.normal]
+                x = "select_line"
+                y = "yank"
+
+                [keys.global.normal]
+                "C-t" = "toggle_tasks_list"
+            "#,
+        )
+        .unwrap();
+        let overlay = parse_editor_config(
+            r#"
+                [keys.editor.normal]
+                x = "delete_selection"
+            "#,
+        )
+        .unwrap();
+        let mut merged = base;
+        merge_config(&mut merged, overlay);
+        let flat = merged.flatten_focus(KeymapFocus::Editor);
+        assert!(flat
+            .iter()
+            .any(|binding| binding.keys == ["x"] && binding.action == "delete_selection"));
+        assert!(flat
+            .iter()
+            .any(|binding| binding.keys == ["y"] && binding.action == "yank"));
+        assert_eq!(merged.flatten_focus(KeymapFocus::Global).len(), 1);
     }
 }

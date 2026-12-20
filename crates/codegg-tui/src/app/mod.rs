@@ -975,9 +975,14 @@ impl App {
             }
             KeybindConfig { bindings }
         });
-        let bindings = super::input::build_bindings(keybinds.as_ref(), vim_mode);
         let editor_keymap =
             crate::editor_keymap::EditorKeymap::load(Some(std::path::Path::new(&project_dir)));
+        let mut bindings = super::input::build_bindings(keybinds.as_ref(), vim_mode);
+        editor_keymap.apply_global(&mut bindings);
+        editor_keymap.apply_composer(&mut bindings);
+        let mut panel_bindings = super::input::build_bindings(keybinds.as_ref(), vim_mode);
+        editor_keymap.apply_global(&mut panel_bindings);
+        editor_keymap.apply_panel(&mut panel_bindings);
         // Saved panel hotkeys, read the same way as keybinds and tolerant of
         // a bad value: a stale or hand-edited entry drops one slot, it does
         // not stop the TUI from starting.
@@ -1123,6 +1128,7 @@ impl App {
                 shutdown_tx: Some(shutdown_tx),
                 help_lines,
                 bindings,
+                panel_bindings,
                 keybinds: keybinds.clone(),
                 vim_mode,
                 mode: AppMode::Embedded,
@@ -1516,6 +1522,217 @@ impl App {
         app
     }
 
+    /// Run one global app action named by a configured keymap binding.
+    ///
+    /// The editor resolver returns [`crate::editor_keymap::EditorKeyAction::Global`]
+    /// when a configured leaf names a global action; this is the one place that
+    /// turns that name into the App work, reusing the same entry points the
+    /// composer's action table uses. Returns `false` for actions that own no
+    /// meaning at app level (typed characters, text-editing keys).
+    pub(crate) fn run_keymap_global_action(&mut self, action: crate::input::ActionKey) -> bool {
+        use crate::input::InputAction;
+        match action.to_input_action() {
+            InputAction::NavigateUp => {
+                self.process_msg(TuiMsg::NavigateUp);
+                true
+            }
+            InputAction::NavigateDown => {
+                self.process_msg(TuiMsg::NavigateDown);
+                true
+            }
+            InputAction::SwitchAgent => {
+                self.process_msg(TuiMsg::CycleAgent);
+                true
+            }
+            InputAction::SelectModel => {
+                self.process_msg(TuiMsg::OpenModelDialog);
+                true
+            }
+            InputAction::ClearSession => {
+                self.process_msg(TuiMsg::ClearSession);
+                true
+            }
+            InputAction::NewSession => {
+                self.process_msg(TuiMsg::NewSession);
+                true
+            }
+            InputAction::ToggleAgentRun => {
+                crate::commands::turn_control::toggle_stop_or_resume(self);
+                true
+            }
+            InputAction::ToggleSidebar => {
+                self.process_msg(TuiMsg::ToggleSidebar);
+                true
+            }
+            InputAction::FocusSidebar => {
+                crate::commands::panels::focus_panel(self);
+                true
+            }
+            InputAction::DirectionLeft
+            | InputAction::DirectionRight
+            | InputAction::DirectionUp
+            | InputAction::DirectionDown
+            | InputAction::OpenPanelManager => {
+                crate::commands::panels::handle_normal_only_action(self, action.to_input_action())
+            }
+            InputAction::ToggleLeftRepos => {
+                crate::commands::panels::toggle_left_repos(self);
+                true
+            }
+            InputAction::ToggleRightSession => {
+                crate::commands::panels::toggle_right_session(self);
+                true
+            }
+            InputAction::ToggleFocusView => {
+                crate::commands::panels::toggle_focus_view(self);
+                true
+            }
+            InputAction::ToggleTasksList => {
+                self.toggle_tasks_list();
+                true
+            }
+            InputAction::ToggleSection => {
+                if self.panel_host.any_visible() {
+                    let activation = self.sidebar.toggle_focused();
+                    self.dispatch_sidebar_activation(activation);
+                }
+                true
+            }
+            InputAction::CloseSession => {
+                self.process_msg(TuiMsg::CloseSession);
+                true
+            }
+            InputAction::Help => {
+                self.process_msg(TuiMsg::OpenHelpDialog);
+                true
+            }
+            InputAction::StashPrompt => {
+                self.process_msg(TuiMsg::StashPrompt);
+                true
+            }
+            InputAction::RestorePrompt => {
+                self.process_msg(TuiMsg::RestorePrompt);
+                true
+            }
+            InputAction::CopyMessage => {
+                self.process_msg(TuiMsg::CopyMessage);
+                true
+            }
+            InputAction::CycleModelForward => {
+                self.process_msg(TuiMsg::CycleModelForward);
+                true
+            }
+            InputAction::CycleModelBackward => {
+                self.process_msg(TuiMsg::CycleModelBackward);
+                true
+            }
+            InputAction::ToggleReasoning => {
+                self.process_msg(TuiMsg::ToggleReasoning);
+                true
+            }
+            InputAction::CycleReasoningLevel => {
+                self.dispatch_builtin_command(crate::command::BuiltinSlashAction::Reasoning, None);
+                true
+            }
+            InputAction::ExpandAllDisclosures => {
+                self.expand_all_disclosures();
+                true
+            }
+            InputAction::ToggleTts => {
+                self.process_msg(TuiMsg::ToggleTts);
+                true
+            }
+            InputAction::StopTts => {
+                self.stop_tts();
+                true
+            }
+            InputAction::ToggleFullscreen => {
+                self.process_msg(TuiMsg::ToggleFullscreen);
+                true
+            }
+            InputAction::TogglePermissionMode => {
+                if self.agent_state.plan_mode {
+                    self.exit_plan_mode();
+                } else {
+                    self.enter_plan_mode(None);
+                }
+                true
+            }
+            InputAction::Quit => {
+                if crate::commands::exit_control::request_exit(
+                    self,
+                    crate::app::state::prompt::ExitArm::Quit,
+                ) {
+                    self.process_msg(TuiMsg::Quit);
+                }
+                true
+            }
+            InputAction::ForceQuit => {
+                self.force_quit();
+                true
+            }
+            InputAction::Search => {
+                self.process_msg(TuiMsg::Search);
+                true
+            }
+            InputAction::SearchNext => {
+                self.process_msg(TuiMsg::SearchNext);
+                true
+            }
+            InputAction::SearchPrev => {
+                self.process_msg(TuiMsg::SearchPrev);
+                true
+            }
+            InputAction::ClearSearch => {
+                self.process_msg(TuiMsg::ClearSearch);
+                true
+            }
+            InputAction::OpenProjectPicker => {
+                self.process_msg(TuiMsg::OpenProjectPicker);
+                true
+            }
+            InputAction::NextProjectTab => {
+                self.process_msg(TuiMsg::NextProjectTab);
+                true
+            }
+            InputAction::PreviousProjectTab => {
+                self.process_msg(TuiMsg::PreviousProjectTab);
+                true
+            }
+            InputAction::CloseProjectTab => {
+                self.process_msg(TuiMsg::CloseProjectTab);
+                true
+            }
+            InputAction::NextCenterTab => {
+                self.process_msg(TuiMsg::NextCenterTab);
+                true
+            }
+            InputAction::PreviousCenterTab => {
+                self.process_msg(TuiMsg::PreviousCenterTab);
+                true
+            }
+            InputAction::CloseCenterTab => {
+                self.process_msg(TuiMsg::CloseCenterTab);
+                true
+            }
+            InputAction::ToggleComposerMode => {
+                self.process_msg(TuiMsg::ToggleComposerMode);
+                true
+            }
+            InputAction::OpenWorkspaceDashboard => {
+                self.process_msg(TuiMsg::OpenWorkspaceDashboard);
+                true
+            }
+            InputAction::Command => {
+                self.ui_state.command_mode = true;
+                self.prompt_state.prompt.insert_char(':');
+                self.prompt_state.prompt.set_cursor(1);
+                self.dialog_state.command_palette.set_query(":");
+                true
+            }
+            _ => false,
+        }
+    }
     pub fn new_remote(project_dir: String) -> Self {
         let mut app = Self::new(project_dir);
         app.ui_state.mode = AppMode::RemoteCore {
@@ -1760,6 +1977,7 @@ impl App {
                 input_mode: InputMode::Insert,
                 shutdown_tx: None, // No shutdown channel for tests
                 help_lines,
+                panel_bindings: bindings.clone(),
                 bindings,
                 keybinds: None,
                 vim_mode: false,
@@ -4703,7 +4921,7 @@ impl App {
                 }
                 let action = crate::input::handle_key_with_bindings(
                     key,
-                    Some(&self.ui_state.bindings),
+                    Some(&self.ui_state.panel_bindings),
                     InputMode::Normal,
                 );
                 let keeps_open =
@@ -4738,7 +4956,7 @@ impl App {
                 key,
                 crate::input::handle_key_with_bindings(
                     key,
-                    Some(&self.ui_state.bindings),
+                    Some(&self.ui_state.panel_bindings),
                     InputMode::Normal,
                 ),
             )

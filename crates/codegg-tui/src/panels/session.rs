@@ -153,6 +153,7 @@ mod tests {
             chat: &mut chat,
             terminal: &mut terminal,
             vim_mode: false,
+            keymap: None,
             chat_project: None,
             area,
             focused: true,

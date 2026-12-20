@@ -172,6 +172,33 @@ impl HelpDialog {
         self.route
     }
 
+    /// Append the active resolver's configured bindings as an `Active bindings`
+    /// section, so the box describes what the user's config did rather than
+    /// only the shipped static table.
+    ///
+    /// Rows come from the active resolver (`EditorKeymap`), and carry the same
+    /// `HelpRow` shape so the filter searches them like any other row.
+    pub fn with_keymap(mut self, keymap: &crate::editor_keymap::EditorKeymap) -> Self {
+        let rows = keymap.help_rows();
+        if rows.is_empty() {
+            return self;
+        }
+        self.help_lines.push(String::new());
+        self.help_lines.push("Active bindings".to_string());
+        self.help_lines.push(String::new());
+        for (key, action, scope) in rows {
+            let row = HelpRow {
+                key,
+                action: format!("{action} ({scope})"),
+                condition: None,
+                section: "Active bindings".to_string(),
+            };
+            self.help_lines.push(row.render_line());
+            self.rows.push(row);
+        }
+        self
+    }
+
     /// Rows matching the current query, or every row when the query is empty.
     pub fn visible_rows(&self) -> Vec<&HelpRow> {
         if self.query.trim().is_empty() {

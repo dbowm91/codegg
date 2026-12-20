@@ -497,6 +497,7 @@ impl App {
                     self.ui_state.input_mode,
                 )
                 .with_route(route);
+                let help_dialog = help_dialog.with_keymap(&self.editor_state.keymap);
                 self.dialog_state.help_dialog = Some(help_dialog);
                 if let Some(ref mut help_dialog) = self.dialog_state.help_dialog {
                     self.focus_manager.push(Box::new(help_dialog.clone()));

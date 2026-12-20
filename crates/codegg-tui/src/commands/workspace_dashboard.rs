@@ -3345,6 +3345,7 @@ mod tests {
             chat,
             terminal: &mut terminal,
             vim_mode: false,
+            keymap: None,
             chat_project: Some("project-1"),
             area,
             focused: false,

@@ -8021,6 +8021,66 @@ async fn a_configured_menu_binds_a_command_the_defaults_do_not() {
 
 /// The editor's shared space menu closes on the same key that opened it,
 /// and `Esc` closes it before any other Escape handling.
+
+/// A configured direct Normal-mode chord runs its action through the shared
+/// funnels, not a private write path: `x` bound to `move_right` moves the
+/// cursor by one character.
+#[tokio::test]
+async fn a_configured_direct_normal_chord_moves_the_cursor() {
+    let (state, _daemon) = opened_writer("hello").await;
+    let mut app = app_on_the_editor_route(state).await;
+    let config = codegg::config::editor::parse_editor_config(
+        "[keys.editor.normal]\nx = \"move_char_right\"\n",
+    )
+    .expect("a readable configuration");
+    let mut keymap = crate::editor_keymap::EditorKeymap::defaults();
+    keymap.apply(&config);
+    assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+    app.editor_state.keymap = keymap;
+    assert_eq!(cursor(&app.editor_state), 0);
+    app.on_key(key(KeyCode::Char('x')));
+    assert_eq!(
+        cursor(&app.editor_state),
+        1,
+        "the configured chord runs the Helix motion"
+    );
+    assert_eq!(editor_text(&app.editor_state), "hello");
+}
+
+/// A configured sequence rooted at a non-space key arms the single pending
+/// prefix and runs only its bound second key; an unmatched second key is
+/// handed back to ordinary resolution.
+#[tokio::test]
+async fn a_configured_normal_sequence_runs_and_hands_back_an_unmatched_key() {
+    let (state, _daemon) = opened_writer("hello").await;
+    let mut app = app_on_the_editor_route(state).await;
+    let config = codegg::config::editor::parse_editor_config(
+        "[keys.editor.normal.x]\nl = \"move_char_right\"\n",
+    )
+    .expect("a readable configuration");
+    let mut keymap = crate::editor_keymap::EditorKeymap::defaults();
+    keymap.apply(&config);
+    assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+    app.editor_state.keymap = keymap;
+    app.on_key(key(KeyCode::Char('x')));
+    assert!(
+        matches!(prefix_on_app(&app), EditorPrefix::Keymap(_)),
+        "x arms the configured sequence: {:?}",
+        prefix_on_app(&app)
+    );
+    app.on_key(key(KeyCode::Char('l')));
+    assert_eq!(cursor(&app.editor_state), 1, "the bound second key runs");
+    assert_eq!(prefix_on_app(&app), EditorPrefix::Idle);
+    app.on_key(key(KeyCode::Char('x')));
+    app.on_key(key(KeyCode::Char('i')));
+    assert_eq!(
+        app.ui_state.input_mode,
+        InputMode::Insert,
+        "an unmatched second key still reaches the Helix arm"
+    );
+    assert_eq!(prefix_on_app(&app), EditorPrefix::Idle);
+}
+
 #[tokio::test]
 async fn the_editor_space_menu_toggles_closed_on_space_and_esc() {
     let (state, _daemon) = opened_writer("hello").await;
