@@ -634,9 +634,13 @@ pub struct ReposDirectoryEntryDto {
     pub is_dir: bool,
 }
 
-/// One bounded directory listing for the local repository picker.
+/// One bounded directory listing for the repository picker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReposDirectoryListDto {
+    /// Remote host whose node answered the listing; absent for the local
+    /// daemon filesystem.
+    #[serde(default)]
+    pub host_id: Option<String>,
     /// Canonical absolute directory listed.
     pub path: String,
     /// Parent directory, absent only at a filesystem root.

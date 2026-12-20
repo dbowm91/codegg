@@ -2217,10 +2217,14 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
         R::ReposProjectRemove {
             project_id: String::new(),
         },
-        R::ReposDirectoryList { path: None },
+        R::ReposDirectoryList {
+            path: None,
+            host_id: None,
+        },
         R::ReposDirectoryCreate {
             parent: String::new(),
             name: String::new(),
+            host_id: None,
         },
         R::ReposNewSessionOptions {
             project_id: String::new(),

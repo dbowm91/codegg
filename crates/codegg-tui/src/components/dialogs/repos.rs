@@ -3657,6 +3657,7 @@ mod tests {
         apply_listing(
             &mut state,
             ReposDirectoryListDto {
+                host_id: None,
                 path: "/home/me".to_string(),
                 parent: None,
                 entries: Vec::new(),
@@ -3716,6 +3717,7 @@ mod tests {
         apply_listing(
             &mut state,
             ReposDirectoryListDto {
+                host_id: None,
                 path: "/home/me".to_string(),
                 parent: Some("/home".to_string()),
                 entries: vec![
@@ -3786,6 +3788,7 @@ mod tests {
         apply_listing(
             &mut state,
             ReposDirectoryListDto {
+                host_id: None,
                 path: "/home/me".to_string(),
                 parent: None,
                 entries: Vec::new(),
@@ -3819,6 +3822,7 @@ mod tests {
         apply_listing(
             &mut state,
             ReposDirectoryListDto {
+                host_id: None,
                 path: "/home/me".to_string(),
                 parent: None,
                 entries: Vec::new(),

@@ -654,7 +654,10 @@ pub(crate) fn request_directory(app: &mut App, path: Option<String>) {
         async move {
             let request = codegg::core::new_request(
                 format!("repos-directory-{generation}"),
-                CoreRequest::ReposDirectoryList { path: request_path },
+                CoreRequest::ReposDirectoryList {
+                    path: request_path,
+                    host_id: None,
+                },
             );
             let (listing, error) = match core_client.request(request).await {
                 Ok(CoreResponse::ReposDirectoryList { listing }) => (Some(listing), None),
@@ -721,6 +724,7 @@ pub(crate) fn create_directory(app: &mut App, parent: String, name: String) {
                 CoreRequest::ReposDirectoryCreate {
                     parent: task_parent.clone(),
                     name,
+                    host_id: None,
                 },
             );
             let (entry, error) = match core_client.request(request).await {
@@ -1535,6 +1539,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn directory_picker_requests_and_creates_folders_through_daemon() {
         let listing = ReposDirectoryListDto {
+            host_id: None,
             path: "/home/me".to_string(),
             parent: Some("/home".to_string()),
             entries: vec![ReposDirectoryEntryDto {
@@ -1610,13 +1615,21 @@ mod tests {
         let requests = client.requests();
         assert_eq!(requests.len(), 2);
         match &requests[0] {
-            CoreRequest::ReposDirectoryList { path } => assert!(path.is_none()),
+            CoreRequest::ReposDirectoryList { path, host_id } => {
+                assert!(path.is_none());
+                assert!(host_id.is_none());
+            }
             _ => panic!("expected a directory listing request"),
         }
         match &requests[1] {
-            CoreRequest::ReposDirectoryCreate { parent, name } => {
+            CoreRequest::ReposDirectoryCreate {
+                parent,
+                name,
+                host_id,
+            } => {
                 assert_eq!(parent, "/home/me");
                 assert_eq!(name, "new");
+                assert!(host_id.is_none());
             }
             _ => panic!("expected a directory creation request"),
         }

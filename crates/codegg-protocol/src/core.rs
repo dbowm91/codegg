@@ -3706,17 +3706,23 @@ pub enum CoreRequest {
     ReposProjectRemove {
         project_id: String,
     },
-    /// Bounded daemon-mediated local directory listing rooted at the
-    /// daemon user's home when `path` is absent.
+    /// Bounded daemon-mediated directory listing rooted at the daemon
+    /// user's home when `path` is absent. With `host_id` the listing runs on
+    /// that remote node; absent keeps the local filesystem.
     ReposDirectoryList {
         #[serde(default)]
         path: Option<String>,
+        #[serde(default)]
+        host_id: Option<String>,
     },
     /// Create one directory under an explicit parent for the repository
-    /// picker. `name` must be a single path component.
+    /// picker. `name` must be a single path component. With `host_id` the
+    /// directory is created on that remote node.
     ReposDirectoryCreate {
         parent: String,
         name: String,
+        #[serde(default)]
+        host_id: Option<String>,
     },
     /// Daemon-resolved new-session option lists for one repository
     /// (ADR-0103 D7).
@@ -6544,6 +6550,51 @@ mod tests {
             request_id: "req".to_string(),
         }
         .is_secret_bearing());
+    }
+
+    #[test]
+    fn repos_directory_requests_default_host_id_and_round_trip_remote() {
+        let local: CoreRequest = serde_json::from_value(serde_json::json!({
+            "type": "repos_directory_list"
+        }))
+        .expect("local listing request decodes");
+        match &local {
+            CoreRequest::ReposDirectoryList { path, host_id } => {
+                assert!(path.is_none());
+                assert!(host_id.is_none());
+            }
+            other => panic!("expected repos directory list, got {other:?}"),
+        }
+        let local_create: CoreRequest = serde_json::from_value(serde_json::json!({
+            "type": "repos_directory_create",
+            "parent": "/home/me",
+            "name": "new"
+        }))
+        .expect("local create request decodes");
+        match &local_create {
+            CoreRequest::ReposDirectoryCreate { host_id, .. } => assert!(host_id.is_none()),
+            other => panic!("expected repos directory create, got {other:?}"),
+        }
+        let remote = CoreRequest::ReposDirectoryCreate {
+            parent: "/srv/project".to_string(),
+            name: "new".to_string(),
+            host_id: Some("rh_123".to_string()),
+        };
+        let encoded = serde_json::to_value(&remote).expect("remote create encodes");
+        assert_eq!(encoded["type"], "repos_directory_create");
+        assert_eq!(encoded["host_id"], "rh_123");
+        let decoded: CoreRequest = serde_json::from_value(encoded).expect("remote create decodes");
+        match decoded {
+            CoreRequest::ReposDirectoryCreate { host_id, .. } => {
+                assert_eq!(host_id.as_deref(), Some("rh_123"));
+            }
+            other => panic!("expected repos directory create, got {other:?}"),
+        }
+        let legacy_listing: crate::dto::ReposDirectoryListDto = serde_json::from_value(
+            serde_json::json!({"path": "/home/me", "parent": null, "entries": [], "truncated": false}),
+        )
+        .expect("listing without host id decodes");
+        assert!(legacy_listing.host_id.is_none());
     }
 
     #[test]

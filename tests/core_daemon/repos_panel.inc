@@ -390,6 +390,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         "list-root",
         CoreRequest::ReposDirectoryList {
             path: Some(root_text.clone()),
+            host_id: None,
         },
     )
     .await
@@ -397,6 +398,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         CoreResponse::ReposDirectoryList { listing } => listing,
         other => panic!("expected listing, got {other:?}"),
     };
+    assert!(listing.host_id.is_none());
     assert_eq!(listing.path, root_text);
     assert!(listing.parent.is_some());
     let entries: Vec<(String, bool)> = listing
@@ -415,6 +417,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         CoreRequest::ReposDirectoryCreate {
             parent: root_text.clone(),
             name: "created-dir".to_string(),
+            host_id: None,
         },
     )
     .await;
@@ -432,6 +435,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         CoreRequest::ReposDirectoryCreate {
             parent: root_text.clone(),
             name: "created-dir".to_string(),
+            host_id: None,
         },
     )
     .await;
@@ -442,6 +446,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         CoreRequest::ReposDirectoryCreate {
             parent: root_text.clone(),
             name: "a/b".to_string(),
+            host_id: None,
         },
     )
     .await;
@@ -451,6 +456,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         "list-missing",
         CoreRequest::ReposDirectoryList {
             path: Some(root.path().join("missing").to_string_lossy().into_owned()),
+            host_id: None,
         },
     )
     .await;
@@ -460,6 +466,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         "list-file",
         CoreRequest::ReposDirectoryList {
             path: Some(root.path().join("beta.txt").to_string_lossy().into_owned()),
+            host_id: None,
         },
     )
     .await;
@@ -469,6 +476,7 @@ async fn repos_directory_browse_and_create_return_typed_errors() {
         "list-relative",
         CoreRequest::ReposDirectoryList {
             path: Some("relative/path".to_string()),
+            host_id: None,
         },
     )
     .await;

@@ -5,9 +5,15 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 
 use codegg_core::project_catalog::ProjectCatalog;
 use codegg_core::session::store::{SessionStore, ARCHIVE_CAUSE_USER};
+use codegg_node_protocol::{
+    DirectoryCreateParams, DirectoryCreateResult, DirectoryListParams, DirectoryListResult,
+    ErrorClass as NodeErrorClass, Method as NodeMethod,
+};
 use codegg_protocol::core::{
     CoreRequest, CoreResponse, SessionLaunchIntentDto, SessionLaunchPlacementDto,
 };
@@ -19,12 +25,16 @@ use codegg_protocol::dto::{
 use codegg_protocol::git::{GitReadOperationDto, GitReadResultDto};
 use sqlx::Row;
 
+use crate::remote::NodeClientError;
+
 /// Maximum entries returned by one directory listing.
 pub const MAX_REPOS_DIRECTORY_ENTRIES: usize = 500;
 /// Maximum accepted path length for directory requests.
 pub const MAX_REPOS_DIRECTORY_PATH_BYTES: usize = 4096;
 /// Maximum accepted single-component directory name length.
 pub const MAX_REPOS_DIRECTORY_NAME_BYTES: usize = 255;
+/// Per-request deadline for node directory browse/create RPCs.
+const REMOTE_DIRECTORY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum returned repositories / pinned rows in one snapshot.
 pub const MAX_REPOS_PANEL_SESSIONS: usize = 2000;
 
@@ -102,6 +112,7 @@ impl crate::core::daemon::CoreDaemon {
                             if state.pinned { "pin" } else { "unpin" },
                             None,
                             Some(&session_id),
+                            None,
                         )
                         .await;
                         match self.repos_panel_snapshot().await {
@@ -163,6 +174,7 @@ impl crate::core::daemon::CoreDaemon {
                             },
                             Some(&project_id),
                             None,
+                            None,
                         )
                         .await;
                         match self.repos_panel_snapshot().await {
@@ -183,7 +195,13 @@ impl crate::core::daemon::CoreDaemon {
                     )),
                 }
             }
-            CoreRequest::ReposDirectoryList { path } => {
+            CoreRequest::ReposDirectoryList { path, host_id } => {
+                if let Some(host_id) = host_id {
+                    return match self.remote_directory_list(&host_id, path.as_deref()).await {
+                        Ok(listing) => Ok(CoreResponse::ReposDirectoryList { listing }),
+                        Err((code, message)) => Ok(repos_error(&code, message)),
+                    };
+                }
                 let home = match local_home_dir() {
                     Some(home) => home,
                     None => {
@@ -202,7 +220,29 @@ impl crate::core::daemon::CoreDaemon {
                     Err((code, message)) => Ok(repos_error(&code, message)),
                 }
             }
-            CoreRequest::ReposDirectoryCreate { parent, name } => {
+            CoreRequest::ReposDirectoryCreate {
+                parent,
+                name,
+                host_id,
+            } => {
+                if let Some(host_id) = host_id {
+                    let entry = match self.remote_directory_create(&host_id, &parent, &name).await {
+                        Ok(entry) => entry,
+                        Err((code, message)) => return Ok(repos_error(&code, message)),
+                    };
+                    self.emit_repos_audit(
+                        authority,
+                        authz_decision,
+                        request_id,
+                        "repos.directory.create",
+                        "created",
+                        None,
+                        None,
+                        Some(&host_id),
+                    )
+                    .await;
+                    return Ok(CoreResponse::ReposDirectoryCreated { entry });
+                }
                 let home = match local_home_dir() {
                     Some(home) => home,
                     None => {
@@ -226,6 +266,7 @@ impl crate::core::daemon::CoreDaemon {
                     request_id,
                     "repos.directory.create",
                     "created",
+                    None,
                     None,
                     None,
                 )
@@ -266,6 +307,7 @@ impl crate::core::daemon::CoreDaemon {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     async fn emit_repos_audit(
         &self,
         authority: &codegg_core::transport_auth::RequestAuthorityContext,
@@ -275,6 +317,7 @@ impl crate::core::daemon::CoreDaemon {
         outcome: &str,
         project_id: Option<&codegg_core::identity::ProjectId>,
         session_id: Option<&str>,
+        host_id: Option<&str>,
     ) {
         let provenance = codegg_core::authorization::audit_provenance(authz_decision);
         let mut audit = codegg_core::audit::AuditEventBuilder::new(
@@ -289,6 +332,9 @@ impl crate::core::daemon::CoreDaemon {
         .with_metadata("decision.outcome", "allow");
         if let Some(project_id) = project_id {
             audit = audit.with_project(project_id.clone());
+        }
+        if let Some(host_id) = host_id {
+            audit = audit.with_metadata("remote.host_id", host_id);
         }
         let builder = if let Some(session_id) = session_id {
             audit.with_session(session_id.to_string())
@@ -972,6 +1018,179 @@ impl crate::core::daemon::CoreDaemon {
         let root: String = row.try_get("canonical_root")?;
         Ok(Some((workspace_id, root)))
     }
+
+    async fn remote_directory_connection(
+        &self,
+        host_id: &str,
+    ) -> Result<Arc<dyn crate::remote::RemoteNodeConnection>, (String, String)> {
+        let host = codegg_core::workspace::RemoteHostRef::parse(host_id).map_err(|_| {
+            (
+                "remote_host_not_found".to_string(),
+                "remote host not found".to_string(),
+            )
+        })?;
+        match self.remote_hosts.active_record_for(&host).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Err((
+                    "remote_host_not_found".to_string(),
+                    "remote host not found".to_string(),
+                ))
+            }
+            Err(_) => {
+                return Err((
+                    "remote_hosts_unavailable".to_string(),
+                    "remote host operations are unavailable".to_string(),
+                ))
+            }
+        }
+        if self.remote_hosts.status(host_id)
+            != crate::core::remote_hosts::RemoteHostStatus::Connected
+        {
+            return Err((
+                "remote_host_disconnected".to_string(),
+                "remote host is not connected".to_string(),
+            ));
+        }
+        self.remote_hosts.connection(host_id).ok_or_else(|| {
+            (
+                "remote_host_disconnected".to_string(),
+                "remote host is not connected".to_string(),
+            )
+        })
+    }
+
+    async fn remote_directory_list(
+        &self,
+        host_id: &str,
+        path: Option<&str>,
+    ) -> Result<ReposDirectoryListDto, (String, String)> {
+        let connection = self.remote_directory_connection(host_id).await?;
+        let params = DirectoryListParams {
+            path: path.map(str::to_string),
+        };
+        let value = serde_json::to_value(&params).map_err(|_| {
+            (
+                "remote_directory_invalid_request".to_string(),
+                "remote directory request could not be encoded".to_string(),
+            )
+        })?;
+        let response = connection
+            .request(
+                NodeMethod::DirectoryList.as_str(),
+                value,
+                REMOTE_DIRECTORY_TIMEOUT,
+            )
+            .await
+            .map_err(remote_directory_transport_error)?;
+        let listing: DirectoryListResult = serde_json::from_value(response).map_err(|_| {
+            (
+                "remote_directory_invalid_response".to_string(),
+                "the remote host returned an invalid directory listing".to_string(),
+            )
+        })?;
+        Ok(ReposDirectoryListDto {
+            host_id: Some(host_id.to_string()),
+            path: listing.path,
+            parent: listing.parent,
+            entries: listing
+                .entries
+                .into_iter()
+                .map(|entry| ReposDirectoryEntryDto {
+                    name: entry.name,
+                    path: entry.path,
+                    is_dir: entry.is_dir,
+                })
+                .collect(),
+            truncated: listing.truncated,
+        })
+    }
+
+    async fn remote_directory_create(
+        &self,
+        host_id: &str,
+        parent: &str,
+        name: &str,
+    ) -> Result<ReposDirectoryEntryDto, (String, String)> {
+        validate_directory_name(name)?;
+        let connection = self.remote_directory_connection(host_id).await?;
+        let params = DirectoryCreateParams {
+            parent: parent.to_string(),
+            name: name.to_string(),
+        };
+        let value = serde_json::to_value(&params).map_err(|_| {
+            (
+                "remote_directory_invalid_request".to_string(),
+                "remote directory request could not be encoded".to_string(),
+            )
+        })?;
+        let response = connection
+            .request(
+                NodeMethod::DirectoryCreate.as_str(),
+                value,
+                REMOTE_DIRECTORY_TIMEOUT,
+            )
+            .await
+            .map_err(remote_directory_transport_error)?;
+        let result: DirectoryCreateResult = serde_json::from_value(response).map_err(|_| {
+            (
+                "remote_directory_invalid_response".to_string(),
+                "the remote host returned an invalid directory response".to_string(),
+            )
+        })?;
+        Ok(ReposDirectoryEntryDto {
+            name: result.entry.name,
+            path: result.entry.path,
+            is_dir: result.entry.is_dir,
+        })
+    }
+}
+
+fn remote_directory_transport_error(error: NodeClientError) -> (String, String) {
+    match error {
+        NodeClientError::Node(node) => match node.class {
+            NodeErrorClass::NotFound => (
+                "repos_directory_not_found".to_string(),
+                "directory not found".to_string(),
+            ),
+            NodeErrorClass::PermissionDenied => (
+                "repos_directory_permission_denied".to_string(),
+                "directory is not accessible".to_string(),
+            ),
+            NodeErrorClass::NotADirectory => (
+                "repos_directory_not_a_directory".to_string(),
+                "requested path is not a directory".to_string(),
+            ),
+            NodeErrorClass::AlreadyExists => (
+                "repos_directory_exists".to_string(),
+                "directory already exists".to_string(),
+            ),
+            NodeErrorClass::PathEscape => (
+                "repos_directory_invalid_path".to_string(),
+                "directory path was refused by the remote host".to_string(),
+            ),
+            NodeErrorClass::InvalidParams => (
+                "repos_directory_invalid_path".to_string(),
+                "directory request is invalid".to_string(),
+            ),
+            _ => (
+                "repos_directory_unavailable".to_string(),
+                "directory is unavailable".to_string(),
+            ),
+        },
+        NodeClientError::Timeout => (
+            "remote_directory_timeout".to_string(),
+            "the remote host did not answer the directory request".to_string(),
+        ),
+        NodeClientError::Closed(_) => (
+            "remote_host_disconnected".to_string(),
+            "remote host connection closed".to_string(),
+        ),
+        NodeClientError::InvalidResponse => (
+            "remote_directory_invalid_response".to_string(),
+            "the remote host returned an invalid directory response".to_string(),
+        ),
+    }
 }
 
 const REPOS_PIN_ORDINAL_LIMIT: usize = 4096;
@@ -1123,6 +1342,7 @@ fn list_local_directory_blocking(target: &Path) -> Result<ReposDirectoryListDto,
             .then_with(|| a.name.cmp(&b.name))
     });
     Ok(ReposDirectoryListDto {
+        host_id: None,
         path: target.to_string_lossy().into_owned(),
         parent: target
             .parent()
@@ -1132,23 +1352,28 @@ fn list_local_directory_blocking(target: &Path) -> Result<ReposDirectoryListDto,
     })
 }
 
-async fn create_local_directory(
-    parent: &Path,
-    name: &str,
-) -> Result<ReposDirectoryEntryDto, (String, String)> {
+fn validate_directory_name(name: &str) -> Result<(), (String, String)> {
     if name.is_empty()
         || name.len() > MAX_REPOS_DIRECTORY_NAME_BYTES
         || name == "."
         || name == ".."
         || name.contains('/')
         || name.contains('\\')
-        || name.contains('\0')
+        || name.chars().any(char::is_control)
     {
         return Err((
             "repos_directory_invalid_name".to_string(),
             "directory name must be one valid path component".to_string(),
         ));
     }
+    Ok(())
+}
+
+async fn create_local_directory(
+    parent: &Path,
+    name: &str,
+) -> Result<ReposDirectoryEntryDto, (String, String)> {
+    validate_directory_name(name)?;
     let parent = parent.to_path_buf();
     let name = name.to_string();
     tokio::task::spawn_blocking(move || {

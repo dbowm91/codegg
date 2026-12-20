@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::ToolError;
-use crate::remote::{NodeClientError, RemoteNodeConnection};
+use crate::remote::{NodeClientError, RemoteFailureCode, RemoteNodeConnection};
 use crate::tool::backend::{StructuredToolResult, ToolExecutionContext, ToolProvenance, ToolTrust};
 use crate::tool::contract::ToolContract;
 use crate::tool::{Tool, ToolCategory, ToolRegistry};
@@ -34,6 +34,10 @@ const REMOTE_INVOKE_RESPONSE_GRACE: Duration = Duration::from_secs(15);
 const REMOTE_CANCEL_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_CANCEL_OBSERVE_GRACE: Duration = Duration::from_secs(5);
 const REMOTE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+const REMOTE_STATUS_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound on waiting for the supervisor to reconnect and reattach
+/// after an in-flight invocation's node connection closed.
+const REMOTE_RECONNECT_WAIT: Duration = Duration::from_secs(20);
 
 /// The five remote classes from ADR-0072 D8. Every tool has exactly one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -223,6 +227,64 @@ pub struct RemoteAttachmentIdentity {
     pub tool_names: Vec<String>,
 }
 
+/// Typed failure from coordinator reconnection/reattachment after a node
+/// connection closed. A lost node invocation is never re-executed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteReconnectError {
+    HostNotFound,
+    HostUnavailable,
+    HostDisconnected,
+    PathEscape,
+    WorkspaceUnavailable,
+    InvalidResponse,
+    Failed(RemoteFailureCode),
+}
+
+impl RemoteReconnectError {
+    fn into_tool_error(self, tool: &str) -> ToolError {
+        let message = match self {
+            Self::HostNotFound => {
+                format!("remote tool '{tool}': the remote host is no longer available")
+            }
+            Self::HostUnavailable => {
+                format!("remote tool '{tool}': remote host operations are unavailable")
+            }
+            Self::HostDisconnected => format!(
+                "remote tool '{tool}': the remote host did not reconnect before the wait bound"
+            ),
+            Self::PathEscape => format!(
+                "remote tool '{tool}': the remote host refused the workspace root as an escape"
+            ),
+            Self::WorkspaceUnavailable => format!(
+                "remote tool '{tool}': the remote host could not reattach the workspace root"
+            ),
+            Self::InvalidResponse => format!(
+                "remote tool '{tool}': the remote host returned an invalid reattach response"
+            ),
+            Self::Failed(code) => format!(
+                "remote tool '{tool}': remote host reconnection failed: {}",
+                code.as_str()
+            ),
+        };
+        ToolError::Network(message)
+    }
+}
+
+/// Coordinator capability to reconnect one host and reattach its workspace
+/// after the connection holding an in-flight invocation closed. Implemented
+/// by the host supervisor; proxies never reissue an invocation the node does
+/// not still retain.
+#[async_trait]
+pub trait RemoteAttachmentReconnector: Send + Sync {
+    async fn reconnect(
+        &self,
+        host_id: &str,
+        root: &TargetRoot,
+        stale_connection: &Arc<dyn RemoteNodeConnection>,
+        wait: Duration,
+    ) -> Result<RemoteAttachment, RemoteReconnectError>;
+}
+
 /// Coordinator-side view of one attached remote workspace and its node tools.
 #[derive(Clone)]
 pub struct RemoteAttachment {
@@ -234,6 +296,7 @@ pub struct RemoteAttachment {
     pub obtained_isolation: IsolationFacts,
     pub tools: Vec<RemoteToolDescriptor>,
     pub connection: Arc<dyn RemoteNodeConnection>,
+    pub reconnector: Option<Arc<dyn RemoteAttachmentReconnector>>,
 }
 
 impl RemoteAttachment {
@@ -256,7 +319,15 @@ impl RemoteAttachment {
             obtained_isolation: result.obtained_isolation,
             tools: result.tools,
             connection,
+            reconnector: None,
         })
+    }
+
+    /// Attach the supervisor reconnection capability so a proxy whose
+    /// connection closes can reattach and resume the same invocation id.
+    pub fn with_reconnector(mut self, reconnector: Arc<dyn RemoteAttachmentReconnector>) -> Self {
+        self.reconnector = Some(reconnector);
+        self
     }
 }
 
@@ -322,8 +393,10 @@ pub struct RemoteProxyTool {
     category: ToolCategory,
     remote_class: RemoteToolClass,
     contract: ToolContract,
-    connection: Arc<dyn RemoteNodeConnection>,
-    canonical_root: String,
+    connection: parking_lot::RwLock<Arc<dyn RemoteNodeConnection>>,
+    canonical_root: TargetRoot,
+    host_id: Option<String>,
+    reconnector: Option<Arc<dyn RemoteAttachmentReconnector>>,
 }
 
 impl RemoteProxyTool {
@@ -333,6 +406,10 @@ impl RemoteProxyTool {
         canonical_root: String,
         fallback_contract: ToolContract,
     ) -> Result<Self, RemoteRegistryError> {
+        let canonical_root =
+            TargetRoot::new(canonical_root).map_err(|error| RemoteRegistryError::InvalidRoot {
+                reason: error.to_string(),
+            })?;
         let category = category_from_wire_name(&descriptor.category).ok_or_else(|| {
             RemoteRegistryError::InvalidCategory {
                 tool: descriptor.name.clone(),
@@ -369,13 +446,34 @@ impl RemoteProxyTool {
             category,
             remote_class,
             contract,
-            connection,
+            connection: parking_lot::RwLock::new(connection),
             canonical_root,
+            host_id: None,
+            reconnector: None,
         })
+    }
+
+    /// Bind this proxy to its host and optional supervisor reconnector.
+    pub fn with_remote_target(
+        mut self,
+        host_id: String,
+        reconnector: Option<Arc<dyn RemoteAttachmentReconnector>>,
+    ) -> Self {
+        self.host_id = Some(host_id);
+        self.reconnector = reconnector;
+        self
     }
 
     pub fn descriptor(&self) -> &RemoteToolDescriptor {
         &self.descriptor
+    }
+
+    fn current_connection(&self) -> Arc<dyn RemoteNodeConnection> {
+        Arc::clone(&self.connection.read())
+    }
+
+    fn install_connection(&self, connection: Arc<dyn RemoteNodeConnection>) {
+        *self.connection.write() = connection;
     }
 
     fn structured_result(&self, output: String, elapsed: Duration) -> StructuredToolResult {
@@ -397,16 +495,19 @@ impl RemoteProxyTool {
         )
     }
 
-    async fn cancel_invocation(&self, invocation_id: &str) -> bool {
+    async fn cancel_invocation_on(
+        &self,
+        connection: &Arc<dyn RemoteNodeConnection>,
+        invocation_id: &str,
+    ) -> bool {
         let params = InvocationRefParams {
-            root: self.canonical_root.clone(),
+            root: self.canonical_root.as_str().to_owned(),
             invocation_id: invocation_id.to_owned(),
         };
         let Ok(value) = serde_json::to_value(params) else {
             return false;
         };
-        match self
-            .connection
+        match connection
             .request(Method::Cancel.as_str(), value, REMOTE_CANCEL_ACK_TIMEOUT)
             .await
         {
@@ -419,6 +520,7 @@ impl RemoteProxyTool {
 
     async fn fetch_artifact(
         &self,
+        connection: &Arc<dyn RemoteNodeConnection>,
         invocation_id: &str,
         expected_total: usize,
     ) -> Result<String, ToolError> {
@@ -432,15 +534,14 @@ impl RemoteProxyTool {
         let mut offset = 0usize;
         loop {
             let params = FetchOutputParams {
-                root: self.canonical_root.clone(),
+                root: self.canonical_root.as_str().to_owned(),
                 invocation_id: invocation_id.to_owned(),
                 offset,
             };
             let value = serde_json::to_value(&params).map_err(|_| {
                 ToolError::Network("encode remote fetch_output request failed".into())
             })?;
-            let value = self
-                .connection
+            let value = connection
                 .request(Method::FetchOutput.as_str(), value, REMOTE_FETCH_TIMEOUT)
                 .await
                 .map_err(|error| map_node_error(&self.descriptor.name, error))?;
@@ -487,6 +588,179 @@ impl RemoteProxyTool {
     /// Invoke this proxy with an explicit invocation id. The default path uses
     /// the tool-call invocation key when valid, else a fresh id; reconnect and
     /// resume code can reissue a known id to drain the same node invocation.
+    async fn request_invoke(
+        &self,
+        connection: &Arc<dyn RemoteNodeConnection>,
+        params_value: &Value,
+        timeout: Duration,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+        invocation_id: &str,
+    ) -> Result<Result<Value, NodeClientError>, ToolError> {
+        let invoke_future =
+            connection.request(Method::Invoke.as_str(), params_value.clone(), timeout);
+        tokio::pin!(invoke_future);
+        if let Some(token) = cancellation {
+            tokio::select! {
+                biased;
+                result = &mut invoke_future => Ok(result),
+                _ = token.cancelled() => {
+                    let _ = self.cancel_invocation_on(connection, invocation_id).await;
+                    match tokio::time::timeout(REMOTE_CANCEL_OBSERVE_GRACE, &mut invoke_future)
+                        .await
+                    {
+                        Ok(result) => Ok(result),
+                        Err(_) => Err(ToolError::Execution(format!(
+                            "remote tool '{}' was cancelled",
+                            self.descriptor.name
+                        ))),
+                    }
+                }
+            }
+        } else {
+            Ok(invoke_future.await)
+        }
+    }
+
+    fn decode_invoke_result(
+        &self,
+        value: Value,
+        invocation_id: &str,
+        context: &str,
+    ) -> Result<InvokeResult, ToolError> {
+        let outcome: InvokeResult = serde_json::from_value(value)
+            .map_err(|_| ToolError::Network(format!("invalid remote {context} response")))?;
+        if outcome.invocation_id != invocation_id {
+            return Err(ToolError::Network(format!(
+                "remote {context} response carried a different invocation id"
+            )));
+        }
+        Ok(outcome)
+    }
+
+    async fn reconnect_after_close(
+        &self,
+        stale: &Arc<dyn RemoteNodeConnection>,
+        wait: Duration,
+    ) -> Result<Arc<dyn RemoteNodeConnection>, ToolError> {
+        let no_reconnect = || {
+            ToolError::Network(format!(
+                "remote tool '{}': no reconnect path for the closed node connection",
+                self.descriptor.name
+            ))
+        };
+        let host_id = self.host_id.as_deref().ok_or_else(no_reconnect)?;
+        let reconnector = self.reconnector.as_ref().ok_or_else(no_reconnect)?;
+        let attachment = reconnector
+            .reconnect(host_id, &self.canonical_root, stale, wait)
+            .await
+            .map_err(|error| error.into_tool_error(&self.descriptor.name))?;
+        let connection = Arc::clone(&attachment.connection);
+        self.install_connection(Arc::clone(&connection));
+        Ok(connection)
+    }
+
+    async fn resume_after_disconnect(
+        &self,
+        stale: &Arc<dyn RemoteNodeConnection>,
+        invocation_id: &str,
+        params_value: &Value,
+        request_timeout: Duration,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Result<InvokeResult, ToolError> {
+        let reconnect_wait = request_timeout.min(REMOTE_RECONNECT_WAIT);
+        let connection = self.reconnect_after_close(stale, reconnect_wait).await?;
+        let status_params = InvocationRefParams {
+            root: self.canonical_root.as_str().to_owned(),
+            invocation_id: invocation_id.to_owned(),
+        };
+        let status_value = serde_json::to_value(&status_params)
+            .map_err(|_| ToolError::Network("encode remote invoke_status request failed".into()))?;
+        let status_future = connection.request(
+            Method::InvokeStatus.as_str(),
+            status_value,
+            REMOTE_STATUS_TIMEOUT,
+        );
+        let status_response = if let Some(token) = cancellation {
+            tokio::select! {
+                biased;
+                result = status_future => result,
+                _ = token.cancelled() => {
+                    let _ = self.cancel_invocation_on(&connection, invocation_id).await;
+                    return Err(ToolError::Execution(format!(
+                        "remote tool '{}' was cancelled",
+                        self.descriptor.name
+                    )));
+                }
+            }
+        } else {
+            status_future.await
+        };
+        let outcome = match status_response {
+            Ok(value) => self.decode_invoke_result(value, invocation_id, "invoke_status")?,
+            Err(NodeClientError::Node(error))
+                if matches!(error.class, ErrorClass::InvocationNotFound) =>
+            {
+                return Err(ToolError::Network(format!(
+                    "remote tool '{}' lost its node invocation after a disconnect; the tool was not re-executed",
+                    self.descriptor.name
+                )));
+            }
+            Err(error) => return Err(map_node_error(&self.descriptor.name, error)),
+        };
+        if outcome.state == InvocationState::Running {
+            let response = self
+                .request_invoke(
+                    &connection,
+                    params_value,
+                    request_timeout,
+                    cancellation,
+                    invocation_id,
+                )
+                .await?;
+            let value = response.map_err(|error| map_node_error(&self.descriptor.name, error))?;
+            return self.decode_invoke_result(value, invocation_id, "invoke");
+        }
+        Ok(outcome)
+    }
+
+    async fn finish_outcome(
+        &self,
+        outcome: InvokeResult,
+        invocation_id: &str,
+        started: Instant,
+    ) -> Result<StructuredToolResult, ToolError> {
+        match outcome.state {
+            InvocationState::Cancelled => Err(ToolError::Execution(format!(
+                "remote tool '{}' was cancelled",
+                self.descriptor.name
+            ))),
+            InvocationState::Running => Err(ToolError::Network(format!(
+                "remote tool '{}' is still running",
+                self.descriptor.name
+            ))),
+            InvocationState::Completed => {
+                if outcome.is_error {
+                    let error = outcome.error.unwrap_or_else(|| {
+                        NodeError::new(ErrorClass::ToolFailed, "remote tool failed")
+                    });
+                    Err(map_node_error(
+                        &self.descriptor.name,
+                        NodeClientError::Node(error),
+                    ))
+                } else if let Some(artifact) = outcome.output_artifact {
+                    let connection = self.current_connection();
+                    let output = self
+                        .fetch_artifact(&connection, invocation_id, artifact.total_bytes)
+                        .await?;
+                    Ok(self.structured_result(output, started.elapsed()))
+                } else {
+                    Ok(self
+                        .structured_result(outcome.output.unwrap_or_default(), started.elapsed()))
+                }
+            }
+        }
+    }
+
     pub async fn invoke_with_invocation_id(
         &self,
         invocation_id: &str,
@@ -516,7 +790,7 @@ impl RemoteProxyTool {
             .unwrap_or(DEFAULT_INVOKE_TIMEOUT_MS)
             .clamp(1, MAX_INVOKE_TIMEOUT_MS);
         let params = InvokeParams {
-            root: self.canonical_root.clone(),
+            root: self.canonical_root.as_str().to_owned(),
             invocation_id: invocation_id.to_owned(),
             tool: self.descriptor.name.clone(),
             arguments: input,
@@ -527,69 +801,42 @@ impl RemoteProxyTool {
             .map_err(|_| ToolError::Network("encode remote invoke request failed".into()))?;
         let request_timeout =
             Duration::from_millis(timeout_ms).saturating_add(REMOTE_INVOKE_RESPONSE_GRACE);
-        let invoke_future =
-            self.connection
-                .request(Method::Invoke.as_str(), params_value, request_timeout);
-        tokio::pin!(invoke_future);
-        let response = if let Some(token) = cancellation.as_ref() {
-            tokio::select! {
-                biased;
-                result = &mut invoke_future => result,
-                _ = token.cancelled() => {
-                    let _ = self.cancel_invocation(&invocation_id).await;
-                    match tokio::time::timeout(REMOTE_CANCEL_OBSERVE_GRACE, &mut invoke_future)
-                        .await
-                    {
-                        Ok(result) => result,
-                        Err(_) => {
-                            return Err(ToolError::Execution(format!(
-                                "remote tool '{}' was cancelled",
-                                self.descriptor.name
-                            )))
-                        }
-                    }
+        let connection = self.current_connection();
+        let response = self
+            .request_invoke(
+                &connection,
+                &params_value,
+                request_timeout,
+                cancellation.as_ref(),
+                invocation_id,
+            )
+            .await?;
+        let outcome = match response {
+            Ok(value) => self.decode_invoke_result(value, invocation_id, "invoke")?,
+            Err(NodeClientError::Closed(_))
+                if self.reconnector.is_some() && self.host_id.is_some() =>
+            {
+                if cancellation
+                    .as_ref()
+                    .is_some_and(|token| token.is_cancelled())
+                {
+                    return Err(ToolError::Execution(format!(
+                        "remote tool '{}' was cancelled",
+                        self.descriptor.name
+                    )));
                 }
+                self.resume_after_disconnect(
+                    &connection,
+                    invocation_id,
+                    &params_value,
+                    request_timeout,
+                    cancellation.as_ref(),
+                )
+                .await?
             }
-        } else {
-            invoke_future.await
+            Err(error) => return Err(map_node_error(&self.descriptor.name, error)),
         };
-        let value = response.map_err(|error| map_node_error(&self.descriptor.name, error))?;
-        let outcome: InvokeResult = serde_json::from_value(value)
-            .map_err(|_| ToolError::Network("invalid remote invoke response".into()))?;
-        if outcome.invocation_id != invocation_id {
-            return Err(ToolError::Network(
-                "remote invoke response carried a different invocation id".into(),
-            ));
-        }
-        match outcome.state {
-            InvocationState::Cancelled => Err(ToolError::Execution(format!(
-                "remote tool '{}' was cancelled",
-                self.descriptor.name
-            ))),
-            InvocationState::Running => Err(ToolError::Network(format!(
-                "remote tool '{}' is still running",
-                self.descriptor.name
-            ))),
-            InvocationState::Completed => {
-                if outcome.is_error {
-                    let error = outcome.error.unwrap_or_else(|| {
-                        NodeError::new(ErrorClass::ToolFailed, "remote tool failed")
-                    });
-                    Err(map_node_error(
-                        &self.descriptor.name,
-                        NodeClientError::Node(error),
-                    ))
-                } else if let Some(artifact) = outcome.output_artifact {
-                    let output = self
-                        .fetch_artifact(&invocation_id, artifact.total_bytes)
-                        .await?;
-                    Ok(self.structured_result(output, started.elapsed()))
-                } else {
-                    Ok(self
-                        .structured_result(outcome.output.unwrap_or_default(), started.elapsed()))
-                }
-            }
-        }
+        self.finish_outcome(outcome, invocation_id, started).await
     }
 }
 
@@ -822,7 +1069,8 @@ impl ToolRegistry {
                         Arc::clone(&attachment.connection),
                         attachment.canonical_root.as_str().to_owned(),
                         fallback_contract,
-                    )?;
+                    )?
+                    .with_remote_target(attachment.host_id.clone(), attachment.reconnector.clone());
                     self.catalog.remove(&name);
                     self.register(proxy);
                 }
@@ -860,7 +1108,10 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use codegg_node_protocol::{CancelResult, IsolationFacts, IsolationProfile, NodeError};
+    use codegg_node_protocol::{
+        CancelResult, InvocationState, InvokeResult, IsolationFacts, IsolationProfile, NodeError,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio_util::sync::CancellationToken;
 
     use crate::remote::{NodeClientError, RemoteFailureCode, RemoteNodeConnection};
@@ -2083,5 +2334,282 @@ mod tests {
             .collect();
         assert!(ids.contains(&"conc-1".to_string()));
         assert!(ids.contains(&"conc-2".to_string()));
+    }
+
+    #[derive(Clone, Copy)]
+    enum ReconnectRole {
+        DropAfterDispatch,
+        Resume,
+        Restarted,
+    }
+
+    struct ReconnectNodeState {
+        executions: AtomicUsize,
+        status: Mutex<Option<InvokeResult>>,
+    }
+
+    impl ReconnectNodeState {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                executions: AtomicUsize::new(0),
+                status: Mutex::new(None),
+            })
+        }
+    }
+
+    struct ReconnectConnection {
+        role: ReconnectRole,
+        state: Arc<ReconnectNodeState>,
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+
+    #[async_trait]
+    impl RemoteNodeConnection for ReconnectConnection {
+        async fn request(
+            &self,
+            method: &str,
+            params: Value,
+            _timeout: Duration,
+        ) -> Result<Value, NodeClientError> {
+            self.calls
+                .lock()
+                .expect("reconnect calls")
+                .push((method.to_string(), params.clone()));
+            match (self.role, method) {
+                (ReconnectRole::DropAfterDispatch, "invoke") => {
+                    let params: InvokeParams =
+                        serde_json::from_value(params).expect("invoke params");
+                    self.state.executions.fetch_add(1, Ordering::SeqCst);
+                    *self.state.status.lock().expect("node status") =
+                        Some(InvokeResult::running(&params.invocation_id));
+                    Err(NodeClientError::Closed(RemoteFailureCode::RemoteNodeLost))
+                }
+                (ReconnectRole::Resume, "invoke_status") => {
+                    let params: InvocationRefParams =
+                        serde_json::from_value(params).expect("status params");
+                    let status = self.state.status.lock().expect("node status").clone();
+                    let outcome =
+                        status.unwrap_or_else(|| InvokeResult::running(&params.invocation_id));
+                    Ok(serde_json::to_value(outcome).expect("status result"))
+                }
+                (ReconnectRole::Resume, "invoke") => {
+                    let params: InvokeParams =
+                        serde_json::from_value(params).expect("reissued params");
+                    let mut status = self.state.status.lock().expect("node status");
+                    let completed = InvokeResult::completed(
+                        &params.invocation_id,
+                        "resumed result".to_string(),
+                        false,
+                        None,
+                    );
+                    *status = Some(completed.clone());
+                    Ok(serde_json::to_value(completed).expect("completed result"))
+                }
+                (ReconnectRole::Restarted, "invoke_status") => {
+                    Err(NodeClientError::Node(NodeError::new(
+                        ErrorClass::InvocationNotFound,
+                        "invocation was not found on the node",
+                    )))
+                }
+                (ReconnectRole::Restarted, "invoke") => {
+                    let params: InvokeParams =
+                        serde_json::from_value(params).expect("restarted invoke params");
+                    self.state.executions.fetch_add(1, Ordering::SeqCst);
+                    Ok(serde_json::to_value(InvokeResult::completed(
+                        &params.invocation_id,
+                        "restarted execution".to_string(),
+                        false,
+                        None,
+                    ))
+                    .expect("restarted result"))
+                }
+                (_, other) => panic!("unexpected reconnect method {other}"),
+            }
+        }
+
+        async fn wait_closed(&self) -> RemoteFailureCode {
+            RemoteFailureCode::RemoteNodeLost
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    struct TestReconnector {
+        next: Arc<dyn RemoteNodeConnection>,
+        calls: Mutex<Vec<(String, TargetRoot, Duration)>>,
+    }
+
+    #[async_trait]
+    impl RemoteAttachmentReconnector for TestReconnector {
+        async fn reconnect(
+            &self,
+            host_id: &str,
+            root: &TargetRoot,
+            _stale_connection: &Arc<dyn RemoteNodeConnection>,
+            wait: Duration,
+        ) -> Result<RemoteAttachment, RemoteReconnectError> {
+            self.calls.lock().expect("reconnect calls").push((
+                host_id.to_string(),
+                root.clone(),
+                wait,
+            ));
+            let result = AttachResult {
+                canonical_root: root.as_str().to_string(),
+                working_directory: root.as_str().to_string(),
+                tool_count: 0,
+                requested_isolation: IsolationProfile::WorkspaceWrite,
+                obtained_isolation: IsolationFacts {
+                    backend: "test".to_string(),
+                    abi: None,
+                    guarantees: Vec::new(),
+                    limits: Vec::new(),
+                },
+                tools: Vec::new(),
+            };
+            RemoteAttachment::from_attach_result(host_id, Arc::clone(&self.next), result)
+                .map_err(|_| RemoteReconnectError::InvalidResponse)
+        }
+    }
+
+    fn reconnect_proxy(
+        first: Arc<dyn RemoteNodeConnection>,
+        reconnector: Arc<TestReconnector>,
+    ) -> RemoteProxyTool {
+        let read = ReadTool::new();
+        let parameters = read.parameters();
+        let contract = read.contract("read", parameters);
+        RemoteProxyTool::from_descriptor(
+            descriptor_for_tool(&read),
+            first,
+            "/srv/remote".to_string(),
+            contract,
+        )
+        .expect("reconnect proxy")
+        .with_remote_target("host-1".to_string(), Some(reconnector))
+    }
+
+    #[tokio::test]
+    async fn proxy_resumes_the_same_invocation_id_after_a_disconnect() {
+        let state = ReconnectNodeState::new();
+        let first = Arc::new(ReconnectConnection {
+            role: ReconnectRole::DropAfterDispatch,
+            state: Arc::clone(&state),
+            calls: Mutex::new(Vec::new()),
+        });
+        let next = Arc::new(ReconnectConnection {
+            role: ReconnectRole::Resume,
+            state: Arc::clone(&state),
+            calls: Mutex::new(Vec::new()),
+        });
+        let first_dyn: Arc<dyn RemoteNodeConnection> = first.clone();
+        let next_dyn: Arc<dyn RemoteNodeConnection> = next.clone();
+        let reconnector = Arc::new(TestReconnector {
+            next: next_dyn,
+            calls: Mutex::new(Vec::new()),
+        });
+        let reconnector_dyn: Arc<dyn RemoteAttachmentReconnector> = reconnector.clone();
+        let read = ReadTool::new();
+        let descriptor = descriptor_for_tool(&read);
+        let attachment = RemoteAttachment::from_attach_result(
+            "host-1",
+            first_dyn,
+            AttachResult {
+                canonical_root: "/srv/remote".to_string(),
+                working_directory: "/srv/remote".to_string(),
+                tool_count: 1,
+                requested_isolation: IsolationProfile::WorkspaceWrite,
+                obtained_isolation: IsolationFacts {
+                    backend: "test".to_string(),
+                    abi: None,
+                    guarantees: Vec::new(),
+                    limits: Vec::new(),
+                },
+                tools: vec![descriptor],
+            },
+        )
+        .expect("attachment")
+        .with_reconnector(reconnector_dyn);
+        let mut coordinator = ToolRegistry::new();
+        coordinator.register(ReadTool::new());
+        let remote = coordinator
+            .into_remote_registry(&attachment)
+            .expect("remote registry");
+        let proxy = remote.get("read").expect("read proxy");
+        let input = serde_json::json!({"path": "remote.txt"});
+        let mut ctx = ToolExecutionContext::with_backend(ToolBackendKind::Native);
+        ctx.invocation_key = Some("resume-inv-1".to_string());
+        let result = proxy
+            .execute_structured(input.clone(), Some(ctx))
+            .await
+            .expect("resumed invocation");
+        assert_eq!(result.output, "resumed result");
+        assert_eq!(
+            state.executions.load(Ordering::SeqCst),
+            1,
+            "the node must execute the invocation only once"
+        );
+        let reconnect_calls = reconnector.calls.lock().expect("reconnector calls").clone();
+        assert_eq!(reconnect_calls.len(), 1);
+        assert_eq!(reconnect_calls[0].0, "host-1");
+        assert_eq!(reconnect_calls[0].1.as_str(), "/srv/remote");
+        assert!(reconnect_calls[0].2 > Duration::ZERO);
+        let calls = next.calls.lock().expect("resumed calls").clone();
+        let methods: Vec<&str> = calls.iter().map(|(method, _)| method.as_str()).collect();
+        assert_eq!(methods, vec!["invoke_status", "invoke"]);
+        let reissued: InvokeParams =
+            serde_json::from_value(calls[1].1.clone()).expect("reissued params");
+        assert_eq!(reissued.invocation_id, "resume-inv-1");
+        assert_eq!(reissued.tool, "read");
+        assert_eq!(reissued.arguments, input);
+        assert_eq!(reissued.root, "/srv/remote");
+        let first_calls = first.calls.lock().expect("first calls").clone();
+        assert_eq!(first_calls.len(), 1);
+        assert_eq!(first_calls[0].0, "invoke");
+    }
+
+    #[tokio::test]
+    async fn proxy_reports_a_lost_invocation_without_re_executing_on_a_restarted_node() {
+        let state = ReconnectNodeState::new();
+        let first = Arc::new(ReconnectConnection {
+            role: ReconnectRole::DropAfterDispatch,
+            state: Arc::clone(&state),
+            calls: Mutex::new(Vec::new()),
+        });
+        let restarted = Arc::new(ReconnectConnection {
+            role: ReconnectRole::Restarted,
+            state: Arc::clone(&state),
+            calls: Mutex::new(Vec::new()),
+        });
+        let first_dyn: Arc<dyn RemoteNodeConnection> = first.clone();
+        let restarted_dyn: Arc<dyn RemoteNodeConnection> = restarted.clone();
+        let reconnector = Arc::new(TestReconnector {
+            next: restarted_dyn,
+            calls: Mutex::new(Vec::new()),
+        });
+        let proxy = reconnect_proxy(first_dyn, reconnector);
+        let error = proxy
+            .invoke_with_invocation_id(
+                "resume-inv-1",
+                serde_json::json!({"path": "remote.txt"}),
+                None,
+            )
+            .await
+            .expect_err("lost invocation must fail");
+        match error {
+            ToolError::Network(message) => assert!(
+                message.contains("not re-executed"),
+                "message must state the no-reexecute rule: {message}"
+            ),
+            other => panic!("expected a network error, got {other:?}"),
+        }
+        assert_eq!(state.executions.load(Ordering::SeqCst), 1);
+        let methods: Vec<String> = restarted
+            .calls
+            .lock()
+            .expect("restarted calls")
+            .iter()
+            .map(|(method, _)| method.clone())
+            .collect();
+        assert_eq!(methods, vec!["invoke_status"]);
     }
 }

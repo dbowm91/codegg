@@ -821,6 +821,7 @@ mod tests {
         assert!(!state.apply_directory(
             first,
             Some(ReposDirectoryListDto {
+                host_id: None,
                 path: "/old".into(),
                 parent: None,
                 entries: Vec::new(),
@@ -831,6 +832,7 @@ mod tests {
         assert!(state.apply_directory(
             second,
             Some(ReposDirectoryListDto {
+                host_id: None,
                 path: "/home/me".into(),
                 parent: None,
                 entries: vec![codegg::protocol::dto::ReposDirectoryEntryDto {

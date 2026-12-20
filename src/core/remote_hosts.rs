@@ -44,6 +44,7 @@ use crate::remote::{
     ConfigSource, HostDescriptor, IdentityReference, NodeClientError, RemoteConnectionManager,
     RemoteCredentialStore, RemoteFailure, RemoteFailureCode, RemoteNodeConnection,
 };
+use crate::tool::remote::{RemoteAttachment, RemoteAttachmentReconnector, RemoteReconnectError};
 
 /// Maximum active hosts materialized in one list/snapshot/startup pass.
 pub const MAX_REMOTE_HOST_LIST: usize = 512;
@@ -412,7 +413,7 @@ impl RemoteHostSupervisor {
         &self,
         host: &RemoteHostRef,
         root: &TargetRoot,
-    ) -> Result<crate::tool::remote::RemoteAttachment, RemoteWorkspaceAttachError> {
+    ) -> Result<RemoteAttachment, RemoteWorkspaceAttachError> {
         let Some(store) = self.inner.active_store() else {
             return Err(RemoteWorkspaceAttachError::HostUnavailable);
         };
@@ -447,12 +448,14 @@ impl RemoteHostSupervisor {
             .map_err(attach_error_from_client)?;
         let result: AttachResult = serde_json::from_value(value)
             .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)?;
-        let attachment = crate::tool::remote::RemoteAttachment::from_attach_result(
-            host.as_str(),
-            Arc::clone(&connection),
-            result,
-        )
-        .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)?;
+        let reconnector: Arc<dyn RemoteAttachmentReconnector> =
+            Arc::new(SupervisorAttachmentReconnector {
+                inner: Arc::clone(&self.inner),
+            });
+        let attachment =
+            RemoteAttachment::from_attach_result(host.as_str(), Arc::clone(&connection), result)
+                .map_err(|_| RemoteWorkspaceAttachError::InvalidResponse)?
+                .with_reconnector(reconnector);
         self.inner.cache_attachment(&attachment);
         Ok(attachment)
     }
@@ -480,6 +483,41 @@ fn attach_error_from_client(error: NodeClientError) -> RemoteWorkspaceAttachErro
             RemoteWorkspaceAttachError::Failed(code)
         }
         NodeClientError::InvalidResponse => RemoteWorkspaceAttachError::InvalidResponse,
+    }
+}
+
+struct SupervisorAttachmentReconnector {
+    inner: Arc<RemoteHostInner>,
+}
+
+#[async_trait]
+impl RemoteAttachmentReconnector for SupervisorAttachmentReconnector {
+    async fn reconnect(
+        &self,
+        host_id: &str,
+        root: &TargetRoot,
+        stale_connection: &Arc<dyn RemoteNodeConnection>,
+        wait: Duration,
+    ) -> Result<RemoteAttachment, RemoteReconnectError> {
+        self.inner
+            .reconnect_attachment(host_id, root, stale_connection, wait)
+            .await
+    }
+}
+
+fn reconnect_error_from_client(error: NodeClientError) -> RemoteReconnectError {
+    let code = error.failure_code();
+    match error {
+        NodeClientError::Node(node) => match node.class {
+            ErrorClass::PathEscape => RemoteReconnectError::PathEscape,
+            ErrorClass::WorkspaceUnavailable | ErrorClass::AttachmentNotFound => {
+                RemoteReconnectError::WorkspaceUnavailable
+            }
+            _ => RemoteReconnectError::Failed(code),
+        },
+        NodeClientError::Closed(code) => RemoteReconnectError::Failed(code),
+        NodeClientError::Timeout => RemoteReconnectError::Failed(RemoteFailureCode::Timeout),
+        NodeClientError::InvalidResponse => RemoteReconnectError::InvalidResponse,
     }
 }
 
@@ -726,17 +764,108 @@ impl RemoteHostInner {
         }
     }
 
-    fn cached_attachment(
-        &self,
-        host_id: &str,
-        canonical_root: &str,
-    ) -> Option<crate::tool::remote::RemoteAttachment> {
+    fn cached_attachment(&self, host_id: &str, canonical_root: &str) -> Option<RemoteAttachment> {
         let state = self.state.lock();
         let runtime = state.get(host_id)?;
         if runtime.status != RemoteHostStatus::Connected {
             return None;
         }
         runtime.attachments.get(canonical_root).cloned()
+    }
+
+    /// Wait for a fresh connection (bounded by `wait`), reattach the
+    /// workspace root on it, and return the new attachment carrying the
+    /// reconnector. Used after a proxy request observed a closed connection.
+    async fn reconnect_attachment(
+        self: &Arc<Self>,
+        host_id: &str,
+        root: &TargetRoot,
+        stale_connection: &Arc<dyn RemoteNodeConnection>,
+        wait: Duration,
+    ) -> Result<RemoteAttachment, RemoteReconnectError> {
+        if self.shut_down.load(Ordering::SeqCst) {
+            return Err(RemoteReconnectError::HostUnavailable);
+        }
+        let Some(store) = self.active_store() else {
+            return Err(RemoteReconnectError::HostUnavailable);
+        };
+        let host_ref =
+            RemoteHostRef::parse(host_id).map_err(|_| RemoteReconnectError::HostNotFound)?;
+        match store.get_active(&host_ref).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(RemoteReconnectError::HostNotFound),
+            Err(_) => return Err(RemoteReconnectError::HostUnavailable),
+        }
+        {
+            let state = self.state.lock();
+            match state.get(host_id) {
+                Some(runtime) => {
+                    runtime
+                        .wake_tx
+                        .send_modify(|value| *value = value.wrapping_add(1));
+                }
+                None => return Err(RemoteReconnectError::HostDisconnected),
+            }
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if self.shut_down.load(Ordering::SeqCst) {
+                return Err(RemoteReconnectError::HostUnavailable);
+            }
+            let candidate = {
+                let state = self.state.lock();
+                let Some(runtime) = state.get(host_id) else {
+                    return Err(RemoteReconnectError::HostNotFound);
+                };
+                if runtime.status == RemoteHostStatus::Connected {
+                    runtime
+                        .connection
+                        .as_ref()
+                        .filter(|connection| !Arc::ptr_eq(connection, stale_connection))
+                        .cloned()
+                } else {
+                    None
+                }
+            };
+            if let Some(connection) = candidate {
+                let params = AttachParams {
+                    root: root.as_str().to_owned(),
+                    working_directory: None,
+                    requested_isolation: None,
+                };
+                let params = serde_json::to_value(params)
+                    .map_err(|_| RemoteReconnectError::InvalidResponse)?;
+                let outcome = connection
+                    .request(Method::Attach.as_str(), params, WORKSPACE_ATTACH_TIMEOUT)
+                    .await;
+                match outcome {
+                    Ok(value) => {
+                        let result: AttachResult = serde_json::from_value(value)
+                            .map_err(|_| RemoteReconnectError::InvalidResponse)?;
+                        let reconnector: Arc<dyn RemoteAttachmentReconnector> =
+                            Arc::new(SupervisorAttachmentReconnector {
+                                inner: Arc::clone(self),
+                            });
+                        let attachment = RemoteAttachment::from_attach_result(
+                            host_id,
+                            Arc::clone(&connection),
+                            result,
+                        )
+                        .map_err(|_| RemoteReconnectError::InvalidResponse)?
+                        .with_reconnector(reconnector);
+                        self.cache_attachment(&attachment);
+                        return Ok(attachment);
+                    }
+                    Err(NodeClientError::Closed(_)) | Err(NodeClientError::Timeout) => {}
+                    Err(error) => return Err(reconnect_error_from_client(error)),
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(RemoteReconnectError::HostDisconnected);
+            }
+            tokio::time::sleep((deadline - now).min(Duration::from_millis(10))).await;
+        }
     }
 
     async fn shutdown(&self) {
@@ -1907,6 +2036,7 @@ mod tests {
     use std::sync::MutexGuard;
 
     use codegg_core::audit::{AuditQueryFilter, AuditStore};
+    use codegg_node_protocol::{DirectoryCreateResult, DirectoryEntry, DirectoryListResult};
     use serde_json::Value;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
     use sqlx::Row;
@@ -2001,6 +2131,7 @@ mod tests {
         closed: watch::Sender<Option<RemoteFailureCode>>,
         shutdowns: AtomicU64,
         attach_results: parking_lot::Mutex<VecDeque<Result<Value, NodeClientError>>>,
+        scripted: parking_lot::Mutex<HashMap<String, VecDeque<Result<Value, NodeClientError>>>>,
         requests: parking_lot::Mutex<Vec<(String, Value)>>,
     }
 
@@ -2011,6 +2142,7 @@ mod tests {
                 closed,
                 shutdowns: AtomicU64::new(0),
                 attach_results: parking_lot::Mutex::new(VecDeque::new()),
+                scripted: parking_lot::Mutex::new(HashMap::new()),
                 requests: parking_lot::Mutex::new(Vec::new()),
             })
         }
@@ -2025,6 +2157,14 @@ mod tests {
 
         fn queue_attach(&self, result: Result<Value, NodeClientError>) {
             self.attach_results.lock().push_back(result);
+        }
+
+        fn queue_response(&self, method: &str, result: Result<Value, NodeClientError>) {
+            self.scripted
+                .lock()
+                .entry(method.to_string())
+                .or_default()
+                .push_back(result);
         }
 
         fn requests(&self) -> Vec<(String, Value)> {
@@ -2045,6 +2185,14 @@ mod tests {
                 if let Some(result) = self.attach_results.lock().pop_front() {
                     return result;
                 }
+            }
+            if let Some(result) = self
+                .scripted
+                .lock()
+                .get_mut(method)
+                .and_then(|queue| queue.pop_front())
+            {
+                return result;
             }
             Err(NodeClientError::Closed(RemoteFailureCode::TransportFailure))
         }
@@ -4368,6 +4516,249 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((workspace_total, project_total), (2, 2));
+        daemon.remote_hosts.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn attachment_reconnector_reattaches_on_a_fresh_connection_after_loss() {
+        let pool = in_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let first = FakeConnection::new();
+        first.queue_attach(Ok(attach_result("/srv/project")));
+        let second = FakeConnection::new();
+        second.queue_attach(Ok(attach_result("/srv/project")));
+        let connector = FakeConnector::new([open(&first), open(&second)]);
+        let (sleeper, _) = RecordingSleeper::new();
+        let daemon = test_daemon(pool.clone(), &data_dir, connector, sleeper);
+        let added = send_request(
+            &daemon,
+            "req-reconnect-add",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("Build box", "builder.example.com", 22, None, None),
+            },
+        )
+        .await;
+        let host_id = match added {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        wait_until("the host to connect", || {
+            daemon.remote_hosts.status(&host_id) == RemoteHostStatus::Connected
+        })
+        .await;
+        let host = RemoteHostRef::parse(&host_id).expect("host ref");
+        let root = TargetRoot::new("/srv/project").expect("root");
+        let attachment = daemon
+            .remote_hosts
+            .attach_workspace(&host, &root)
+            .await
+            .expect("initial attach");
+        let stale = Arc::clone(&attachment.connection);
+        let reconnector = attachment
+            .reconnector
+            .clone()
+            .expect("attachment carries a reconnector");
+        first.close(RemoteFailureCode::RemoteNodeLost);
+        let second_dyn: Arc<dyn RemoteNodeConnection> = second.clone();
+        let reattached = tokio::time::timeout(
+            Duration::from_secs(5),
+            reconnector.reconnect(&host_id, &root, &stale, Duration::from_secs(5)),
+        )
+        .await
+        .expect("reconnect completes")
+        .expect("reattach succeeds");
+        assert!(
+            Arc::ptr_eq(&reattached.connection, &second_dyn),
+            "reattached workspace must bind the fresh connection"
+        );
+        assert_eq!(reattached.canonical_root.as_str(), "/srv/project");
+        assert!(reattached.reconnector.is_some());
+        let requests = second.requests();
+        let attach = requests
+            .iter()
+            .find(|(method, _)| method == "attach")
+            .expect("reattach RPC on the fresh connection");
+        assert_eq!(attach.1["root"], "/srv/project");
+        let cached = daemon
+            .remote_hosts
+            .cached_attachment(&host_id, "/srv/project")
+            .expect("reattached workspace is cached");
+        assert!(Arc::ptr_eq(&cached.connection, &second_dyn));
+        daemon.remote_hosts.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn repos_directory_requests_forward_to_the_node_and_map_typed_errors() {
+        let pool = in_memory_pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let connection = FakeConnection::new();
+        let connector = FakeConnector::new([open(&connection)]);
+        let (sleeper, _) = RecordingSleeper::new();
+        let daemon = test_daemon(pool.clone(), &data_dir, connector, sleeper);
+        let added = send_request(
+            &daemon,
+            "req-dir-add",
+            CoreRequest::RemoteHostAdd {
+                request: add_dto("Build box", "builder.example.com", 22, None, None),
+            },
+        )
+        .await;
+        let host_id = match added {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected a remote host summary, got {other:?}"),
+        };
+        wait_until("the host to connect", || {
+            daemon.remote_hosts.status(&host_id) == RemoteHostStatus::Connected
+        })
+        .await;
+
+        let listing = DirectoryListResult {
+            path: "/srv/project".to_string(),
+            parent: Some("/srv".to_string()),
+            entries: vec![DirectoryEntry {
+                name: "src".to_string(),
+                path: "/srv/project/src".to_string(),
+                is_dir: true,
+            }],
+            truncated: false,
+        };
+        connection.queue_response(
+            "directory.list",
+            Ok(serde_json::to_value(&listing).expect("listing")),
+        );
+        let response = send_request(
+            &daemon,
+            "req-dir-list",
+            CoreRequest::ReposDirectoryList {
+                path: Some("~".to_string()),
+                host_id: Some(host_id.clone()),
+            },
+        )
+        .await;
+        let listing = match response {
+            CoreResponse::ReposDirectoryList { listing } => listing,
+            other => panic!("expected a remote listing, got {other:?}"),
+        };
+        assert_eq!(listing.host_id.as_deref(), Some(host_id.as_str()));
+        assert_eq!(listing.path, "/srv/project");
+        assert_eq!(listing.parent.as_deref(), Some("/srv"));
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].name, "src");
+        assert!(listing.entries[0].is_dir);
+        assert!(!listing.truncated);
+
+        let created = DirectoryCreateResult {
+            entry: DirectoryEntry {
+                name: "new".to_string(),
+                path: "/srv/project/new".to_string(),
+                is_dir: true,
+            },
+        };
+        connection.queue_response(
+            "directory.create",
+            Ok(serde_json::to_value(&created).expect("created")),
+        );
+        let response = send_request(
+            &daemon,
+            "req-dir-create",
+            CoreRequest::ReposDirectoryCreate {
+                parent: "/srv/project".to_string(),
+                name: "new".to_string(),
+                host_id: Some(host_id.clone()),
+            },
+        )
+        .await;
+        match response {
+            CoreResponse::ReposDirectoryCreated { entry } => {
+                assert_eq!(entry.name, "new");
+                assert_eq!(entry.path, "/srv/project/new");
+                assert!(entry.is_dir);
+            }
+            other => panic!("expected a created directory, got {other:?}"),
+        }
+        let requests = connection.requests();
+        let list_request = requests
+            .iter()
+            .find(|(method, _)| method == "directory.list")
+            .expect("directory.list request");
+        assert_eq!(list_request.1["path"], "~");
+        let create_request = requests
+            .iter()
+            .find(|(method, _)| method == "directory.create")
+            .expect("directory.create request");
+        assert_eq!(create_request.1["parent"], "/srv/project");
+        assert_eq!(create_request.1["name"], "new");
+
+        let audit = AuditStore::new(pool.clone())
+            .query(&AuditQueryFilter::new(None))
+            .await
+            .expect("query audit rows");
+        let created_audit = audit
+            .events
+            .iter()
+            .find(|event| event.correlation_id == "req-dir-create")
+            .expect("remote directory creation audit row");
+        assert_eq!(
+            created_audit
+                .metadata
+                .get("remote.host_id")
+                .map(String::as_str),
+            Some(host_id.as_str())
+        );
+        assert_eq!(
+            created_audit
+                .metadata
+                .get("repos.operation")
+                .map(String::as_str),
+            Some("repos.directory.create")
+        );
+
+        let before_invalid = connection.requests().len();
+        let invalid = send_request(
+            &daemon,
+            "req-dir-invalid",
+            CoreRequest::ReposDirectoryCreate {
+                parent: "/srv/project".to_string(),
+                name: "a/b".to_string(),
+                host_id: Some(host_id.clone()),
+            },
+        )
+        .await;
+        assert_eq!(error_response(&invalid).0, "repos_directory_invalid_name");
+        assert_eq!(connection.requests().len(), before_invalid);
+
+        connection.queue_response(
+            "directory.list",
+            Err(NodeClientError::Node(codegg_node_protocol::NodeError::new(
+                codegg_node_protocol::ErrorClass::NotFound,
+                "directory not found",
+            ))),
+        );
+        let missing = send_request(
+            &daemon,
+            "req-dir-missing",
+            CoreRequest::ReposDirectoryList {
+                path: Some("/srv/none".to_string()),
+                host_id: Some(host_id.clone()),
+            },
+        )
+        .await;
+        assert_eq!(error_response(&missing).0, "repos_directory_not_found");
+
+        let before_unknown = connection.requests().len();
+        let unknown = send_request(
+            &daemon,
+            "req-dir-unknown",
+            CoreRequest::ReposDirectoryList {
+                path: None,
+                host_id: Some("rh_missing".to_string()),
+            },
+        )
+        .await;
+        assert_eq!(error_response(&unknown).0, "remote_host_not_found");
+        assert_eq!(connection.requests().len(), before_unknown);
         daemon.remote_hosts.shutdown().await;
     }
 }
