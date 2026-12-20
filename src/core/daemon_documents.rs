@@ -557,6 +557,9 @@ impl CoreDaemon {
         client_id: &str,
         repository_lock_held: bool,
     ) -> codegg_protocol::document::DocumentSnapshotDto {
+        if snapshot.scope.is_commit_message() {
+            return snapshot;
+        }
         let Ok(workspace_id) = codegg_core::workspace::WorkspaceId::parse(&snapshot.workspace_id)
         else {
             return snapshot;
@@ -654,6 +657,18 @@ impl CoreDaemon {
                         .open_project_agent(&project_id, &workspace_id, &relative_path, client_id)
                         .await);
                 }
+                if scope.is_commit_message() {
+                    return Ok(self
+                        .open_commit_message(
+                            &project_id,
+                            &workspace_id,
+                            &relative_path,
+                            client_id,
+                            "",
+                            false,
+                        )
+                        .await);
+                }
                 let workspace_id = match codegg_core::workspace::WorkspaceId::parse(&workspace_id) {
                     Ok(id) => id,
                     Err(error) => {
@@ -726,6 +741,18 @@ impl CoreDaemon {
                             &relative_path,
                             &initial_text,
                             client_id,
+                        )
+                        .await);
+                }
+                if scope.is_commit_message() {
+                    return Ok(self
+                        .open_commit_message(
+                            &project_id,
+                            &workspace_id,
+                            &relative_path,
+                            client_id,
+                            &initial_text,
+                            true,
                         )
                         .await);
                 }
@@ -843,6 +870,12 @@ impl CoreDaemon {
                 if scope.is_project_agent() {
                     return Ok(self.delete_project_agent(&project_id, &relative_path).await);
                 }
+                if scope.is_commit_message() {
+                    return Ok(doc_error(
+                        "document_unsupported",
+                        "the commit-message document cannot be deleted",
+                    ));
+                }
                 let workspace_id = match codegg_core::workspace::WorkspaceId::parse(&workspace_id) {
                     Ok(id) => id,
                     Err(error) => {
@@ -941,6 +974,14 @@ impl CoreDaemon {
                     .snapshot(&document_id, &project_id, client_id)
                     .await
                 {
+                    Ok(snapshot) if snapshot.scope.is_commit_message() => {
+                        Ok(CoreResponse::DocumentSnapshot {
+                            snapshot,
+                            writer_lease: None,
+                            lsp_degraded: false,
+                            lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
+                        })
+                    }
                     Ok(snapshot) => {
                         let snapshot = self.refresh_external_disk(snapshot, client_id, false).await;
                         let publication = self.publish_managed_document(&snapshot).await;
@@ -1017,6 +1058,7 @@ impl CoreDaemon {
                             .snapshot(&document_id, &project_id, client_id)
                             .await;
                         let lsp_degraded = match snapshot {
+                            Ok(snapshot) if snapshot.scope.is_commit_message() => false,
                             Ok(snapshot) => {
                                 let unavailable = self.deps.lsp_service.is_none();
                                 self.schedule_managed_change_publication(snapshot);
@@ -1061,6 +1103,22 @@ impl CoreDaemon {
                     Ok(save) => save,
                     Err(error) => return Ok(document_error(error)),
                 };
+                if save.scope.is_commit_message() {
+                    let _ = self
+                        .documents
+                        .commit_save(
+                            &document_id,
+                            &project_id,
+                            expected_revision,
+                            save.expected_disk_digest.clone(),
+                        )
+                        .await;
+                    return Ok(CoreResponse::DocumentSaved {
+                        revision: expected_revision,
+                        disk_base_digest: save.expected_disk_digest,
+                        lsp_degraded: false,
+                    });
+                }
                 // The scope comes from the attachment, never from the request: a
                 // save must land under the authority root it was opened under.
                 if save.scope.is_global_agent() {
@@ -1225,6 +1283,12 @@ impl CoreDaemon {
                         "document revision is stale",
                     ));
                 }
+                if current.scope.is_commit_message() {
+                    return Ok(CoreResponse::DocumentReloaded {
+                        revision: current.revision,
+                        lsp_degraded: false,
+                    });
+                }
                 let workspace_id =
                     match codegg_core::workspace::WorkspaceId::parse(&current.workspace_id) {
                         Ok(id) => id,
@@ -1344,6 +1408,9 @@ impl CoreDaemon {
                     .await;
                 if evicted {
                     if let Some(snapshot) = snapshot {
+                        if snapshot.scope.is_commit_message() {
+                            return Ok(CoreResponse::Ack);
+                        }
                         if let Ok(workspace_id) =
                             codegg_core::workspace::WorkspaceId::parse(&snapshot.workspace_id)
                         {
@@ -1783,6 +1850,67 @@ fn doc_error(code: &str, message: impl Into<String>) -> CoreResponse {
     }
 }
 
+impl CoreDaemon {
+    /// Open or create the daemon-owned in-memory commit-message document.
+    ///
+    /// The scope is always `CommitMessage` and the only path is the virtual
+    /// `COMMIT_EDITMSG`; nothing is read from or written to disk.
+    async fn open_commit_message(
+        &self,
+        project_id: &str,
+        workspace_id: &str,
+        relative_path: &str,
+        client_id: &str,
+        initial_text: &str,
+        replace: bool,
+    ) -> CoreResponse {
+        let filename =
+            match DocumentScope::CommitMessage.validate_commit_message_filename(relative_path) {
+                Ok(filename) => filename,
+                Err(message) => return doc_error("document_invalid_path", message),
+            };
+        let workspace_id_parsed = match codegg_core::workspace::WorkspaceId::parse(workspace_id) {
+            Ok(id) => id,
+            Err(error) => return doc_error("document_invalid_workspace", error.to_string()),
+        };
+        if self
+            .workspaces
+            .resolve(&workspace_id_parsed)
+            .await
+            .is_none()
+        {
+            return doc_error("document_not_found", "workspace not found");
+        }
+        if let Err(code) = self
+            .verify_project_workspace(project_id, &workspace_id_parsed)
+            .await
+        {
+            return doc_error(code, "project or workspace not found");
+        }
+        match self
+            .documents
+            .open_in_memory(
+                project_id.to_owned(),
+                workspace_id.to_owned(),
+                &filename,
+                client_id,
+                true,
+                DocumentScope::CommitMessage,
+                initial_text.to_owned(),
+                replace,
+            )
+            .await
+        {
+            Ok((snapshot, writer_lease)) => CoreResponse::DocumentSnapshot {
+                snapshot,
+                writer_lease,
+                lsp_degraded: false,
+                lsp_sync: codegg_protocol::core::DocumentLspSync::Unavailable,
+            },
+            Err(error) => document_error(error),
+        }
+    }
+}
 /// Global-agent document operations.
 ///
 /// A separate `impl` block from the workspace handlers above, because these

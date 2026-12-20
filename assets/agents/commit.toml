@@ -1,0 +1,14 @@
+[agent]
+name = "commit"
+role = "commit_message_writer"
+capability = "read"
+description = "Generates commit messages from staged diffs"
+mode = "Subagent"
+selectable = false
+subagent = false
+default = false
+hidden = true
+runtime_kind = "commit"
+
+[agent.permissions]
+"*" = "deny"

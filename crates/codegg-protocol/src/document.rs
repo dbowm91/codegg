@@ -46,6 +46,9 @@ pub enum DocumentScope {
     GlobalAgent,
     /// Confined to the catalog project's primary checkout, restricted to one `.toml` leaf.
     ProjectAgent,
+    /// Daemon-owned in-memory commit-message document at `COMMIT_EDITMSG`;
+    /// never touches disk.
+    CommitMessage,
 }
 
 impl DocumentScope {
@@ -56,6 +59,11 @@ impl DocumentScope {
 
     pub fn is_project_agent(self) -> bool {
         matches!(self, Self::ProjectAgent)
+    }
+
+    /// Whether this scope addresses the in-memory commit-message document.
+    pub fn is_commit_message(self) -> bool {
+        matches!(self, Self::CommitMessage)
     }
 }
 
@@ -78,6 +86,22 @@ impl DocumentScope {
             return Err("not a global agent scope");
         }
         validate_agent_filename(relative_path, MAX_GLOBAL_AGENT_NAME_CHARS, true)
+    }
+}
+
+impl DocumentScope {
+    /// Validate `relative_path` against the commit-message virtual path rule.
+    pub fn validate_commit_message_filename(
+        self,
+        relative_path: &str,
+    ) -> Result<String, &'static str> {
+        if !self.is_commit_message() {
+            return Err("not a commit message scope");
+        }
+        if relative_path != "COMMIT_EDITMSG" {
+            return Err("commit message documents live at COMMIT_EDITMSG");
+        }
+        Ok("COMMIT_EDITMSG".to_owned())
     }
 }
 
@@ -507,5 +531,39 @@ mod tests {
         let round: DocumentSnapshotDto =
             serde_json::from_str(&serde_json::to_string(&dto).unwrap()).unwrap();
         assert_eq!(round.scope, DocumentScope::Workspace);
+    }
+    #[test]
+    fn commit_message_scope_accepts_only_the_virtual_path_and_serializes() {
+        assert_eq!(
+            DocumentScope::CommitMessage
+                .validate_commit_message_filename("COMMIT_EDITMSG")
+                .as_deref(),
+            Ok("COMMIT_EDITMSG")
+        );
+        for rejected in [
+            "nested/COMMIT_EDITMSG",
+            "COMMIT_EDITMSG.txt",
+            "",
+            "../COMMIT_EDITMSG",
+        ] {
+            assert!(
+                DocumentScope::CommitMessage
+                    .validate_commit_message_filename(rejected)
+                    .is_err(),
+                "expected {rejected:?} to be refused"
+            );
+        }
+        assert!(DocumentScope::Workspace
+            .validate_commit_message_filename("COMMIT_EDITMSG")
+            .is_err());
+        let encoded = serde_json::to_value(DocumentScope::CommitMessage).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::Value::String("commit_message".to_owned())
+        );
+        assert_eq!(
+            serde_json::from_value::<DocumentScope>(encoded).unwrap(),
+            DocumentScope::CommitMessage
+        );
     }
 }

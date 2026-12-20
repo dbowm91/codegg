@@ -40,7 +40,7 @@ PROMPT_HEADING_RE = re.compile(r"^#\s+\S+.*$", re.MULTILINE)
 VALID_MODES = {"Primary", "Subagent", "All"}
 VALID_AGENT_CAPABILITIES = {"read", "verify", "full"}
 VALID_PERMISSION_ACTIONS = {"allow", "ask", "deny"}
-VALID_RUNTIME_KINDS = {"standard", "security_review", "research", "compaction", "title", "summary"}
+VALID_RUNTIME_KINDS = {"standard", "security_review", "research", "compaction", "title", "summary", "commit"}
 
 # All recognised top-level keys under [agent]
 KNOWN_AGENT_KEYS = {
@@ -243,6 +243,7 @@ def _build_agent_entry(agent: dict, prompt_content: str | None) -> str:
             "compaction": "AgentRuntimeKind::Compaction",
             "title": "AgentRuntimeKind::Title",
             "summary": "AgentRuntimeKind::Summary",
+            "commit": "AgentRuntimeKind::Commit",
         }.get(kind)
         if variant is None:
             return "None"

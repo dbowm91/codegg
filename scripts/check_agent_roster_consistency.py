@@ -14,6 +14,11 @@ ADR_PATH = REPO_ROOT / "plans" / "adrs" / "ADR-0068-agent-roster-axes-are-declar
 AGENT_DIR = REPO_ROOT / "assets" / "agents"
 PROMPT_PATH = REPO_ROOT / "src" / "agent" / "prompt.rs"
 AXES = ("selectable", "subagent", "default")
+# Builtins added by an accepted ADR after ADR-0068's target table. Each row
+# states the same three axes and is checked by the same compare_rosters rules.
+POST_ADR_TARGETS = {
+    "commit": {"selectable": False, "subagent": False, "default": False},
+}
 CAPABILITIES = ("read", "verify", "full")
 # Tools the `verify` class supplies. A builtin that declares `verify` must not deny
 # them, or the explicit deny wins over the class and the agent cannot execute.
@@ -86,6 +91,15 @@ def parse_prompt_arms(prompt_text: str, function: str) -> set[str]:
     if not arms:
         raise ValueError(f"{function} declares no quoted arms")
     return arms
+
+
+def merge_targets(targets: dict[str, dict[str, bool]]) -> dict[str, dict[str, bool]]:
+    merged = {name: axes.copy() for name, axes in targets.items()}
+    for name, axes in POST_ADR_TARGETS.items():
+        if name in merged:
+            raise ValueError(f"duplicate agent '{name}' between ADR table and post-ADR targets")
+        merged[name] = axes.copy()
+    return merged
 
 
 def compare_rosters(
@@ -220,7 +234,7 @@ def main() -> int:
         return self_test()
 
     try:
-        targets = parse_target_table(ADR_PATH.read_text(encoding="utf-8"))
+        targets = merge_targets(parse_target_table(ADR_PATH.read_text(encoding="utf-8")))
         actual = parse_agent_files(AGENT_DIR)
         prompt_text = PROMPT_PATH.read_text(encoding="utf-8")
         role_arms = parse_prompt_arms(prompt_text, "role_contract")

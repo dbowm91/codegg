@@ -709,9 +709,14 @@ impl GitMutationExecutor {
         // index can be overwritten and a crash leaves nothing to recover
         // from. Everything else keeps the legacy route.
         if let GitOperation::Add { paths } = operation {
-            return self
-                .execute_add_publication(operation, paths, repo_root)
-                .await;
+            // The human-attested panel path runs the certified in-place add;
+            // the model-facing default still routes through the private-index
+            // publisher and refuses without one.
+            if !self.env_policy.admit_human_attested {
+                return self
+                    .execute_add_publication(operation, paths, repo_root)
+                    .await;
+            }
         }
 
         let before = self.snapshot(repo_root).await?;

@@ -151,6 +151,30 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
             ScopeKind::DirectProject,
             Some(Capability::GitRead),
         ),
+        // Human Git panel mutations write the checkout's index or history, so
+        // they ask for `git.write` through the same direct-project scope.
+        R::GitStage { .. } => OperationDescriptor::new(
+            "git_stage",
+            ScopeKind::DirectProject,
+            Some(Capability::GitWrite),
+        ),
+        R::GitCommit { .. } => OperationDescriptor::new(
+            "git_commit",
+            ScopeKind::DirectProject,
+            Some(Capability::GitWrite),
+        ),
+        R::GitPush { .. } => OperationDescriptor::new(
+            "git_push",
+            ScopeKind::DirectProject,
+            Some(Capability::GitWrite),
+        ),
+        // Commit-message generation reads the staged diff and calls a model;
+        // it discloses repository state, so it needs `git.read`.
+        R::GitCommitMessageGenerate { .. } => OperationDescriptor::new(
+            "git_commit_message_generate",
+            ScopeKind::DirectProject,
+            Some(Capability::GitRead),
+        ),
         // Phase 3: the skill catalogue discloses a project's discoverable
         // skill metadata — names and descriptions, never bodies and never
         // paths. It is project-scoped inert metadata, so it takes the

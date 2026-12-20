@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20060
+ceiling = 20073
 banked_on = "2026-12-20"
-banked_at = "2b034dcd3cba3cec92dba3708c9daf27874dde03"
-reason = "K003 Helix and VIM parity fixes add 12 regression tests covering motions, case/indent/visual operators, incremental number edits, sentence ranges and viewport alignment."
+banked_at = "ed230eba5d528665071d33357a0ca8ec909f036d"
+reason = "GP001 adds protocol and daemon tests for Git panel reads, human-attested demo policy, commit agent generation, and commit-message document lifecycle"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -23,6 +23,7 @@ pub mod daemon_documents;
 pub mod daemon_editor_inline;
 pub mod daemon_family;
 pub mod daemon_git;
+pub mod daemon_git_commit_message;
 pub mod daemon_goals;
 pub mod daemon_human_shell;
 pub mod daemon_jobs;

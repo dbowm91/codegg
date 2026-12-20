@@ -282,6 +282,94 @@ impl DocumentService {
         Ok((snapshot, lease))
     }
 
+    /// Open or create a daemon-owned in-memory document.
+    ///
+    /// No path is canonicalized and no bytes are read from disk: the daemon
+    /// supplies the initial text and the document lives only in memory under
+    /// its `scope`. A retained document is returned as-is unless `replace` is
+    /// true, in which case its buffer is replaced with `initial_text`.
+    pub async fn open_in_memory(
+        &self,
+        project_id: String,
+        workspace_id: String,
+        relative_path: &str,
+        client_id: &str,
+        writable: bool,
+        scope: DocumentScope,
+        initial_text: String,
+        replace: bool,
+    ) -> Result<(DocumentSnapshotDto, Option<String>), DocumentServiceError> {
+        if initial_text.len() > codegg_protocol::document::MAX_DOCUMENT_TEXT_BYTES {
+            return Err(DocumentServiceError::ResourceLimit);
+        }
+        let relative = validate_relative(relative_path)?;
+        let key_string = DocumentKey::key_string(
+            &project_id,
+            &workspace_id,
+            scope,
+            &relative.to_string_lossy(),
+        );
+        let lock = self.key_lock(&key_string)?;
+        let _guard = lock.lock().await;
+        if let Some(id) = self.by_key.get(&key_string).map(|id| id.value().clone()) {
+            let Some(entry) = self.by_id.get(&id).map(|doc| doc.value().clone()) else {
+                self.by_key.remove(&key_string);
+                return Err(DocumentServiceError::NotFound);
+            };
+            let mut doc = entry.lock().await;
+            attach(&mut doc, client_id, writable)?;
+            if replace && doc.buffer.snapshot().to_string() != initial_text {
+                doc.buffer.replace_text(initial_text.as_str())?;
+                doc.base_digest = digest(initial_text.as_bytes());
+                doc.dirty = false;
+                doc.conflicted = false;
+                doc.recent.clear();
+            }
+            let lease = doc
+                .writer
+                .as_ref()
+                .filter(|(owner, _)| owner == client_id)
+                .map(|(_, lease)| lease.clone());
+            return Ok((doc.snapshot(client_id), lease));
+        }
+        if self.by_id.len() >= MAX_DOCUMENTS {
+            return Err(DocumentServiceError::ResourceLimit);
+        }
+        if self
+            .resident_bytes()
+            .await
+            .saturating_add(initial_text.len())
+            > MAX_RESIDENT_BYTES
+        {
+            return Err(DocumentServiceError::ResourceLimit);
+        }
+        let id = format!("doc_{}", uuid::Uuid::new_v4().simple());
+        let base_digest = digest(initial_text.as_bytes());
+        let mut doc = OpenDocument {
+            id: id.clone(),
+            key: DocumentKey {
+                project_id,
+                workspace_id,
+                scope,
+                relative_path: relative.to_string_lossy().into_owned(),
+            },
+            workspace_root: PathBuf::new(),
+            buffer: DocumentBuffer::new(initial_text),
+            base_digest,
+            dirty: false,
+            conflicted: false,
+            readers: HashMap::new(),
+            writer: None,
+            recent: HashMap::new(),
+            operation: Arc::new(Mutex::new(())),
+        };
+        attach(&mut doc, client_id, writable)?;
+        let lease = doc.writer.as_ref().map(|(_, lease)| lease.clone());
+        let snapshot = doc.snapshot(client_id);
+        self.by_id.insert(id.clone(), Arc::new(Mutex::new(doc)));
+        self.by_key.insert(key_string, id);
+        Ok((snapshot, lease))
+    }
     /// Whether any document for `project_id` is currently attached to
     /// `relative_path` under `scope`.
     ///
@@ -482,7 +570,10 @@ impl DocumentService {
             {
                 doc.writer = None;
             }
-            let evict = !doc.dirty && doc.readers.is_empty() && doc.writer.is_none();
+            let evict = !doc.dirty
+                && doc.readers.is_empty()
+                && doc.writer.is_none()
+                && doc.key.scope != DocumentScope::CommitMessage;
             if evict {
                 let key = doc.key.to_key_string();
                 drop(doc);
@@ -873,7 +964,11 @@ impl DocumentService {
         let mut remove = Vec::new();
         for item in self.by_id.iter() {
             let doc = item.value().lock().await;
-            if !doc.dirty && doc.readers.is_empty() && doc.writer.is_none() {
+            if !doc.dirty
+                && doc.readers.is_empty()
+                && doc.writer.is_none()
+                && doc.key.scope != DocumentScope::CommitMessage
+            {
                 remove.push((item.key().clone(), doc.key.clone()));
             }
         }

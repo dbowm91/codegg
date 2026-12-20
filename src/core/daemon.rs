@@ -1817,6 +1817,10 @@ impl CoreDaemon {
             // The revert names its project
             // directly, exactly as the read above does.
             CoreRequest::GitRevert { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitStage { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitCommit { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitPush { request } => Some(request.project_id.as_str()),
+            CoreRequest::GitCommitMessageGenerate { request } => Some(request.project_id.as_str()),
             CoreRequest::SkillCatalogueList { request } => Some(request.project_id.as_str()),
             // Without this arm the `DirectProject` scope resolves to `None`
             // and a team principal is denied for a missing scope.
@@ -5339,7 +5343,10 @@ impl CoreDaemon {
             // own `/revert`, the one git write the daemon performs.
             super::daemon_family::DaemonRequestFamily::Git => {
                 Box::pin(super::daemon_git::handle_git_family_request(
-                    self, payload, &authority,
+                    self,
+                    payload,
+                    &authority,
+                    &authz_decision,
                 ))
                 .await
             }

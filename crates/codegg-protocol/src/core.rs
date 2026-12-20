@@ -2725,6 +2725,22 @@ pub enum CoreResponse {
     GitDiff {
         result: crate::git::GitDiffResultDto,
     },
+    /// Result of one human stage/unstage request.
+    GitStage {
+        result: crate::git::GitStageResultDto,
+    },
+    /// Result of one human commit request.
+    GitCommit {
+        result: crate::git::GitCommitResultDto,
+    },
+    /// Result of one human push request.
+    GitPush {
+        result: crate::git::GitPushResultDto,
+    },
+    /// Result of one commit-message generation request.
+    GitCommitMessageGenerated {
+        outcome: crate::git::GitCommitMessageOutcome,
+    },
     /// The skill catalogue discovered for one project (Phase 3).
     ///
     /// Carries skill metadata only: name, description, namespace, digest,
@@ -3089,6 +3105,22 @@ pub enum CoreRequest {
     /// spawns `git` for this.
     GitDiff {
         request: crate::git::GitDiffRequestDto,
+    },
+    /// Stage or unstage validated paths in the daemon-bound checkout.
+    GitStage {
+        request: crate::git::GitStageRequestDto,
+    },
+    /// Commit staged changes or a validated path selection.
+    GitCommit {
+        request: crate::git::GitCommitRequestDto,
+    },
+    /// Push the current branch to a remote under the human-attested policy.
+    GitPush {
+        request: crate::git::GitPushRequestDto,
+    },
+    /// Generate a commit message from the staged diff without creating a turn.
+    GitCommitMessageGenerate {
+        request: crate::git::GitCommitMessageGenerateRequestDto,
     },
     /// Phase 3: the skill catalogue for one project (`direct_project` +
     /// `project.read`).

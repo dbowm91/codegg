@@ -45,6 +45,7 @@ pub fn agent_scope_path(name: &str, scope: DocumentScope) -> String {
     match scope {
         DocumentScope::GlobalAgent | DocumentScope::ProjectAgent => agent_file_name(name),
         DocumentScope::Workspace => worktree_agent_path(name),
+        DocumentScope::CommitMessage => "COMMIT_EDITMSG".to_string(),
     }
 }
 
@@ -54,6 +55,7 @@ pub fn agent_scope_label(scope: DocumentScope) -> &'static str {
         DocumentScope::GlobalAgent => "global",
         DocumentScope::ProjectAgent => "project",
         DocumentScope::Workspace => "worktree",
+        DocumentScope::CommitMessage => "commit message",
     }
 }
 
@@ -64,6 +66,7 @@ pub fn scope_label(scope: DocumentScope) -> &'static str {
         DocumentScope::Workspace => "project",
         DocumentScope::GlobalAgent => "global",
         DocumentScope::ProjectAgent => "project",
+        DocumentScope::CommitMessage => "commit message",
     }
 }
 
@@ -90,6 +93,7 @@ pub fn default_agent_template(name: &str, scope: DocumentScope) -> String {
         DocumentScope::GlobalAgent => {
             "This file lives in the global agent directory — it applies to EVERY project on this machine."
         }
+        DocumentScope::CommitMessage => "This is the in-memory commit-message document, not an agent file.",
     };
     format!(
         r#"# Agent definition for {name}.
@@ -303,6 +307,9 @@ impl AgentRoots {
     pub fn unavailable(&self, scope: DocumentScope) -> Option<String> {
         match scope {
             DocumentScope::GlobalAgent | DocumentScope::Workspace => None,
+            DocumentScope::CommitMessage => {
+                Some("the in-memory commit-message document has no agent root".to_string())
+            }
             DocumentScope::ProjectAgent => {
                 if self.project_root.is_some() {
                     None
@@ -1219,6 +1226,7 @@ pub fn is_agent_config_path(path: &str, scope: DocumentScope) -> bool {
         DocumentScope::ProjectAgent => DocumentScope::ProjectAgent
             .validate_project_agent_filename(&normalized)
             .is_ok(),
+        DocumentScope::CommitMessage => false,
     }
 }
 

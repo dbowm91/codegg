@@ -134,6 +134,8 @@ async fn diff(
                 workspace_id: workspace_id.to_owned(),
                 session_id: None,
                 path: path.map(str::to_owned),
+                commit: None,
+                staged: false,
             },
         },
     )

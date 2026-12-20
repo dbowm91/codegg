@@ -542,6 +542,96 @@ hard-deny set (e.g. `GIT_ASKPASS`) is always stripped.
 
 `PullStrategy` enum: `Merge`, `Rebase`, `FastForwardOnly`.
 
+### Human Git panel requests and human-attested policy
+
+The daemon serves the human Git panel through typed requests in
+`crates/codegg-protocol/src/git.rs`, dispatched from `src/core/daemon.rs`
+through `src/core/daemon_family.rs`. Every request resolves its checkout from
+the durable project/workspace binding; no request names a filesystem path
+directly.
+
+- **Reads.** `GitReadOperationDto::Changes` and `GitReadOperationDto::History`
+  return `GitChangesDto` and `GitHistoryDto` from
+  `CoreDaemon::handle_git_request` (`src/core/daemon_reads.rs`).
+  `changes_facts` wraps `egggit::status_v2::rich_repo_status` into bounded
+  tracked rows (path, kind, staged, unstaged, conflicted, old_path),
+  untracked rows, counts, truncation, and consistency.
+  `history_facts` wraps `egggit::log::log_commits` into bounded
+  `GitCommitDto` rows with total and truncation.
+- **Diff sources.** `GitDiffRequestDto` keeps the working-tree diff as its
+  default and adds `staged: bool` and `commit: Option<String>`. A commit OID
+  is validated by `validate_git_commit_oid` (7–64 ASCII hex digits); staged
+  and commit sources are mutually exclusive. `CoreDaemon::handle_git_diff`
+  (`src/core/daemon_git.rs`) serves single-file and aggregate diffs, using the
+  commit's parent (or the empty tree for a root commit) and bounding files,
+  bytes, and truncation. Refusals use `git_diff_invalid_source`,
+  `git_diff_outside_checkout`, `git_diff_unavailable`, and `git_diff_failed`.
+- **Human mutations.** `CoreRequest::GitStage`, `CoreRequest::GitCommit`,
+  and `CoreRequest::GitPush` are authorized by the `git_stage`,
+  `git_commit`, and `git_push` descriptors
+  (`crates/codegg-core/src/authorization/policy.rs`, `Capability::GitWrite`,
+  direct-project). Handlers `handle_git_stage`, `handle_git_commit`, and
+  `handle_git_push` resolve the checkout
+  (`resolve_human_checkout`), validate every path as `RepoPath`
+  (`validate_human_paths`, rejecting empty, dash-prefixed, and escaping
+  paths), acquire and settle the session writer fence when a session is named
+  (`acquire_human_writer_permit`), run `GitMutationExecutor` under
+  `GitEnvPolicy::default().with_human_attested()` (`human_executor`), and
+  emit the normal `git_operation` execution audit. Stage uses `git add` or
+  an index-only `git restore --staged -- <paths>` for unstage; commit
+  optionally stages selected paths before `git commit` and returns the new
+  HEAD OID; push refuses force and delete, and carries `set_upstream`,
+  `tags`, and `force_with_lease`. Refusal codes are
+  `git_stage_unavailable`, `git_stage_no_path`,
+  `git_stage_outside_checkout`, `git_stage_fenced`, `git_stage_failed`,
+  `git_commit_unavailable`, `git_commit_invalid_message`,
+  `git_commit_outside_checkout`, `git_commit_fenced`, `git_commit_failed`,
+  `git_push_unavailable`, `git_push_invalid_argument`, and
+  `git_push_failed`.
+
+**The human-attested policy is an explicit opt-in, never the default.**
+`GitEnvPolicy::admit_human_attested` defaults to `false`;
+`GitEnvPolicy::with_human_attested()` in `crates/egggit/src/process.rs` is
+the only constructor that sets it. When set, `ensure_trusted_git_request`
+discharges only certified shapes (`human_attested_shape`): `add` with
+non-dash paths, exact index-only `restore --staged -- <paths>`, and a typed
+`push` without `--force`, `-f`, `--delete`, or `-d` whose capabilities are
+exactly `[RemoteHelper, Network, Credential]`. The repository certificate
+must be clean (`capabilities_for_report(report).is_empty()`); a truncated
+inspection refuses. Network shapes restore `NETWORK_ALLOWED_ENV_VARS` and
+re-apply `ALWAYS_STRIPPED_ENV_VARS`; the classifier stays argv-only. In
+`src/git_mutations.rs`, `GitOperation::Add` is routed to the in-place human
+executor only when the policy is human-attested; the model-facing default
+still requires private-index publication and still refuses under the
+certificate. The model-facing `GitTool` and `GitEnvPolicy::default()` are
+otherwise unchanged.
+
+**Commit-message generation.** The built-in `commit` agent
+(`assets/agents/commit.toml`, `assets/prompts/agents/commit.md`,
+`AgentRuntimeKind::Commit` in `src/agent/definition.rs`) owns the default
+prompt and model for commit-message generation.
+`CoreRequest::GitCommitMessageGenerate` /
+`CoreResponse::GitCommitMessageGenerated` carry a
+`GitCommitMessageOutcome::{Generated, Refused}`. The handler
+`handle_git_commit_message_generate` in
+`src/core/daemon_git_commit_message.rs` reads the staged diff (refusing
+when there is none), bounds the prompt to 64 KiB, runs a one-shot provider
+call with no turn or tools (8 KiB / 512-token output cap, 60-second timeout),
+and returns `Generated { text, model, reasoning }` or
+`Refused { code }`. Model precedence is panel override, then the commit
+agent's configured model, then caller fallback, then the daemon default
+(`resolve_commit_message_model`). Authorization is `GitRead` through the
+`git_commit_message_generate` descriptor; refusal codes are
+`commit_message_unavailable`, `commit_message_no_staged_changes`,
+`commit_message_model_unavailable`,
+`commit_message_reasoning_not_admitted`, `commit_message_provider_error`,
+and `commit_message_empty_output`.
+
+**Commit-message document.** The editor buffer for that message is
+`DocumentScope::CommitMessage` under the virtual `COMMIT_EDITMSG` path; it
+is in-memory only and never touches disk or LSP. See
+`architecture/document.md`.
+
 ### Managed worktrees
 
 The M003 `WorktreeService` owns only CodeGG-managed local worktree
@@ -706,6 +796,11 @@ action regardless of routing mode.
    `codegg-git/src/process_policy.rs` is a re-export shim for
    compatibility. Both root crate and `codegg-core::worktree` consume
    the same lists.
+4. `GitEnvPolicy::with_human_attested()` is off by default and opts a
+   daemon-owned human Git request into the certified index/push shapes
+   described under "Human Git panel requests and human-attested policy"; it
+   restores `NETWORK_ALLOWED_ENV_VARS` for the admitted push shape while
+   re-applying `ALWAYS_STRIPPED_ENV_VARS`.
 
 For commit-producing operations, the process boundary preserves normal Git
 identity precedence without loading arbitrary global configuration. It reads
@@ -1038,6 +1133,26 @@ non-Git workspaces, and bound/capture failures return typed unavailability;
 callers must not downgrade to a weaker status-only identity.
 
 ## Source Verification
+
+### Pass of 2026-12-20
+
+Re-verified the human Git panel contract against source:
+`crates/codegg-protocol/src/git.rs` (`COMMIT_MESSAGE_VIRTUAL_PATH`,
+`validate_git_commit_oid`, `GitChangesDto`, `GitHistoryDto`,
+`GitDiffRequestDto`, `GitCommitMessageOutcome`),
+`crates/codegg-protocol/src/core.rs` (`CoreRequest`/`CoreResponse` Git
+variants), `crates/codegg-core/src/authorization/policy.rs` (the four Git
+descriptors), `crates/egggit/src/process.rs`
+(`GitEnvPolicy::with_human_attested`, `ensure_trusted_git_request`,
+`human_attested_shape`, `capabilities_for_report`),
+`src/git_mutations.rs` (`Add` routing), `src/core/daemon_reads.rs`
+(`changes_facts`, `history_facts`), `src/core/daemon_git.rs`
+(`handle_git_diff`, `handle_git_stage`, `handle_git_commit`,
+`handle_git_push`, `human_executor`),
+`src/core/daemon_git_commit_message.rs`
+(`handle_git_commit_message_generate`, `resolve_commit_message_model`),
+`assets/agents/commit.toml`, and
+`src/agent/definition.rs::AgentRuntimeKind::Commit`.
 
 ### Pass of 2026-10-23
 

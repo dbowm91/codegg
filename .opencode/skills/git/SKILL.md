@@ -28,6 +28,8 @@ and invariants that are easy to violate.
 | Recovery | `src/git_recovery.rs` | `continue_in_progress`, `abort_in_progress_typed`, `skip_in_progress`, `assert_action_matches` |
 | Projection | `src/git_mutation_projector.rs` | `project_mutation`, `project_network_mutation`, `project_destructive_mutation`, `project_recovery` |
 | Persistence | `src/git_run_store.rs` | `persist_mutation`, `persist_recovery` (argv always sanitized) |
+| Human Git panel | `src/core/daemon_reads.rs`, `src/core/daemon_git.rs`, `src/core/daemon_git_commit_message.rs` | Changes/History reads, diff sources, typed human stage/commit/push, one-shot commit-message generation |
+| Commit-message document | `src/document_service.rs`, `src/core/daemon_documents.rs` | `DocumentScope::CommitMessage` in-memory virtual `COMMIT_EDITMSG` buffer (see `architecture/document.md`) |
 
 ## Hard Rules
 
@@ -77,6 +79,18 @@ and invariants that are easy to violate.
    text, no absolute path). Clients never call `egggit` or compute a diff for
    highlighting; bounds are `MAX_GIT_CHANGED_LINE_RANGES_PER_FILE` (256) and
    `MAX_GIT_CHANGED_LINE_RANGES` (4096), and truncation is reported honestly.
+10. **Human-attested Git is an explicit daemon opt-in.** `GitEnvPolicy::with_human_attested`
+    (`crates/egggit/src/process.rs`) defaults off; `GitEnvPolicy::default()` remains the
+    model-facing contract and still refuses `add`, index-only `restore`, and `push`.
+    The opt-in discharges only certified `add` (non-dash paths), exact
+    `restore --staged -- <paths>`, and typed non-force, non-delete `push` with
+    capabilities `[RemoteHelper, Network, Credential]`, and only when
+    `capabilities_for_report` is empty; a truncated inspection refuses. Handlers
+    `handle_git_stage`, `handle_git_commit`, and `handle_git_push`
+    (`src/core/daemon_git.rs`) resolve the checkout from the durable binding, validate
+    every path as `RepoPath`, take and settle the session writer fence, and emit the
+    `git_operation` audit. `DocumentScope::CommitMessage` accepts only virtual
+    `COMMIT_EDITMSG` and never reads or writes disk or publishes to LSP.
 
 ## Static Guards
 
@@ -119,4 +133,4 @@ The git members live in the `command_git` family: the correct form is
 
 ## Source verification
 
-Earlier verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; checked 2026-12-18 the workspace-change read path against `crates/egggit/src/diff.rs::{changed_line_ranges,ChangedLinesSummary,ChangedFileLines,LineRange}`, `crates/egggit/src/status_v2.rs::rich_repo_status`, `crates/codegg-protocol/src/git.rs::{GitReadOperationDto::WorkspaceChanges,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`, and `src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root}`.
+Earlier verified 2026-12-03 against d32161e877160c6a23bec09c594b911a6fd8b848; checked 2026-12-18 the workspace-change read path against `crates/egggit/src/diff.rs::{changed_line_ranges,ChangedLinesSummary,ChangedFileLines,LineRange}`, `crates/egggit/src/status_v2.rs::rich_repo_status`, `crates/codegg-protocol/src/git.rs::{GitReadOperationDto::WorkspaceChanges,GitWorkspaceChangesDto,GitWorkspaceChangedFileDto,GitLineRangeDto,MAX_GIT_CHANGED_LINE_RANGES_PER_FILE,MAX_GIT_CHANGED_LINE_RANGES}`, and `src/core/daemon_reads.rs::{CoreDaemon::workspace_change_facts,CoreDaemon::resolve_workspace_git_root}`. Checked 2026-12-20 the human Git panel contract against `crates/codegg-protocol/src/git.rs::{GitChangesDto,GitHistoryDto,GitDiffRequestDto,GitCommitMessageOutcome,validate_git_commit_oid,COMMIT_MESSAGE_VIRTUAL_PATH}`, `crates/egggit/src/process.rs::{GitEnvPolicy::with_human_attested,ensure_trusted_git_request,human_attested_shape,capabilities_for_report}`, `src/git_mutations.rs`, `src/core/daemon_git.rs::{handle_git_diff,handle_git_stage,handle_git_commit,handle_git_push,human_executor}`, `src/core/daemon_reads.rs::{changes_facts,history_facts}`, `src/core/daemon_git_commit_message.rs::{handle_git_commit_message_generate,resolve_commit_message_model}`, `crates/codegg-protocol/src/document.rs::{DocumentScope::CommitMessage,validate_commit_message_filename}`, `src/document_service.rs::open_in_memory`, and `src/core/daemon_documents.rs::open_commit_message`.

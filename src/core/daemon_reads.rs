@@ -22,10 +22,11 @@ use std::path::{Path, PathBuf};
 
 use codegg_protocol::core::{CoreRequest, CoreResponse};
 use codegg_protocol::git::{
-    GitBranchDto, GitBranchListDto, GitChangeKindDto, GitChangedFileDto, GitDiffSummaryDto,
-    GitLineRangeDto, GitReadConsistencyDto, GitReadOperationDto, GitReadResultDto,
-    GitRepoStatusDto, GitWorkspaceChangedFileDto, GitWorkspaceChangesDto,
-    MAX_GIT_CHANGED_LINE_RANGES, MAX_GIT_CHANGED_LINE_RANGES_PER_FILE, MAX_GIT_READ_ROWS,
+    GitBranchDto, GitBranchListDto, GitChangeKindDto, GitChangeRowDto, GitChangedFileDto,
+    GitChangesDto, GitCommitDto, GitDiffSummaryDto, GitHistoryDto, GitLineRangeDto,
+    GitReadConsistencyDto, GitReadOperationDto, GitReadResultDto, GitRepoStatusDto,
+    GitWorkspaceChangedFileDto, GitWorkspaceChangesDto, MAX_GIT_CHANGED_LINE_RANGES,
+    MAX_GIT_CHANGED_LINE_RANGES_PER_FILE, MAX_GIT_READ_ROWS,
 };
 use codegg_protocol::skill::{
     SkillCatalogueDto, SkillSourceDto, SkillSummaryDto, MAX_SKILL_CATALOGUE_ENTRIES,
@@ -84,12 +85,35 @@ impl CoreDaemon {
             };
             return Ok(CoreResponse::GitRead { result });
         }
-        let root = match self
-            .resolve_project_repository_root(&request.project_id)
-            .await
-        {
-            Ok(root) => root,
-            Err(code) => return Ok(read_error(code, "project repository is unavailable")),
+        let root = if matches!(
+            request.operation,
+            GitReadOperationDto::Changes | GitReadOperationDto::History
+        ) {
+            if let Some(workspace_id) = request.workspace_id.as_deref() {
+                match self
+                    .resolve_workspace_git_root(&request.project_id, workspace_id)
+                    .await
+                {
+                    Ok((_workspace_root, git_root)) => git_root,
+                    Err(code) => return Ok(read_error(code, "workspace checkout is unavailable")),
+                }
+            } else {
+                match self
+                    .resolve_project_repository_root(&request.project_id)
+                    .await
+                {
+                    Ok(root) => root,
+                    Err(code) => return Ok(read_error(code, "project repository is unavailable")),
+                }
+            }
+        } else {
+            match self
+                .resolve_project_repository_root(&request.project_id)
+                .await
+            {
+                Ok(root) => root,
+                Err(code) => return Ok(read_error(code, "project repository is unavailable")),
+            }
         };
         let result = match git_read_facts(&root, request.operation, max_rows).await {
             Ok(result) => result,
@@ -225,7 +249,7 @@ impl CoreDaemon {
     /// named project's catalog rows. An absent, malformed, unknown or
     /// wrong-project workspace unit is refused with a typed code and never
     /// falls back to another workspace.
-    async fn resolve_workspace_git_root(
+    pub(crate) async fn resolve_workspace_git_root(
         &self,
         project_id: &str,
         workspace_id: &str,
@@ -624,8 +648,169 @@ pub(crate) async fn git_read_facts(
         // The handler intercepts this operation before the project-first
         // root is resolved; reaching here without a workspace binding is
         // still a typed refusal rather than a fallback.
+        GitReadOperationDto::Changes => changes_facts(root, max_rows).await,
+        GitReadOperationDto::History => history_facts(root, max_rows).await,
+        // The handler intercepts this operation before the project-first
+        // root is resolved; reaching here without a workspace binding is
+        // still a typed refusal rather than a fallback.
         GitReadOperationDto::WorkspaceChanges => Err("git_read_workspace_required"),
     }
+}
+
+/// The panel Changes projection: branch/upstream facts plus tracked and
+/// untracked rows with per-path staged/unstaged/conflicted flags.
+async fn changes_facts(root: &Path, max_rows: usize) -> Result<GitReadResultDto, &'static str> {
+    let status_fact = egggit::status_v2::rich_repo_status(root)
+        .await
+        .map_err(|_| "git_read_failed")?;
+    let consistency = status_fact.class();
+    let status = status_fact.into_value();
+
+    let mut tracked: BTreeMap<String, GitChangeRowDto> = BTreeMap::new();
+    for entry in &status.staged {
+        merge_change_row(
+            &mut tracked,
+            entry,
+            status_change_kind(&entry.xy_status, false),
+            true,
+            false,
+            false,
+        );
+    }
+    for entry in &status.unstaged {
+        merge_change_row(
+            &mut tracked,
+            entry,
+            status_change_kind(&entry.xy_status, false),
+            false,
+            true,
+            false,
+        );
+    }
+    for entry in &status.conflicted {
+        merge_change_row(
+            &mut tracked,
+            entry,
+            status_change_kind(&entry.xy_status, false),
+            false,
+            false,
+            true,
+        );
+    }
+    let mut tracked: Vec<GitChangeRowDto> = tracked.into_values().collect();
+    let mut untracked: Vec<GitChangeRowDto> = status
+        .untracked
+        .iter()
+        .map(|entry| GitChangeRowDto {
+            path: entry.path.clone(),
+            old_path: entry.old_path.clone(),
+            kind: GitChangeKindDto::Added,
+            staged: false,
+            unstaged: false,
+            conflicted: false,
+        })
+        .collect();
+    let total_files = tracked.len().saturating_add(untracked.len());
+    let tracked_total = tracked.len();
+    if tracked.len() > max_rows {
+        tracked.truncate(max_rows);
+    }
+    let remaining = max_rows.saturating_sub(tracked.len().min(tracked_total));
+    if untracked.len() > remaining {
+        untracked.truncate(remaining);
+    }
+    let detached = status.branch.is_none()
+        && status
+            .head
+            .as_deref()
+            .is_some_and(|head| head != "(initial)");
+    Ok(GitReadResultDto::Changes(GitChangesDto {
+        branch: status.branch,
+        head: status.head,
+        detached,
+        upstream: status.upstream,
+        ahead: status.ahead,
+        behind: status.behind,
+        tracked,
+        untracked,
+        staged_count: status.dirty_summary.staged_count,
+        unstaged_count: status.dirty_summary.unstaged_count,
+        untracked_count: status.dirty_summary.untracked_count,
+        conflicted_count: status.dirty_summary.conflicted_count,
+        total_files,
+        truncated: total_files > max_rows,
+        consistency: consistency_dto(consistency),
+    }))
+}
+
+fn merge_change_row(
+    rows: &mut BTreeMap<String, GitChangeRowDto>,
+    entry: &egggit::status_v2::StatusEntry,
+    kind: GitChangeKindDto,
+    staged: bool,
+    unstaged: bool,
+    conflicted: bool,
+) {
+    match rows.get_mut(&entry.path) {
+        Some(existing) => {
+            existing.staged |= staged;
+            existing.unstaged |= unstaged;
+            existing.conflicted |= conflicted;
+            if existing.old_path.is_none() {
+                existing.old_path = entry.old_path.clone();
+            }
+            if change_kind_rank(kind) > change_kind_rank(existing.kind) {
+                existing.kind = kind;
+            }
+        }
+        None => {
+            rows.insert(
+                entry.path.clone(),
+                GitChangeRowDto {
+                    path: entry.path.clone(),
+                    old_path: entry.old_path.clone(),
+                    kind,
+                    staged,
+                    unstaged,
+                    conflicted,
+                },
+            );
+        }
+    }
+}
+
+/// Bounded panel commit history.
+async fn history_facts(root: &Path, max_rows: usize) -> Result<GitReadResultDto, &'static str> {
+    let fact = egggit::log::log_commits(root, Some(max_rows.saturating_add(1)), &[])
+        .await
+        .map_err(|_| "git_read_failed")?;
+    let consistency = fact.class();
+    let commits = fact.into_value();
+    let total = commits.len();
+    let rows = commits
+        .into_iter()
+        .take(max_rows)
+        .map(|commit| GitCommitDto {
+            oid: commit.oid,
+            short_oid: commit.short_oid,
+            parents: commit.parents,
+            author_name: commit.author_name,
+            author_email: commit.author_email,
+            author_time: commit.author_time,
+            committer_name: commit.committer_name,
+            committer_email: commit.committer_email,
+            committer_time: commit.committer_time,
+            subject: commit.subject,
+            body: commit.body,
+            decorations: commit.decorations,
+        })
+        .collect();
+    Ok(GitReadResultDto::History(GitHistoryDto {
+        commits: rows,
+        total,
+        truncated: total > max_rows,
+        consistency: consistency_dto(consistency),
+    }))
 }
 
 /// Map the read-only fact layer's consistency class onto the wire taxonomy.
@@ -903,6 +1088,8 @@ mod tests {
             GitReadResultDto::Diff(diff) => diff.consistency,
             GitReadResultDto::Branches(branches) => branches.consistency,
             GitReadResultDto::WorkspaceChanges(changes) => changes.consistency,
+            GitReadResultDto::Changes(changes) => changes.consistency,
+            GitReadResultDto::History(history) => history.consistency,
         }
     }
 
@@ -1403,6 +1590,772 @@ mod tests {
                 .map(|file| file.path.as_str())
                 .collect::<Vec<_>>(),
             vec!["CHANGELOG.md", "NOTES.md"]
+        );
+    }
+    async fn panel_git_read(
+        daemon: &CoreDaemon,
+        project_id: &str,
+        workspace_id: Option<&str>,
+        operation: codegg_protocol::git::GitReadOperationDto,
+        max_rows: Option<usize>,
+    ) -> CoreResponse {
+        daemon
+            .handle_request(crate::core::new_request(
+                "panel-git-read".to_string(),
+                CoreRequest::GitRead {
+                    request: GitReadRequestDto {
+                        project_id: project_id.to_string(),
+                        operation,
+                        max_rows,
+                        workspace_id: workspace_id.map(str::to_owned),
+                    },
+                },
+            ))
+            .await
+            .expect("the daemon answers the panel git read")
+    }
+
+    async fn panel_diff(
+        daemon: &CoreDaemon,
+        project_id: &str,
+        workspace_id: &str,
+        path: Option<&str>,
+        staged: bool,
+        commit: Option<&str>,
+    ) -> CoreResponse {
+        daemon
+            .handle_request(crate::core::new_request(
+                "panel-diff".to_string(),
+                CoreRequest::GitDiff {
+                    request: codegg_protocol::git::GitDiffRequestDto {
+                        project_id: project_id.to_string(),
+                        workspace_id: workspace_id.to_string(),
+                        session_id: None,
+                        path: path.map(str::to_owned),
+                        commit: commit.map(str::to_owned),
+                        staged,
+                    },
+                },
+            ))
+            .await
+            .expect("the daemon answers the panel diff")
+    }
+
+    #[tokio::test]
+    async fn panel_changes_and_history_report_bound_workspace_state_with_bounds() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-panel");
+        git_fixture::run_git(&root, &["commit", "--quiet", "-m", "second"]);
+        std::fs::write(root.join("README.md"), "changed\n").expect("modify tracked file");
+        std::fs::write(root.join("draft.txt"), "draft\n").expect("write untracked file");
+        std::fs::write(root.join("staged.txt"), "staged\n").expect("write staged file");
+        git_fixture::run_git(&root, &["add", "staged.txt"]);
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let response = panel_git_read(
+            &daemon,
+            &project_id,
+            Some(&workspace_id),
+            codegg_protocol::git::GitReadOperationDto::Changes,
+            None,
+        )
+        .await;
+        let CoreResponse::GitRead { result } = response else {
+            panic!("expected a git read answer, got {response:?}");
+        };
+        let GitReadResultDto::Changes(changes) = result else {
+            panic!("expected a changes answer");
+        };
+        assert_eq!(changes.branch.as_deref(), Some("feature-panel"));
+        assert!(changes.head.is_some(), "the head commit is reported");
+        assert_eq!(changes.staged_count, 1);
+        assert_eq!(changes.unstaged_count, 1);
+        assert_eq!(changes.untracked_count, 1);
+        assert_eq!(changes.conflicted_count, 0);
+        assert_eq!(changes.total_files, 3);
+        assert!(!changes.truncated);
+        let readme = changes
+            .tracked
+            .iter()
+            .find(|row| row.path == "README.md")
+            .expect("README row present");
+        assert!(readme.unstaged && !readme.staged && !readme.conflicted);
+        let staged = changes
+            .tracked
+            .iter()
+            .find(|row| row.path == "staged.txt")
+            .expect("staged row present");
+        assert!(staged.staged && !staged.unstaged);
+        assert_eq!(staged.kind, codegg_protocol::git::GitChangeKindDto::Added);
+        assert_eq!(changes.untracked.len(), 1);
+        assert_eq!(changes.untracked[0].path, "draft.txt");
+
+        let bounded = panel_git_read(
+            &daemon,
+            &project_id,
+            Some(&workspace_id),
+            codegg_protocol::git::GitReadOperationDto::Changes,
+            Some(1),
+        )
+        .await;
+        let CoreResponse::GitRead {
+            result: GitReadResultDto::Changes(bounded),
+        } = bounded
+        else {
+            panic!("expected bounded changes");
+        };
+        assert!(bounded.truncated, "a shortened changes list says so");
+        assert_eq!(bounded.total_files, 3);
+        assert_eq!(bounded.tracked.len() + bounded.untracked.len(), 1);
+
+        let history = panel_git_read(
+            &daemon,
+            &project_id,
+            Some(&workspace_id),
+            codegg_protocol::git::GitReadOperationDto::History,
+            Some(1),
+        )
+        .await;
+        let CoreResponse::GitRead {
+            result: GitReadResultDto::History(history),
+        } = history
+        else {
+            panic!("expected history");
+        };
+        assert_eq!(history.commits.len(), 1);
+        assert_eq!(history.total, 2);
+        assert!(history.truncated);
+        assert_eq!(history.commits[0].subject, "second");
+
+        let all_history = panel_git_read(
+            &daemon,
+            &project_id,
+            Some(&workspace_id),
+            codegg_protocol::git::GitReadOperationDto::History,
+            None,
+        )
+        .await;
+        let CoreResponse::GitRead {
+            result: GitReadResultDto::History(all_history),
+        } = all_history
+        else {
+            panic!("expected full history");
+        };
+        assert_eq!(all_history.commits.len(), 2);
+        assert!(!all_history.truncated);
+    }
+
+    #[tokio::test]
+    async fn panel_diff_sources_cover_staged_commit_and_refusals() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-diff-sources");
+        git_fixture::run_git(&root, &["commit", "--quiet", "-m", "second"]);
+        std::fs::write(root.join("README.md"), "changed\n").expect("modify README");
+        git_fixture::run_git(&root, &["add", "README.md"]);
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let staged_file = panel_diff(
+            &daemon,
+            &project_id,
+            &workspace_id,
+            Some("README.md"),
+            true,
+            None,
+        )
+        .await;
+        let CoreResponse::GitDiff { result } = staged_file else {
+            panic!("expected staged diff answer, got {staged_file:?}");
+        };
+        assert_eq!(result.old_content, "fixture\n");
+        assert_eq!(result.new_content, "changed\n");
+        assert!(result.title.contains("Staged"));
+
+        let staged_all = panel_diff(&daemon, &project_id, &workspace_id, None, true, None).await;
+        let CoreResponse::GitDiff { result: staged_all } = staged_all else {
+            panic!("expected aggregate staged diff");
+        };
+        assert!(staged_all.new_content.contains("README.md"));
+        assert!(!staged_all.files.is_empty());
+
+        let history = panel_git_read(
+            &daemon,
+            &project_id,
+            Some(&workspace_id),
+            codegg_protocol::git::GitReadOperationDto::History,
+            Some(5),
+        )
+        .await;
+        let CoreResponse::GitRead {
+            result: GitReadResultDto::History(history),
+        } = history
+        else {
+            panic!("expected history");
+        };
+        let head_oid = history.commits[0].oid.clone();
+
+        let commit_file = panel_diff(
+            &daemon,
+            &project_id,
+            &workspace_id,
+            Some("CHANGELOG.md"),
+            false,
+            Some(&head_oid),
+        )
+        .await;
+        let CoreResponse::GitDiff {
+            result: commit_file,
+        } = commit_file
+        else {
+            panic!("expected commit file diff");
+        };
+        assert_eq!(commit_file.old_content, "");
+        assert_eq!(commit_file.new_content, "changed\n");
+
+        let commit_all = panel_diff(
+            &daemon,
+            &project_id,
+            &workspace_id,
+            None,
+            false,
+            Some(&head_oid),
+        )
+        .await;
+        let CoreResponse::GitDiff { result: commit_all } = commit_all else {
+            panic!("expected aggregate commit diff");
+        };
+        assert_eq!(commit_all.old_content, "");
+        assert!(commit_all.new_content.contains("diff --git"));
+        assert!(!commit_all.files.is_empty());
+
+        let invalid_oid = panel_diff(
+            &daemon,
+            &project_id,
+            &workspace_id,
+            None,
+            false,
+            Some("not-a-hex-oid"),
+        )
+        .await;
+        let CoreResponse::Error { code, .. } = invalid_oid else {
+            panic!("expected invalid oid refusal");
+        };
+        assert_eq!(code, "git_diff_invalid_source");
+
+        let both_sources = panel_diff(
+            &daemon,
+            &project_id,
+            &workspace_id,
+            None,
+            true,
+            Some(&head_oid),
+        )
+        .await;
+        let CoreResponse::Error { code, .. } = both_sources else {
+            panic!("expected both-sources refusal");
+        };
+        assert_eq!(code, "git_diff_invalid_source");
+
+        let escaped = panel_diff(
+            &daemon,
+            &project_id,
+            &workspace_id,
+            Some("../README.md"),
+            false,
+            None,
+        )
+        .await;
+        let CoreResponse::Error { code, .. } = escaped else {
+            panic!("expected path escape refusal");
+        };
+        assert_eq!(code, "git_diff_outside_checkout");
+    }
+
+    #[tokio::test]
+    async fn human_git_stage_commit_and_push_work_under_human_attested_policy() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-human");
+        git_fixture::run_git(&root, &["config", "user.name", "CodeGG Test"]);
+        git_fixture::run_git(&root, &["config", "user.email", "test@example.invalid"]);
+        let bare = tempfile::tempdir().expect("bare remote tempdir");
+        git_fixture::run_git(bare.path(), &["init", "--bare", "--quiet"]);
+        let bare_url = bare.path().to_string_lossy().into_owned();
+        git_fixture::run_git(&root, &["remote", "set-url", "origin", &bare_url]);
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let add_argv = vec![
+            "git".to_string(),
+            "add".to_string(),
+            "CHANGELOG.md".to_string(),
+        ];
+        assert!(
+            crate::git_mutations::GitEnvPolicy::default()
+                .apply_sync(&add_argv, &root)
+                .is_err(),
+            "the model-facing default policy still refuses staging"
+        );
+        assert!(
+            crate::git_mutations::GitEnvPolicy::default()
+                .with_human_attested()
+                .apply_sync(&add_argv, &root)
+                .is_ok(),
+            "the human-attested policy discharges the certified add shape"
+        );
+
+        let unstage = daemon
+            .handle_request(crate::core::new_request(
+                "human-unstage".to_string(),
+                CoreRequest::GitStage {
+                    request: codegg_protocol::git::GitStageRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        paths: vec!["CHANGELOG.md".to_string()],
+                        stage: false,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers unstage");
+        let CoreResponse::GitStage { result } = unstage else {
+            panic!("expected unstage result, got {unstage:?}");
+        };
+        assert!(!result.staged);
+        assert_eq!(result.paths, vec!["CHANGELOG.md"]);
+
+        let stage = daemon
+            .handle_request(crate::core::new_request(
+                "human-stage".to_string(),
+                CoreRequest::GitStage {
+                    request: codegg_protocol::git::GitStageRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        paths: vec!["CHANGELOG.md".to_string()],
+                        stage: true,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers stage");
+        let CoreResponse::GitStage { result } = stage else {
+            panic!("expected stage result, got {stage:?}");
+        };
+        assert!(result.staged);
+        assert_eq!(result.paths, vec!["CHANGELOG.md"]);
+
+        let empty_message = daemon
+            .handle_request(crate::core::new_request(
+                "human-commit-empty".to_string(),
+                CoreRequest::GitCommit {
+                    request: codegg_protocol::git::GitCommitRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        message: "   \n".to_string(),
+                        paths: None,
+                        amend: false,
+                        allow_empty: false,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers empty commit");
+        let CoreResponse::Error { code, .. } = empty_message else {
+            panic!("expected empty message refusal");
+        };
+        assert_eq!(code, "git_commit_invalid_message");
+
+        let escape_commit = daemon
+            .handle_request(crate::core::new_request(
+                "human-commit-escape".to_string(),
+                CoreRequest::GitCommit {
+                    request: codegg_protocol::git::GitCommitRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        message: "fix: escape".to_string(),
+                        paths: Some(vec!["../outside".to_string()]),
+                        amend: false,
+                        allow_empty: false,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers escaping commit");
+        let CoreResponse::Error { code, .. } = escape_commit else {
+            panic!("expected escaping commit refusal");
+        };
+        assert_eq!(code, "git_commit_outside_checkout");
+
+        let commit = daemon
+            .handle_request(crate::core::new_request(
+                "human-commit".to_string(),
+                CoreRequest::GitCommit {
+                    request: codegg_protocol::git::GitCommitRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        message: "fix: panel commit\n\nbody".to_string(),
+                        paths: Some(vec!["CHANGELOG.md".to_string()]),
+                        amend: false,
+                        allow_empty: false,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers commit");
+        let CoreResponse::GitCommit { result } = commit else {
+            panic!("expected commit result, got {commit:?}");
+        };
+        assert!(result.oid.is_some());
+        assert!(!result.amended);
+
+        let history = panel_git_read(
+            &daemon,
+            &project_id,
+            Some(&workspace_id),
+            codegg_protocol::git::GitReadOperationDto::History,
+            Some(5),
+        )
+        .await;
+        let CoreResponse::GitRead {
+            result: GitReadResultDto::History(history),
+        } = history
+        else {
+            panic!("expected history after commit");
+        };
+        assert_eq!(history.commits[0].subject, "fix: panel commit");
+
+        let push = daemon
+            .handle_request(crate::core::new_request(
+                "human-push".to_string(),
+                CoreRequest::GitPush {
+                    request: codegg_protocol::git::GitPushRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        remote: Some("origin".to_string()),
+                        branch: Some("feature-human".to_string()),
+                        set_upstream: true,
+                        tags: false,
+                        force_with_lease: false,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers push");
+        let CoreResponse::GitPush { result } = push else {
+            panic!("expected push result, got {push:?}");
+        };
+        assert!(result.set_upstream);
+        assert!(
+            bare.path()
+                .join("refs")
+                .join("heads")
+                .join("feature-human")
+                .exists(),
+            "the push wrote the branch to the local bare remote"
+        );
+
+        let bad_remote = daemon
+            .handle_request(crate::core::new_request(
+                "human-push-bad".to_string(),
+                CoreRequest::GitPush {
+                    request: codegg_protocol::git::GitPushRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        remote: Some("../bad".to_string()),
+                        branch: Some("feature-human".to_string()),
+                        set_upstream: false,
+                        tags: false,
+                        force_with_lease: false,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers bad push");
+        let CoreResponse::Error { code, .. } = bad_remote else {
+            panic!("expected bad remote refusal");
+        };
+        assert_eq!(code, "git_push_invalid_argument");
+    }
+
+    #[tokio::test]
+    async fn commit_message_document_is_in_memory_and_retained_across_close() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-commit-doc");
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let invalid = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-invalid".to_string(),
+                CoreRequest::DocumentOpen {
+                    project_id: project_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    relative_path: "other.txt".to_string(),
+                    scope: codegg_protocol::document::DocumentScope::CommitMessage,
+                },
+            ))
+            .await
+            .expect("daemon answers invalid open");
+        let CoreResponse::Error { code, .. } = invalid else {
+            panic!("expected invalid path refusal");
+        };
+        assert_eq!(code, "document_invalid_path");
+
+        let opened = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-open".to_string(),
+                CoreRequest::DocumentOpen {
+                    project_id: project_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    relative_path: "COMMIT_EDITMSG".to_string(),
+                    scope: codegg_protocol::document::DocumentScope::CommitMessage,
+                },
+            ))
+            .await
+            .expect("daemon answers open");
+        let CoreResponse::DocumentSnapshot {
+            snapshot,
+            writer_lease,
+            lsp_degraded,
+            lsp_sync,
+        } = opened
+        else {
+            panic!("expected commit document snapshot, got {opened:?}");
+        };
+        assert_eq!(
+            snapshot.scope,
+            codegg_protocol::document::DocumentScope::CommitMessage
+        );
+        assert_eq!(snapshot.relative_path, "COMMIT_EDITMSG");
+        assert_eq!(snapshot.text, "");
+        assert!(snapshot.writer);
+        assert!(!lsp_degraded);
+        assert_eq!(
+            lsp_sync,
+            codegg_protocol::core::DocumentLspSync::Unavailable
+        );
+        let lease = writer_lease.expect("writable commit document carries a lease");
+        let document_id = snapshot.document_id.clone();
+        let base_revision = snapshot.revision;
+
+        let change = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-change".to_string(),
+                CoreRequest::DocumentChange {
+                    project_id: project_id.clone(),
+                    document_id: document_id.clone(),
+                    writer_lease: lease.clone(),
+                    base_revision,
+                    change_id: "commit-change-1".to_string(),
+                    transaction: codegg_protocol::document::DocumentTransactionDto {
+                        edits: vec![codegg_protocol::document::DocumentTextEditDto {
+                            range: codegg_protocol::document::DocumentTextRangeDto {
+                                start: 0,
+                                end: 0,
+                            },
+                            insert: "hello commit\n".to_string(),
+                        }],
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers change");
+        let CoreResponse::DocumentChanged {
+            revision,
+            lsp_degraded,
+        } = change
+        else {
+            panic!("expected changed revision, got {change:?}");
+        };
+        assert!(revision > base_revision);
+        assert!(!lsp_degraded);
+
+        let saved = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-save".to_string(),
+                CoreRequest::DocumentSave {
+                    project_id: project_id.clone(),
+                    document_id: document_id.clone(),
+                    writer_lease: lease.clone(),
+                    expected_revision: revision,
+                },
+            ))
+            .await
+            .expect("daemon answers save");
+        let CoreResponse::DocumentSaved {
+            revision: saved_revision,
+            lsp_degraded,
+            ..
+        } = saved
+        else {
+            panic!("expected saved, got {saved:?}");
+        };
+        assert_eq!(saved_revision, revision);
+        assert!(!lsp_degraded);
+        assert!(
+            !root.join("COMMIT_EDITMSG").exists(),
+            "saving the commit message never touches disk"
+        );
+
+        let reloaded = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-reload".to_string(),
+                CoreRequest::DocumentReload {
+                    project_id: project_id.clone(),
+                    document_id: document_id.clone(),
+                    writer_lease: lease.clone(),
+                    expected_revision: revision,
+                },
+            ))
+            .await
+            .expect("daemon answers reload");
+        let CoreResponse::DocumentReloaded {
+            revision: reloaded_revision,
+            lsp_degraded,
+        } = reloaded
+        else {
+            panic!("expected reloaded, got {reloaded:?}");
+        };
+        assert_eq!(reloaded_revision, revision);
+        assert!(!lsp_degraded);
+
+        let closed = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-close".to_string(),
+                CoreRequest::DocumentClose {
+                    project_id: project_id.clone(),
+                    document_id: document_id.clone(),
+                },
+            ))
+            .await
+            .expect("daemon answers close");
+        assert!(
+            matches!(closed, CoreResponse::Ack),
+            "expected ack, got {closed:?}"
+        );
+
+        let reopened = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-reopen".to_string(),
+                CoreRequest::DocumentOpen {
+                    project_id: project_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    relative_path: "COMMIT_EDITMSG".to_string(),
+                    scope: codegg_protocol::document::DocumentScope::CommitMessage,
+                },
+            ))
+            .await
+            .expect("daemon answers reopen");
+        let CoreResponse::DocumentSnapshot { snapshot, .. } = reopened else {
+            panic!("expected reopened snapshot, got {reopened:?}");
+        };
+        assert_eq!(
+            snapshot.text, "hello commit\n",
+            "the latest message is retained after the tab closes"
+        );
+        assert_eq!(snapshot.document_id, document_id);
+
+        let snapshot_get = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-get".to_string(),
+                CoreRequest::DocumentSnapshotGet {
+                    project_id: project_id.clone(),
+                    document_id: document_id.clone(),
+                },
+            ))
+            .await
+            .expect("daemon answers snapshot get");
+        let CoreResponse::DocumentSnapshot { snapshot, .. } = snapshot_get else {
+            panic!("expected snapshot get answer");
+        };
+        assert_eq!(snapshot.text, "hello commit\n");
+
+        let delete = daemon
+            .handle_request(crate::core::new_request(
+                "commit-doc-delete".to_string(),
+                CoreRequest::DocumentDelete {
+                    project_id: project_id.clone(),
+                    workspace_id: workspace_id.clone(),
+                    relative_path: "COMMIT_EDITMSG".to_string(),
+                    scope: codegg_protocol::document::DocumentScope::CommitMessage,
+                },
+            ))
+            .await
+            .expect("daemon answers delete");
+        let CoreResponse::Error { code, .. } = delete else {
+            panic!("expected delete refusal");
+        };
+        assert_eq!(code, "document_unsupported");
+        assert!(!root.join("COMMIT_EDITMSG").exists());
+    }
+
+    #[tokio::test]
+    async fn commit_message_generation_refuses_without_staged_changes() {
+        let (_dir, root) = git_fixture::temp_git_repo("feature-commit-gen");
+        git_fixture::run_git(&root, &["commit", "--quiet", "-m", "clean tree"]);
+        let pool = isolated_pool().await;
+        let (project_id, workspace_id) = register_project_workspace(&pool, &root).await;
+        let daemon = CoreDaemon::new(Some(pool), None, None);
+
+        let response = daemon
+            .handle_request(crate::core::new_request(
+                "commit-gen-empty".to_string(),
+                CoreRequest::GitCommitMessageGenerate {
+                    request: codegg_protocol::git::GitCommitMessageGenerateRequestDto {
+                        project_id: project_id.clone(),
+                        workspace_id: workspace_id.clone(),
+                        session_id: None,
+                        model: None,
+                        reasoning: None,
+                        fallback_model: None,
+                        fallback_reasoning: None,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers commit message generate");
+        let CoreResponse::GitCommitMessageGenerated { outcome } = response else {
+            panic!("expected generation outcome, got {response:?}");
+        };
+        assert_eq!(
+            outcome,
+            codegg_protocol::git::GitCommitMessageOutcome::Refused {
+                code: "commit_message_no_staged_changes".to_string(),
+            }
+        );
+
+        let unknown = daemon
+            .handle_request(crate::core::new_request(
+                "commit-gen-unknown".to_string(),
+                CoreRequest::GitCommitMessageGenerate {
+                    request: codegg_protocol::git::GitCommitMessageGenerateRequestDto {
+                        project_id,
+                        workspace_id: "unknown-workspace".to_string(),
+                        session_id: None,
+                        model: None,
+                        reasoning: None,
+                        fallback_model: None,
+                        fallback_reasoning: None,
+                    },
+                },
+            ))
+            .await
+            .expect("daemon answers unknown workspace generation");
+        let CoreResponse::GitCommitMessageGenerated { outcome } = unknown else {
+            panic!("expected refusal outcome");
+        };
+        assert_eq!(
+            outcome,
+            codegg_protocol::git::GitCommitMessageOutcome::Refused {
+                code: "commit_message_unavailable".to_string(),
+            }
         );
     }
 }

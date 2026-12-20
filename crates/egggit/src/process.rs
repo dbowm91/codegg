@@ -30,6 +30,33 @@ pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Environment variables restored for local, non-interactive Git commands.
+/// Environment variables a human-attested network operation may restore on
+/// top of [`ALLOWED_ENV_VARS`]. The hard-deny list still removes
+/// command-bearing entries afterwards.
+pub const NETWORK_ALLOWED_ENV_VARS: &[&str] = &[
+    "GIT_ASKPASS",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_DATE",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_DATE",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "GIT_TRACE",
+    "GIT_TRACE_PACKET",
+    "GIT_CURL_VERBOSE",
+];
+
 pub const ALLOWED_ENV_VARS: &[&str] = &[
     "PATH",
     "HOME",
@@ -172,6 +199,13 @@ pub struct GitEnvPolicy {
     /// root no model can reach — the planning corpus — opts in, and it opts
     /// in explicitly.
     pub admit_certified_staging: bool,
+    /// Admit the narrow human-attested panel shapes under a clean
+    /// configuration-surface certificate: certified `add`, certified
+    /// index-only `restore --staged`, and typed non-force/non-delete `push`
+    /// with the operator network environment restored.
+    ///
+    /// Off by default. Model-facing tool paths never enable it.
+    pub admit_human_attested: bool,
 }
 
 /// A trusted Git command plus any private read-only object view it needs.
@@ -425,6 +459,7 @@ impl Default for GitEnvPolicy {
             strip_editors: true,
             strip_command_bearers: true,
             admit_certified_staging: false,
+            admit_human_attested: false,
         }
     }
 }
@@ -462,6 +497,16 @@ impl GitEnvPolicy {
         self
     }
 
+    /// Opt into the narrow human-attested panel shapes.
+    ///
+    /// The route still requires a clean configuration-surface certificate
+    /// for every index-touching shape; this only states that a human panel
+    /// request is the authority being exercised.
+    pub fn with_human_attested(mut self) -> Self {
+        self.admit_human_attested = true;
+        self
+    }
+
     /// Construct an async command from a complete argv (`git` included).
     pub fn apply(
         &self,
@@ -488,7 +533,13 @@ impl GitEnvPolicy {
         let outcome = classify_git_request(argv);
         let worktree = canonical_worktree(cwd)?;
         let report = crate::config_surface::inspect_repository_config_surface(&worktree);
-        ensure_trusted_git_request(argv, outcome, &report, self.admit_certified_staging)?;
+        ensure_trusted_git_request(
+            argv,
+            outcome,
+            &report,
+            self.admit_certified_staging,
+            self.admit_human_attested,
+        )?;
         let object_view = prepare_private_object_view(argv, cwd)?;
         ensure_repository_config_surface_is_contained(&report)?;
         let mut cmd = Command::new("git");
@@ -529,7 +580,13 @@ impl GitEnvPolicy {
         let outcome = classify_git_request(argv);
         let worktree = canonical_worktree(cwd)?;
         let report = crate::config_surface::inspect_repository_config_surface(&worktree);
-        ensure_trusted_git_request(argv, outcome, &report, self.admit_certified_staging)?;
+        ensure_trusted_git_request(
+            argv,
+            outcome,
+            &report,
+            self.admit_certified_staging,
+            self.admit_human_attested,
+        )?;
         let object_view = prepare_private_object_view(argv, cwd)?;
         ensure_repository_config_surface_is_contained(&report)?;
         let mut cmd = StdCommand::new("git");
@@ -757,6 +814,7 @@ fn ensure_trusted_git_request(
     outcome: GitExecutionPolicyOutcome,
     report: &crate::config_surface::HostileConfigReport,
     admit_certified_staging: bool,
+    admit_human_attested: bool,
 ) -> Result<(), GitExecutionPolicyOutcome> {
     match outcome {
         GitExecutionPolicyOutcome::AllowedTrustedNonExecutable => Ok(()),
@@ -766,9 +824,51 @@ fn ensure_trusted_git_request(
             if admit_certified_staging && staging && capabilities_for_report(report).is_empty() {
                 return Ok(());
             }
+            if admit_human_attested
+                && capabilities_for_report(report).is_empty()
+                && human_attested_shape(argv, &capabilities)
+            {
+                return Ok(());
+            }
             Err(GitExecutionPolicyOutcome::BackendUnavailable { capabilities })
         }
         other => Err(other),
+    }
+}
+
+/// The narrow set of argv shapes a human-attested panel request may run.
+///
+/// Caller-supplied global options were already refused by the argv-only
+/// classifier. These checks keep the discharge to certified `add`, the
+/// exact rendered index-only `restore --staged -- <paths>` shape, and typed
+/// push without unconditional force or delete.
+fn human_attested_shape(argv: &[String], capabilities: &[GitExecutionCapability]) -> bool {
+    match argv.get(1).map(String::as_str) {
+        Some("add") => {
+            capabilities == [GitExecutionCapability::CleanSmudgeFilter]
+                && argv.len() >= 3
+                && argv[2..]
+                    .iter()
+                    .all(|arg| !arg.is_empty() && !arg.starts_with('-'))
+        }
+        Some("restore") => {
+            capabilities == [GitExecutionCapability::CleanSmudgeFilter]
+                && argv.get(2).map(String::as_str) == Some("--staged")
+                && argv.get(3).map(String::as_str) == Some("--")
+                && argv.len() >= 5
+        }
+        Some("push") => {
+            capabilities
+                == [
+                    GitExecutionCapability::RemoteHelper,
+                    GitExecutionCapability::Network,
+                    GitExecutionCapability::Credential,
+                ]
+                && !argv
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "--force" | "-f" | "--delete" | "-d"))
+        }
+        _ => false,
     }
 }
 
@@ -940,6 +1040,16 @@ where
         }
     }
     if policy.strip_command_bearers {
+        for key in ALWAYS_STRIPPED_ENV_VARS {
+            cmd.env_remove(key);
+        }
+    }
+    if policy.admit_human_attested {
+        for key in NETWORK_ALLOWED_ENV_VARS {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         for key in ALWAYS_STRIPPED_ENV_VARS {
             cmd.env_remove(key);
         }

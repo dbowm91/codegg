@@ -676,6 +676,10 @@ pub const INSTRUMENTED_OPERATIONS: &[(&str, &str)] = &[
     // The daemon's own `/revert` restores paths in
     // a checkout, so it is a shared-state mutation and is recorded.
     ("git_revert", "file_mutate"),
+    // The human Git panel mutations write the checkout's index or history.
+    ("git_stage", "file_mutate"),
+    ("git_commit", "file_mutate"),
+    ("git_push", "file_mutate"),
     // The operator disposition of one of the daemon's own disposable
     // scratch trees.
     ("scratch_reclaim", "scratch_reclaim"),
@@ -922,6 +926,10 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     // audit events. Denial *is* audited upstream by `authorize_request`.
     "workspace_directory_list",
     "editor_inline_generate",
+    // Commit-message generation reads the staged diff and calls a model; it
+    // mutates nothing, so like inline generation it has no shared-state audit
+    // action. Denial is audited upstream by `authorize_request`.
+    "git_commit_message_generate",
     // Phase 3: a read-only git read. It discloses the repository's own
     // state — branch, dirtiness, changed file names — through the read-only
     // git fact layer, and mutates nothing: there is no write path behind it

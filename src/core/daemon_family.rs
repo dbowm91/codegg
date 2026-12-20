@@ -124,7 +124,12 @@ impl DaemonRequestFamily {
             // The daemon's own `/revert` joins the
             // git family. It is the one *write* the family owns, and it is
             // fenced by the checkout writer fence.
-            CoreRequest::GitRead { .. } | CoreRequest::GitRevert { .. } => Self::Git,
+            CoreRequest::GitRead { .. }
+            | CoreRequest::GitRevert { .. }
+            | CoreRequest::GitStage { .. }
+            | CoreRequest::GitCommit { .. }
+            | CoreRequest::GitPush { .. }
+            | CoreRequest::GitCommitMessageGenerate { .. } => Self::Git,
             // The daemon's own diff read joins the
             // git family. It is a **read**: the daemon resolves the checkout
             // from its own durable binding and reads the bytes through the

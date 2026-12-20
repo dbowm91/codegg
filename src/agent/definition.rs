@@ -41,6 +41,8 @@ pub enum AgentRuntimeKind {
     Title,
     /// Summary generation runtime.
     Summary,
+    /// Commit-message generation runtime.
+    Commit,
 }
 
 impl fmt::Display for AgentRuntimeKind {
@@ -52,6 +54,7 @@ impl fmt::Display for AgentRuntimeKind {
             Self::Compaction => write!(f, "compaction"),
             Self::Title => write!(f, "title"),
             Self::Summary => write!(f, "summary"),
+            Self::Commit => write!(f, "commit"),
         }
     }
 }
@@ -67,8 +70,9 @@ impl std::str::FromStr for AgentRuntimeKind {
             "compaction" => Ok(Self::Compaction),
             "title" => Ok(Self::Title),
             "summary" => Ok(Self::Summary),
+            "commit" => Ok(Self::Commit),
             other => Err(format!(
-                "unknown runtime kind '{other}' (expected one of: standard, security_review, research, compaction, title, summary)"
+                "unknown runtime kind '{other}' (expected one of: standard, security_review, research, compaction, title, summary, commit)"
             )),
         }
     }
@@ -1001,7 +1005,7 @@ mod tests {
     #[test]
     fn test_builtin_agents_count() {
         let agents = builtin_agents();
-        assert_eq!(agents.len(), 10);
+        assert_eq!(agents.len(), 11);
     }
 
     #[test]
@@ -1033,7 +1037,7 @@ mod tests {
     fn test_resolve_agents_empty_config() {
         let config = Config::default();
         let agents = resolve_agents(&config).unwrap();
-        assert_eq!(agents.len(), 10);
+        assert_eq!(agents.len(), 11);
     }
 
     #[test]
@@ -1073,7 +1077,7 @@ mod tests {
             ..Default::default()
         };
         let agents = resolve_agents(&config).unwrap();
-        assert_eq!(agents.len(), 11);
+        assert_eq!(agents.len(), 12);
         let reviewer = agents.iter().find(|a| a.name == "Reviewer").unwrap();
         assert_eq!(reviewer.mode, AgentMode::Primary);
     }
@@ -1504,8 +1508,8 @@ mod tests {
     }
 
     #[test]
-    fn test_builtin_count_is_ten() {
-        assert_eq!(builtin_agents().len(), 10);
+    fn test_builtin_count_is_eleven() {
+        assert_eq!(builtin_agents().len(), 11);
     }
 
     #[test]
@@ -1682,7 +1686,8 @@ mod tests {
     fn test_builtin_hidden_agents_have_no_prompt_except_compaction() {
         let agents = builtin_agents();
         for agent in &agents {
-            if agent.hidden && !matches!(agent.name.as_str(), "compaction" | "verifier") {
+            if agent.hidden && !matches!(agent.name.as_str(), "compaction" | "verifier" | "commit")
+            {
                 assert!(
                     agent.system_prompt.is_none(),
                     "hidden agent '{}' should not have a prompt",
@@ -1823,6 +1828,7 @@ mod tests {
             Some(AgentRuntimeKind::Compaction),
             Some(AgentRuntimeKind::Title),
             Some(AgentRuntimeKind::Summary),
+            Some(AgentRuntimeKind::Commit),
             None,
         ];
         for agent in builtin_agents() {
@@ -1842,11 +1848,12 @@ mod tests {
         let agents = builtin_agents();
         assert_eq!(
             agents.len(),
-            10,
+            11,
             "built-in agent count changed — update TOML definitions or this test"
         );
         let expected_names = [
             "build",
+            "commit",
             "compaction",
             "explore",
             "general",
