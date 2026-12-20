@@ -1,6 +1,6 @@
 # TUI Keymap and VIM Parity Milestone 001 — Unified Keymap Resolver and Configurable Editor Normal Mode
 
-Status: active
+Status: closed (implemented) — closure `plans/closure/tui-keymap-and-vim-parity/001-status.md`; implementation commits `fc719ee91`, `3a4e74736`; live receipt `/Users/davidbowman/projects/screenshots/workorder6/receipts/k001-live/`
 
 Repository baseline: `11758c2d9` on `feat/auto-20261217-8ab62ae2`
 

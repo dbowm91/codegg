@@ -208,10 +208,10 @@ Goal 4 recorded locally with the standing no-push rule, docs/skills/guards updat
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| K001 | proposed | `plans/implementation/tui-keymap-and-vim-parity/001-unified-keymap-resolver.md` | — | ADR-0106 acceptance |
-| K002 | proposed | `plans/implementation/tui-keymap-and-vim-parity/002-vim-profile-and-global-switch.md` | — | K001 |
-| K003 | proposed | `plans/implementation/tui-keymap-and-vim-parity/003-helix-and-vim-parity-audit.md` | — | K001, K002 |
+| K001 | closed 2026-12-20 | `plans/implementation/tui-keymap-and-vim-parity/001-unified-keymap-resolver.md` | `plans/closure/tui-keymap-and-vim-parity/001-status.md` | — |
+| K002 | active | `plans/implementation/tui-keymap-and-vim-parity/002-vim-profile-and-global-switch.md` | — | — (K001 closed) |
+| K003 | blocked | `plans/implementation/tui-keymap-and-vim-parity/003-helix-and-vim-parity-audit.md` | — | K002 |
 
 ## Source verification
 
-**2026-12-20** — derived from workorder 6 and read against `crates/codegg-config/src/editor.rs`, `crates/codegg-tui/src/editor_keymap.rs`, `crates/codegg-tui/src/input.rs`, `crates/codegg-tui/src/commands/editor.rs`, the `plans/subsystems/tui-editor-helix-keymap-config-roadmap.md` closed roadmap, and `plans/adrs/ADR-0106-unified-focus-scoped-keymap-and-vim-profile.md`.
+**2026-12-20** — derived from workorder 6 and read against `crates/codegg-config/src/editor.rs`, `crates/codegg-tui/src/editor_keymap.rs`, `crates/codegg-tui/src/input.rs`, `crates/codegg-tui/src/commands/editor.rs`, the `plans/subsystems/tui-editor-helix-keymap-config-roadmap.md` closed roadmap, and `plans/adrs/ADR-0106-unified-focus-scoped-keymap-and-vim-profile.md`. K001 closed 2026-12-20 at commits `fc719ee91`/`3a4e74736` with `plans/closure/tui-keymap-and-vim-parity/001-status.md`; K002 is active and K003 remains blocked on K002.

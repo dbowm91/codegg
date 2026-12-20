@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20017
+ceiling = 20026
 banked_on = "2026-12-20"
-banked_at = "98d2e3ea36867ea62144bc63b9c4aa24b6107213"
-reason = "RP003 WP-C fixes: node auto-start PATH environment and selection-update preference revision adoption (3 regression tests)"
+banked_at = "3a4e747367917823a896ef00bb0a88cac06a387b"
+reason = "Add K001 unified keymap resolver tests (config parser, resolver diagnostics, configured editor dispatch, help rows)"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
