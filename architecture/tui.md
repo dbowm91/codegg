@@ -8398,19 +8398,48 @@ resolver which menu's entries the next key is matched against. The path is a
 `Copy` and the presentation keeps exactly one pending-prefix field — the
 property `scripts/check_tui_editor_prefix_state.py` polices.
 
-**The configuration is consulted before the built-in leaves**, so a configured
-key overrides a built-in one of the same name; a key the configuration does
-not claim is not consumed there, and the built-in leaves still get their turn.
-A configured command is **named, not performed**: the resolver parks
-`EditorPendingEffect::RunCommand` and the App layer runs it, because a
-command may need a core client the resolver cannot see.
+**One resolver, three consumers.** `codegg-config` owns parsing and flattening
+(`EditorConfigFile::{flatten_focus,flatten_legacy_modes}`); `EditorKeymap` in
+the TUI compiles every flattened leaf against `EditorKeyAction` (the editor's
+command names, Helix motions/verbs/mode entries and global `ActionKey` names)
+into one keyed tree per focus and mode. A focus-scoped table nests under
+`[keys.<focus>.<mode>.<key sequence...>]` for focuses `global`, `editor`,
+`composer`, `panel`; the legacy `[keys.normal...]` spelling is parsed as the
+editor's Normal mode and overlaid below the canonical table.
 
-**Only the space menu is configurable today.** A mode's own chords are the
-editor's own tables, and a file that tries to rebind one is told so rather
-than quietly ignored. The command names are the editor's own, in snake_case
-(`EditorCommandName::config_name`), and `from_config_name` resolves them
-against the registry's own `ALL` list — one list, so a command that is not
-executable is not bindable either.
+**Configured bindings run before the built-in leaves.** In the editor's Normal
+mode `handle_normal_key` consults the resolver first: a configured single
+chord or a multi-key sequence rooted at any key replaces the built-in Helix
+binding for the same key or prefix, a sequence arms
+`EditorPrefix::Keymap(path)` in the one pending-prefix field, and an unmatched
+key retries into ordinary resolution (`swallows_unmatched` stays `Goto`,
+`View`, `Register`). Every configured action runs through the existing
+funnels: `execute_key_action` sends motions to `helix_motion`, edits through
+`apply_helix_edit`, insert entries through `enter_insert`, colon commands as
+`EditorPendingEffect::RunCommand`, and global actions through
+`App::run_keymap_global_action`. The space menu and its nested tables remain
+one grammar on `EditorPrefix::Space`/`SpaceMenu(path)`; a configured leaf
+inside one may name any `EditorKeyAction`.
+
+**Global, composer and panel maps.** `EditorKeymap::apply_global` and
+`apply_composer` overlay `ui_state.bindings`; `apply_panel` overlays
+`ui_state.panel_bindings`, which a focused side panel consults. The overlay is
+applied after `build_bindings`, so precedence is project over global file,
+canonical over the legacy `[keys.normal...]` alias, and both over the legacy
+`codegg.jsonc` `keybinds` map. The editor route consults the global map
+(`global_action_for` → `App::run_keymap_global_action`) before its buffer
+keymap in Normal mode, reusing the App's existing action entry points.
+
+**Diagnostics are startup toasts, never silent.** Unknown actions,
+unsupported modes, unparseable keys and an action/prefix conflict at the same
+key are recorded in `EditorKeymap::problems`; `App::with_config` surfaces each
+as a toast and the previous or default binding remains in force.
+
+**Help is generated from the active resolver.** `HelpDialog::with_keymap`
+appends an `Active bindings` section from `EditorKeymap::help_rows`, one row
+per configured binding with its focus; the docked help panel receives the same
+resolver through `PanelCtx::keymap`. Rows keep the `HelpRow` shape, so the
+filter searches them like the static rows.
 
 **The menu is a window in the lower right.** It is anchored to the bottom
 right of the text area, flush with the pane's right edge, and it lists the
@@ -11072,3 +11101,5 @@ Checked 2026-12-20 for selection-update preference revision adoption:
 dispatch in `crates/codegg-tui/src/runtime/command_dispatch.rs`, and the tests
 `a_successful_selection_update_reloads_the_connection_catalog` and
 `a_selection_update_revision_reaches_the_next_yolo_request`.
+
+Checked 2026-12-20 the configurable editor keymap against crates/codegg-config/src/editor.rs::{KeymapFocus,ScopedKeyBinding,EditorConfigFile::flatten_focus,parse_editor_config,merge_config}, crates/codegg-tui/src/editor_keymap.rs::{EditorKeyAction,KeymapPath,BindingNode,KeyLookup,EditorKeymap::apply,EditorKeymap::help_rows}, crates/codegg-tui/src/editor.rs::EditorPrefix::Keymap, crates/codegg-tui/src/commands/editor.rs::{resolve_pending_prefix,execute_key_action,editor_buffer_key}, crates/codegg-tui/src/app/mod.rs::App::run_keymap_global_action and crates/codegg-tui/src/components/dialogs/help.rs::HelpDialog::with_keymap.

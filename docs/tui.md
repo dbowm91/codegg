@@ -1065,7 +1065,44 @@ A key is written as the character you press (`a`), as a named key (`space`,
 prefix (`C-x`, `A-x`). A capital letter is the shifted spelling, so `A`
 and `S-a` both mean shift held down with `a`.
 
-The commands a key may name are the editor's own, in snake_case:
+### Focus-scoped tables
+
+The same file configures every input surface. Tables nest under
+`[keys.<focus>.<mode>.<key sequence...>]`, where the focus is `global`,
+`editor`, `composer` or `panel`. The editor configures `normal` today;
+`global` and `composer` accept `normal` and `insert`; `panel` accepts
+`normal`.
+
+```toml
+[keys.global.normal]
+"C-t" = "toggle_tasks_list"
+
+[keys.editor.normal]
+x = "select_line"
+
+[keys.editor.normal.z]
+d = "delete_selection"
+
+[keys.composer.normal]
+"C-k" = "toggle_sidebar"
+
+[keys.panel.normal]
+j = "navigate_down"
+```
+
+An editor Normal-mode binding is a single key (`x`) or a multi-key sequence
+starting at any key (`z`, then `d`). A configured binding replaces the
+built-in Helix binding for the same key or prefix; a key the file does not
+name keeps its built-in behaviour. `z` above therefore opens the configured
+sequence instead of view mode, while `space` still opens the minor-mode menu,
+and configured leaves inside that menu extend it.
+
+The legacy spelling `[keys.normal...]` is still read as the editor's Normal
+mode. Precedence is fixed: a project file over the global file, a canonical
+`[keys.editor.normal...]` table over a legacy `[keys.normal...]` alias, and
+both over `codegg.jsonc` `keybinds`, which stays the lowest overlay.
+
+The commands a key may name are the editor's colon commands in snake_case:
 
 | Name | What it does |
 |---|---|
@@ -1086,6 +1123,20 @@ The commands a key may name are the editor's own, in snake_case:
 | `open` | open a document by path |
 | `goto_line` | move the cursor to a line |
 
+An editor Normal-mode binding may also name a Helix motion (`move_char_left`,
+`move_next_word_start`, `goto_line_end`, `page_down`, …), a selection or edit
+verb (`select_line`, `extend_to_line_bounds`, `delete_selection`,
+`change_selection`, `yank`, `paste_after`, `join_lines`, `indent`,
+`toggle_comments`, `align_selections`, `merge_consecutive_selections`, …), a
+mode verb (`insert_mode`, `append_mode`, `open_below`, …), or a global action
+by its global name (`toggle_sidebar`, `help`, `quit`, `toggle_tasks_list`, …).
+
+A binding that names an action the editor or focus does not know, a mode that
+is not supported for its focus, or a key that is both an action and the prefix
+of a longer sequence is reported when the file loads: it is shown as a startup
+toast and is not bound, while the previous binding stays in force. Startup
+problems never stop the TUI.
+
 The `[editor]` section carries the editor's own switches:
 
 ```toml
@@ -1093,10 +1144,14 @@ The `[editor]` section carries the editor's own switches:
 completion-popup = false
 ```
 
-Only the editor's space menu is configurable so far. The editor's own
-Normal-mode chords are not, and a file that tries to change one says so when it
-loads rather than quietly doing nothing. Other panels' space menus are not
-configured in `editor.toml`.
+### Help reflects the active keymap
+
+The help box and the docked help panel list an **Active bindings** section
+after the built-in tables: one row per configured binding from the active
+`editor.toml` layers, with its key sequence, its action and its focus
+(`global`, `composer`, `panel`, `editor normal`). The section is searchable
+like every other help row, so filtering by the bound action — or by `active` —
+finds it. Rebindings appear without a restart.
 
 ### The jumplist
 
@@ -1621,3 +1676,5 @@ the host picker, remote directory picker and remote new-session flow against
 `crates/codegg-tui/src/app/mod.rs::{App::apply_core_event,App::close_dialog}`,
 `src/core/daemon_repos.rs::repos_panel_snapshot` and
 `src/core/remote_hosts.rs::handle_workspace_register_remote`.
+
+Checked 2026-12-20 the editor keymap configuration against crates/codegg-config/src/editor.rs::{KeymapFocus,ScopedKeyBinding,EditorConfigFile::flatten_focus,parse_editor_config,load_editor_config,merge_config}, crates/codegg-tui/src/editor_keymap.rs::{EditorKeyAction,KeymapPath,BindingNode,KeyLookup,EditorKeymap::apply,EditorKeymap::help_rows}, crates/codegg-tui/src/editor.rs::EditorPrefix::Keymap, crates/codegg-tui/src/commands/editor.rs::{resolve_pending_prefix,execute_key_action,editor_buffer_key}, crates/codegg-tui/src/app/mod.rs::{App::run_keymap_global_action,App::with_config} and crates/codegg-tui/src/components/dialogs/help.rs::HelpDialog::with_keymap.
