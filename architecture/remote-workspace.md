@@ -196,6 +196,12 @@ The default socket is `~/.codegg/node/node.sock`. The default data directory and
 
 ### Wire and lifecycle
 
+An auto-started node (`codegg node --run`) receives a cleared environment
+carrying only `HOME` and `PATH`: the proxy's non-empty `PATH` when present,
+otherwise the standard system search path. The proxy never forwards arbitrary
+SSH session variables, and the explicit `PATH` lets the sandbox resolve its
+target shell (`sh`) on the node.
+
 The private JSON-RPC 2.0 wire is newline-delimited UTF-8 JSON, with a 1 MiB maximum frame. `initialize` accepts API version 1 and only the `lifecycle` capability. A successful connection may then call `attach`, `detach`, `health`, or `shutdown`. Invalid framing and parameters return typed errors; unknown capabilities and methods are refused. `attach` canonicalizes the workspace and optional working directory, constructs the canonical session tool registry for that root, and reports the count and requested isolation profile. Multiple roots may be attached; the coordinator, not the node, owns workspace arbitration.
 
 The real registry factory is reused. The node passes `<node-dir>/scratch/` as the RunStore root instead of creating `<workspace>/.codegg/runs/`. This scratch is node-local disposable working state, not a session artifact store. Registry construction grants no new authority and performs no invocation.
@@ -393,3 +399,7 @@ Verified 2026-12-19 against `crates/codegg-core/src/remote_host.rs`
 `architecture/audit.md` (no remote host actions listed). R003a facts were
 verified 2026-12-19 against `src/node/unix.rs`, `crates/codegg-cli/src/main.rs`
 (`Commands::Node`), and `crates/codegg-sandbox/src/policy.rs`.
+
+Checked 2026-12-20 for the auto-started node environment:
+`src/node/unix.rs::{node_process_environment,node_autostart_command}` and the
+test `autostarted_node_receives_only_home_and_a_nonempty_path`.

@@ -61,8 +61,11 @@ and a lost node invocation is a typed error, never a second execution or local
 fallback. Remote directory browse/create requests require an active connected
 host, validate a single name component on the coordinator before the node RPC,
 return typed codes without raw remote stderr, and audit create attempts with
-`remote.host_id` metadata. Treat these as bounded static and deterministic
-checks, not live-host evidence.
+`remote.host_id` metadata. Remote node auto-start clears the environment and
+passes only `HOME` and a non-empty `PATH` (the proxy's path or a standard
+system path), so sandbox target resolution works without inheriting arbitrary
+SSH session variables. Treat these as bounded static and deterministic checks,
+not live-host evidence.
 
 ## See Also
 
@@ -78,4 +81,4 @@ checks, not live-host evidence.
 
 ## Source verification
 
-Verified 2026-12-20 for R005 remote execution authority against `src/tool/remote.rs::{RemoteToolClass,RemoteRefusalTool,RemoteProxyTool}`, `src/tool/mod.rs::ToolRegistry::into_remote_registry`, `src/core/daemon_repos.rs::{remote_directory_list,remote_directory_create,validate_directory_name}`, and `scripts/check_remote_tool_classification.py`; earlier 2026-12-19 check covered `src/remote/launcher.rs::spawn_node_proxy`, `src/remote/askpass.rs::run_askpass_from_path`, `src/remote/credentials.rs::RemoteCredentialStore`, and `scripts/check_remote_trust_policy.py` — re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-20 for R005 remote execution authority against `src/tool/remote.rs::{RemoteToolClass,RemoteRefusalTool,RemoteProxyTool}`, `src/tool/mod.rs::ToolRegistry::into_remote_registry`, `src/core/daemon_repos.rs::{remote_directory_list,remote_directory_create,validate_directory_name}`, and `scripts/check_remote_tool_classification.py`; earlier 2026-12-19 check covered `src/remote/launcher.rs::spawn_node_proxy`, `src/remote/askpass.rs::run_askpass_from_path`, `src/remote/credentials.rs::RemoteCredentialStore`, and `scripts/check_remote_trust_policy.py` — re-verify the symbols this skill names before relying on a line number. Also checked 2026-12-20 the auto-started node environment (`src/node/unix.rs::{node_process_environment,node_autostart_command}`): the proxy clears the environment and passes only `HOME` and a non-empty `PATH`.

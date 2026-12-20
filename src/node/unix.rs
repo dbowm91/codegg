@@ -2209,13 +2209,24 @@ where
     Ok(())
 }
 
-fn start_node(socket: &Path) -> Result<(), NodeError> {
-    let executable = std::env::current_exe().map_err(|error| {
-        NodeError::new(
-            ErrorClass::Internal,
-            format!("resolve installed codegg executable: {error}"),
-        )
-    })?;
+const DEFAULT_NODE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+fn node_process_environment(
+    path: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    let mut environment = Vec::new();
+    if let Some(home) = home {
+        environment.push(("HOME", home.into_os_string()));
+    }
+    let path = path
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from(DEFAULT_NODE_PATH));
+    environment.push(("PATH", path));
+    environment
+}
+
+fn node_autostart_command(executable: &Path, socket: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(executable);
     command
         .arg("node")
@@ -2226,15 +2237,28 @@ fn start_node(socket: &Path) -> Result<(), NodeError> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit());
-    if let Some(home) = dirs::home_dir() {
-        command.env("HOME", home);
+    for (name, value) in node_process_environment(std::env::var_os("PATH"), dirs::home_dir()) {
+        command.env(name, value);
     }
-    command.spawn().map(|_| ()).map_err(|error| {
+    command
+}
+
+fn start_node(socket: &Path) -> Result<(), NodeError> {
+    let executable = std::env::current_exe().map_err(|error| {
         NodeError::new(
             ErrorClass::Internal,
-            format!("auto-start node process failed: {error}"),
+            format!("resolve installed codegg executable: {error}"),
         )
-    })
+    })?;
+    node_autostart_command(&executable, socket)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| {
+            NodeError::new(
+                ErrorClass::Internal,
+                format!("auto-start node process failed: {error}"),
+            )
+        })
 }
 
 async fn connect_until_ready(socket: &Path, timeout: Duration) -> Result<UnixStream, NodeError> {
@@ -3502,5 +3526,37 @@ mod tests {
 
         let beyond = fetch_output_chunk(&entry, total_bytes + 1).expect_err("beyond end");
         assert_eq!(beyond.class, ErrorClass::InvalidParams);
+    }
+
+    #[test]
+    fn autostarted_node_receives_only_home_and_a_nonempty_path() {
+        let inherited = std::ffi::OsString::from("/opt/remote/bin:/usr/bin");
+        let environment =
+            node_process_environment(Some(inherited.clone()), Some(PathBuf::from("/home/tester")));
+        assert_eq!(
+            environment,
+            vec![
+                ("HOME", std::ffi::OsString::from("/home/tester")),
+                ("PATH", inherited),
+            ]
+        );
+
+        let fallback = node_process_environment(Some(std::ffi::OsString::new()), None);
+        assert_eq!(
+            fallback,
+            vec![("PATH", std::ffi::OsString::from(DEFAULT_NODE_PATH))]
+        );
+
+        let command = node_autostart_command(
+            Path::new("/opt/codegg/bin/codegg"),
+            Path::new("/tmp/node.sock"),
+        );
+        let environment: Vec<_> = command.get_envs().collect();
+        assert!(environment
+            .iter()
+            .any(|(name, value)| *name == "PATH" && value.is_some()));
+        assert!(environment
+            .iter()
+            .all(|(name, _)| *name == "PATH" || *name == "HOME"));
     }
 }

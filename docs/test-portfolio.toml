@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20014
+ceiling = 20017
 banked_on = "2026-12-20"
-banked_at = "48cfa2eb916458211c769e62dee9498e09d27a85"
-reason = "RP003 WP-C live OpenScale selection exposed a missing provider_connection_health row on config-materialized connections; regression test pins refresh recording the probe observation"
+banked_at = "98d2e3ea36867ea62144bc63b9c4aa24b6107213"
+reason = "RP003 WP-C fixes: node auto-start PATH environment and selection-update preference revision adoption (3 regression tests)"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
