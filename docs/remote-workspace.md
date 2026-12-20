@@ -4,8 +4,9 @@ R002 adds a local OpenSSH transport foundation. R003 adds durable remote hosts,
 an encrypted SSH password store, automatic connection attempts with backoff, and
 remote workspace registration. R005 adds the tool-call wire, coordinator proxy
 tools, remote session/turn/subagent execution and bounded remote directory
-browsing. The `/ssh` box and remote repositories in the operator UI arrive with
-RP003 on top of this contract.
+browsing. The `/ssh` box and remote repositories in the operator UI are delivered
+by repos-panel RP003 on top of this contract; see `docs/tui.md` for the `/ssh`
+host box and remote `/repos` keys.
 
 ## Probe a host
 
@@ -60,7 +61,7 @@ stored host setting. Credentials remain references.
 R003 stores each host as a `remote_host` row (schema v107) and adds it to the daemon
 through the `RemoteHostAdd` request: host, optional port (default 22), user, config source,
 identity reference, optional `node_binary`, and an optional write-only password. There is no
-`codegg remote host add` command yet: the `/ssh` box (RP003) is the operator surface.
+`codegg remote host add` command: the `/ssh` box is the operator surface.
 
 - Adding the same normalized endpoint (user, lowercase host, port) revives the existing host
   id instead of creating a second host.
@@ -218,6 +219,16 @@ never in the workspace. The socket contract and authority limits are described
 in [the node architecture](../architecture/remote-workspace.md).
 
 ## Source verification
+
+Verified 2026-12-20 the delivered `/ssh` box and remote `/repos` flow against
+`crates/codegg-tui/src/components/dialogs/ssh.rs::{SshDialog,SshAddForm,status_glyph,trust_command}`,
+`crates/codegg-tui/src/commands/ssh.rs::{apply_add_finished,refresh}`,
+`crates/codegg-tui/src/components/dialogs/repos.rs::{ReposDialog,ReposMode::RemoteHosts,render_remote_hosts}`,
+`crates/codegg-tui/src/commands/repos.rs::{register_remote_repository,request_directory,open_remote_directory_picker}`,
+`src/core/daemon_repos.rs::repos_panel_snapshot`,
+`src/core/remote_hosts.rs::{panel_groups,handle_workspace_register_remote}`, and the RP003
+WP-A, WP-B and live receipts under
+`/Users/davidbowman/projects/screenshots/workorder5/receipts/`.
 
 Verified 2026-12-20 for R005 against `src/tool/remote.rs`
 (`RemoteToolClass`, `RemoteProxyTool`, `RemoteRefusalTool`),

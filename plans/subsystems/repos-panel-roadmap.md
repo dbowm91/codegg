@@ -1,6 +1,6 @@
 # Repos Panel and Session Navigation Roadmap
 
-Status: active
+Status: closed (2026-12-20)
 
 Long-term references:
 
@@ -401,7 +401,7 @@ are demonstrable from repository evidence:
 |---|---|---|---|---|
 | RP001 local repos panel | closed | `plans/implementation/repos-panel/001-local-repos-panel.md` | `plans/closure/repos-panel/001-status.md` | — (ADR-0103 accepted; live receipt recorded) |
 | RP002 panel integration and focus keymaps | closed | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | `plans/closure/repos-panel/002-status.md` | — (live receipt recorded) |
-| RP003 remote hosts and repos integration | ready | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | — (RP001/RP002 closed; R003 closed 2026-12-19; R005 closed 2026-12-20; ADR-0104/0105 accepted) |
+| RP003 remote hosts and repos integration | closed | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | `plans/closure/repos-panel/003-status.md` | — (RP001/RP002 closed; R003 closed 2026-12-19; R005 closed 2026-12-20; ADR-0104/0105 accepted; live receipt recorded) |
 
 ## Source verification
 
@@ -426,3 +426,13 @@ remote R003/R005 closure.
 2026-12-20: RP003 dependency discharged: remote R005 closed at
 `plans/closure/remote-workspace/R005-status.md` (deterministic contract; live LAN receipt
 carried to RP003) and R003 closed 2026-12-19; RP003 is ready for handoff.
+
+2026-12-20: RP003 marked closed at implementation commits `27c3dbd84` (WP-A),
+`48cfa2eb9` (WP-B), `98d2e3ea3`, `8d1d29b52` and `ad595b9ff` (live-validation fixes) with
+closure record `plans/closure/repos-panel/003-status.md`. WP-A/WP-B tui-test receipts and
+the manual live receipt
+`/Users/davidbowman/projects/screenshots/workorder5/receipts/rp003-live/` (deadpool trust,
+`/ssh` add/connect, `/repos` remote repository, OpenScale remote-root session, delete/re-add
+restoration) are recorded; `scripts/verify.sh quick` passed. All three milestones
+(RP001–RP003) are closed, so the roadmap completion definition in §11 is met and the
+roadmap status is closed. No push; `scripts/verify.sh full` not run.

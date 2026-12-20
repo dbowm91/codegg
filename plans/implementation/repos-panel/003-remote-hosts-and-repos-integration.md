@@ -1,6 +1,16 @@
 # Repos Panel Milestone 003 — Remote Hosts Box and Remote Repos Integration
 
-Status: ready for handoff
+Status: implemented
+
+Closure record: `plans/closure/repos-panel/003-status.md`
+
+Implementation commits: `27c3dbd84` (WP-A), `48cfa2eb9` (WP-B), `98d2e3ea3` (provider health), `8d1d29b52` (node PATH), `ad595b9ff` (selection preference revision)
+
+Live receipts:
+
+- `/Users/davidbowman/projects/screenshots/workorder5/receipts/rp003-wp-a/`
+- `/Users/davidbowman/projects/screenshots/workorder5/receipts/rp003-wp-b/`
+- `/Users/davidbowman/projects/screenshots/workorder5/receipts/rp003-live/`
 
 Repository baseline: `d0690908a` on `feat/auto-20261217-8ab62ae2` (2026-12-18)
 

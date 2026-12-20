@@ -282,9 +282,11 @@ the CodeGG host-key store and requires a terminal with an explicit `yes`.
 `node --run` serves the private Unix socket; `node --proxy` bridges stdio to it
 and starts a missing listener unless `--no-start` is set. Both node modes accept
 `--socket ABSOLUTE_PATH`; the default is `~/.codegg/node/node.sock`. Durable
-remote hosts are added to the daemon with the `RemoteHostAdd` request; the
-repositories panel's `/ssh` box arrives with the remote hosts milestone. See
-`docs/remote-workspace.md`.
+remote hosts are added to the daemon with the `RemoteHostAdd` request; the `/ssh`
+box is the operator surface for adding, connecting and deleting them, and `/repos`
+shows their repositories and sessions. Install the node by hand by copying a built
+`codegg` binary and its `codegg-sandbox-helper` sibling to the remote host (or set
+the host's `node_binary` to an absolute path); see `docs/remote-workspace.md`.
 
 ## Non-interactive use
 
@@ -426,6 +428,14 @@ HTTP client; it takes a server URL and an optional `--token`. The local socket
 equivalent is `codegg daemon attach`, which is always available.
 
 ## Source verification
+
+Verified 2026-12-20 the `/ssh` and remote `/repos` operator surfaces against
+`crates/codegg-core/src/command_catalog.rs` (`/ssh`),
+`crates/codegg-tui/src/components/dialogs/ssh.rs::{SshDialog,SshAddForm,status_glyph,trust_command}`,
+`crates/codegg-tui/src/components/dialogs/repos.rs::{ReposDialog,ReposMode::RemoteHosts,render_remote_hosts}`,
+`crates/codegg-tui/src/commands/ssh.rs`, `crates/codegg-tui/src/commands/repos.rs`,
+and the RP003 WP-A, WP-B and live receipts under
+`/Users/davidbowman/projects/screenshots/workorder5/receipts/`.
 
 Verified 2026-12-10 for the `connections import` command against the
 `Connections`/`ConnectionsCommand` clap enums and `cmd_connections_import` in

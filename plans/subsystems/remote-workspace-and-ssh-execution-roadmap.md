@@ -22,12 +22,14 @@ Related ADRs:
 - `plans/adrs/ADR-0073-ssh-transport-trust-and-host-configuration-surface.md`
   (accepted 2026-11-28) — the `ssh` launcher, trust store, configuration surface,
   credentials, cancellation
-- `plans/adrs/ADR-0104-ssh-password-fallback-and-credential-storage.md` (**proposed**)
-  — optional encrypted SSH password fallback, partial supersession of ADR-0073 D5/D6/D7
-- `plans/adrs/ADR-0105-durable-ssh-host-lifecycle-and-restoration.md` (**proposed**)
-  — durable host identity, auto-connect supervisor, tombstoned delete/re-add restoration
+- `plans/adrs/ADR-0104-ssh-password-fallback-and-credential-storage.md` (**accepted**
+  2026-12-18) — optional encrypted SSH password fallback, partial supersession of
+  ADR-0073 D5/D6/D7
+- `plans/adrs/ADR-0105-durable-ssh-host-lifecycle-and-restoration.md` (**accepted**
+  2026-12-18) — durable host identity, auto-connect supervisor, tombstoned
+  delete/re-add restoration
 - `plans/subsystems/repos-panel-roadmap.md` — operator surfaces (`/ssh`, remote repos)
-  delivered by RP003 after R003/R005
+  delivered by RP003 (closed 2026-12-20)
 - `plans/adrs/ADR-0046-composable-linux-execution-isolation.md` and the sandbox line —
   consumed unchanged; this roadmap adds no backend
 
@@ -609,7 +611,7 @@ that this line's contracts make possible.
 | R003 config and registration | **closed 2026-12-19** (tool-call refusal carried to R005) | `plans/implementation/remote-workspace/R003-config-and-remote-registration.md` | `plans/closure/remote-workspace/R003-status.md` | — (R001/R002/R003a closed; ADR-0104/0105 accepted) |
 | R003a node role and proxy | **closed** — closure `plans/closure/remote-workspace/R003a-status.md` | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | — |
 | R004 install and bootstrap | **deferred** | — | — | No release binaries; `RELEASING.md` records a manual pipeline |
-| R005 tool wire and forwarding | **closed 2026-12-20** | `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md` | `plans/closure/remote-workspace/R005-status.md` | — (R003 closed 2026-12-19; R003a closed; live LAN receipt carried to RP003) |
+| R005 tool wire and forwarding | **closed 2026-12-20** | `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md` | `plans/closure/remote-workspace/R005-status.md` | — (R003 closed 2026-12-19; R003a closed; live LAN receipt recorded by repos-panel RP003 closure `plans/closure/repos-panel/003-status.md`) |
 | R006 LSP and Git on the target | eligible for fresh planning (R005 closed 2026-12-20) | — | — | — |
 | R007 projection and health | eligible for fresh planning (R005 closed 2026-12-20) | — | — | — |
 | R008 remote PTY | **blocked** | — | — | Remote-authorization ADR (owned elsewhere) |
@@ -623,7 +625,8 @@ on live-host evidence. R003 and R005 plans were registered as proposed on 2026-1
 (`plans/closure/remote-workspace/R005-status.md`). R005 delivers the forwarded tool wire,
 proxy/refusal registry, remote session/turn/subagent execution and directory RPCs with
 deterministic fake-node evidence; the live LAN receipt and `/ssh`/`/repos` operator
-surfaces remain with repos-panel RP003. R006 and R007 are now eligible for fresh planning.
+surfaces are completed by repos-panel RP003 (closed 2026-12-20,
+`plans/closure/repos-panel/003-status.md`). R006 and R007 are now eligible for fresh planning.
 
 ## Source verification
 
@@ -638,3 +641,9 @@ R001/R002/R003a closure states were verified from `plans/closure/remote-workspac
 carried to RP003), R006/R007 are eligible for fresh planning, and RP003 is unblocked.
 R001/R002/R003/R003a/R005 closure states were verified from
 `plans/closure/remote-workspace/`.
+
+2026-12-20: RP003 closed at `plans/closure/repos-panel/003-status.md`; the live LAN
+receipt (`/Users/davidbowman/projects/screenshots/workorder5/receipts/rp003-live/`) and
+the `/ssh`/`/repos` operator surfaces are delivered, completing R005's carried live
+evidence. ADR-0104 and ADR-0105 status confirmed `accepted` in their source records
+(2026-12-18).
