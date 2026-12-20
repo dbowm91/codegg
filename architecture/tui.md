@@ -8457,6 +8457,87 @@ that exists. The window is titled by its level (`Space`, `Space q`) and its
 bottom border carries the pop-back key (`<space>`), so a nested menu says how
 to leave it.
 
+### The editor's VIM profile and the global switch
+
+The editor has two keymap profiles behind one buffer: Helix (default) and VIM.
+`App.ui_state.vim_mode` is the global source of truth; the config key
+`vim_mode` seeds it at construction, and `EditorState.vim_mode` is synced from
+it in `crates/codegg-tui/src/commands/editor.rs::dispatch_editor_key` before a
+key is routed, so an editor opened or restored after a switch follows the
+active profile rather than the profile it was created under.
+
+**Dispatch ownership.** `editor_buffer_key` sends the buffer to
+`crates/codegg-tui/src/commands/editor_vim.rs::vim_buffer_key` when
+`EditorState.vim_mode` is set and the buffer mode is anything other than
+Insert. The Helix grammar in `handle_normal_key` is untouched when the profile
+is off; while VIM is active the VIM grammar owns those keys and the editor
+route's configured global binding check is skipped in Normal mode. In
+`App::on_key_inner` a VIM editor in Normal or Visual owns ordinary keys ahead
+of the center-tab chords (modified chords still take the ordinary lookup
+first); Insert always hands keys to the existing insert path. Visual selection
+uses the editor's Select presentation while the App's input mode stays Normal.
+
+**State is gesture state, not a second prefix machine.** `VimState` on
+`EditorState.vim` holds only the pending gesture: `VimPending` (`Goto`,
+`TextObject`, `Find`, `ReplaceChar`, `Register`), the waiting
+`VimOperator` (delete, change, yank), operator and motion counts,
+`register`, `VimVisual` (char, line, block) with its anchor and column, and
+`VimFind` for `;,`. The Helix `EditorPrefix` and its single
+`pending_prefix` field remain the one prefix machine; blur clears VIM's
+partial gesture and attaching a different document resets `VimState`.
+
+**Grammar coverage.** Motions cover `h/j/k/l`, arrows, `w/W/b/B/e/E`, `0`,
+`^`, `$`, `gg/G/count+%/`, `f/F/t/T` with `;` and `,`, `{`/`}`, `H/M/L`,
+`Ctrl+d/u/f/b`, and counts (with VIM's doubled-operator line ranges).
+Operators `d`, `c` and `y` take motions, text objects or a doubled key
+(`dd/cc/yy`); text objects are `iw/aw`, `iW/aW`, `i(/a(/i)/a)/ib/ab`,
+`i[/a[/i]/a]`, `i{/a{/i}/a}/iB/aB`, `i</a</i>/a>`, `i"/a"`,
+`i'/a'`, ``i`/a` ``, `ip/ap` and `is/as`. Direct edits are
+`x/X/D/C/Y/S/s/r/J/~` and `p/P`; insert entries are `i/I/a/A/o/O` (`o/O`
+reuse `editor_open_line`). Visual char/line/block (`v/V/Ctrl+v`) accepts
+`o/O` end swap, `i/a` text objects, `d/x/c/s/y`, `~/u/U` case changes and
+`p/P`. Registers use the existing register store (`"` target, named,
+unnamed, black-hole, system clipboard); the search register is refused with
+the read-only notice and oversized writes report a truncation notice. Search
+is `/ ? n N * #`, the command line is `: ` (including the editor's
+commands and the profile switches below), history is `u` and `Ctrl+r`,
+`.` returns `BufferKey::RepeatInsert` through the existing repeat path, and
+`Esc` exits Visual or cancels a pending gesture. Leaving Insert runs
+`finish_insert` to clear the gesture and step the cursor back onto the last
+inserted character, matching Vim's cursor convention. Every mutation goes
+through `submit_edit` / `editable` and the existing undo funnel; a read-only
+document refuses mutating entries with the existing read-only notice.
+Line motions clamp to `last_reachable_line`, the last line the cursor can
+occupy rather than the phantom line after a trailing newline; `count+%`
+uses VIM's ceiling rounding.
+
+**Switching is immediate, global and persisted.** The profile switch is
+`commands/editor_vim.rs::switch_vim_profile`, which calls
+`apply_vim_profile_with(app, enabled, persist, save)`. The switch sets
+both `ui_state.vim_mode` and `editor_state.vim_mode`, resets
+`EditorState.vim`, leaves Insert for Normal through `enter_editor_normal`
+and `finish_insert` when enabling while typing, clears a Select
+presentation, rebuilds `ui_state.bindings`, `ui_state.panel_bindings` and
+`ui_state.help_lines` through `build_bindings` with the `EditorKeymap`
+overlays and `build_help_lines`, and records the editor notice
+`Editor profile switched to VIM|Helix`. Persistence writes the boolean
+`vim_mode` through `codegg::config::config_write::ConfigDelta` and
+`apply_delta(ConfigLayerKind::Global, ...)`. A failed write keeps the live
+switch, emits an error toast and puts the failure on the editor notice; the
+next restart reloads the last persisted value. Tests set
+`App.persist_vim_mode_to_config` false (or call `apply_vim_profile_with`)
+so they never touch a real config file.
+
+**Surface wiring.** The catalog registers `/vim` and `/helix` (alias
+`/hx`), mapped to `FrontendAction::EnableVimMode` and `DisableVimMode`,
+and the TUI's `BuiltinSlashAction::Vim`/`Helix` dispatch to the same switch.
+The editor ex command line parses `:vim` and `:helix`/`:hx` as
+`EditorCommandName::VimMode` and `HelixMode`. The editor chrome shows the
+active profile through `EditorWidget.profile` (weighted as
+`ClusterWeight::Profile`), and help shows `Editor profile: VIM|Helix` in both
+the static help lines (`build_help_lines`) and the searchable help rows
+(`components/dialogs/help.rs::searchable_help_rows`).
+
 ### The editor's Helix UX surface
 
 The editor's chrome, motions, and selection policy, after the Helix UX
@@ -11103,3 +11184,17 @@ dispatch in `crates/codegg-tui/src/runtime/command_dispatch.rs`, and the tests
 `a_selection_update_revision_reaches_the_next_yolo_request`.
 
 Checked 2026-12-20 the configurable editor keymap against crates/codegg-config/src/editor.rs::{KeymapFocus,ScopedKeyBinding,EditorConfigFile::flatten_focus,parse_editor_config,merge_config}, crates/codegg-tui/src/editor_keymap.rs::{EditorKeyAction,KeymapPath,BindingNode,KeyLookup,EditorKeymap::apply,EditorKeymap::help_rows}, crates/codegg-tui/src/editor.rs::EditorPrefix::Keymap, crates/codegg-tui/src/commands/editor.rs::{resolve_pending_prefix,execute_key_action,editor_buffer_key}, crates/codegg-tui/src/app/mod.rs::App::run_keymap_global_action and crates/codegg-tui/src/components/dialogs/help.rs::HelpDialog::with_keymap.
+
+Checked 2026-12-20 the VIM profile and global switch against
+`crates/codegg-tui/src/commands/editor_vim.rs::{VimState,VimPending,VimOperator,VimVisual,VimFind,vim_buffer_key,step_key,finish_insert,escape_normal,switch_vim_profile,apply_vim_profile_with,refresh_profile_bindings,last_reachable_line}`,
+`crates/codegg-tui/src/app/state/editor.rs::{EditorState::vim_mode,EditorState::vim,EditorState::detach,EditorState::disarm_prefix}`,
+`crates/codegg-tui/src/commands/editor.rs::{dispatch_editor_key,editor_buffer_key,editor_open_line}`,
+`crates/codegg-tui/src/app/mod.rs::{App::on_key_inner,App::dispatch_frontend_action,App::persist_vim_mode_to_config}`,
+`crates/codegg-tui/src/input.rs::build_help_lines`,
+`crates/codegg-tui/src/components/editor.rs::{EditorWidget::profile,ClusterWeight}`,
+`crates/codegg-tui/src/components/dialogs/help.rs::searchable_help_rows`,
+`crates/codegg-tui/src/editor.rs::{EditorCommandName::VimMode,EditorCommandName::HelixMode,parse_editor_command}`,
+`crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Vim,BuiltinSlashAction::Helix}`,
+`crates/codegg-core/src/command_catalog.rs`, `crates/codegg-core/src/frontend_action.rs::{FrontendAction::EnableVimMode,FrontendAction::DisableVimMode}`,
+`docs/tui.md`, `.opencode/skills/tui/SKILL.md`, and the K002 VIM tests in
+`crates/codegg-tui/src/commands/editor_tests.rs`.

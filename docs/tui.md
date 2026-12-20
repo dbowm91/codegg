@@ -72,6 +72,8 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/files` | Browse project files |
 | `/repos` | Browse pinned sessions and repositories; rename, pin, archive, delete, fork and start sessions; add or remove repositories |
 | `/ssh` | List SSH hosts with status icons; filter, force connect, add or delete hosts |
+| `/vim` | Switch the editor to the VIM keymap profile; saves the global `vim_mode` setting |
+| `/helix`, `/hx` | Switch the editor to the Helix keymap profile; saves the global `vim_mode` setting |
 | `/terminal` | Open an interactive terminal |
 | `/theme` | Select a theme |
 | `/doctor` | Run TUI diagnostics |
@@ -607,6 +609,58 @@ failure. Each of those chords has exactly one owner.
 
 In the editor, `Alt+o` expands the selection to the next enclosing syntax range and
 `Alt+i` contracts it to the previous range. `Alt+.` repeats the last find or motion.
+
+### Editor profiles: Helix and VIM
+
+The editor has two keymap profiles. **Helix** is the default; **VIM** is an
+opt-in profile with its own Normal and Visual grammar. `/vim` from the composer,
+or `:vim` from the editor's command line, switches to VIM. `/helix` or `/hx`
+from the composer, or `:helix` / `:hx` from the editor, switches back to
+Helix. The switch is immediate and global: the open editor, its bindings, the
+TUI bindings, the help rows and the panel bindings all follow the active
+profile. The choice is saved to the global `vim_mode` setting and restored on
+the next launch; it is not per file or per workspace. If the setting cannot be
+saved, the switch still takes effect and a toast and editor notice report that
+the save failed.
+
+The editor's bottom row names the active profile — `VIM` or `HELIX` — beside the
+document status, and help opens with `Editor profile: VIM` or `Editor profile:
+Helix`. Switching while the editor is in Insert mode returns it to Normal on the
+character you just typed; switching from a Visual selection clears the selection.
+A document opened or restored after the switch follows the active profile.
+
+In the VIM profile, Normal and Visual keys belong to VIM. The editor's global
+tab chords do not take a key from VIM Normal or Visual mode, and the Helix
+space menu is not opened there. Insert mode still types ordinary text, and
+`Esc` returns to Normal.
+
+VIM supports counts and the stock motions `h j k l` and arrows, `w b e W B E`,
+`0 ^ $`, `gg G`, `f F t T` with `;` and `,`, `%`, `{ }`, `H M L`,
+`Ctrl+d`/`Ctrl+u`/`Ctrl+f`/`Ctrl+b`, and `Ctrl+v` block selection. Operators
+`d`, `c` and `y` take motions, counts, doubled forms (`dd`, `cc`, `yy`) and text
+objects: words (`iw`/`aw`, `iW`/`aW`), pairs (`i(`/`a(`, `i[`/`a[`, `i{`/`a{`,
+`i<`/`a<` and their closing aliases including `b` and `B`), quotes (double,
+single and backtick pairs), sentences (`is`/`as`) and paragraphs (`ip`/`ap`).
+The other Normal edits are `x X r J ~ p P`, `u` and `Ctrl+r` for undo and redo,
+`.` to repeat the last insert, `/` and `?` search with `n N * #`, `:` command
+lines, and `i I a A o O` to enter Insert. Visual mode has character (`v`), line
+(`V`) and block (`Ctrl+v`) selections; `o`/`O` swap the selection ends, and
+`d x c s y ~ u U p P` operate on the selection, with text objects selecting the
+object directly.
+
+All VIM edits use the editor's single undo/redo history, edit funnel and
+register store. Registers are the unnamed register (`""`), named registers
+(`"a`–`"z`), the blackhole register (`"_`), and the read-only search register
+(`"/`); writing to the search register is refused with a notice, and reading an
+empty or unknown register reports the refusal. The search register holds the
+last accepted search pattern. A read-only attachment refuses VIM edits and
+pastes with the editor's read-only notice, while yanks still copy without
+changing the document.
+
+The Helix profile's keys, space menu and configured `editor.toml` bindings are
+unchanged when the profile is Helix, including the default configuration.
+VIM's grammar is a separate dispatch layer; `editor.toml` keymap bindings still
+apply to Helix Normal mode and to the global, composer and panel maps.
 
 ### History gestures
 
@@ -1678,3 +1732,15 @@ the host picker, remote directory picker and remote new-session flow against
 `src/core/remote_hosts.rs::handle_workspace_register_remote`.
 
 Checked 2026-12-20 the editor keymap configuration against crates/codegg-config/src/editor.rs::{KeymapFocus,ScopedKeyBinding,EditorConfigFile::flatten_focus,parse_editor_config,load_editor_config,merge_config}, crates/codegg-tui/src/editor_keymap.rs::{EditorKeyAction,KeymapPath,BindingNode,KeyLookup,EditorKeymap::apply,EditorKeymap::help_rows}, crates/codegg-tui/src/editor.rs::EditorPrefix::Keymap, crates/codegg-tui/src/commands/editor.rs::{resolve_pending_prefix,execute_key_action,editor_buffer_key}, crates/codegg-tui/src/app/mod.rs::{App::run_keymap_global_action,App::with_config} and crates/codegg-tui/src/components/dialogs/help.rs::HelpDialog::with_keymap.
+
+Checked 2026-12-20 the VIM profile and global switch against
+`crates/codegg-tui/src/commands/editor_vim.rs::{VimState,VimPending,VimOperator,VimVisual,vim_buffer_key,step_key,switch_vim_profile,apply_vim_profile_with}`,
+`crates/codegg-tui/src/commands/editor.rs::{editor_buffer_key,dispatch_editor_key}`,
+`crates/codegg-tui/src/app/mod.rs::{App::with_config,App::dispatch_frontend_action,App::on_key_inner}`,
+`crates/codegg-tui/src/editor.rs::{EditorCommandName::VimMode,EditorCommandName::HelixMode}`,
+`crates/codegg-tui/src/input.rs::{build_help_lines,build_bindings}`,
+`crates/codegg-tui/src/components/editor.rs::EditorWidget`,
+`crates/codegg-tui/src/components/dialogs/help.rs::searchable_help_rows`,
+`crates/codegg-core/src/command_catalog.rs` (`/vim`, `/helix`),
+`crates/codegg-core/src/frontend_action.rs::{FrontendAction::EnableVimMode,FrontendAction::DisableVimMode}`,
+`crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Vim,BuiltinSlashAction::Helix}`.
