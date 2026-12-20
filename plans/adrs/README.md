@@ -447,9 +447,9 @@ ADR-0089 is spent, and this worktree's next free number is **ADR-0091**, subject
 cross-branch check that ADR-0065's note records. Other branches were not exhaustively searched;
 if one has already allocated ADR-0090, renumber rather than merging two decisions into one file.
 
-## ADR-0107 human Git panel and editable split diff (proposed 2026-12-20)
+## ADR-0107 human Git panel and editable split diff (accepted 2026-12-20)
 
-`ADR-0107-daemon-owned-human-git-panel-and-editable-split-diff.md` is **proposed** for workorder 7. It extends the daemon Git read model and adds typed human stage/commit/push and commit-message generation requests under an explicit human-attested `GitEnvPolicy` opt-in while leaving the model-facing Git refusals unchanged, adds the built-in `commit` agent and in-memory `DocumentScope::CommitMessage`, and defines the TUI Git panel and editable split diff viewer. Next free number after this allocation is ADR-0108, subject to the cross-branch check ADR-0065 records.
+`ADR-0107-daemon-owned-human-git-panel-and-editable-split-diff.md` was **accepted** by the repository owner on 2026-12-20 for workorder 7. It extends the daemon Git read model and adds typed human stage/commit/push and commit-message generation requests under an explicit human-attested `GitEnvPolicy` opt-in while leaving the model-facing Git refusals unchanged, adds the built-in `commit` agent and in-memory `DocumentScope::CommitMessage`, and defines the TUI Git panel and editable split diff viewer. Next free number after this allocation is ADR-0108, subject to the cross-branch check ADR-0065 records.
 
 ## ADR-0093 historical test reruns use source session authority (accepted 2026-12-14)
 

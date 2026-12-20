@@ -1,6 +1,6 @@
 # Git Panel and Diff Viewer Milestone GP001 — Daemon Git Panel Model, Human Mutations, Commit Agent, and Commit Document
 
-Status: proposed
+Status: active
 
 Repository baseline: `efdf10bdf` on `feat/auto-20261217-8ab62ae2` (2026-12-20)
 

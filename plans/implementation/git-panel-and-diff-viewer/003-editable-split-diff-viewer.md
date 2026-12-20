@@ -1,6 +1,6 @@
 # Git Panel and Diff Viewer Milestone GP003 — Editable Split-Pane Diff Viewer
 
-Status: proposed
+Status: ready for handoff
 
 Repository baseline: `efdf10bdf` on `feat/auto-20261217-8ab62ae2` (2026-12-20)
 

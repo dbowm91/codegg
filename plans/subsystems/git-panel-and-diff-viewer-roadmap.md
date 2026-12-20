@@ -1,6 +1,6 @@
 # Git Panel and Diff Viewer Roadmap
 
-Status: proposed
+Status: active
 
 Long-term references:
 
@@ -184,10 +184,10 @@ All four milestones closed with evidence; panel and diff driven live through tui
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| GP001 | proposed | `plans/implementation/git-panel-and-diff-viewer/001-daemon-git-panel-model-and-commit-agent.md` | — | ADR-0107 proposed |
-| GP002 | proposed | `plans/implementation/git-panel-and-diff-viewer/002-tui-git-panel-and-commit-editor.md` | — | GP001 |
-| GP003 | proposed | `plans/implementation/git-panel-and-diff-viewer/003-editable-split-diff-viewer.md` | — | GP001, GP002 |
-| GP004 | proposed | `plans/implementation/git-panel-and-diff-viewer/004-git-command-panels-wiring-and-receipt.md` | — | GP002, GP003 |
+| GP001 | active | `plans/implementation/git-panel-and-diff-viewer/001-daemon-git-panel-model-and-commit-agent.md` | — | — |
+| GP002 | ready | `plans/implementation/git-panel-and-diff-viewer/002-tui-git-panel-and-commit-editor.md` | — | GP001 |
+| GP003 | ready | `plans/implementation/git-panel-and-diff-viewer/003-editable-split-diff-viewer.md` | — | GP001, GP002 |
+| GP004 | ready | `plans/implementation/git-panel-and-diff-viewer/004-git-command-panels-wiring-and-receipt.md` | — | GP002, GP003 |
 
 ## Source verification
 

@@ -1,6 +1,6 @@
 # ADR-0107: Daemon-Owned Human Git Panel, Commit Message Agent, and Editable Split Diff
 
-Status: proposed
+Status: accepted
 
 Date: 2026-12-20
 
@@ -106,6 +106,10 @@ The human-attested policy opt-in is never enabled for model tool registries. Ind
 ## Verification
 
 Focused daemon/protocol tests for Changes/History DTOs, diff sources and bounds, human stage/commit/push (including refusal without certificate and path escape refusal), commit-message generation precedence/refusal, and commit-message document lifecycle; TUI unit tests for panel navigation/checkboxes/commit box/editor tab/models target/history/tree; diff viewer tests; `/git` and `/panels` catalog/registry tests; live tui-test receipt driving the TUI from Git panel through edit/commit/push and diff views; `scripts/verify.sh quick` green; static guards for command catalog, frontend actions, editor text authority, execution ownership, Git forbidden patterns, and Git consistency consumers.
+
+## Acceptance record
+
+Accepted by the repository owner on 2026-12-20 under the workorder 7 directive after review of the draft against the repository baseline. No unresolved decision remained: the human-attested policy scope and the commit-message model precedence are settled by this ADR and the four implementation plans. Acceptance authorizes GP001 through GP004 only.
 
 ## Supersession
 
