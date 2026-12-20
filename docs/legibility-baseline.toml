@@ -24,14 +24,14 @@ direction = "max"
 why = "A comment states the rule the code obeys. A milestone id, a closure or a section symbol records the change that introduced the rule, which git already holds."
 
 [metric.history_narration_lines]
-measured = 964
-ceiling = 964
+measured = 944
+ceiling = 944
 direction = "max"
 why = "A history in a comment describes a tree that no longer exists. The sentence states the rule; the incident belongs in the architecture document that owns it."
 
 [metric.dead_code_allows]
-measured = 163
-ceiling = 163
+measured = 153
+ceiling = 153
 direction = "max"
 why = "An item with no caller is deleted, not silenced. The site count is the size of the suppression surface."
 
@@ -54,14 +54,14 @@ direction = "max"
 why = "A guard that cannot fail on an injected defect is not evidence."
 
 [metric.agents_md_bytes]
-measured = 25188
-ceiling = 25188
+measured = 25265
+ceiling = 25265
 direction = "max"
 why = "The runtime hands an agent at most 32768 bytes of project instructions; everything past that is lost mid-sentence."
 
 [metric.rust_files_scanned]
-measured = 1582
-ceiling = 1582
+measured = 1689
+ceiling = 1689
 direction = "min"
 why = "A metric that fell because the scan read fewer files is not a reduction. The floor makes a partial scan fail."
 
@@ -72,16 +72,16 @@ direction = "max"
 why = "The registry is an index, not an archive. A row a reader cannot take in at a glance has stopped indexing anything, and the narrative it carried belongs in the document that owns the requirement."
 
 [secondary.comment_lines]
-measured = 142636
+measured = 145536
 direction = "target"
 why = "Context for the artifact share. Comment mass is gated by docs/comment-budget.toml, not here."
 
 [secondary.skill_bytes]
-measured = 312444
+measured = 351160
 direction = "target"
 why = "Recorded, not gated: what an agent needs is a judgement, not a ceiling."
 
 [secondary.tui_skill_lines]
-measured = 634
+measured = 740
 direction = "target"
 why = "Recorded, not gated: a skill's context cost is its bytes, which docs/skill-budget.toml owns. Lines follow the wrap width, and a narrower wrap is worth more lines than a wider one is worth less."

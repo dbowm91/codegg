@@ -806,7 +806,7 @@ owner = "ReposDirectoryPicker"
 locator = "user-selected local directory through the daemon-mediated picker"
 lifetime = "durable until the user removes the directory"
 kind = "module"
-note = "Daemon repositories panel (ADR-0103). Its only filesystem effect is `create_local_directory` for `ReposDirectoryCreate`: one validated name component is created under a canonical, existing parent selected through the daemon picker, and `std::fs::create_dir` refuses an existing path (`AlreadyExists`). It never modifies a tracked file, index entry, branch or ref; pin, removal and new-session mutations go through the session store, project catalog and session launch service."
+note = "Daemon repositories panel (ADR-0103). Its only local filesystem effect is `create_local_directory` for local `ReposDirectoryCreate`: one validated name component is created under a canonical, existing parent selected through the daemon picker, and `std::fs::create_dir` refuses an existing path (`AlreadyExists`). A `ReposDirectoryList`/`ReposDirectoryCreate` carrying `host_id` is forwarded to the connected remote node and has no local filesystem effect; the node owns that remote write. It never modifies a tracked file, index entry, branch or ref; pin, removal and new-session mutations go through the session store, project catalog and session launch service."
 
 [[root]]
 id = "module.server_project_route"
@@ -1110,7 +1110,7 @@ owner = "RemoteConnectionManager"
 locator = "the explicit HostDescriptor and fixed probe target"
 lifetime = "bounded invocation; process-group cleanup on cancellation"
 kind = "process"
-note = "R002 local administrative transport only: a fixed read-only probe or an explicitly confirmed trust handshake. No workspace registration, remote CodeGG process, job, or model-driven command exists in this milestone."
+note = "Local administrative SSH transport: a fixed read-only probe or an explicitly confirmed trust handshake, and the per-host `node --proxy` launch used by the remote host supervisor for R005 tool-call forwarding. Remote tool execution happens on the node through the coordinator-bound wire and never writes the local checkout; the launcher itself spawns only the fixed ssh command."
 
 # ---------------------------------------------------------------------------
 # Explicitly out of contract. Recorded so the boundary is visible, not implied.

@@ -187,12 +187,12 @@ RP001 local repos panel (ADR-0103)
 
 | Edge | Kind | State |
 |---|---|---|
-| RP001 needs ADR-0103 accepted | hard (decision) | planned |
-| RP002 needs RP001's panel/command identity | soft/interface | planned |
-| RP003 needs RP001 and ADR-0103 | hard (interface) | planned |
-| RP003 needs remote R003 (host table/supervisor/registration) | hard (interface) | R003 plan ready for handoff |
-| RP003 needs remote R005 (node invoke/cancel and remote session execution) | hard (interface) | R005 plan ready for handoff |
-| RP003 needs ADR-0104 and ADR-0105 | hard (decision) | planned |
+| RP001 needs ADR-0103 accepted | hard (decision) | **closed** |
+| RP002 needs RP001's panel/command identity | soft/interface | **closed** |
+| RP003 needs RP001 and ADR-0103 | hard (interface) | **discharged** (RP001 closed 2026-12-19; ADR-0103 accepted) |
+| RP003 needs remote R003 (host table/supervisor/registration) | hard (interface) | **closed 2026-12-19** |
+| RP003 needs remote R005 (node invoke/cancel and remote session execution) | hard (interface) | **closed 2026-12-20** |
+| RP003 needs ADR-0104 and ADR-0105 | hard (decision) | accepted 2026-12-18 |
 | RP001/RP002 need no remote transport | — | available now |
 
 ## 7. Milestones
@@ -401,7 +401,7 @@ are demonstrable from repository evidence:
 |---|---|---|---|---|
 | RP001 local repos panel | closed | `plans/implementation/repos-panel/001-local-repos-panel.md` | `plans/closure/repos-panel/001-status.md` | — (ADR-0103 accepted; live receipt recorded) |
 | RP002 panel integration and focus keymaps | closed | `plans/implementation/repos-panel/002-panel-integration-and-focus-keymaps.md` | `plans/closure/repos-panel/002-status.md` | — (live receipt recorded) |
-| RP003 remote hosts and repos integration | blocked | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | remote R003 and R005 closure (RP001 done; ADR-0104/0105 accepted) |
+| RP003 remote hosts and repos integration | ready | `plans/implementation/repos-panel/003-remote-hosts-and-repos-integration.md` | — | — (RP001/RP002 closed; R003 closed 2026-12-19; R005 closed 2026-12-20; ADR-0104/0105 accepted) |
 
 ## Source verification
 
@@ -422,3 +422,7 @@ record `plans/closure/repos-panel/002-status.md`, and the live receipt at
 `/Users/davidbowman/projects/screenshots/workorder5/receipts/rp002-panel-integration/`
 (26 text captures and 26 PNG screenshots; driver exit 0); RP003 remains blocked on
 remote R003/R005 closure.
+
+2026-12-20: RP003 dependency discharged: remote R005 closed at
+`plans/closure/remote-workspace/R005-status.md` (deterministic contract; live LAN receipt
+carried to RP003) and R003 closed 2026-12-19; RP003 is ready for handoff.

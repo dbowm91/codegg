@@ -25,6 +25,24 @@ classifies it by its runtime kind. When you add a tool that starts a process,
 add it to the capability table and to `docs/writer-disposition.toml`; the
 `scripts/check_process_denial.py` guard fails when either is missing.
 
+Remote-workspace calls (R005) keep that boundary: every `Tool` declares exactly
+one `RemoteToolClass` via `Tool::remote_class` (`Forwarded`,
+`ForwardedProcess`, `CoordinatorOnly`, `PerTarget`, `MustRefuse`), and
+`scripts/check_remote_tool_classification.py --self-test` fails when a
+production declaration is missing or misregistered. A remote registry
+(`ToolRegistry::into_remote_registry`) exchanges forwarded tools for
+`RemoteProxyTool` values carrying node metadata, keeps coordinator-only tools
+local, and replaces per-target/must-refuse tools with hidden
+`RemoteRefusalTool` stubs that return `ToolError::Disabled`. Forwarded calls
+still cross `ToolBroker` (the local `ctx.cwd.is_dir()` check is skipped only when
+`registry.is_remote()`), use a valid `ToolExecutionContext.invocation_key` as
+the node invocation id when available, and on a dropped connection resume the
+same invocation id through `SupervisorAttachmentReconnector`: `invoke_status`
+first, reissue `invoke` only if still running, and never re-execute a lost
+invocation. Node output is bounded inline or fetched from a bounded artifact;
+cancellation sends `cancel` and kills the node process group. Do not add a
+local fallback for a remote tool failure.
+
 Heavy work such as tests, managed processes, subagent dispatch, and tool
 programs is submitted through `JobSubmissionService` to `JobScheduler`.
 Preserve the typed job request, permission decision, cancellation, and durable
@@ -180,4 +198,4 @@ sync. Skills describe contracts; they do not grant execution permission.
 
 ## Source verification
 
-Verified 2026-12-06 update against `src/tool/glob.rs::GlobTool::execute`, `src/test_runner/parse.rs::TestParseState::is_no_tests`, `src/test_runner/runner.rs::build_report`, and `src/test_runner/types.rs::TestStatus`; prior ownership verification remains in git history.
+Verified 2026-12-20 for R005 remote tool classes and proxy dispatch against `src/tool/remote.rs::{RemoteToolClass,RemoteProxyTool,RemoteRefusalTool}`, `src/tool/mod.rs::ToolRegistry::into_remote_registry`, `src/tool/broker.rs` remote-registry cwd check, and `scripts/check_remote_tool_classification.py`; earlier 2026-12-06 checks covered `src/tool/glob.rs::GlobTool::execute`, `src/test_runner/parse.rs::TestParseState::is_no_tests`, `src/test_runner/runner.rs::build_report`, and `src/test_runner/types.rs::TestStatus` — re-verify symbols before relying on a line number.

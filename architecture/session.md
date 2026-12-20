@@ -729,6 +729,17 @@ pub struct Session {
 }
 ```
 
+### Session runtime remote target (R005)
+
+`SessionRuntime` (`src/core/session_runtime.rs`) carries the bound
+`WorkspaceTarget` and keeps `workspace_root` empty for a remote workspace.
+`is_remote()` reports a non-local target, `local_workspace_root()` returns
+`None` whenever the target is remote so callers never join or scan a local
+path, and `display_directory()` returns the remote root text for an SSH target
+(the local root for local targets). Turn admission resolves the remote binding
+from the workspace record; see `architecture/remote-workspace.md` and
+`architecture/agent.md`.
+
 ### SessionStore (`session/store.rs:63`)
 
 | Method | Line | Description |
@@ -1058,6 +1069,11 @@ re-resolved enforcement.
 - `crates/codegg-core/src/workspace.rs` — Workspace registry
 
 ## Source verification
+
+Verified 2026-12-20 for R005 remote session runtime targets against
+`src/core/session_runtime.rs` (`SessionRuntime::target`, `is_remote`,
+`local_workspace_root`, `display_directory`) and
+`src/core/daemon_turns.rs` (remote binding admission).
 
 Verified 2026-12-11 for the listing rule against `listed_session`,
 `list_with_offset`, `list_by_canonical_project`, `list_all_with_offset`,

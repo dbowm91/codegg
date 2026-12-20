@@ -37,9 +37,9 @@ receipt against the provided SSH host.
 
 - RP001/RP002 provide the repos panel, directory picker shell, command/dialog routing
   and panel state.
-- R003 provides durable hosts/supervisor/password/registration and R005 provides
-  invoke/cancel/proxy tools/remote sessions/directory RPCs; both plans are registered
-  and ready for handoff after their prerequisites.
+- R003 (closed 2026-12-19) provides durable hosts/supervisor/password/registration
+  and R005 (closed 2026-12-20) provides invoke/cancel/proxy tools/remote sessions/
+  directory RPCs; both contracts are landed.
 - The remote test host `sugarwookie@192.168.182.143` is reachable from this
   environment with key authentication and has a standard Linux x86_64/glibc-2.39
   userland; local cross-build tools exist for a manual compiled-node install.

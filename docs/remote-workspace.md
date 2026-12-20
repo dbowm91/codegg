@@ -2,9 +2,10 @@
 
 R002 adds a local OpenSSH transport foundation. R003 adds durable remote hosts,
 an encrypted SSH password store, automatic connection attempts with backoff, and
-remote workspace registration. Neither runs a remote agent session or forwards
-tool calls: that is R005. The first operator surfaces are the repositories
-panel's `/ssh` box and remote repositories, which arrive with RP003.
+remote workspace registration. R005 adds the tool-call wire, coordinator proxy
+tools, remote session/turn/subagent execution and bounded remote directory
+browsing. The `/ssh` box and remote repositories in the operator UI arrive with
+RP003 on top of this contract.
 
 ## Probe a host
 
@@ -105,6 +106,63 @@ that is not connected (`remote_host_disconnected`), a non-absolute or escaping r
 execution. Local workspace registration, local repositories and sessions are unchanged.
 Repository initialization refuses a remote workspace.
 
+## Remote execution (R005)
+
+A session bound to a registered remote workspace runs its turns and delegated
+subagents against the node's real tool registry through coordinator proxy
+tools. Relative paths resolve on the node against the attached remote root;
+the local disk is never read or written for a remote session, and the remote
+root remains opaque text on the coordinator. Model selection, permissions,
+approvals, audit and session storage stay local to the coordinator.
+
+Tools follow the per-tool remote classification (ADR-0072 D8):
+
+- forwarded tools (for example `read`, `write`, `edit`, `bash`, `grep`, `glob`
+  and `list`) execute on the node through `invoke`;
+- coordinator-only tools (for example todo, memory and web research surfaces)
+  execute locally;
+- per-target tools (Git and LSP until R006) and must-refuse tools (for example
+  `terminal`, `test` and `python_script`) are refused in a remote session with
+  a typed disabled reason instead of running locally.
+
+Every forwarded call still passes the coordinator's permission and approval
+checks before the node is contacted. Output is bounded inline; larger output is
+fetched in bounded chunks from a private node artifact (16 MiB maximum), and
+output beyond that is a typed `artifact_too_large` refusal, never silent
+truncation. If the node connection drops during a call, the coordinator
+reconnects, reattaches the workspace and resumes the same invocation id; a
+lost node invocation is a typed error and is never re-executed, and there is
+no local fallback.
+
+Remote sessions start at the registered remote root. Specialized agents are
+refused on a remote workspace (`remote_agent_unsupported`), and remote managed
+worktrees or branches are not available until remote Git support (R006), so a
+new-worktree launch is refused (`remote_worktree_r006_dependency`). Remote PTY
+is out of scope (R008).
+
+## Remote directory browsing (R005)
+
+`ReposDirectoryList` and `ReposDirectoryCreate` accept an optional `host_id`.
+With no host id the daemon's local directory behavior is unchanged. With a
+host id the daemon requires an active, connected host and forwards
+`directory.list` or `directory.create` to the node:
+
+- listing starts at the remote home directory when no path (or `~`) is given,
+  canonicalizes the path and returns at most 500 entries with an honest
+  `truncated` flag;
+- creation accepts one validated name component under an existing parent and
+  returns the created entry; names with separators, `.`/`..`, control
+  characters, or over 255 bytes are refused;
+- the listing response carries the target `host_id`, and create requests are
+  audited with `remote.host_id` metadata;
+- failures use typed codes: `remote_host_not_found`,
+  `remote_host_disconnected`, `remote_hosts_unavailable`,
+  `remote_directory_timeout`, `remote_directory_invalid_response`,
+  `remote_directory_invalid_request`, `repos_directory_not_found`,
+  `repos_directory_permission_denied`, `repos_directory_not_a_directory`,
+  `repos_directory_exists`, `repos_directory_invalid_path`,
+  `repos_directory_unavailable`.
+
 ## Refusal codes
 
 - unknown_host_key: compare the labeled unauthenticated fingerprint, then explicitly trust.
@@ -120,6 +178,15 @@ Repository initialization refuses a remote workspace.
   with an unsupported protocol or version.
 - sandbox_unavailable: the node reported no usable isolation backend or helper.
 - remote_node_lost: the node connection closed while in use.
+- remote_workspace_attach_failed / remote_workspace_attach_invalid_response /
+  remote_workspace_root_mismatch / remote_hosts_unavailable / remote_host_not_found /
+  remote_host_disconnected / remote_path_escape / remote_workspace_root_unavailable:
+  remote session admission could not resolve or attach the workspace.
+- remote_agent_unsupported / remote_worktree_r006_dependency: the selected agent
+  or worktree placement is not supported for a remote workspace.
+- remote_directory_timeout / remote_directory_invalid_response /
+  remote_directory_invalid_request and repos_directory_*: remote directory
+  browse or create failed validation, timed out, or received an invalid answer.
 - probe_incomplete, no_posix_shell, timeout, dns, tcp, unreachable,
   trust_store_invalid, and transport_failure: the diagnostic was incomplete, unavailable,
   malformed, or failed; raw SSH stderr is never included in the message.
@@ -140,14 +207,27 @@ when the listener is absent; `--no-start` refuses instead. Both modes accept
 The node requires an available filesystem sandbox backend and its validated
 installation-owned helper at startup. It uses a same-UID private socket, reports
 backend/helper preflight facts separately from the requested profile, and refuses
-when preflight cannot be established. R003a only initializes, attaches,
-detaches, reports health, and shuts down: it constructs the real registry at
-the canonical attach root but does not invoke tools or claim that per-process
-policy has been applied. Its RunStore is under node-local disposable
-`<node-dir>/scratch/`, never in the workspace. The socket contract and
-authority limits are described in [the node architecture](../architecture/remote-workspace.md).
+when preflight cannot be established. R003a provides initialize, attach, detach,
+health and shutdown; R005 adds `invoke`, `cancel`, `invoke_status`,
+`fetch_output` and the `directory.list`/`directory.create` RPCs, executing the
+real tool registry at the attached root with invocation deduplication,
+process-group cancellation and bounded output artifacts. The isolation facts
+describe backend/helper availability rather than claiming a process policy was
+applied. Its RunStore is under node-local disposable `<node-dir>/scratch/`,
+never in the workspace. The socket contract and authority limits are described
+in [the node architecture](../architecture/remote-workspace.md).
 
 ## Source verification
+
+Verified 2026-12-20 for R005 against `src/tool/remote.rs`
+(`RemoteToolClass`, `RemoteProxyTool`, `RemoteRefusalTool`),
+`src/core/remote_execution.rs` (`RemoteExecutionBinding`),
+`src/core/daemon_turns.rs` (remote admission),
+`src/core/daemon_repos.rs` (`remote_directory_list`,
+`remote_directory_create`, `remote_directory_transport_error`),
+`crates/codegg-node-protocol/src/lib.rs` (`CAPABILITIES`, `InvokeParams`,
+`DirectoryListResult`), and `src/node/unix.rs` (`InvocationRegistry`,
+`directory_list`, `directory_create`).
 
 Verified 2026-12-19 against `crates/codegg-cli/src/main.rs` (`Commands::Node`,
 `RemoteCommand`), `src/remote/launcher.rs` (`spawn_node_proxy`, `node_command`),

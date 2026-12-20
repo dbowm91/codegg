@@ -91,6 +91,32 @@ The trust gate is that first step and has no second home: `agent_execution_refus
 `TurnSubmit` arm, before a loop exists, so a refused directory never starts an
 agent run. `architecture/workspace.md`, "Agent trust is a directory grant".
 
+### Remote workspace execution (R005)
+
+A session bound to a remote workspace carries `WorkspaceTarget` on its
+`SessionRuntime` with an empty local `workspace_root`. At turn admission
+`src/core/daemon_turns.rs` resolves `RemoteExecutionBinding::resolve` through
+the host supervisor and refuses an unregistered or unattached workspace
+(`remote_workspace_attach_*`), a host/root mismatch or a malformed binding
+(`remote_execution_binding_invalid`) before turn state advances. The turn's
+`ExecutionContext` carries the remote target and its tool registry is
+converted by `RemoteExecutionBinding::remote_registry`: coordinator-only tools
+stay local, per-target and must-refuse tools become typed refusals, and
+forwarded tools execute on the node (see `architecture/remote-workspace.md`).
+Model, permission, approval, audit, session storage and job ownership remain
+on the coordinator. Specialized agents are refused with
+`remote_agent_unsupported`, and a new remote worktree/branch launch is refused
+with `remote_worktree_r006_dependency` because remote Git/worktrees are R006;
+a session starts at the remote root.
+
+`SubAgentRequest.remote_execution` propagates the binding to delegated
+children. `src/agent/worker.rs` refuses a remote child that also carries a
+local `workspace_root` and refuses specialized agents; it builds a private
+coordinator template scratch root only to construct local tool templates, then
+converts the registry to remote proxies and applies the remote path policy.
+Turn cancellation reaches remote proxy invocations through the unconditionally
+installed cancel receiver.
+
 ### Semantic model routing
 
 An optional `virtual:<name>` model is resolved by `SemanticRouter` after agent
@@ -1208,6 +1234,8 @@ pub struct SubAgentRequest {
     pub sandbox_profile: Option<codegg_core::approval::SandboxProfile>,
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
+    pub remote_execution:
+        Option<std::sync::Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
 }
 ```
 
@@ -1220,6 +1248,9 @@ own instance identity (the worker fills a fresh UUID when it is empty) and
 `originating_turn_id` is the turn the child was dispatched from;
 `process_admission` and `writer_fence` carry the scheduler-bound process
 admission and checkout-writer authorities the child executor was given.
+`remote_execution` carries the remote workspace binding for a child of a remote
+turn; a remote child with a local `workspace_root`, and specialized agents on a
+remote workspace, are refused.
 
 ### SubAgentReport (`src/agent/worker.rs:31`)
 
@@ -1844,3 +1875,10 @@ without a live loop after 60 s.
 `wait_group` now print each member's `turn_count`,
 `last_child_tool_call_age_secs`, `no_progress_seconds` and the same 60 s stall
 warning used by `task get`.
+
+2026-12-20 — checked R005 remote execution propagation against
+`src/core/remote_execution.rs::RemoteExecutionBinding`,
+`src/core/daemon_turns.rs` remote binding admission,
+`src/core/session_runtime.rs::SessionRuntime`,
+`src/agent/worker.rs::SubAgentRequest.remote_execution` and remote
+registry/refusal paths, and the unconditional `set_cancel_receiver` wiring.

@@ -10,7 +10,7 @@ A skill's `allowed-tools` field is descriptive metadata. It does not grant tool 
 
 File tools resolve relative paths from the session workspace. The `session_working_directory` tool can set a default subdirectory for later work, but it does not change the workspace security boundary. If CodeGG has no workspace root, workspace tools refuse instead of using the process's current directory.
 
-Workspace-rooted execution is target-scoped: local targets resolve to local filesystem paths, while a remote root is validated text and cannot be converted to a local `Path` or `PathBuf`. R001 deliberately keeps remote registration unavailable, so existing tool requests remain local-only.
+Workspace-rooted execution is target-scoped: local targets resolve to local filesystem paths, while a remote root is validated text and cannot be converted to a local `Path` or `PathBuf`. On a registered remote workspace, forwarded tools run on the remote CodeGG node through the coordinator's proxy registry, while coordinator-only tools (such as todo, memory and web research surfaces) stay local. Per-target tools (Git and LSP until R006) and must-refuse tools (for example `terminal`, `test` and `python_script`) are refused with a typed error instead of running locally. Every forwarded call still passes the same coordinator permission, approval and contract checks as a local call; model selection, audit and session storage remain local. A dropped node connection reconnects and resumes the same invocation instead of running it twice. Remote managed worktrees and branches are not supported yet; sessions start at the remote root.
 
 ## Tool families
 
@@ -95,3 +95,8 @@ Verified 2026-12-04 for MCP resource media against
 `src/tool/session_working_directory.rs`: the path guard skips known interpreter
 paths and quoted literal text (warnings stay advisory), and a working-directory set
 reports `applies_to: later_turns` with the same-turn limitation.
+
+2026-12-20 — checked R005 remote tool behavior against
+`src/tool/remote.rs::{RemoteToolClass,RemoteProxyTool,RemoteRefusalTool}`,
+`src/tool/mod.rs::ToolRegistry::into_remote_registry`, and
+`src/core/remote_hosts.rs::SupervisorAttachmentReconnector`.

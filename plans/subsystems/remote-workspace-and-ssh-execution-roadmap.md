@@ -246,9 +246,9 @@ project produces release binaries, and nothing in v1 depends on it.
 | R001 needs ADR-0072 accepted | hard (decision) | **closed** |
 | R002 needs ADR-0073 accepted | hard (decision) | **closed** (R002 conditionally closed) |
 | R003a needs ADR-0072 accepted | hard (decision) | **closed** |
-| R003 needs R001, R002, R003a | hard (interface) | ready for handoff; R003 plan registered |
-| R005 needs R003 and R003a | hard (interface) | R005 plan registered; waiting on R003 |
-| R006, R007 need R005 | hard (interface) | not started |
+| R003 needs R001, R002, R003a | hard (interface) | **closed** 2026-12-19 |
+| R005 needs R003 and R003a | hard (interface) | **closed** 2026-12-20 |
+| R006, R007 need R005 | hard (interface) | R006/R007 eligible for fresh planning |
 | R008 needs R005 **and** the remote-authorization ADR | hard (decision) | blocked |
 | R009 needs Phase 15 | hard (external) | future |
 | Every milestone consumes the sandbox backends | interface | stable, closed |
@@ -609,19 +609,21 @@ that this line's contracts make possible.
 | R003 config and registration | **closed 2026-12-19** (tool-call refusal carried to R005) | `plans/implementation/remote-workspace/R003-config-and-remote-registration.md` | `plans/closure/remote-workspace/R003-status.md` | — (R001/R002/R003a closed; ADR-0104/0105 accepted) |
 | R003a node role and proxy | **closed** — closure `plans/closure/remote-workspace/R003a-status.md` | `plans/implementation/remote-workspace/R003a-node-role-and-proxy.md` | — | — |
 | R004 install and bootstrap | **deferred** | — | — | No release binaries; `RELEASING.md` records a manual pipeline |
-| R005 tool wire and forwarding | **ready for handoff** | `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md` | — | — (R003 closed 2026-12-19; R003a closed) |
-| R006 LSP and Git on the target | not started | eligible for fresh planning after R005 | — | R005 |
-| R007 projection and health | not started | eligible for fresh planning after R005 | — | R005 |
+| R005 tool wire and forwarding | **closed 2026-12-20** | `plans/implementation/remote-workspace/R005-tool-call-wire-and-forwarding.md` | `plans/closure/remote-workspace/R005-status.md` | — (R003 closed 2026-12-19; R003a closed; live LAN receipt carried to RP003) |
+| R006 LSP and Git on the target | eligible for fresh planning (R005 closed 2026-12-20) | — | — | — |
+| R007 projection and health | eligible for fresh planning (R005 closed 2026-12-20) | — | — | — |
 | R008 remote PTY | **blocked** | — | — | Remote-authorization ADR (owned elsewhere) |
 | R009 multi-target placement | future | — | — | Phase 15 |
 
 ADR-0072 and ADR-0073 were accepted on 2026-11-28; ADR-0104 and ADR-0105 were accepted on
-2026-12-18. R001, R003 and R003a are **closed**, and R002 is **conditionally closed** on
-live-host evidence. R003 and R005 plans were registered as proposed on 2026-12-18
-(workorder 5) and promoted to **ready for handoff** after review; R003 landed and closed on
-2026-12-19 (`plans/closure/remote-workspace/R003-status.md`), so R005 is eligible and
-remains the first user-visible execution milestone. R003 lands no operator surface: the
-`/ssh` box and remote repositories still arrive with repos-panel RP003.
+2026-12-18. R001, R003, R003a and R005 are **closed**, and R002 is **conditionally closed**
+on live-host evidence. R003 and R005 plans were registered as proposed on 2026-12-18
+(workorder 5) and promoted to **ready for handoff** after review; R003 closed on 2026-12-19
+(`plans/closure/remote-workspace/R003-status.md`) and R005 closed on 2026-12-20
+(`plans/closure/remote-workspace/R005-status.md`). R005 delivers the forwarded tool wire,
+proxy/refusal registry, remote session/turn/subagent execution and directory RPCs with
+deterministic fake-node evidence; the live LAN receipt and `/ssh`/`/repos` operator
+surfaces remain with repos-panel RP003. R006 and R007 are now eligible for fresh planning.
 
 ## Source verification
 
@@ -630,3 +632,9 @@ remains the first user-visible execution milestone. R003 lands no operator surfa
 landed. Earlier 2026-12-18: re-read against `d0690908a` and the workorder-5 requirements;
 linked the new R003/R005 plans, ADR-0104/0105 and repos-panel RP003 surface.
 R001/R002/R003a closure states were verified from `plans/closure/remote-workspace/`.
+
+2026-12-20: re-read §4–§12 and the dependency/status tables; R005 is closed at
+`plans/closure/remote-workspace/R005-status.md` (deterministic evidence; live LAN receipt
+carried to RP003), R006/R007 are eligible for fresh planning, and RP003 is unblocked.
+R001/R002/R003/R003a/R005 closure states were verified from
+`plans/closure/remote-workspace/`.

@@ -1,8 +1,16 @@
 # Remote Workspace Milestone R005 — Tool-Call Wire, Forwarding, and Remote Sessions
 
-Status: ready for handoff
+Status: closed 2026-12-20 — closure record `plans/closure/remote-workspace/R005-status.md`
 
 Repository baseline: `d0690908a` on `feat/auto-20261217-8ab62ae2` (2026-12-18)
+
+Implementation commits:
+
+- `c923cfd60` — WP-A: node wire invoke/cancel/invoke_status/fetch_output/directory RPCs, invocation registry and real-registry dispatch
+- `ab8457534` — WP-B: tool remote classes, proxy/refusal registry, classification guard and broker integration
+- `8ab10e943` — WP-C: remote execution binding through turns, sessions and subagents
+- `7bc13e813` — WP-D: reconnect/resume and remote directory browse daemon RPC
+- WP-E — docs, guards, closure record and handoff to RP003
 
 Source roadmap:
 

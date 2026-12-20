@@ -3,8 +3,10 @@
 R002 adds a local OpenSSH transport and trust store; R003 adds durable remote
 hosts, encrypted SSH passwords, a per-host connection supervisor, a persistent
 node connection client, and target-qualified remote workspace registration.
-R003a adds the local Unix execution node. No milestone in this tree forwards a
-tool call or runs a remote session; that is R005.
+R003a adds the local Unix execution node. R005 adds the tool-call wire, the
+coordinator proxy tool registry, remote session execution and bounded directory
+RPCs. The `/ssh` box and remote repository surface are delivered by repos-panel
+RP003 on top of this contract.
 
 ## Durable hosts (R003, ADR-0105)
 
@@ -206,7 +208,174 @@ The node holds no approval or policy decision, audit authorship, session, projec
 
 The socket and scratch live below the user-scoped `.codegg` tree and are an explicit sandbox deny root. A workspace process must not be able to replace the local node listener, send it lifecycle requests, or tamper with its disposable RunStore.
 
+## Tool-call wire and forwarding (R005)
+
+### Node wire and invocation registry
+
+The node protocol (`crates/codegg-node-protocol/src/lib.rs`) advertises
+`CAPABILITIES = ["lifecycle", "invoke", "cancel", "directory"]` and the methods
+`invoke`, `cancel`, `invoke_status`, `fetch_output`, `directory.list` and
+`directory.create`. An unknown capability or method is refused, and the frame
+limit (`MAX_FRAME_BYTES`) and output bounds remain enforced on the wire:
+`MAX_INVOCATION_ID_BYTES` 128, `DEFAULT_MAX_INLINE_OUTPUT_BYTES` 64 KiB,
+`MAX_INLINE_OUTPUT_BYTES` 512 KiB, `MAX_ARTIFACT_OUTPUT_BYTES` 16 MiB and
+`MAX_OUTPUT_CHUNK_BYTES` 128 KiB.
+
+`InvokeParams` carries `root`, `invocation_id`, `tool`, `arguments`,
+`timeout_ms` and `max_inline_bytes`. `InvokeResult` carries the same
+`invocation_id`, an `InvocationState` (`running`, `completed`, `cancelled`),
+inline `output`, an optional `output_artifact` reference, `is_error` and a typed
+`NodeError`. `invoke_status` returns the same result shape,
+`CancelResult` carries `acknowledged` honestly, and `FetchOutputParams` /
+`FetchOutputResult` fetch bounded chunks by offset and total size.
+
+The node's real tool registry executes the call at the attached root;
+`src/node/unix.rs` keeps an `InvocationRegistry` keyed by
+`(root, invocation_id)` with the invocation's arguments digest. A duplicate
+invoke with the same id and arguments rejoins or replays the existing
+invocation; different arguments are refused with `invocation_conflict`.
+Cancellation reaches the invocation's process group, so a forking command leaves
+no orphan; repeated cancellation is idempotent and reports the observed outcome.
+Completed entries expire after `INVOCATION_TTL` (600 s), the retained set is
+capped at `MAX_RETAINED_INVOCATIONS` (512), and node shutdown cancels and
+cleans active invocations.
+
+Inline output stays bounded. Larger output is stored as a node-local artifact
+returned through `output_artifact` and fetched in bounded chunks; output beyond
+`MAX_ARTIFACT_OUTPUT_BYTES` is a typed `artifact_too_large` refusal, never a
+silent first-N-bytes truncation.
+
+### Remote tool classes and the proxy registry
+
+ADR-0072 D8 gives every `Tool` exactly one `RemoteToolClass`
+(`src/tool/remote.rs`): `Forwarded` (executes on the remote host registry
+without a process surface), `ForwardedProcess`, `CoordinatorOnly` (stays on the
+coordinator), `PerTarget` (requires a target-specific service; deferred to
+R006) and `MustRefuse`. `Tool::remote_class()` has no default, so an
+unclassified tool is a compile error; `scripts/check_remote_tool_classification.py`
+independently verifies every production declaration and runs with its
+`--self-test` in `scripts/verify.sh` and CI.
+
+After node attach, `ToolRegistry::into_remote_registry` converts the
+coordinator's registry for the attachment (`RemoteAttachment`):
+
+- `Forwarded` and `ForwardedProcess` tools become `RemoteProxyTool` values
+  using the node-reported `RemoteToolDescriptor` (name, description, parameters,
+  category, remote class, contract, visibility flags). The tool must exist on the
+  node, and its class, category and metadata must match the coordinator's;
+  mismatch, duplicate node names or an invalid node class/contract is a typed
+  `RemoteRegistryError`.
+- `CoordinatorOnly` tools stay registered locally.
+- `PerTarget` and `MustRefuse` tools become `RemoteRefusalTool` stubs that
+  preserve the metadata and contract, hide the tool from model definitions and
+  return a typed `ToolError::Disabled` reason, never execute locally.
+
+The conversion clears the registry's local default working directory and stores
+a `RemoteAttachmentIdentity` (host id, canonical root, working directory, tool
+count and node tool names). Forwarded arguments are passed through unchanged so
+relative paths resolve on the node against its attached working directory; no
+proxy touches the local filesystem. `RemoteProxyTool` is an ordinary `Tool`
+registered in the same registry, so `ToolBroker` remains the single production
+call boundary: every forwarded call still passes validation, permission, contract
+and grant checks before dispatch. The broker's `ToolExecutionContext` supplies
+the timeout and cancellation token, and a valid `invocation_key` is the node
+invocation id (otherwise a fresh UUID is used).
+
+### Reconnect and resume
+
+`RemoteAttachmentReconnector` is implemented by the host supervisor
+(`SupervisorAttachmentReconnector` in `src/core/remote_hosts.rs`) and injected
+into the attachment, so proxy tools stay decoupled from the supervisor. On a
+closed connection during an in-flight invoke, `RemoteProxyTool` reconnects and
+reattaches through the reconnector, bounded by the request timeout and
+`REMOTE_RECONNECT_WAIT` (20 s). `RemoteHostInner::reconnect_attachment`
+validates the active host, waits for a fresh `Connected` connection different
+from the stale one, sends the node `attach` RPC on it and caches the refreshed
+attachment.
+
+The proxy then calls `invoke_status` for the same invocation id on the fresh
+connection. A node reporting `running` reissues `invoke` with the same
+invocation id and arguments, which the node deduplicates rather than executing
+twice. A `completed` or `cancelled` result is used directly, and a lost
+invocation (`invocation_not_found`) becomes a typed `ToolError::Network`
+saying the tool was not re-executed; the proxy never silently mints a second
+invocation. Any reconnect/reattach failure maps a typed `RemoteReconnectError`
+(host not found, host unavailable, disconnected, path escape, workspace
+unavailable, invalid response or node failure code) to `ToolError::Network`
+with no local fallback.
+
+### Remote sessions, turns and subagents
+
+`RemoteExecutionBinding` (`src/core/remote_execution.rs`) carries the bound
+`WorkspaceId`, `RemoteHostRef`, `TargetRoot` and live `RemoteAttachment`.
+`RemoteExecutionBinding::resolve` re-attaches through the host supervisor at
+turn admission and returns `None` for a local workspace; `from_attachment`
+refuses a host or root that differs from the workspace registration.
+`validate_execution` requires a matching workspace and target and forbids a
+non-empty local `workspace_root`. The binding supplies the remote
+`WorkspacePathPolicy` and converts a locally built template registry with
+`remote_registry`.
+
+`SessionRuntime` carries the bound `WorkspaceTarget` and keeps
+`workspace_root` empty for a remote workspace; `local_workspace_root()`
+returns `None`, and `display_directory()` returns the remote root text. In
+`src/core/daemon_turns.rs`, a remote turn resolves the binding at turn
+admission and refuses an unregistered workspace
+(`remote_workspace_attach_*`) or an invalid binding
+(`remote_execution_binding_invalid`). The turn's `ExecutionContext` carries
+the remote target, and its tool registry is the proxy/refusal registry above.
+Specialized agents are refused on a remote workspace
+(`remote_agent_unsupported`); a new remote worktree or branch launch is refused
+as an R006 dependency (`remote_worktree_r006_dependency`) because sessions start
+at the registered remote root. Remote PTY remains out of scope (R008).
+
+`SubAgentRequest` carries `remote_execution: Option<Arc<RemoteExecutionBinding>>`.
+`src/agent/worker.rs` refuses a remote child that also carries a local
+`workspace_root`, refuses specialized agents, builds a coordinator template
+scratch directory only to construct the local template tools, then converts the
+registry to remote proxies and uses the remote path policy for the child. The
+model call, permissions, audit, session and job ownership remain on the
+coordinator.
+
+### Directory RPCs for repository add
+
+`CoreRequest::ReposDirectoryList` and `ReposDirectoryCreate` carry additive
+`#[serde(default)] host_id: Option<String>`, and `ReposDirectoryListDto`
+returns `host_id` for target attribution. Without a host id the daemon's local
+directory handling is unchanged. With one, `src/core/daemon_repos.rs` requires
+an active, connected host and sends the node's `directory.list` or
+`directory.create` RPC over the supervisor connection, bounded by
+`REMOTE_DIRECTORY_TIMEOUT` (10 s).
+
+On the node, `directory.list` starts at the user's home when the path is
+absent or `~`, canonicalizes the path, caps entries at
+`MAX_DIRECTORY_ENTRIES` (500) and returns `truncated` honestly;
+`directory.create` creates one validated name component under an existing
+parent, refusing separators, `.`, `..`, control characters or names over
+`MAX_DIRECTORY_NAME_BYTES` (255). The daemon validates the name before the
+RPC as well. Node and transport failures map to stable `repos_directory_*`
+codes plus remote-specific codes such as `remote_directory_timeout`,
+`remote_directory_invalid_response`, `remote_host_disconnected` and
+`remote_host_not_found`; create requests audit with `remote.host_id`
+metadata. The node owns the remote filesystem effect; the daemon owns
+authorization, audit and attribution.
+
 ## Source verification
+
+Verified 2026-12-20 for R005 against `crates/codegg-node-protocol/src/lib.rs`
+(`CAPABILITIES`, `Method`, `InvokeParams`, `InvokeResult`, `CancelResult`,
+`FetchOutputResult`, `DirectoryListResult`, `DirectoryCreateResult`),
+`src/node/unix.rs` (`InvocationRegistry`, `StoredOutput`, `directory_list`,
+`directory_create`), `src/tool/remote.rs` (`RemoteToolClass`,
+`RemoteAttachment`, `RemoteProxyTool`, `RemoteRefusalTool`,
+`ToolRegistry::into_remote_registry`, `RemoteAttachmentReconnector`),
+`src/core/remote_execution.rs` (`RemoteExecutionBinding`),
+`src/core/daemon_turns.rs` (remote binding admission),
+`src/agent/worker.rs` (`SubAgentRequest.remote_execution`),
+`src/core/daemon_repos.rs` (`remote_directory_list`,
+`remote_directory_create`, `validate_directory_name`), and
+`crates/codegg-protocol/src/core.rs` (`ReposDirectoryList`,
+`ReposDirectoryCreate`).
 
 Verified 2026-12-19 against `crates/codegg-core/src/remote_host.rs`
 (`RemoteHostStore`, `RemoteHostInput::normalize`, `endpoint_key`,

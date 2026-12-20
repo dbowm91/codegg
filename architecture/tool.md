@@ -325,6 +325,7 @@ pub trait Tool: Send + Sync {
     fn description(&self) -> &str;
     fn parameters(&self) -> serde_json::Value;
     async fn execute(&self, input: serde_json::Value) -> Result<String, ToolError>;
+    fn remote_class(&self) -> RemoteToolClass;
 
     fn category(&self) -> ToolCategory { ToolCategory::Mutating }
     fn set_available_tools(&mut self, _tools: Vec<String>) {}
@@ -349,6 +350,14 @@ pub trait Tool: Send + Sync {
 experiment (`crate::tool_advisor::causal_frontier`). A `None` means "not
 causally classifiable", never "forbidden"; pilot native tools override it with
 `native_causal_contract(...)`.
+
+`remote_class()` is required: every `Tool` declares exactly one
+`RemoteToolClass` (`src/tool/remote.rs`: `Forwarded`, `ForwardedProcess`,
+`CoordinatorOnly`, `PerTarget`, `MustRefuse`) and there is no default, so an
+unclassified tool fails to compile; `scripts/check_remote_tool_classification.py`
+independently verifies production declarations and its `--self-test` runs in
+`scripts/verify.sh` and CI. See `architecture/remote-workspace.md` for the
+proxy registry and R005 remote execution contract.
 
 ### ToolCategory
 
@@ -862,6 +871,32 @@ The resolved config is stashed on `ToolRegistry.integrated_config` and
 consumed by `with_options()`, `build_report()`, and subagent
 construction (`worker.rs`).
 
+### Remote proxy registries (R005)
+
+`ToolRegistry` has a `remote_attachment: Option<RemoteAttachmentIdentity>`
+field, populated only by
+`ToolRegistry::into_remote_registry(&RemoteAttachment)`. `is_remote()` and
+`remote_attachment()` expose that state. Conversion:
+
+- replaces each `Forwarded` / `ForwardedProcess` tool with a `RemoteProxyTool`
+  built from the node-reported descriptor (name, description, parameters,
+  category, class and contract must match the coordinator's declaration, or
+  conversion returns a typed `RemoteRegistryError`);
+- keeps `CoordinatorOnly` tools local;
+- replaces `PerTarget` and `MustRefuse` tools with hidden `RemoteRefusalTool`
+  stubs that preserve metadata and return a typed `ToolError::Disabled` reason;
+- clears the local default working directory so no remote-relative path is
+  rewritten against a coordinator path.
+
+`RemoteProxyTool` forwards arguments unchanged to the node `invoke` method and
+never touches local disk. Every forwarded call still crosses `ToolBroker`
+(see `architecture/tool_broker.md`), which skips the local `ctx.cwd.is_dir()`
+check only for a remote registry. On a closed connection during an in-flight
+invoke the proxy reconnects through the attachment's reconnector, checks
+`invoke_status`, and reissues the same invocation id only when the node still
+reports it `running`; a lost invocation is a typed network failure, never a
+second execution.
+
 ### execute_capture (Central Execution Path)
 
 `ToolRegistry::execute_capture(name, input, ctx)` at
@@ -1326,3 +1361,5 @@ the method and the correction history are in
 2026-12-17 — checked `src/tool/list.rs::ListTool::execute` and `count_ignored_list_entries`, `src/tool/glob.rs::GlobTool::execute` and `count_ignored_glob_matches`, and `src/tool/repo_map.rs::RepoMapTool::local_tree_fallback`; all three skip `.git` and `.codegg` by default via `is_internal_discovery_name` and include them with `include_ignored:true`, and `repo_map` reports `internal` in `filtered_by`.
 
 2026-12-17 — checked the WP C iteration-5 tool correctives. `src/python_script/tool.rs::python_submission_key` and `build_python_request` thread the session id and per-invocation key, `crates/codegg-core/src/jobs/mod.rs::JobPayload::Python` carries the optional `submission_key`, `src/scheduler/submission.rs::payload_matches_submission_key` matches it with the legacy fallback, and `src/tool/mod.rs` wires `options.session_id`; `src/workspace_cache.rs::ensure_codegg_gitignore` writes the self-ignoring `.codegg/.gitignore` from `gc_workspace_caches`, and `src/tool/broker.rs::register_artifacts` redacts artifacts before persistence. `src/test_runner/resolve.rs` resolves Python tests to `python3 -m pytest`, `src/test_runner/custom.rs::CUSTOM_COMMAND_ALLOWLIST` accepts the module forms, and `src/tool/verify.rs` names its Cargo-only resolver. `src/tool/deterministic.rs` applies the noise filter to `text_inspect`, drops ASCII-only single-character confusables, and returns `config_yaml_unsupported_result` as `success:true`/`ok:true`. `src/tool/apply_patch.rs`, `src/tool/edit.rs`, `src/tool/write.rs` and `src/tool/util.rs::directory_target_error` reject empty `old_string` and directory targets with actionable errors before any write. `src/tool/disclosure.rs::PLAN_ALLOWED` includes `git_query`, `src/tool/bash.rs::BashTool::description` states POSIX `sh`, `src/tool/bash/policy.rs::outside_workspace_warning` skips interpreter paths and quoted literal text, and `src/tool/bash/process.rs::partial_timeout_report` emits `timed_out` plus stdout/stderr truncation labels. `src/tool/session_working_directory.rs` returns `applies_to: later_turns` with a note, and `src/tool/repo_map.rs::local_tree_fallback` leads with a fallback line and reports `fallback: local` and `remote_status: no_native_tree`.
+
+2026-12-20 — checked R005 remote tool classification and proxy registries against `src/tool/mod.rs::Tool::remote_class` and `ToolRegistry::into_remote_registry`, `src/tool/remote.rs::{RemoteToolClass,RemoteProxyTool,RemoteRefusalTool}`, `src/tool/broker.rs` remote-registry cwd check, and `scripts/check_remote_tool_classification.py`.

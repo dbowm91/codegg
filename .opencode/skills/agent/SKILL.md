@@ -102,6 +102,22 @@ instructions into the candidate. See `architecture/agent.md`.
    bypass waiting to diverge, and a frontend check would miss the scheduler and
    every other client. See `architecture/workspace.md`.
 
+11. **Remote execution never falls back to local.** A remote-workspace turn
+   resolves `RemoteExecutionBinding::resolve` at admission
+   (`src/core/daemon_turns.rs`) and refuses before turn state advances when the
+   host/workspace cannot attach or the binding mismatches. `SessionRuntime`
+   carries the remote `WorkspaceTarget` with an empty local `workspace_root`;
+   the turn's registry is converted with `RemoteExecutionBinding::remote_registry`.
+   `SubAgentRequest.remote_execution` propagates the binding to children;
+   `src/agent/worker.rs` refuses a remote child with a local `workspace_root`
+   and refuses specialized agents, constructing local tool templates only from
+   a private coordinator scratch root before converting to remote proxies.
+   Specialized agents on a remote turn (`remote_agent_unsupported`) and remote
+   new-worktree/branch launches (`remote_worktree_r006_dependency`) are typed
+   refusals. The cancel receiver is installed unconditionally so wall-clock or
+   non-durable turn cancellation reaches remote proxy invocations. See
+   `architecture/remote-workspace.md`.
+
 ## Orientation Facts
 
 - **A turn is one `AgentLoop` instance.** `DefaultTurnRuntime::run_turn`
@@ -162,4 +178,4 @@ no target, selects zero tests, and still exits 0. The correct form is
 
 ## Source verification
 
-Checked 2026-12-18: `TurnPhase` six variants, `DEFAULT_PROVIDER_RETRY_ATTEMPTS`/`MAX_PROVIDER_RETRY_ATTEMPTS` and `retry_attempts` bounds, `src/agent/provider_turn.rs::{stream_with_retry_inner,backoff_cap}`, and the `agent_loop`/`tool_programs` test members.
+Checked 2026-12-20 for R005 remote execution propagation against `src/core/remote_execution.rs::RemoteExecutionBinding`, `src/core/daemon_turns.rs` remote binding admission, `src/core/session_runtime.rs::SessionRuntime`, `src/agent/worker.rs::SubAgentRequest.remote_execution` and remote registry/refusal paths, and unconditional `set_cancel_receiver`; earlier 2026-12-18 check covered `TurnPhase` six variants, `DEFAULT_PROVIDER_RETRY_ATTEMPTS`/`MAX_PROVIDER_RETRY_ATTEMPTS` and `retry_attempts` bounds, `src/agent/provider_turn.rs::{stream_with_retry_inner,backoff_cap}`, and the `agent_loop`/`tool_programs` test members — re-verify symbols before relying on a line number.

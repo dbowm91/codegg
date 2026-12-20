@@ -50,6 +50,20 @@ metadata, events or logs, and an unknown host key or transport failure never
 launches askpass. `scripts/check_remote_trust_policy.py` enforces the
 policy; treat it as a static check, not proof of live-host behaviour.
 
+Remote execution keeps the coordinator as the sole authority: the node holds no
+approval decision, audit authorship, session, store or scheduler authority, and
+every forwarded tool call still crosses `ToolBroker` with the same permission,
+approval and contract checks as a local call. A tool with no remote class fails
+assertion, not silently runs locally: every `Tool::remote_class` declaration is
+checked by `scripts/check_remote_tool_classification.py --self-test`, per-target
+and must-refuse tools become `RemoteRefusalTool` refusals rather than proxies,
+and a lost node invocation is a typed error, never a second execution or local
+fallback. Remote directory browse/create requests require an active connected
+host, validate a single name component on the coordinator before the node RPC,
+return typed codes without raw remote stderr, and audit create attempts with
+`remote.host_id` metadata. Treat these as bounded static and deterministic
+checks, not live-host evidence.
+
 ## See Also
 
 - `architecture/security.md` — authoritative sandbox and containment contract,
@@ -64,4 +78,4 @@ policy; treat it as a static check, not proof of live-host behaviour.
 
 ## Source verification
 
-Verified 2026-12-19 for remote SSH trust and credentials against `src/remote/launcher.rs::spawn_node_proxy`, `src/remote/askpass.rs::run_askpass_from_path`, `src/remote/credentials.rs::RemoteCredentialStore`, and `scripts/check_remote_trust_policy.py`; earlier 2026-12-03 check at d32161e877160c6a23bec09c594b911a6fd8b848 — re-verify the symbols this skill names before relying on a line number.
+Verified 2026-12-20 for R005 remote execution authority against `src/tool/remote.rs::{RemoteToolClass,RemoteRefusalTool,RemoteProxyTool}`, `src/tool/mod.rs::ToolRegistry::into_remote_registry`, `src/core/daemon_repos.rs::{remote_directory_list,remote_directory_create,validate_directory_name}`, and `scripts/check_remote_tool_classification.py`; earlier 2026-12-19 check covered `src/remote/launcher.rs::spawn_node_proxy`, `src/remote/askpass.rs::run_askpass_from_path`, `src/remote/credentials.rs::RemoteCredentialStore`, and `scripts/check_remote_trust_policy.py` — re-verify the symbols this skill names before relying on a line number.

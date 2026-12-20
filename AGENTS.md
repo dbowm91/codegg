@@ -226,7 +226,7 @@ undercounts `tests/` badly. Every guard that reads Rust source uses it.
 | `check_tool_program_parse_only.py` | The Tool Program path gains no `pyo3`, spawn or FFI link. |
 | `check_projection_*.py`, `check_websocket_bounds.py` | Projection transport stays isolated, published at one seam, and bounded. |
 | `check_provider_*.py`, `check_provider_connections_*.sh` | Provider catalog, dispatch, qualification, wire boundary and lifecycle. |
-| `check_lsp_service_identity.py`, `check_remote_trust_policy.py` | One LSP service identity per turn; the remote trust policy holds. |
+| `check_lsp_service_identity.py`, `check_remote_trust_policy.py`, `check_remote_tool_classification.py` | One LSP service identity per turn; the remote trust policy holds; every tool declares one remote class. |
 | `check_desktop_gate_wiring.py`, `check_desktop_panel_authority.py` | The desktop tree stays inside its hosted gate; its panel layer holds no authority. |
 
 Rules that are easy to get wrong:
