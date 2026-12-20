@@ -219,6 +219,12 @@ pub enum PendingReposAction {
     RemoveProject { project_id: String },
     /// Register a chosen directory as a local repository.
     AddLocalRepository { path: String, label: String },
+    /// Register a chosen directory on a remote host as a remote repository.
+    AddRemoteRepository {
+        host_id: String,
+        path: String,
+        label: String,
+    },
 }
 
 /// Which destructive files-panel operation a confirmation dialog asks for.

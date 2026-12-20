@@ -6493,6 +6493,39 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn remote_repository_options_and_launch_use_remote_root_without_local_paths() {
         let setup = remote_session_setup("repos").await;
+        let snapshot = setup
+            .daemon
+            .repos_panel_snapshot()
+            .await
+            .expect("repos panel snapshot");
+        assert!(
+            snapshot.repositories.is_empty(),
+            "a remote project must not appear in the local repository list"
+        );
+        assert_eq!(snapshot.remote_hosts.len(), 1);
+        let host_group = &snapshot.remote_hosts[0];
+        assert_eq!(host_group.host_id, setup.host_id);
+        assert_eq!(host_group.repos.len(), 1);
+        let remote_repo = &host_group.repos[0];
+        assert_eq!(remote_repo.project_id, setup.project_id);
+        assert_eq!(remote_repo.kind, codegg_protocol::dto::RepoKindDto::Remote);
+        assert_eq!(
+            remote_repo.remote_host_id.as_deref(),
+            Some(setup.host_id.as_str())
+        );
+        assert_eq!(
+            remote_repo.root_workspace_id.as_deref(),
+            Some(setup.workspace_id.as_str())
+        );
+        assert_eq!(remote_repo.root, setup.root);
+        assert_eq!(
+            remote_repo
+                .sessions
+                .iter()
+                .map(|session| session.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![setup.session_id.as_str()]
+        );
         let options = setup
             .daemon
             .handle_request(crate::core::new_request(
@@ -6595,5 +6628,68 @@ mod tests {
             !std::path::Path::new(&setup.root).exists(),
             "remote repository launch must not create a local path"
         );
+
+        let removed = setup
+            .daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-repos-remove".into(),
+                CoreRequest::ReposProjectRemove {
+                    project_id: setup.project_id.clone(),
+                },
+            ))
+            .await
+            .expect("repos remove");
+        let after_remove = match removed {
+            CoreResponse::ReposPanelSnapshot { snapshot } => snapshot,
+            other => panic!("expected ReposPanelSnapshot, got {other:?}"),
+        };
+        assert!(after_remove.repositories.is_empty());
+        assert_eq!(after_remove.remote_hosts.len(), 1);
+        assert!(
+            after_remove.remote_hosts[0].repos.is_empty(),
+            "removing a remote repository archives its project and hides it from the host group"
+        );
+        assert!(after_remove.pinned.is_empty());
+
+        setup
+            .connection
+            .queue_attach(Ok(remote_attach_result(&setup.root)));
+        let restored = setup
+            .daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-repos-reregister".into(),
+                CoreRequest::WorkspaceRegisterRemote {
+                    request: codegg_protocol::dto::WorkspaceRegisterRemoteRequestDto {
+                        host_id: setup.host_id.clone(),
+                        root: setup.root.clone(),
+                    },
+                },
+            ))
+            .await
+            .expect("re-register remote workspace");
+        match restored {
+            CoreResponse::WorkspaceRegisteredRemote { workspace, project } => {
+                assert_eq!(workspace.workspace_id, setup.workspace_id);
+                assert_eq!(project.project_id, setup.project_id);
+            }
+            other => panic!("expected WorkspaceRegisteredRemote, got {other:?}"),
+        }
+        let restored_snapshot = setup
+            .daemon
+            .repos_panel_snapshot()
+            .await
+            .expect("repos panel snapshot after restore");
+        assert!(restored_snapshot.repositories.is_empty());
+        assert_eq!(restored_snapshot.remote_hosts.len(), 1);
+        assert_eq!(restored_snapshot.remote_hosts[0].repos.len(), 1);
+        let restored_repo = &restored_snapshot.remote_hosts[0].repos[0];
+        assert_eq!(restored_repo.project_id, setup.project_id);
+        let restored_sessions: Vec<&str> = restored_repo
+            .sessions
+            .iter()
+            .map(|session| session.session_id.as_str())
+            .collect();
+        assert!(restored_sessions.contains(&setup.session_id.as_str()));
+        assert!(restored_sessions.contains(&session.id.as_str()));
     }
 }

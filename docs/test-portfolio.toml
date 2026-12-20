@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19999
+ceiling = 20013
 banked_on = "2026-12-20"
-banked_at = "a0faff3ab4253743398e8d252430aa3cc831d89e"
-reason = "RP003 WP-A adds handles_tab focus ownership and traffic-light status glyph tests"
+banked_at = "27c3dbd84b8ec16862bd5dccaa8a5a2569dfcbbc"
+reason = "RP003 WP-B remote repositories tests: 14 focused host-picker, remote-directory, registration, and remote-root new-session tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

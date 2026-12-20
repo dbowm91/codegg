@@ -2133,6 +2133,7 @@ pub enum TuiCommand {
     /// Directory creation completion.
     ReposDirectoryCreated {
         request_id: u64,
+        host_id: Option<String>,
         parent: String,
         entry: Option<codegg::protocol::dto::ReposDirectoryEntryDto>,
         error: Option<String>,

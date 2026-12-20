@@ -1203,14 +1203,25 @@ impl App {
                     target_branch,
                 );
             }
-            TuiMsg::ReposDirectoryRequest { path } => {
-                crate::commands::repos::request_directory(self, path);
+            TuiMsg::ReposAddRemoteHost => {
+                crate::commands::repos::open_add_remote_host(self);
             }
-            TuiMsg::ReposDirectoryCreate { parent, name } => {
-                crate::commands::repos::create_directory(self, parent, name);
+            TuiMsg::ReposDirectoryRequest { host_id, path } => {
+                crate::commands::repos::request_directory(self, host_id, path);
             }
-            TuiMsg::ReposDirectorySelect { path, label } => {
-                crate::commands::repos::request_add_confirmation(self, path, label);
+            TuiMsg::ReposDirectoryCreate {
+                host_id,
+                parent,
+                name,
+            } => {
+                crate::commands::repos::create_directory(self, host_id, parent, name);
+            }
+            TuiMsg::ReposDirectorySelect {
+                host_id,
+                path,
+                label,
+            } => {
+                crate::commands::repos::request_directory_selection(self, host_id, path, label);
             }
             TuiMsg::SshRefresh => {
                 crate::commands::ssh::refresh(self);

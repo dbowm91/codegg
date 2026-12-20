@@ -275,7 +275,7 @@ The three scopes are three real roots, not three names for one: **global** is th
 
 ## Repositories panel
 
-`/repos` opens a keyboard-first repositories and sessions panel in Normal mode. It has a **Pinned** section (quick-switch slots), remote-host groups (wired in the remote-host milestone), and a **Repositories** section listing each local repository by its folder name. A repository row expands to its sessions; session rows carry the live status bubble and, while a turn is active, a single-line spinner at the right border.
+`/repos` opens a keyboard-first repositories and sessions panel in Normal mode. It has a **Pinned** section (quick-switch slots) and a **Repositories** section listing each local repository by its folder name, followed by each active remote host (status icon, repository count and error detail) with its remote repositories nested. A repository or host row expands to its sessions; session rows carry the live status bubble and, while a turn is active, a single-line spinner at the right border. A host deleted in `/ssh` hides its remote repositories here (its projects, sessions and pins are kept) and re-adding the same endpoint shows them again.
 
 Session rows support these keys:
 
@@ -287,7 +287,7 @@ Session rows support these keys:
 | `Enter` | Open the selected session, or fold a repository/host |
 | `p` | Pin or unpin the selected session |
 | `r` | Rename inline (`Enter` saves, `Esc` cancels, blank `Enter` keeps the old title) |
-| `Delete`/`Backspace` | Delete the selected session (with confirmation) or remove a local repository (with confirmation) |
+| `Delete`/`Backspace` | Delete the selected session (with confirmation) or remove a repository (with confirmation) |
 | `a` | Archive the selected session (with confirmation) |
 | `f` | Fork into the same worktree; titles increment (`Name 2`, `Name 3`, …) |
 | `Shift+F` | Fork into a new managed worktree with the same naming |
@@ -299,7 +299,7 @@ Session rows support these keys:
 
 The first 24 pinned sessions carry visible slot labels `1 2 3 4 5 6 7 8 9 0 - = ! @ # $ % ^ & * ( ) _ +`; later pins stay pinned without a label. Pin order is a stack: unpinning removes the slot and the later labels compact, re-pinning appends to the end. In the main composer's Normal mode, pressing a visible slot label switches directly to that pinned session; an empty slot does nothing. Pinned sessions keep every session key and stay owned by their repository.
 
-**Adding and removing repositories.** `Shift+A` opens the Local directory picker at your home directory (`~`) through the daemon: `h`/`l` go to parent/open, `j`/`k`/`g`/`G` move, `Ctrl+d`/`Ctrl+u` page, `Ctrl+r` refreshes, `d` opens a `New folder:` field, `Enter` or `a` selects, and `Esc` goes back. Choosing a directory asks for confirmation and registers it as a repository. Deleting a repository row asks for confirmation and removes the repository from the panel: its active sessions are archived under the project-removal cause and no files, workspaces or worktrees are deleted. Adding that repository again restores it and unarchives only those project-removal sessions; sessions you archived yourself stay archived. Skipping confirmation with `Esc` or **No** cancels the pending action.
+**Adding and removing repositories.** `Shift+A` opens the add target choice. **Local directory** opens the directory picker at your home directory (`~`) through the daemon; **Remote host** opens the remote host picker listing saved hosts with status icons, repository counts and an **Add new host…** row. Choosing a host opens the remote directory picker (`Host: <name> <icon>` header); `a` or **Add new host…** opens the `/ssh` add form and a successful add continues straight to the new host's remote directory picker (closing `/ssh` cancels the hand-off). The picker keys are the same — `h`/`l` go to parent/open, `j`/`k`/`g`/`G` move, `Ctrl+d`/`Ctrl+u` page, `Ctrl+r` refreshes or retries, `d` opens a `New folder:` field, `Enter` or `a` selects, and `Esc` goes back (to the host picker for a remote host). Typed errors such as a disconnected host stay visible while `Ctrl+r` retries. Choosing a directory asks for confirmation and registers it as a repository; remote directories are registered on that host and sessions start at the remote root. Deleting a repository row asks for confirmation and removes the repository from the panel: its active sessions are archived under the project-removal cause and no files, workspaces or worktrees are deleted. Adding that repository (or remote directory) again restores it and unarchives only those project-removal sessions; sessions you archived yourself stay archived. Skipping confirmation with `Esc` or **No** cancels the pending action.
 
 **New-session box.** `n` opens a three-column box for repository, worktree and branch. Column keys work in both browse modes:
 
@@ -314,7 +314,7 @@ The first 24 pinned sessions carry visible slot labels `1 2 3 4 5 6 7 8 9 0 - = 
 | `a` | Start immediately with the current selections from any column |
 | `Esc` | Step back; close when on the repository column |
 
-Worktree choices are **New worktree**, existing managed worktrees, and **Local root**; choosing an existing worktree or local root shows the current branch read-only, while **New branch…** opens an inline base/target field. Defaults resolve from the selected repository (or the last-worked repository when the box opens from a pinned row, then the configured default, then the first alphabetical repository), `[repos].new_session_worktree` (`new` default or `local`), and `[repos].new_session_branch` (`main` default). See [Configuration](configuration.md#repositories-panel-defaults). From a pinned row, `n` opens the default repository rather than the pinned session's repository.
+Worktree choices are **New worktree**, existing managed worktrees, and **Local root**; choosing an existing worktree or local root shows the current branch read-only, while **New branch…** opens an inline base/target field. Defaults resolve from the selected repository (or the last-worked repository when the box opens from a pinned row, then the configured default, then the first alphabetical repository), `[repos].new_session_worktree` (`new` default or `local`), and `[repos].new_session_branch` (`main` default). See [Configuration](configuration.md#repositories-panel-defaults). From a pinned row, `n` opens the default repository rather than the pinned session's repository. For a remote repository the repository column shows `· <host name>` after the name (the filter `i` also matches the host name), the worktree column offers **Remote root** only with a **Managed worktrees unavailable (R006)** note, and the branch column shows `unavailable (R006)`. Remote repositories always start at the remote root even if `[repos].new_session_worktree` is `new`; remote branches and managed worktrees require remote Git support (R006).
 
 **Status bubbles.** Completed sessions show a green bubble, partially completed (subagent-in-progress) sessions blue, errored sessions red, and open or idle sessions gray. An active session shows a single-line spinner at the right border. Status is live: if the daemon restarts, previously completed, errored or partial rows show as open/gray until new turns run.
 
@@ -1611,3 +1611,13 @@ trust hint against
 `crates/codegg-tui/src/commands/ssh.rs`, `crates/codegg-tui/src/app/state/ssh.rs::SshState`,
 `crates/codegg-tui/src/theme.rs::traffic_light`, `crates/codegg-tui/src/command.rs` (`/ssh`),
 and `crates/codegg-core/src/command_catalog.rs` (`/ssh`).
+
+Checked 2026-12-20 the remote repositories additions to the repositories panel,
+the host picker, remote directory picker and remote new-session flow against
+`crates/codegg-tui/src/components/dialogs/repos.rs::{ReposMode::RemoteHosts,ReposDialog::handle_remote_hosts_key,ReposDialog::open_remote_directory_picker,ReposDialog::new_session_repos,ReposDialog::default_worktree_kind_for,ReposDialog::new_session_start_shortcut,render_remote_hosts,repo_column_lines,worktree_column_lines,branch_column_lines}`,
+`crates/codegg-tui/src/commands/repos.rs::{register_remote_repository,request_directory,create_directory,apply_directory_created,request_directory_selection,request_remote_add_confirmation,open_add_remote_host,open_remote_directory_picker}`,
+`crates/codegg-tui/src/commands/ssh.rs::apply_add_finished`,
+`crates/codegg-tui/src/app/state/repos.rs::{ReposState::all_repositories,ReposState::apply_directory,ReposState::pending_remote_add}`,
+`crates/codegg-tui/src/app/mod.rs::{App::apply_core_event,App::close_dialog}`,
+`src/core/daemon_repos.rs::repos_panel_snapshot` and
+`src/core/remote_hosts.rs::handle_workspace_register_remote`.

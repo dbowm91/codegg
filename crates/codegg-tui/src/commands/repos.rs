@@ -10,7 +10,7 @@ use std::time::Instant;
 use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg::protocol::dto::{
     ProjectRegisterRequestDto, ReposDirectoryEntryDto, ReposDirectoryListDto,
-    ReposNewSessionOptionsDto, ReposPanelSnapshotDto, Session,
+    ReposNewSessionOptionsDto, ReposPanelSnapshotDto, Session, WorkspaceRegisterRemoteRequestDto,
 };
 
 use crate::app::state::repos::{ReposMutationSlot, REPOS_REFRESH_INTERVAL, REPOS_SPINNER_INTERVAL};
@@ -451,6 +451,70 @@ pub(crate) fn apply_register_finished(
     refresh(app);
 }
 
+/// Register a chosen remote directory as a remote workspace and project
+/// (remote add confirmation). The daemon owns canonicalization and host
+/// attachment; this path only carries the confirmed target.
+pub(crate) fn register_remote_repository(
+    app: &mut App,
+    host_id: String,
+    path: String,
+    label: String,
+) {
+    let Some(request_id) = app.repos_state.begin_slot(ReposMutationSlot::Register) else {
+        return;
+    };
+    let Some(core_client) = app.core_client.clone() else {
+        if app.repos_state.fail_slot(
+            ReposMutationSlot::Register,
+            request_id,
+            "Core unavailable".into(),
+        ) {
+            app.messages_state.toasts.error(
+                "Could not add repository: Core unavailable — check daemon status with /doctor",
+            );
+        }
+        return;
+    };
+    let tx = app.tui_cmd_tx.clone();
+    let task_id = crate::async_cmd::spawn_registered_tui_task(
+        tx,
+        &mut app.task_registry,
+        TuiTaskKind::Command,
+        "repos_register_remote_repository",
+        async move {
+            let request = codegg::core::new_request(
+                format!("repos-remote-register-{request_id}"),
+                CoreRequest::WorkspaceRegisterRemote {
+                    request: WorkspaceRegisterRemoteRequestDto {
+                        host_id,
+                        root: path,
+                    },
+                },
+            );
+            let error = match core_client.request(request).await {
+                Ok(CoreResponse::WorkspaceRegisteredRemote { .. }) => None,
+                Ok(CoreResponse::Error { code, message }) => Some(format!("{message} ({code})")),
+                Ok(_) => Some(
+                    "unexpected daemon response for remote repository registration".to_string(),
+                ),
+                Err(error) => Some(error.to_string()),
+            };
+            Some(TuiCommand::ReposRegisterFinished {
+                request_id,
+                label,
+                error,
+            })
+        },
+    );
+    if task_id.is_none() {
+        app.repos_state.fail_slot(
+            ReposMutationSlot::Register,
+            request_id,
+            "command channel unavailable".into(),
+        );
+    }
+}
+
 /// Request daemon-resolved new-session options for one repository.
 pub(crate) fn request_new_session_options(app: &mut App, project_id: String) -> bool {
     if project_id.trim().is_empty() {
@@ -636,14 +700,16 @@ pub(crate) fn apply_new_session_started(
     crate::commands::sessions::start_activate_session(app, session.id);
 }
 
-/// Request one bounded directory listing (daemon home when path is None).
-pub(crate) fn request_directory(app: &mut App, path: Option<String>) {
+/// Request one bounded directory listing (target home when path is None).
+/// A `host_id` browses that remote host's node; `None` browses the daemon's
+/// local filesystem.
+pub(crate) fn request_directory(app: &mut App, host_id: Option<String>, path: Option<String>) {
     let Some(core_client) = app.core_client.clone() else {
-        let generation = app.repos_state.begin_directory_request();
+        let generation = app.repos_state.begin_directory_request(host_id.as_deref());
         app.repos_state.fail_directory_request(generation);
         return;
     };
-    let generation = app.repos_state.begin_directory_request();
+    let generation = app.repos_state.begin_directory_request(host_id.as_deref());
     let tx = app.tui_cmd_tx.clone();
     let request_path = path.clone();
     let task_id = crate::async_cmd::spawn_registered_tui_task(
@@ -656,7 +722,7 @@ pub(crate) fn request_directory(app: &mut App, path: Option<String>) {
                 format!("repos-directory-{generation}"),
                 CoreRequest::ReposDirectoryList {
                     path: request_path,
-                    host_id: None,
+                    host_id,
                 },
             );
             let (listing, error) = match core_client.request(request).await {
@@ -692,7 +758,12 @@ pub(crate) fn apply_directory_loaded(
 }
 
 /// Create one directory under an explicit parent (d in the picker).
-pub(crate) fn create_directory(app: &mut App, parent: String, name: String) {
+pub(crate) fn create_directory(
+    app: &mut App,
+    host_id: Option<String>,
+    parent: String,
+    name: String,
+) {
     let name = name.trim().to_string();
     if name.is_empty() || parent.trim().is_empty() {
         return;
@@ -713,6 +784,7 @@ pub(crate) fn create_directory(app: &mut App, parent: String, name: String) {
     };
     let tx = app.tui_cmd_tx.clone();
     let task_parent = parent.clone();
+    let task_host_id = host_id.clone();
     let task_id = crate::async_cmd::spawn_registered_tui_task(
         tx,
         &mut app.task_registry,
@@ -724,7 +796,7 @@ pub(crate) fn create_directory(app: &mut App, parent: String, name: String) {
                 CoreRequest::ReposDirectoryCreate {
                     parent: task_parent.clone(),
                     name,
-                    host_id: None,
+                    host_id: task_host_id,
                 },
             );
             let (entry, error) = match core_client.request(request).await {
@@ -740,6 +812,7 @@ pub(crate) fn create_directory(app: &mut App, parent: String, name: String) {
             };
             Some(TuiCommand::ReposDirectoryCreated {
                 request_id,
+                host_id,
                 parent: task_parent,
                 entry,
                 error,
@@ -758,6 +831,7 @@ pub(crate) fn create_directory(app: &mut App, parent: String, name: String) {
 pub(crate) fn apply_directory_created(
     app: &mut App,
     request_id: u64,
+    host_id: Option<String>,
     parent: String,
     entry: Option<ReposDirectoryEntryDto>,
     error: Option<String>,
@@ -771,6 +845,11 @@ pub(crate) fn apply_directory_created(
         .repos_state
         .finish_slot(ReposMutationSlot::DirectoryCreate, request_id)
     {
+        return;
+    }
+    // A create reply for a different target must not fold into the
+    // current target's listing.
+    if app.repos_state.directory_host_id() != host_id.as_deref() {
         return;
     }
     if let Some(entry) = entry {
@@ -888,7 +967,7 @@ pub(crate) fn request_remove_confirmation(app: &mut App, project_id: String, lab
         .then_some(crate::app::state::dialog::PendingReposAction::RemoveProject { project_id });
 }
 
-/// Open the add-repository confirmation for one chosen directory.
+/// Open the add-repository confirmation for one chosen local directory.
 pub(crate) fn request_add_confirmation(app: &mut App, path: String, label: String) {
     let message = format!("Add {label} as a repository?");
     app.push_dialog(
@@ -898,6 +977,85 @@ pub(crate) fn request_add_confirmation(app: &mut App, path: String, label: Strin
     app.dialog_state.pending_repos_action = (app.ui_state.dialog == Dialog::Confirm).then_some(
         crate::app::state::dialog::PendingReposAction::AddLocalRepository { path, label },
     );
+}
+
+/// Route one picked directory to the local or remote add confirmation.
+pub(crate) fn request_directory_selection(
+    app: &mut App,
+    host_id: Option<String>,
+    path: String,
+    label: String,
+) {
+    match host_id {
+        Some(host_id) => request_remote_add_confirmation(app, host_id, path, label),
+        None => request_add_confirmation(app, path, label),
+    }
+}
+
+/// Open the add-remote-repository confirmation for one directory chosen on a
+/// remote host. The host label comes from the current panel snapshot.
+pub(crate) fn request_remote_add_confirmation(
+    app: &mut App,
+    host_id: String,
+    path: String,
+    label: String,
+) {
+    let host_label = app
+        .repos_state
+        .snapshot()
+        .remote_hosts
+        .iter()
+        .find(|host| host.host_id == host_id)
+        .map(|host| host.label.clone())
+        .unwrap_or_else(|| host_id.clone());
+    let message = format!(
+        "Add {label} on {host_label} as a remote repository? Sessions start at the remote root."
+    );
+    app.push_dialog(
+        Dialog::Confirm,
+        Box::new(ConfirmDialog::new(
+            "Add Remote Repository".to_string(),
+            message,
+        )),
+    );
+    app.dialog_state.pending_repos_action = (app.ui_state.dialog == Dialog::Confirm).then_some(
+        crate::app::state::dialog::PendingReposAction::AddRemoteRepository {
+            host_id,
+            path,
+            label,
+        },
+    );
+}
+
+/// Open the /ssh add form above the mounted repos surface and remember that a
+/// successful add should continue straight into the remote directory picker.
+pub(crate) fn open_add_remote_host(app: &mut App) {
+    app.repos_state.set_pending_remote_add(true);
+    app.open_ssh_dialog();
+    let _ = app
+        .focus_manager
+        .with_dialog_mut::<crate::components::dialogs::ssh::SshDialog, _>(
+            DialogType::Ssh,
+            |dialog| dialog.begin_add(),
+        );
+}
+
+/// Move any mounted repos surface into the remote directory picker for one
+/// host. The caller requests the listing after this returns.
+pub(crate) fn open_remote_directory_picker(app: &mut App, host_id: &str) {
+    let host_id = host_id.to_string();
+    let _ = app
+        .focus_manager
+        .with_dialog_mut::<crate::components::dialogs::repos::ReposDialog, _>(
+            DialogType::Repos,
+            |dialog| dialog.open_remote_directory_picker(host_id.clone()),
+        );
+    let _ = app
+        .panel_host
+        .with_hosted_mut::<crate::components::dialogs::repos::ReposDialog, _>(
+            SidePanelId::Repos,
+            |dialog| dialog.open_remote_directory_picker(host_id),
+        );
 }
 
 /// Apply a confirmed repos-panel action. Runs from ConfirmResult after the
@@ -913,6 +1071,13 @@ pub(crate) fn apply_confirmed_action(
         }
         PendingReposAction::AddLocalRepository { path, label } => {
             register_local_repository(app, path, label);
+        }
+        PendingReposAction::AddRemoteRepository {
+            host_id,
+            path,
+            label,
+        } => {
+            register_remote_repository(app, host_id, path, label);
         }
     }
 }
@@ -961,9 +1126,9 @@ mod tests {
         CoreEvent, CoreRequest, CoreResponse, EventEnvelope, RequestEnvelope,
     };
     use codegg::protocol::dto::{
-        PanelSessionRowDto, PinnedSessionRowDto, ProjectSummaryDto, RepoGroupDto, RepoKindDto,
-        ReposDirectoryEntryDto, ReposDirectoryListDto, ReposPanelSnapshotDto, SessionActivityDto,
-        SessionActivityStateDto, WorkspaceSnapshot,
+        PanelSessionRowDto, PinnedSessionRowDto, ProjectSummaryDto, RemoteHostGroupDto,
+        RepoGroupDto, RepoKindDto, ReposDirectoryEntryDto, ReposDirectoryListDto,
+        ReposPanelSnapshotDto, SessionActivityDto, SessionActivityStateDto, WorkspaceSnapshot,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use tokio::sync::mpsc;
@@ -1091,6 +1256,29 @@ mod tests {
             }],
             vec![repo_group(project_id, "alpha", Vec::new())],
         )
+    }
+
+    fn remote_snapshot(generation: u64) -> ReposPanelSnapshotDto {
+        ReposPanelSnapshotDto {
+            generation,
+            pinned: Vec::new(),
+            repositories: Vec::new(),
+            remote_hosts: vec![RemoteHostGroupDto {
+                host_id: "rh_1".to_string(),
+                label: "Build box".to_string(),
+                status: "connected".to_string(),
+                status_detail: None,
+                repos: vec![RepoGroupDto {
+                    project_id: "rp1".to_string(),
+                    label: "beta".to_string(),
+                    root: "/srv/beta".to_string(),
+                    root_workspace_id: Some("ws-rp1".to_string()),
+                    kind: RepoKindDto::Remote,
+                    remote_host_id: Some("rh_1".to_string()),
+                    sessions: Vec::new(),
+                }],
+            }],
+        }
     }
 
     fn app_with_surface(
@@ -1559,7 +1747,7 @@ mod tests {
             reply(CoreResponse::ReposDirectoryCreated { entry: created }),
         ]);
 
-        request_directory(&mut app, None);
+        request_directory(&mut app, None, None);
         assert!(app.repos_state.directory_loading());
         let command = next_command(&mut rx).await;
         let (generation, listing_reply, error) = match command {
@@ -1579,23 +1767,30 @@ mod tests {
             Some("/home/me")
         );
 
-        create_directory(&mut app, "/home/me".to_string(), "  new  ".to_string());
+        create_directory(
+            &mut app,
+            None,
+            "/home/me".to_string(),
+            "  new  ".to_string(),
+        );
         assert!(app
             .repos_state
             .slot_loading(ReposMutationSlot::DirectoryCreate));
         let command = next_command(&mut rx).await;
-        let (request_id, parent, entry, error) = match command {
+        let (request_id, host_id, parent, entry, error) = match command {
             TuiCommand::ReposDirectoryCreated {
                 request_id,
+                host_id,
                 parent,
                 entry,
                 error,
-            } => (request_id, parent, entry, error),
+            } => (request_id, host_id, parent, entry, error),
             _ => panic!("expected a directory creation completion"),
         };
         assert_eq!(parent, "/home/me");
+        assert!(host_id.is_none());
         assert!(error.is_none());
-        apply_directory_created(&mut app, request_id, parent, entry, error);
+        apply_directory_created(&mut app, request_id, host_id, parent, entry, error);
         assert!(!app
             .repos_state
             .slot_loading(ReposMutationSlot::DirectoryCreate));
@@ -1634,7 +1829,7 @@ mod tests {
             _ => panic!("expected a directory creation request"),
         }
 
-        create_directory(&mut app, "/home/me".to_string(), "   ".to_string());
+        create_directory(&mut app, None, "/home/me".to_string(), "   ".to_string());
         assert!(!app
             .repos_state
             .slot_loading(ReposMutationSlot::DirectoryCreate));
@@ -1774,6 +1969,272 @@ mod tests {
             )),
         );
         assert!(app.dialog_state.pending_repos_action.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_directory_and_registration_requests_carry_host_id() {
+        let listing = ReposDirectoryListDto {
+            host_id: Some("rh_1".to_string()),
+            path: "/srv".to_string(),
+            parent: Some("/".to_string()),
+            entries: vec![ReposDirectoryEntryDto {
+                name: "beta".to_string(),
+                path: "/srv/beta".to_string(),
+                is_dir: true,
+            }],
+            truncated: false,
+        };
+        let created = ReposDirectoryEntryDto {
+            name: "new".to_string(),
+            path: "/srv/new".to_string(),
+            is_dir: true,
+        };
+        let workspace = WorkspaceSnapshot {
+            workspace_id: "ws-new".to_string(),
+            canonical_root: String::new(),
+            display_name: "new".to_string(),
+            target_kind: "ssh".to_string(),
+            remote_host_id: Some("rh_1".to_string()),
+            remote_root: Some("/srv/new".to_string()),
+            created_at: 1,
+            last_opened_at: 1,
+            archived_at: None,
+            active_sessions: 0,
+            services_active: false,
+            active_leases: 0,
+            config_revision: 0,
+        };
+        let project = ProjectSummaryDto {
+            project_id: "rp-new".to_string(),
+            display_name: "new".to_string(),
+            lifecycle: "active".to_string(),
+            description: None,
+            tags: Vec::new(),
+            time_last_opened_at: None,
+            registration_source: "remote-registration".to_string(),
+            archived_at: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let (mut app, mut rx, client) = app_with_surface(vec![
+            reply(CoreResponse::ReposDirectoryList { listing }),
+            reply(CoreResponse::ReposDirectoryCreated { entry: created }),
+            reply(CoreResponse::WorkspaceRegisteredRemote { workspace, project }),
+        ]);
+        app.repos_state.adopt_snapshot(remote_snapshot(1));
+
+        request_directory(&mut app, Some("rh_1".to_string()), None);
+        let command = next_command(&mut rx).await;
+        let (generation, listing_reply, error) = match command {
+            TuiCommand::ReposDirectoryLoaded {
+                generation,
+                listing,
+                error,
+            } => (generation, listing, error),
+            _ => panic!("expected a directory listing completion"),
+        };
+        assert!(error.is_none());
+        apply_directory_loaded(&mut app, generation, listing_reply, error);
+        assert_eq!(app.repos_state.directory_host_id(), Some("rh_1"));
+        assert_eq!(
+            app.repos_state
+                .directory_listing()
+                .and_then(|listing| listing.host_id.as_deref()),
+            Some("rh_1")
+        );
+
+        create_directory(
+            &mut app,
+            Some("rh_1".to_string()),
+            "/srv".to_string(),
+            "new".to_string(),
+        );
+        let command = next_command(&mut rx).await;
+        let (request_id, host_id, parent, entry, error) = match command {
+            TuiCommand::ReposDirectoryCreated {
+                request_id,
+                host_id,
+                parent,
+                entry,
+                error,
+            } => (request_id, host_id, parent, entry, error),
+            _ => panic!("expected a directory creation completion"),
+        };
+        assert_eq!(host_id.as_deref(), Some("rh_1"));
+        assert_eq!(parent, "/srv");
+        assert!(error.is_none());
+        apply_directory_created(&mut app, request_id, host_id, parent, entry, error);
+        assert!(app
+            .repos_state
+            .directory_listing()
+            .is_some_and(|listing| listing.entries.iter().any(|entry| entry.name == "new")));
+        assert_eq!(app.repos_state.directory_highlight_path(), Some("/srv/new"));
+
+        request_directory_selection(
+            &mut app,
+            Some("rh_1".to_string()),
+            "/srv/new".to_string(),
+            "new".to_string(),
+        );
+        assert_eq!(app.ui_state.dialog, Dialog::Confirm);
+        assert!(matches!(
+            app.dialog_state.pending_repos_action,
+            Some(PendingReposAction::AddRemoteRepository {
+                ref host_id,
+                ref path,
+                ref label,
+            }) if host_id == "rh_1" && path == "/srv/new" && label == "new"
+        ));
+
+        let flow_before = app.repos_state.flow_revision();
+        apply_confirmed_action(
+            &mut app,
+            PendingReposAction::AddRemoteRepository {
+                host_id: "rh_1".to_string(),
+                path: "/srv/new".to_string(),
+                label: "new".to_string(),
+            },
+        );
+        assert!(app.repos_state.slot_loading(ReposMutationSlot::Register));
+        let command = next_command(&mut rx).await;
+        let (request_id, label, error) = match command {
+            TuiCommand::ReposRegisterFinished {
+                request_id,
+                label,
+                error,
+            } => (request_id, label, error),
+            _ => panic!("expected a registration completion"),
+        };
+        assert_eq!(label, "new");
+        assert!(error.is_none());
+        apply_register_finished(&mut app, request_id, label, error);
+        assert!(!app.repos_state.slot_loading(ReposMutationSlot::Register));
+        assert!(app.repos_state.flow_revision() > flow_before);
+
+        let requests = client.requests();
+        assert_eq!(requests.len(), 3);
+        match &requests[0] {
+            CoreRequest::ReposDirectoryList { path, host_id } => {
+                assert!(path.is_none());
+                assert_eq!(host_id.as_deref(), Some("rh_1"));
+            }
+            _ => panic!("expected a remote directory listing request"),
+        }
+        match &requests[1] {
+            CoreRequest::ReposDirectoryCreate {
+                parent,
+                name,
+                host_id,
+            } => {
+                assert_eq!(parent, "/srv");
+                assert_eq!(name, "new");
+                assert_eq!(host_id.as_deref(), Some("rh_1"));
+            }
+            _ => panic!("expected a remote directory creation request"),
+        }
+        match &requests[2] {
+            CoreRequest::WorkspaceRegisterRemote { request } => {
+                assert_eq!(request.host_id, "rh_1");
+                assert_eq!(request.root, "/srv/new");
+            }
+            _ => panic!("expected a remote workspace registration request"),
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_directory_rejects_listing_for_another_host() {
+        let (mut app, mut rx, _client) =
+            app_with_surface(vec![reply(CoreResponse::ReposDirectoryList {
+                listing: ReposDirectoryListDto {
+                    host_id: None,
+                    path: "/home/me".to_string(),
+                    parent: None,
+                    entries: Vec::new(),
+                    truncated: false,
+                },
+            })]);
+        app.repos_state.adopt_snapshot(remote_snapshot(1));
+        request_directory(&mut app, Some("rh_1".to_string()), None);
+        let command = next_command(&mut rx).await;
+        let (generation, listing_reply, error) = match command {
+            TuiCommand::ReposDirectoryLoaded {
+                generation,
+                listing,
+                error,
+            } => (generation, listing, error),
+            _ => panic!("expected a directory listing completion"),
+        };
+        assert!(error.is_none());
+        apply_directory_loaded(&mut app, generation, listing_reply, error);
+        assert_eq!(app.repos_state.directory_host_id(), Some("rh_1"));
+        assert!(app.repos_state.directory_listing().is_none());
+        assert_eq!(
+            app.repos_state.directory_error(),
+            Some("the daemon returned a directory listing for another host")
+        );
+    }
+
+    #[test]
+    fn repos_add_host_handoff_opens_ssh_add_and_cancels_with_the_dialog() {
+        let mut app = App::new_for_testing("/tmp/repos-add-host-handoff".to_string());
+        app.open_repos_picker();
+        open_add_remote_host(&mut app);
+        assert!(app.repos_state.pending_remote_add());
+        assert_eq!(app.focus_manager.active_dialog_type(), DialogType::Ssh);
+        assert!(app.close_dialog().is_some());
+        assert!(
+            !app.repos_state.pending_remote_add(),
+            "cancelling the /ssh box drops the repos add-host handoff"
+        );
+        assert_eq!(app.focus_manager.active_dialog_type(), DialogType::Repos);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_host_events_refresh_an_open_repos_panel() {
+        let (mut app, mut rx, client) =
+            app_with_surface(vec![reply(CoreResponse::ReposPanelSnapshot {
+                snapshot: snapshot(2, Vec::new(), Vec::new()),
+            })]);
+        assert!(app.apply_core_event(CoreEvent::RemoteHostStatusChanged {
+            host_id: "rh_1".to_string(),
+            status: "connected".to_string(),
+            status_detail: None,
+            unauthenticated_fingerprints: Vec::new(),
+        }));
+        let command = next_command(&mut rx).await;
+        let (generation, snapshot_reply, error) = match command {
+            TuiCommand::ReposSnapshotLoaded {
+                generation,
+                snapshot,
+                error,
+            } => (generation, snapshot, error),
+            _ => panic!("expected a repos snapshot refresh completion"),
+        };
+        assert!(error.is_none());
+        apply_snapshot_loaded(&mut app, generation, snapshot_reply, error);
+        assert_eq!(app.repos_state.snapshot_generation(), 2);
+        assert_eq!(client.requests().len(), 1);
+
+        let (mut app, mut rx, client) =
+            app_with_surface(vec![reply(CoreResponse::ReposPanelSnapshot {
+                snapshot: snapshot(3, Vec::new(), Vec::new()),
+            })]);
+        assert!(app.apply_core_event(CoreEvent::RemoteHostRemoved {
+            host_id: "rh_1".to_string(),
+        }));
+        let command = next_command(&mut rx).await;
+        let (generation, snapshot_reply, error) = match command {
+            TuiCommand::ReposSnapshotLoaded {
+                generation,
+                snapshot,
+                error,
+            } => (generation, snapshot, error),
+            _ => panic!("expected a repos snapshot refresh completion"),
+        };
+        assert!(error.is_none());
+        apply_snapshot_loaded(&mut app, generation, snapshot_reply, error);
+        assert_eq!(app.repos_state.snapshot_generation(), 3);
+        assert_eq!(client.requests().len(), 1);
     }
 
     #[test]

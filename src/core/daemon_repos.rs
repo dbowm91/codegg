@@ -45,6 +45,13 @@ fn repos_error(code: &str, message: impl Into<String>) -> CoreResponse {
     }
 }
 
+/// Where one active project's repository group lives in the snapshot.
+#[derive(Debug, Clone)]
+enum RepoGroupSlot {
+    Local(usize),
+    Remote { host_id: String, index: usize },
+}
+
 /// One session row assembled from the durable session table before activity is
 /// attached.
 #[derive(Debug, Clone)]
@@ -357,9 +364,19 @@ impl crate::core::daemon::CoreDaemon {
             });
         };
 
-        // Active projects with their primary local workspace binding.
+        // Active remote hosts first: remote projects are grouped under their
+        // host and hidden while that host is tombstoned, while local projects
+        // stay in the top-level repository list (RP003).
+        let mut remote_hosts = self.remote_hosts.panel_groups().await.unwrap_or_default();
+        let active_host_ids: HashSet<String> = remote_hosts
+            .iter()
+            .map(|host| host.host_id.clone())
+            .collect();
+
+        // Active projects with their primary workspace binding.
         let project_rows = sqlx::query(
-            r#"SELECT lp.id AS project_id, w.id AS workspace_id, w.canonical_root AS canonical_root
+            r#"SELECT lp.id AS project_id, w.id AS workspace_id, w.canonical_root AS canonical_root,
+                      w.target_kind AS target_kind, w.host_ref AS host_ref
                FROM logical_project lp
                JOIN workspace_project_binding b ON b.project_id = lp.id
                JOIN workspace w ON w.id = b.workspace_id
@@ -371,30 +388,57 @@ impl crate::core::daemon::CoreDaemon {
         .map_err(|error| error.to_string())?;
 
         let mut groups: Vec<RepoGroupDto> = Vec::new();
-        let mut group_index: HashMap<String, usize> = HashMap::new();
+        let mut remote_groups: HashMap<String, Vec<RepoGroupDto>> = HashMap::new();
+        let mut group_slots: HashMap<String, RepoGroupSlot> = HashMap::new();
+        let mut seen_projects: HashSet<String> = HashSet::new();
+        let mut group_total = 0usize;
         for row in &project_rows {
             let project_id: String = row.try_get("project_id").map_err(|e| e.to_string())?;
-            if group_index.contains_key(&project_id) {
+            if !seen_projects.insert(project_id.clone()) {
                 continue;
             }
             let workspace_id: Option<String> =
                 row.try_get("workspace_id").map_err(|e| e.to_string())?;
             let root: Option<String> = row.try_get("canonical_root").map_err(|e| e.to_string())?;
+            let target_kind: String = row.try_get("target_kind").map_err(|e| e.to_string())?;
+            let host_ref: String = row.try_get("host_ref").map_err(|e| e.to_string())?;
             let (Some(workspace_id), Some(root)) = (workspace_id, root) else {
                 continue;
             };
-            let label = repo_label_for_root(&root);
-            group_index.insert(project_id.clone(), groups.len());
-            groups.push(RepoGroupDto {
-                project_id,
-                label,
-                root,
-                root_workspace_id: Some(workspace_id),
-                kind: RepoKindDto::Local,
-                remote_host_id: None,
-                sessions: Vec::new(),
-            });
-            if groups.len() >= MAX_REPOS_PANEL_SESSIONS {
+            if target_kind == "ssh" {
+                if !active_host_ids.contains(&host_ref) {
+                    continue;
+                }
+                let host_id = host_ref;
+                let repos = remote_groups.entry(host_id.clone()).or_default();
+                let index = repos.len();
+                repos.push(RepoGroupDto {
+                    project_id: project_id.clone(),
+                    label: repo_label_for_root(&root),
+                    root,
+                    root_workspace_id: Some(workspace_id),
+                    kind: RepoKindDto::Remote,
+                    remote_host_id: Some(host_id.clone()),
+                    sessions: Vec::new(),
+                });
+                group_slots.insert(project_id, RepoGroupSlot::Remote { host_id, index });
+                group_total += 1;
+            } else {
+                let label = repo_label_for_root(&root);
+                let index = groups.len();
+                groups.push(RepoGroupDto {
+                    project_id: project_id.clone(),
+                    label,
+                    root,
+                    root_workspace_id: Some(workspace_id),
+                    kind: RepoKindDto::Local,
+                    remote_host_id: None,
+                    sessions: Vec::new(),
+                });
+                group_slots.insert(project_id, RepoGroupSlot::Local(index));
+                group_total += 1;
+            }
+            if group_total >= MAX_REPOS_PANEL_SESSIONS {
                 break;
             }
         }
@@ -454,6 +498,11 @@ impl crate::core::daemon::CoreDaemon {
             let Some(data) = sessions_by_id.get(&session_id).cloned() else {
                 continue;
             };
+            // Pins of a remote project whose host is tombstoned stay hidden
+            // with its repository group; the pin row itself is preserved.
+            if !group_slots.contains_key(&data.project_id) {
+                continue;
+            }
             let ordinal = pinned.len();
             if ordinal >= REPOS_PIN_ORDINAL_LIMIT {
                 break;
@@ -473,7 +522,7 @@ impl crate::core::daemon::CoreDaemon {
         }
 
         for data in ordered_sessions {
-            let Some(&index) = group_index.get(&data.project_id) else {
+            let Some(slot) = group_slots.get(&data.project_id).cloned() else {
                 continue;
             };
             // A pinned session is rendered once in the Pinned section; it
@@ -482,20 +531,39 @@ impl crate::core::daemon::CoreDaemon {
                 continue;
             }
             let activity = self.session_activity_dto(&data.session_id);
-            groups[index]
-                .sessions
-                .push(data.into_dto(false, None, None, activity));
+            let dto = data.into_dto(false, None, None, activity);
+            match slot {
+                RepoGroupSlot::Local(index) => groups[index].sessions.push(dto),
+                RepoGroupSlot::Remote { host_id, index } => {
+                    if let Some(repo) = remote_groups
+                        .get_mut(&host_id)
+                        .and_then(|repos| repos.get_mut(index))
+                    {
+                        repo.sessions.push(dto);
+                    }
+                }
+            }
         }
 
-        // Stable alphabetical repository order by label (case-insensitive).
-        groups.sort_by(|a, b| {
-            a.label
-                .to_lowercase()
-                .cmp(&b.label.to_lowercase())
-                .then_with(|| a.project_id.cmp(&b.project_id))
-        });
-
-        let remote_hosts = self.remote_hosts.panel_groups().await.unwrap_or_default();
+        // Stable alphabetical repository order by label (case-insensitive),
+        // within the local list and within each remote host.
+        let sort_groups = |groups: &mut Vec<RepoGroupDto>| {
+            groups.sort_by(|a, b| {
+                a.label
+                    .to_lowercase()
+                    .cmp(&b.label.to_lowercase())
+                    .then_with(|| a.project_id.cmp(&b.project_id))
+            });
+        };
+        sort_groups(&mut groups);
+        for repos in remote_groups.values_mut() {
+            sort_groups(repos);
+        }
+        for host in &mut remote_hosts {
+            if let Some(repos) = remote_groups.remove(&host.host_id) {
+                host.repos = repos;
+            }
+        }
 
         Ok(ReposPanelSnapshotDto {
             generation,

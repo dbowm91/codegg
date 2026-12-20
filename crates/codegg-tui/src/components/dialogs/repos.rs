@@ -28,7 +28,7 @@ use crate::app::state::repos::{
 };
 use crate::app::TuiMsg;
 use codegg::protocol::dto::{
-    PanelSessionRowDto, PinnedSessionRowDto, RepoBranchOptionDto, RepoGroupDto,
+    PanelSessionRowDto, PinnedSessionRowDto, RepoBranchOptionDto, RepoGroupDto, RepoKindDto,
     RepoWorktreeOptionDto, ReposDirectoryListDto, ReposNewSessionOptionsDto, ReposPanelSnapshotDto,
     SessionActivityDto,
 };
@@ -41,7 +41,7 @@ const MAX_FILTER_FIELD: usize = 64;
 enum ReposMode {
     Browse,
     AddTarget,
-    RemoteShell,
+    RemoteHosts,
     DirectoryPicker,
     NewSession,
 }
@@ -178,8 +178,17 @@ struct InlineRename {
 
 #[derive(Debug, Clone, Default)]
 struct DirectoryState {
+    /// Remote host whose directories are browsed; `None` is local.
+    host_id: Option<String>,
     cursor: usize,
     mkdir_field: Option<String>,
+}
+
+/// One repository entry in the new-session repo column: local groups and each
+/// active remote host's groups, with the host label for display and filtering.
+struct SessionRepo<'a> {
+    repo: &'a RepoGroupDto,
+    host_label: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -242,6 +251,7 @@ pub struct ReposDialog {
     mode: ReposMode,
     inline_rename: Option<InlineRename>,
     add_target_cursor: usize,
+    remote_host_cursor: usize,
     directory: DirectoryState,
     directory_listing: Option<ReposDirectoryListDto>,
     directory_loading: bool,
@@ -277,6 +287,7 @@ impl ReposDialog {
             mode: ReposMode::Browse,
             inline_rename: None,
             add_target_cursor: 0,
+            remote_host_cursor: 0,
             directory: DirectoryState::default(),
             directory_listing: None,
             directory_loading: false,
@@ -346,6 +357,7 @@ impl ReposDialog {
 
         self.directory_loading = state.directory_loading();
         self.directory_error = state.directory_error().map(str::to_string);
+        self.directory.host_id = state.directory_host_id().map(str::to_string);
         let directory_revision = state.directory_revision();
         if directory_revision != self.directory_revision {
             self.directory_revision = directory_revision;
@@ -395,10 +407,10 @@ impl ReposDialog {
         self.mode = ReposMode::Browse;
         self.inline_rename = None;
         self.add_target_cursor = 0;
+        self.remote_host_cursor = 0;
         self.new_session = None;
         self.new_session_error = None;
-        self.directory.mkdir_field = None;
-        self.directory.cursor = 0;
+        self.directory = DirectoryState::default();
     }
 
     fn prune_collapsed(&mut self) {
@@ -694,14 +706,73 @@ impl ReposDialog {
         self.inline_rename = None;
     }
 
+    fn enter_remote_hosts(&mut self) {
+        self.mode = ReposMode::RemoteHosts;
+        self.remote_host_cursor = 0;
+        self.inline_rename = None;
+    }
+
     fn enter_directory_picker(&mut self) -> Option<TuiMsg> {
+        self.enter_directory_picker_for(None)
+    }
+
+    fn enter_directory_picker_for(&mut self, host_id: Option<String>) -> Option<TuiMsg> {
         self.mode = ReposMode::DirectoryPicker;
-        self.directory.cursor = 0;
-        self.directory.mkdir_field = None;
+        self.directory = DirectoryState {
+            host_id: host_id.clone(),
+            cursor: 0,
+            mkdir_field: None,
+        };
         self.directory_listing = None;
         self.directory_error = None;
         self.directory_loading = true;
-        Some(TuiMsg::ReposDirectoryRequest { path: None })
+        Some(TuiMsg::ReposDirectoryRequest {
+            host_id,
+            path: None,
+        })
+    }
+
+    /// Switch this surface to the remote directory picker for `host_id`. The
+    /// caller issues the listing request after this returns.
+    pub fn open_remote_directory_picker(&mut self, host_id: String) {
+        self.mode = ReposMode::DirectoryPicker;
+        self.directory = DirectoryState {
+            host_id: Some(host_id),
+            cursor: 0,
+            mkdir_field: None,
+        };
+        self.directory_listing = None;
+        self.directory_error = None;
+        self.directory_loading = true;
+        self.remote_host_cursor = 0;
+    }
+
+    fn new_session_repos(&self) -> Vec<SessionRepo<'_>> {
+        let mut out: Vec<SessionRepo<'_>> = self
+            .snapshot
+            .repositories
+            .iter()
+            .map(|repo| SessionRepo {
+                repo,
+                host_label: None,
+            })
+            .collect();
+        for host in &self.snapshot.remote_hosts {
+            for repo in &host.repos {
+                out.push(SessionRepo {
+                    repo,
+                    host_label: Some(host.label.as_str()),
+                });
+            }
+        }
+        out
+    }
+
+    fn repo_is_remote(&self, project_id: &str) -> bool {
+        self.snapshot
+            .remote_hosts
+            .iter()
+            .any(|host| host.repos.iter().any(|repo| repo.project_id == project_id))
     }
 
     fn open_new_session(&mut self) -> Option<TuiMsg> {
@@ -710,9 +781,7 @@ impl ReposDialog {
         // (last-worked, then config, then alphabetical).
         let preferred = match self.rows.get(self.cursor).map(|row| &row.kind) {
             Some(ReposRowKind::Session(session)) => Some(session.project_id.clone()),
-            Some(ReposRowKind::Repo(repo)) if repo.remote_host_id.is_none() => {
-                Some(repo.project_id.clone())
-            }
+            Some(ReposRowKind::Repo(repo)) => Some(repo.project_id.clone()),
             _ => None,
         };
         self.inline_rename = None;
@@ -733,6 +802,21 @@ impl ReposDialog {
     }
 
     fn default_worktree_kind_for(&self, options: &ReposNewSessionOptionsDto) -> String {
+        if self.repo_is_remote(&options.project_id) {
+            // Remote repositories only offer the remote root until R006; the
+            // configured `new` default must not select a missing option.
+            if options
+                .worktrees
+                .iter()
+                .any(|option| option.kind == "local")
+            {
+                return "local".to_string();
+            }
+            if let Some(first) = options.worktrees.first() {
+                return first.kind.clone();
+            }
+            return "local".to_string();
+        }
         if self.config_defaults.new_session_worktree.is_some() {
             return self.config_defaults.worktree_kind().to_string();
         }
@@ -783,14 +867,16 @@ impl ReposDialog {
         };
         let default_kind = self.default_worktree_kind_for(&options);
         let default_base = self.default_base_branch_for(&options);
+        let repo_cursor = {
+            let repos = self.new_session_repos();
+            let Some(ns) = self.new_session.as_ref() else {
+                return;
+            };
+            repo_position_in_filtered(&repos, &ns.repo_filter, &options.project_id)
+        };
         let Some(ns) = self.new_session.as_ref() else {
             return;
         };
-        let repo_cursor = repo_position_in_filtered(
-            &self.snapshot.repositories,
-            &ns.repo_filter,
-            &options.project_id,
-        );
         let worktree_cursor = worktree_position_in_filtered(
             &options.worktrees,
             &ns.worktree_filter,
@@ -835,7 +921,8 @@ impl ReposDialog {
         };
         match step {
             NewSessionStep::Repo => {
-                filtered_repo_positions(&self.snapshot.repositories, &ns.repo_filter).len()
+                let repos = self.new_session_repos();
+                filtered_repo_positions(&repos, &ns.repo_filter).len()
             }
             NewSessionStep::Worktree => match self.options_for_selected_repo() {
                 Some(options) => {
@@ -1011,10 +1098,10 @@ impl ReposDialog {
         let step = ns.step;
         match step {
             NewSessionStep::Repo => {
-                let positions =
-                    filtered_repo_positions(&self.snapshot.repositories, &ns.repo_filter);
+                let repos = self.new_session_repos();
+                let positions = filtered_repo_positions(&repos, &ns.repo_filter);
                 let &index = positions.get(ns.repo_cursor)?;
-                let project_id = self.snapshot.repositories[index].project_id.clone();
+                let project_id = repos[index].repo.project_id.clone();
                 let options_match = self
                     .options
                     .as_ref()
@@ -1094,23 +1181,33 @@ impl ReposDialog {
         let step = ns.step;
         match step {
             NewSessionStep::Repo => {
-                let positions =
-                    filtered_repo_positions(&self.snapshot.repositories, &ns.repo_filter);
+                let repos = self.new_session_repos();
+                let positions = filtered_repo_positions(&repos, &ns.repo_filter);
                 let &index = positions.get(ns.repo_cursor)?;
-                let project_id = self.snapshot.repositories[index].project_id.clone();
+                let entry = &repos[index];
+                let project_id = entry.repo.project_id.clone();
+                let remote = entry.repo.remote_host_id.is_some()
+                    || entry.repo.kind == RepoKindDto::Remote
+                    || entry.host_label.is_some();
                 let matching_options = self
                     .options
                     .as_ref()
                     .filter(|options| options.project_id == project_id);
-                let kind = matching_options
-                    .map(|options| self.default_worktree_kind_for(options))
-                    .unwrap_or_else(|| {
-                        if self.config_defaults.new_session_worktree.is_some() {
-                            self.config_defaults.worktree_kind().to_string()
-                        } else {
-                            "new".to_string()
-                        }
-                    });
+                let kind = if remote {
+                    // Remote repositories start at the remote root; managed
+                    // worktrees and branches are the R006 limitation.
+                    "local".to_string()
+                } else {
+                    matching_options
+                        .map(|options| self.default_worktree_kind_for(options))
+                        .unwrap_or_else(|| {
+                            if self.config_defaults.new_session_worktree.is_some() {
+                                self.config_defaults.worktree_kind().to_string()
+                            } else {
+                                "new".to_string()
+                            }
+                        })
+                };
                 if kind == "new" {
                     let base =
                         matching_options.and_then(|options| self.default_base_branch_for(options));
@@ -1409,9 +1506,7 @@ impl ReposDialog {
                     Some(TuiMsg::ConfirmDeleteSession { session_id })
                 }
                 SelectedTarget::Repo {
-                    project_id,
-                    label,
-                    remote_host_id: None,
+                    project_id, label, ..
                 } => Some(TuiMsg::ReposRequestRemove { project_id, label }),
                 _ => None,
             },
@@ -1508,10 +1603,61 @@ impl ReposDialog {
             KeyCode::Enter => match self.add_target_cursor {
                 0 => self.enter_directory_picker(),
                 _ => {
-                    self.mode = ReposMode::RemoteShell;
+                    self.enter_remote_hosts();
                     None
                 }
             },
+            _ => None,
+        }
+    }
+
+    fn remote_host_list_len(&self) -> usize {
+        self.snapshot.remote_hosts.len() + 1
+    }
+
+    fn handle_remote_hosts_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+        match key.code {
+            KeyCode::Char('Q') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                Some(TuiMsg::CloseDialog)
+            }
+            KeyCode::Char('q') if key.modifiers.is_empty() => Some(TuiMsg::ReposClose),
+            KeyCode::Esc => {
+                self.mode = ReposMode::AddTarget;
+                self.remote_host_cursor = 0;
+                None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.remote_host_cursor =
+                    (self.remote_host_cursor + 1).min(self.remote_host_list_len() - 1);
+                None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.remote_host_cursor = self.remote_host_cursor.saturating_sub(1);
+                None
+            }
+            KeyCode::Char('g') if key.modifiers.is_empty() => {
+                self.remote_host_cursor = 0;
+                None
+            }
+            KeyCode::Char('G') if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.remote_host_cursor = self.remote_host_list_len().saturating_sub(1);
+                None
+            }
+            KeyCode::Char('a') if key.modifiers.is_empty() => Some(TuiMsg::ReposAddRemoteHost),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => {
+                let host_id = self
+                    .snapshot
+                    .remote_hosts
+                    .get(self.remote_host_cursor)
+                    .map(|host| host.host_id.clone());
+                match host_id {
+                    Some(host_id) => self.enter_directory_picker_for(Some(host_id)),
+                    None => Some(TuiMsg::ReposAddRemoteHost),
+                }
+            }
             _ => None,
         }
     }
@@ -1551,7 +1697,10 @@ impl ReposDialog {
                         .directory_listing
                         .as_ref()
                         .map(|listing| listing.path.clone());
-                    return Some(TuiMsg::ReposDirectoryRequest { path });
+                    return Some(TuiMsg::ReposDirectoryRequest {
+                        host_id: self.directory.host_id.clone(),
+                        path,
+                    });
                 }
                 _ => {}
             }
@@ -1562,8 +1711,13 @@ impl ReposDialog {
             }
             KeyCode::Char('q') if key.modifiers.is_empty() => Some(TuiMsg::ReposClose),
             KeyCode::Esc => {
-                self.mode = ReposMode::AddTarget;
                 self.directory.mkdir_field = None;
+                if self.directory.host_id.is_some() {
+                    self.mode = ReposMode::RemoteHosts;
+                    self.remote_host_cursor = 0;
+                } else {
+                    self.mode = ReposMode::AddTarget;
+                }
                 None
             }
             KeyCode::Char('j') | KeyCode::Down => {
@@ -1601,6 +1755,7 @@ impl ReposDialog {
                     .cloned();
                 match entry {
                     Some(entry) if entry.is_dir => Some(TuiMsg::ReposDirectoryRequest {
+                        host_id: self.directory.host_id.clone(),
                         path: Some(entry.path),
                     }),
                     _ => None,
@@ -1611,13 +1766,17 @@ impl ReposDialog {
                     .directory_listing
                     .as_ref()
                     .and_then(|listing| listing.parent.clone());
-                parent.map(|path| TuiMsg::ReposDirectoryRequest { path: Some(path) })
+                parent.map(|path| TuiMsg::ReposDirectoryRequest {
+                    host_id: self.directory.host_id.clone(),
+                    path: Some(path),
+                })
             }
             KeyCode::Enter | KeyCode::Char('a') => {
                 let listing = self.directory_listing.clone()?;
                 if let Some(entry) = listing.entries.get(self.directory.cursor) {
                     if entry.is_dir {
                         return Some(TuiMsg::ReposDirectorySelect {
+                            host_id: self.directory.host_id.clone(),
                             path: entry.path.clone(),
                             label: entry.name.clone(),
                         });
@@ -1625,6 +1784,7 @@ impl ReposDialog {
                 }
                 let label = root_basename(&listing.path).to_string();
                 Some(TuiMsg::ReposDirectorySelect {
+                    host_id: self.directory.host_id.clone(),
                     path: listing.path,
                     label,
                 })
@@ -1659,7 +1819,11 @@ impl ReposDialog {
                     .directory_listing
                     .as_ref()
                     .map(|listing| listing.path.clone())?;
-                Some(TuiMsg::ReposDirectoryCreate { parent, name })
+                Some(TuiMsg::ReposDirectoryCreate {
+                    host_id: self.directory.host_id.clone(),
+                    parent,
+                    name,
+                })
             }
             KeyCode::Backspace => {
                 if let Some(field) = self.directory.mkdir_field.as_mut() {
@@ -1686,8 +1850,14 @@ impl ReposDialog {
         match self.mode {
             ReposMode::Browse => "Repos".to_string(),
             ReposMode::AddTarget => "Add Repository".to_string(),
-            ReposMode::RemoteShell => "Add Remote Host".to_string(),
-            ReposMode::DirectoryPicker => "Choose Directory".to_string(),
+            ReposMode::RemoteHosts => "Remote Hosts".to_string(),
+            ReposMode::DirectoryPicker => {
+                if self.directory.host_id.is_some() {
+                    "Choose Remote Directory".to_string()
+                } else {
+                    "Choose Directory".to_string()
+                }
+            }
             ReposMode::NewSession => "New Session".to_string(),
         }
     }
@@ -1715,14 +1885,12 @@ impl ReposDialog {
                             .push("^r", "refresh")
                             .push("q", "close");
                     }
-                    SelectedTarget::Repo { remote_host_id, .. } => {
+                    SelectedTarget::Repo { .. } => {
                         line.push("j/k", "move")
                             .push("enter", "fold")
-                            .push("h/l", "fold");
-                        if remote_host_id.is_none() {
-                            line.push("Delete", "remove");
-                        }
-                        line.push("n", "new session")
+                            .push("h/l", "fold")
+                            .push("Delete", "remove")
+                            .push("n", "new session")
                             .push("⇧A", "add")
                             .push("^r", "refresh")
                             .push("q", "close");
@@ -1748,8 +1916,12 @@ impl ReposDialog {
                     .push("esc", "back")
                     .push("q", "close");
             }
-            ReposMode::RemoteShell => {
-                line.push("esc", "back").push("q", "close");
+            ReposMode::RemoteHosts => {
+                line.push("j/k", "move")
+                    .push("enter", "open")
+                    .push("a", "add host")
+                    .push("esc", "back")
+                    .push("q", "close");
             }
             ReposMode::DirectoryPicker => {
                 if self.directory.mkdir_field.is_some() {
@@ -2003,7 +2175,7 @@ impl ReposDialog {
             ),
             (
                 "Remote host (SSH)",
-                "Connect to a host — hosts and connections live in /ssh",
+                "Pick a remote host and browse its folders to add a remote repository",
             ),
         ];
         for (index, (title, description)) in entries.iter().enumerate() {
@@ -2039,29 +2211,82 @@ impl ReposDialog {
         frame.render_widget(Paragraph::new(lines), area);
     }
 
-    fn render_remote_shell(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
-        let lines = vec![
+    fn render_remote_hosts(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
+        let total = self.snapshot.remote_hosts.len() + 1;
+        if self.remote_host_cursor >= total {
+            self.remote_host_cursor = total.saturating_sub(1);
+        }
+        let mut lines: Vec<Line<'static>> = vec![
             Line::from(Span::styled(
-                "Remote hosts".to_string(),
+                "Choose a remote host".to_string(),
                 Style::default()
                     .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from(""),
-            Line::from(Span::styled(
-                "Remote hosts are managed in the /ssh box.".to_string(),
-                Style::default().fg(theme.foreground),
-            )),
-            Line::from(Span::styled(
-                "Run /ssh to add a host, connect, or inspect its repositories.".to_string(),
-                Style::default().fg(theme.foreground),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Esc to go back to Add Repository".to_string(),
-                Style::default().fg(theme.muted),
-            )),
         ];
+        if self.snapshot.remote_hosts.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "No remote hosts yet — add one to browse its folders".to_string(),
+                Style::default().fg(theme.muted),
+            )));
+        }
+        for (index, host) in self.snapshot.remote_hosts.iter().enumerate() {
+            let selected = index == self.remote_host_cursor;
+            let base = if selected {
+                Style::default()
+                    .bg(theme.selection)
+                    .fg(theme.foreground)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.foreground)
+            };
+            let marker = if selected { "▸ " } else { "  " };
+            let (glyph, color) = host_status_display(&host.status, theme);
+            let status_style = if selected {
+                base.fg(color)
+            } else {
+                Style::default().fg(color)
+            };
+            let mut spans = vec![
+                Span::styled(marker.to_string(), base),
+                Span::styled(host.label.clone(), base),
+                Span::styled(format!(" {glyph}"), status_style),
+                Span::styled(
+                    format!(" {}", host.status),
+                    Style::default().fg(theme.muted),
+                ),
+                Span::styled(
+                    format!("  ({})", host.repos.len()),
+                    Style::default().fg(theme.muted),
+                ),
+            ];
+            if let Some(detail) = host.status_detail.as_deref() {
+                spans.push(Span::styled(
+                    format!(" {detail}"),
+                    Style::default().fg(theme.muted),
+                ));
+            }
+            lines.push(Line::from(spans));
+        }
+        let add_selected = self.remote_host_cursor == self.snapshot.remote_hosts.len();
+        let add_base = if add_selected {
+            Style::default()
+                .bg(theme.selection)
+                .fg(theme.foreground)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.foreground)
+        };
+        let add_marker = if add_selected { "▸ " } else { "  " };
+        lines.push(Line::from(vec![
+            Span::styled(add_marker.to_string(), add_base),
+            Span::styled("Add new host…".to_string(), add_base),
+            Span::styled(
+                "  opens the /ssh add form".to_string(),
+                Style::default().fg(theme.muted),
+            ),
+        ]));
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
     }
 
@@ -2082,15 +2307,48 @@ impl ReposDialog {
             .as_ref()
             .map(|listing| listing.path.clone())
             .unwrap_or_else(|| "~".to_string());
-        let mut header = vec![
-            Span::styled("Path: ".to_string(), Style::default().fg(theme.muted)),
-            Span::styled(
-                path_label,
+        let mut header: Vec<Span<'static>> = Vec::new();
+        if let Some(host_id) = self.directory.host_id.as_deref() {
+            let host = self
+                .snapshot
+                .remote_hosts
+                .iter()
+                .find(|host| host.host_id == host_id);
+            let label = host
+                .map(|host| host.label.clone())
+                .unwrap_or_else(|| host_id.to_string());
+            let (glyph, color) = host
+                .map(|host| host_status_display(&host.status, theme))
+                .unwrap_or(("○", crate::theme::traffic_light::inactive()));
+            header.push(Span::styled(
+                "Host: ".to_string(),
+                Style::default().fg(theme.muted),
+            ));
+            header.push(Span::styled(
+                label,
                 Style::default()
                     .fg(theme.foreground)
                     .add_modifier(Modifier::BOLD),
-            ),
-        ];
+            ));
+            header.push(Span::styled(
+                format!(" {glyph}"),
+                Style::default().fg(color),
+            ));
+            header.push(Span::styled(
+                "  ".to_string(),
+                Style::default().fg(theme.muted),
+            ));
+        }
+        header.push(Span::styled(
+            "Path: ".to_string(),
+            Style::default().fg(theme.muted),
+        ));
+        header.push(Span::styled(
+            path_label,
+            Style::default()
+                .fg(theme.foreground)
+                .add_modifier(Modifier::BOLD),
+        ));
         if self.directory_loading {
             header.push(Span::styled(
                 "  loading…".to_string(),
@@ -2249,8 +2507,9 @@ impl ReposDialog {
                 Style::default().fg(theme.primary),
             )));
         }
-        let positions = filtered_repo_positions(&self.snapshot.repositories, &ns.repo_filter);
-        if self.snapshot.repositories.is_empty() {
+        let repos = self.new_session_repos();
+        let positions = filtered_repo_positions(&repos, &ns.repo_filter);
+        if repos.is_empty() {
             lines.push(Line::from(Span::styled(
                 "No repositories",
                 Style::default().fg(theme.muted),
@@ -2263,7 +2522,8 @@ impl ReposDialog {
         } else {
             let cursor = ns.repo_cursor.min(positions.len() - 1);
             for (row_index, &repo_index) in positions.iter().enumerate() {
-                let repo = &self.snapshot.repositories[repo_index];
+                let entry = &repos[repo_index];
+                let repo = entry.repo;
                 let is_cursor = row_index == cursor;
                 let is_chosen = ns.repo_project_id.as_deref() == Some(repo.project_id.as_str());
                 let base = if active && is_cursor {
@@ -2292,10 +2552,17 @@ impl ReposDialog {
                 if active && is_cursor {
                     render.cursor_line = Some(lines.len());
                 }
-                lines.push(Line::from(vec![
+                let mut spans = vec![
                     Span::styled(format!("{marker} "), base),
                     Span::styled(repo.label.clone(), base),
-                ]));
+                ];
+                if let Some(host_label) = entry.host_label {
+                    spans.push(Span::styled(
+                        format!("  · {host_label}"),
+                        Style::default().fg(theme.muted),
+                    ));
+                }
+                lines.push(Line::from(spans));
             }
         }
         render.lines = lines;
@@ -2384,7 +2651,11 @@ impl ReposDialog {
                 if active && is_cursor {
                     render.cursor_line = Some(lines.len());
                 }
-                let detail = worktree_detail(option);
+                let detail = if options.limitation.is_some() && option.kind == "local" {
+                    "remote root".to_string()
+                } else {
+                    worktree_detail(option)
+                };
                 let detail_style = if active && is_cursor {
                     base
                 } else {
@@ -2396,6 +2667,12 @@ impl ReposDialog {
                     Span::styled(format!("  {detail}"), detail_style),
                 ]));
             }
+        }
+        if options.limitation.is_some() {
+            lines.push(Line::from(Span::styled(
+                "Managed worktrees unavailable (R006)".to_string(),
+                Style::default().fg(theme.muted),
+            )));
         }
         render.lines = lines;
         render
@@ -2441,7 +2718,13 @@ impl ReposDialog {
                                 == ns.committed_worktree_id.as_deref())
                 })
                 .and_then(|worktree| worktree.current_branch.clone())
-                .unwrap_or_else(|| "detached HEAD".to_string());
+                .unwrap_or_else(|| {
+                    if options.limitation.is_some() {
+                        "unavailable (R006)".to_string()
+                    } else {
+                        "detached HEAD".to_string()
+                    }
+                });
             lines.push(Line::from(vec![
                 Span::styled(
                     "Current branch: ".to_string(),
@@ -2568,6 +2851,15 @@ impl ReposDialog {
                 Style::default().fg(theme.error),
             )));
         }
+        if let Some(limitation) = self
+            .options_for_selected_repo()
+            .and_then(|options| options.limitation.clone())
+        {
+            status.push(Line::from(Span::styled(
+                limitation,
+                Style::default().fg(theme.warning),
+            )));
+        }
         if let Some(error) = &self.new_session_error {
             status.push(Line::from(Span::styled(
                 format!("Could not start session: {error}"),
@@ -2688,7 +2980,7 @@ impl ReposDialog {
         match self.mode {
             ReposMode::Browse => self.render_browse(frame, area, theme),
             ReposMode::AddTarget => self.render_add_target(frame, area, theme),
-            ReposMode::RemoteShell => self.render_remote_shell(frame, area, theme),
+            ReposMode::RemoteHosts => self.render_remote_hosts(frame, area, theme),
             ReposMode::DirectoryPicker => self.render_directory_picker(frame, area, theme),
             ReposMode::NewSession => self.render_new_session(frame, area, theme),
         }
@@ -2698,17 +2990,7 @@ impl ReposDialog {
         match self.mode {
             ReposMode::Browse => self.handle_browse_key(key),
             ReposMode::AddTarget => self.handle_add_target_key(key),
-            ReposMode::RemoteShell => match key.code {
-                KeyCode::Char('Q') if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                    Some(TuiMsg::CloseDialog)
-                }
-                KeyCode::Char('q') if key.modifiers.is_empty() => Some(TuiMsg::ReposClose),
-                KeyCode::Esc => {
-                    self.mode = ReposMode::AddTarget;
-                    None
-                }
-                _ => None,
-            },
+            ReposMode::RemoteHosts => self.handle_remote_hosts_key(key),
             ReposMode::DirectoryPicker => self.handle_directory_key(key),
             ReposMode::NewSession => self.handle_new_session_key(key),
         }
@@ -2730,7 +3012,7 @@ impl Component for ReposDialog {
     fn docks_as_viewer(&self) -> bool {
         match self.mode {
             ReposMode::Browse => self.inline_rename.is_none(),
-            ReposMode::AddTarget | ReposMode::RemoteShell => true,
+            ReposMode::AddTarget | ReposMode::RemoteHosts => true,
             ReposMode::DirectoryPicker => self.directory.mkdir_field.is_none(),
             ReposMode::NewSession => {
                 !(self.new_session_filter_active()
@@ -2833,28 +3115,31 @@ fn snapshot_has_session(snapshot: &ReposPanelSnapshotDto, session_id: &str) -> b
         })
 }
 
-fn filtered_repo_positions(repos: &[RepoGroupDto], filter: &str) -> Vec<usize> {
+fn filtered_repo_positions(repos: &[SessionRepo<'_>], filter: &str) -> Vec<usize> {
     let needle = filter.trim().to_lowercase();
     repos
         .iter()
         .enumerate()
-        .filter(|(_, repo)| {
+        .filter(|(_, entry)| {
             needle.is_empty()
-                || repo.label.to_lowercase().contains(&needle)
-                || repo.root.to_lowercase().contains(&needle)
+                || entry.repo.label.to_lowercase().contains(&needle)
+                || entry.repo.root.to_lowercase().contains(&needle)
+                || entry
+                    .host_label
+                    .is_some_and(|label| label.to_lowercase().contains(&needle))
         })
         .map(|(index, _)| index)
         .collect()
 }
 
 fn repo_position_in_filtered(
-    repos: &[RepoGroupDto],
+    repos: &[SessionRepo<'_>],
     filter: &str,
     project_id: &str,
 ) -> Option<usize> {
     filtered_repo_positions(repos, filter)
         .into_iter()
-        .position(|index| repos[index].project_id == project_id)
+        .position(|index| repos[index].repo.project_id == project_id)
 }
 
 fn worktree_matches(option: &RepoWorktreeOptionDto, kind: &str, worktree_id: Option<&str>) -> bool {
@@ -3350,6 +3635,63 @@ mod tests {
         }
     }
 
+    fn remote_repo_group(
+        project_id: &str,
+        label: &str,
+        host_id: &str,
+        sessions: Vec<PanelSessionRowDto>,
+    ) -> RepoGroupDto {
+        RepoGroupDto {
+            project_id: project_id.to_string(),
+            label: label.to_string(),
+            root: format!("/srv/{label}"),
+            root_workspace_id: Some(format!("ws-{project_id}")),
+            kind: RepoKindDto::Remote,
+            remote_host_id: Some(host_id.to_string()),
+            sessions,
+        }
+    }
+
+    fn remote_host_group(
+        host_id: &str,
+        label: &str,
+        status: &str,
+        status_detail: Option<&str>,
+        repos: Vec<RepoGroupDto>,
+    ) -> RemoteHostGroupDto {
+        RemoteHostGroupDto {
+            host_id: host_id.to_string(),
+            label: label.to_string(),
+            status: status.to_string(),
+            status_detail: status_detail.map(str::to_string),
+            repos,
+        }
+    }
+
+    fn remote_options_for(project_id: &str, label: &str) -> ReposNewSessionOptionsDto {
+        ReposNewSessionOptionsDto {
+            project_id: project_id.to_string(),
+            repo_label: label.to_string(),
+            root: format!("/srv/{label}"),
+            root_workspace_id: Some(format!("ws-{project_id}")),
+            worktrees: vec![RepoWorktreeOptionDto {
+                kind: "local".to_string(),
+                worktree_id: None,
+                workspace_id: Some(format!("ws-{project_id}")),
+                path: Some(format!("/srv/{label}")),
+                label: "Remote root".to_string(),
+                current_branch: None,
+            }],
+            branches: Vec::new(),
+            default_branch: None,
+            default_worktree_kind: "local".to_string(),
+            limitation: Some(
+                "Remote branches and managed worktrees require remote Git support (R006); sessions start at the remote root."
+                    .to_string(),
+            ),
+        }
+    }
+
     fn deliver_options(state: &mut ReposState, options: ReposNewSessionOptionsDto) {
         let project_id = options.project_id.clone();
         let generation = state
@@ -3359,7 +3701,8 @@ mod tests {
     }
 
     fn apply_listing(state: &mut ReposState, listing: ReposDirectoryListDto) {
-        let generation = state.begin_directory_request();
+        let host_id = listing.host_id.clone();
+        let generation = state.begin_directory_request(host_id.as_deref());
         assert!(state.apply_directory(generation, Some(listing), None));
     }
 
@@ -3684,14 +4027,17 @@ mod tests {
         assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
         assert_eq!(dialog.add_target_cursor, 1);
         assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
-        assert_eq!(dialog.mode, ReposMode::RemoteShell);
+        assert_eq!(dialog.mode, ReposMode::RemoteHosts);
         assert!(dialog.handle_key(key(KeyCode::Esc)).is_none());
         assert_eq!(dialog.mode, ReposMode::AddTarget);
         assert!(dialog.handle_key(key(KeyCode::Char('k'))).is_none());
         let message = dialog.handle_key(key(KeyCode::Enter));
         assert!(matches!(
             message,
-            Some(TuiMsg::ReposDirectoryRequest { path: None })
+            Some(TuiMsg::ReposDirectoryRequest {
+                host_id: None,
+                path: None
+            })
         ));
         assert_eq!(dialog.mode, ReposMode::DirectoryPicker);
         assert!(dialog.handle_key(key(KeyCode::Esc)).is_none());
@@ -3728,22 +4074,24 @@ mod tests {
         assert_eq!(dialog.directory.cursor, 0);
         assert!(matches!(
             dialog.handle_key(key(KeyCode::Enter)),
-            Some(TuiMsg::ReposDirectorySelect { path, label })
+            Some(TuiMsg::ReposDirectorySelect { host_id: None, path, label })
                 if path == "/home/me/proj" && label == "proj"
         ));
         assert!(matches!(
             dialog.handle_key(key(KeyCode::Char('l'))),
-            Some(TuiMsg::ReposDirectoryRequest { path: Some(path) }) if path == "/home/me/proj"
+            Some(TuiMsg::ReposDirectoryRequest { host_id: None, path: Some(path) })
+                if path == "/home/me/proj"
         ));
         assert!(matches!(
             dialog.handle_key(key(KeyCode::Char('h'))),
-            Some(TuiMsg::ReposDirectoryRequest { path: Some(path) }) if path == "/home"
+            Some(TuiMsg::ReposDirectoryRequest { host_id: None, path: Some(path) })
+                if path == "/home"
         ));
         assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
         assert_eq!(dialog.directory.cursor, 1);
         assert!(matches!(
             dialog.handle_key(key(KeyCode::Enter)),
-            Some(TuiMsg::ReposDirectorySelect { path, label })
+            Some(TuiMsg::ReposDirectorySelect { host_id: None, path, label })
                 if path == "/home/me" && label == "me"
         ));
         assert!(dialog.handle_key(key(KeyCode::Char('d'))).is_none());
@@ -3757,7 +4105,7 @@ mod tests {
         }
         assert!(matches!(
             dialog.handle_key(key(KeyCode::Enter)),
-            Some(TuiMsg::ReposDirectoryCreate { parent, name })
+            Some(TuiMsg::ReposDirectoryCreate { host_id: None, parent, name })
                 if parent == "/home/me" && name == "newdir"
         ));
         assert!(dialog.directory.mkdir_field.is_none());
@@ -3818,7 +4166,7 @@ mod tests {
                 truncated: false,
             },
         );
-        let generation = state.begin_directory_request();
+        let generation = state.begin_directory_request(None);
         assert!(state.apply_directory(generation, None, Some("permission denied".to_string())));
         dialog.adopt(&mut state);
         assert_eq!(
@@ -3833,7 +4181,371 @@ mod tests {
         assert!(text.contains("Error: permission denied"));
         assert!(matches!(
             dialog.handle_key(ctrl('r')),
-            Some(TuiMsg::ReposDirectoryRequest { path: Some(path) }) if path == "/home/me"
+            Some(TuiMsg::ReposDirectoryRequest { host_id: None, path: Some(path) })
+                if path == "/home/me"
+        ));
+    }
+
+    #[test]
+    fn remote_host_picker_lists_status_and_browses_host_folders() {
+        let mut state = state_with(snapshot(
+            Vec::new(),
+            Vec::new(),
+            vec![
+                remote_host_group(
+                    "rh_1",
+                    "Build box",
+                    "connected",
+                    None,
+                    vec![remote_repo_group("rp1", "beta", "rh_1", vec![])],
+                ),
+                remote_host_group("rh_2", "Backup", "error", Some("auth failed"), Vec::new()),
+            ],
+        ));
+        let mut dialog = dialog_for(&mut state);
+        assert!(dialog.handle_key(shift(KeyCode::Char('A'))).is_none());
+        assert_eq!(dialog.mode, ReposMode::AddTarget);
+        assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        assert_eq!(dialog.mode, ReposMode::RemoteHosts);
+        assert_eq!(dialog.title(), "Remote Hosts");
+        let text = render_text(&mut dialog, 80, 16);
+        assert!(text.contains("Choose a remote host"));
+        assert!(text.contains("Build box ● connected  (1)"));
+        assert!(text.contains("Backup ✕ error  (0) auth failed"));
+        assert!(text.contains("Add new host…"));
+        assert!(text.contains("opens the /ssh add form"));
+
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('a'))),
+            Some(TuiMsg::ReposAddRemoteHost)
+        ));
+        assert!(dialog.handle_key(shift(KeyCode::Char('G'))).is_none());
+        assert_eq!(dialog.remote_host_cursor, 2);
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::ReposAddRemoteHost)
+        ));
+        assert!(dialog.handle_key(key(KeyCode::Char('g'))).is_none());
+        assert_eq!(dialog.remote_host_cursor, 0);
+        assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
+        let opened = dialog.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            opened,
+            Some(TuiMsg::ReposDirectoryRequest { host_id: Some(host_id), path: None })
+                if host_id == "rh_2"
+        ));
+        assert_eq!(dialog.mode, ReposMode::DirectoryPicker);
+        assert_eq!(dialog.title(), "Choose Remote Directory");
+        assert_eq!(dialog.directory.host_id.as_deref(), Some("rh_2"));
+        assert!(dialog.handle_key(key(KeyCode::Esc)).is_none());
+        assert_eq!(dialog.mode, ReposMode::RemoteHosts);
+    }
+
+    #[test]
+    fn empty_remote_host_picker_points_at_add_host() {
+        let mut state = state_with(snapshot(Vec::new(), Vec::new(), Vec::new()));
+        let mut dialog = dialog_for(&mut state);
+        assert!(dialog.handle_key(shift(KeyCode::Char('A'))).is_none());
+        assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        let text = render_text(&mut dialog, 70, 12);
+        assert!(text.contains("No remote hosts yet — add one to browse its folders"));
+        assert!(text.contains("Add new host…"));
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::ReposAddRemoteHost)
+        ));
+        assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
+        assert_eq!(
+            dialog.remote_host_cursor, 0,
+            "the add-new row is the last row"
+        );
+    }
+
+    #[test]
+    fn remote_directory_picker_carries_host_and_returns_to_host_list() {
+        let mut state = state_with(snapshot(
+            Vec::new(),
+            Vec::new(),
+            vec![remote_host_group(
+                "rh_1",
+                "Build box",
+                "connected",
+                None,
+                Vec::new(),
+            )],
+        ));
+        let mut dialog = dialog_for(&mut state);
+        assert!(dialog.handle_key(shift(KeyCode::Char('A'))).is_none());
+        assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::ReposDirectoryRequest { host_id: Some(host_id), path: None })
+                if host_id == "rh_1"
+        ));
+        apply_listing(
+            &mut state,
+            ReposDirectoryListDto {
+                host_id: Some("rh_1".to_string()),
+                path: "/srv".to_string(),
+                parent: Some("/".to_string()),
+                entries: vec![
+                    codegg::protocol::dto::ReposDirectoryEntryDto {
+                        name: "proj".to_string(),
+                        path: "/srv/proj".to_string(),
+                        is_dir: true,
+                    },
+                    codegg::protocol::dto::ReposDirectoryEntryDto {
+                        name: "notes".to_string(),
+                        path: "/srv/notes".to_string(),
+                        is_dir: false,
+                    },
+                ],
+                truncated: false,
+            },
+        );
+        dialog.adopt(&mut state);
+        assert_eq!(dialog.directory.host_id.as_deref(), Some("rh_1"));
+        let text = render_text(&mut dialog, 80, 14);
+        assert!(text.contains("Host: Build box ●"));
+        assert!(text.contains("Path: /srv"));
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::ReposDirectorySelect { host_id: Some(host_id), path, label })
+                if host_id == "rh_1" && path == "/srv/proj" && label == "proj"
+        ));
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('l'))),
+            Some(TuiMsg::ReposDirectoryRequest { host_id: Some(host_id), path: Some(path) })
+                if host_id == "rh_1" && path == "/srv/proj"
+        ));
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('h'))),
+            Some(TuiMsg::ReposDirectoryRequest { host_id: Some(host_id), path: Some(path) })
+                if host_id == "rh_1" && path == "/"
+        ));
+        assert!(matches!(
+            dialog.handle_key(ctrl('r')),
+            Some(TuiMsg::ReposDirectoryRequest { host_id: Some(host_id), path: Some(path) })
+                if host_id == "rh_1" && path == "/srv"
+        ));
+        assert!(dialog.handle_key(key(KeyCode::Char('j'))).is_none());
+        assert_eq!(dialog.directory.cursor, 1);
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::ReposDirectorySelect { host_id: Some(host_id), path, label })
+                if host_id == "rh_1" && path == "/srv" && label == "srv"
+        ));
+        assert!(dialog.handle_key(key(KeyCode::Char('d'))).is_none());
+        assert_eq!(dialog.directory.mkdir_field.as_deref(), Some(""));
+        for character in "newdir".chars() {
+            assert!(dialog.handle_key(key(KeyCode::Char(character))).is_none());
+        }
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::ReposDirectoryCreate { host_id: Some(host_id), parent, name })
+                if host_id == "rh_1" && parent == "/srv" && name == "newdir"
+        ));
+        assert!(dialog.directory.mkdir_field.is_none());
+
+        let generation = state.begin_directory_request(Some("rh_1"));
+        assert!(state.apply_directory(
+            generation,
+            None,
+            Some("remote_host_disconnected".to_string())
+        ));
+        dialog.adopt(&mut state);
+        assert_eq!(
+            dialog
+                .directory_listing
+                .as_ref()
+                .map(|listing| listing.path.as_str()),
+            Some("/srv"),
+            "previous remote listing stays visible on a same-host error"
+        );
+        let error_text = render_text(&mut dialog, 80, 14);
+        assert!(error_text.contains("Host: Build box ●"));
+        assert!(error_text.contains("Error: remote_host_disconnected"));
+        assert!(matches!(
+            dialog.handle_key(ctrl('r')),
+            Some(TuiMsg::ReposDirectoryRequest { host_id: Some(host_id), path: Some(path) })
+                if host_id == "rh_1" && path == "/srv"
+        ));
+        assert!(dialog.handle_key(key(KeyCode::Esc)).is_none());
+        assert_eq!(dialog.mode, ReposMode::RemoteHosts);
+        assert_eq!(dialog.remote_host_cursor, 0);
+    }
+
+    #[test]
+    fn remote_repository_header_removes_and_opens_new_session() {
+        let mut state = state_with(snapshot(
+            vec![repo_group("p1", "alpha", vec![])],
+            Vec::new(),
+            vec![remote_host_group(
+                "rh_1",
+                "Build box",
+                "connected",
+                None,
+                vec![remote_repo_group(
+                    "rp1",
+                    "beta",
+                    "rh_1",
+                    vec![session_row(
+                        "rs1",
+                        "Remote session",
+                        "rp1",
+                        SessionActivityStateDto::Open,
+                        false,
+                    )],
+                )],
+            )],
+        ));
+        let mut dialog = dialog_for(&mut state);
+        dialog.select_key(&ReposRowKey::Session {
+            host_id: Some("rh_1".to_string()),
+            project_id: "rp1".to_string(),
+            session_id: "rs1".to_string(),
+        });
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            Some(TuiMsg::ReposActivateSession { session_id }) if session_id == "rs1"
+        ));
+        dialog.select_key(&ReposRowKey::Repo {
+            host_id: Some("rh_1".to_string()),
+            project_id: "rp1".to_string(),
+        });
+        let text = render_text(&mut dialog, 110, 24);
+        assert!(text.contains("beta"));
+        assert!(text.contains("Remote session"));
+        assert!(text.contains("Delete remove"));
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Delete)),
+            Some(TuiMsg::ReposRequestRemove { project_id, label })
+                if project_id == "rp1" && label == "beta"
+        ));
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('n'))),
+            Some(TuiMsg::ReposNewSessionOpen { project_id: Some(project_id) })
+                if project_id == "rp1"
+        ));
+        assert_eq!(dialog.mode, ReposMode::NewSession);
+        assert_eq!(
+            dialog
+                .new_session
+                .as_ref()
+                .and_then(|ns| ns.repo_project_id.clone()),
+            None,
+            "the repository is committed through the options response"
+        );
+    }
+
+    #[test]
+    fn remote_new_session_defaults_to_remote_root_and_shows_r006_limitation() {
+        let mut state = state_with(snapshot(
+            Vec::new(),
+            Vec::new(),
+            vec![remote_host_group(
+                "rh_1",
+                "Build box",
+                "connected",
+                None,
+                vec![remote_repo_group("rp1", "beta", "rh_1", vec![])],
+            )],
+        ));
+        state.set_config_defaults(ReposConfigDefaults {
+            new_session_worktree: Some("new".to_string()),
+            ..ReposConfigDefaults::default()
+        });
+        let mut dialog = dialog_for(&mut state);
+        dialog.select_key(&ReposRowKey::Repo {
+            host_id: Some("rh_1".to_string()),
+            project_id: "rp1".to_string(),
+        });
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('n'))),
+            Some(TuiMsg::ReposNewSessionOpen { project_id: Some(project_id) })
+                if project_id == "rp1"
+        ));
+        deliver_options(&mut state, remote_options_for("rp1", "beta"));
+        dialog.adopt(&mut state);
+        assert_eq!(
+            dialog.default_worktree_kind_for(&remote_options_for("rp1", "beta")),
+            "local",
+            "a configured new-worktree default must not select a missing remote option"
+        );
+        assert_eq!(
+            dialog.new_session.as_ref().map(|ns| ns.worktree_cursor),
+            Some(0)
+        );
+        assert!(matches!(
+            dialog.handle_key(key(KeyCode::Char('a'))),
+            Some(TuiMsg::ReposStartNewSession {
+                project_id,
+                worktree_kind,
+                worktree_id,
+                base_branch,
+                target_branch,
+            }) if project_id == "rp1"
+                && worktree_kind == "local"
+                && worktree_id.is_none()
+                && base_branch.is_none()
+                && target_branch.is_none()
+        ));
+
+        let repo_text = render_text(&mut dialog, 140, 24);
+        assert!(repo_text.contains("beta"));
+        assert!(repo_text.contains("· Build box"));
+        assert!(repo_text.contains(
+            "Remote branches and managed worktrees require remote Git support (R006); sessions start at the remote root."
+        ));
+
+        assert!(dialog.handle_key(key(KeyCode::Char('i'))).is_none());
+        for character in "build".chars() {
+            assert!(dialog.handle_key(key(KeyCode::Char(character))).is_none());
+        }
+        assert_eq!(
+            dialog.new_session_list_len(NewSessionStep::Repo),
+            1,
+            "the new-session filter matches the remote host label"
+        );
+        for _ in 0.."build".len() {
+            assert!(dialog.handle_key(key(KeyCode::Backspace)).is_none());
+        }
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        let ns = dialog.new_session.as_ref().expect("worktree step");
+        assert_eq!(ns.step, NewSessionStep::Worktree);
+        assert_eq!(ns.worktree_cursor, 0);
+        let worktree_text = render_text(&mut dialog, 140, 24);
+        assert!(worktree_text.contains("Remote root"));
+        assert!(worktree_text.contains("remote root"));
+        assert!(worktree_text.contains("Managed worktrees unavailable (R006)"));
+
+        assert!(dialog.handle_key(key(KeyCode::Enter)).is_none());
+        let ns = dialog.new_session.as_ref().expect("branch step");
+        assert_eq!(ns.step, NewSessionStep::Branch);
+        assert_eq!(ns.committed_kind.as_deref(), Some("local"));
+        let branch_text = render_text(&mut dialog, 140, 24);
+        assert!(branch_text.contains("Current branch: unavailable (R006)"));
+        assert!(branch_text.contains(
+            "Remote branches and managed worktrees require remote Git support (R006); sessions start at the remote root."
+        ));
+        let started = dialog.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            started,
+            Some(TuiMsg::ReposStartNewSession {
+                project_id,
+                worktree_kind,
+                worktree_id,
+                base_branch,
+                target_branch,
+            }) if project_id == "rp1"
+                && worktree_kind == "local"
+                && worktree_id.is_none()
+                && base_branch.is_none()
+                && target_branch.is_none()
         ));
     }
 

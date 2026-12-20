@@ -5628,10 +5628,17 @@ TUI for this surface: directory listing and creation go through
 `MAX_REPOS_DIRECTORY_PATH_BYTES = 4096` and
 `MAX_REPOS_DIRECTORY_NAME_BYTES = 255`.
 
-Rows are `Pinned` (slot label, bubble and title; empty state `No pinned`),
-remote host groups (reserved for RP003) and `Repositories` in snapshot order
-with expandable per-repo session rows. A repository label is the basename of
-its root (`daemon_repos.rs::repo_label_for_root`). Session rows show the
+Rows are `Pinned` (slot label, bubble and title; empty state `No pinned`) and
+`Repositories` in snapshot order: the daemon's local repos (`snapshot.repositories`)
+first, then each active remote host row (`▾ <label> <status glyph> (repo count)`
+with `status_detail`) and its remote repos nested with their sessions indented
+further. A repository label is the basename of its root
+(`daemon_repos.rs::repo_label_for_root`). Remote projects live only under their
+active host group (`repos_panel_snapshot`, `RepoGroupSlot`): a tombstoned host
+hides its repo groups and pinned rows while storage, projects and pins are
+preserved, so re-adding the same endpoint makes the original repos/sessions
+visible again without re-registration. `RemoteHostStatusChanged` and
+`RemoteHostRemoved` core events refresh an open repos panel. Session rows show the
 activity bubble and a single-line spinner toward the right border while a turn
 is active; `crates/codegg-tui/src/theme.rs::traffic_light` owns the fixed
 traffic-light policy independent of a theme's semantic slots (the default Cyber
@@ -5665,19 +5672,42 @@ matching visible pinned session and an empty slot is a no-op. Archived or
 deleted pinned sessions stay hidden and keep their pin row so relative order
 survives restore (`daemon_repos.rs::repos_panel_snapshot`).
 
-`Shift+A` offers `Local directory` / `Remote host`; the local path opens the
-daemon-backed directory picker at the daemon user's home (`~`) with `h`/`l`
-for parent/enter, `j`/`k`/`g`/`G`, Ctrl+d/u paging, Ctrl+r refresh, `d` for an
-inline `New folder:` field, Enter/`a` to select (Enter on a file selects the
-current directory), and Esc back. Selecting opens the shared Confirm box;
-re-adding a path restores the archived project and only sessions whose
+`Shift+A` offers `Local directory` / `Remote host` (`ReposMode::RemoteHosts`
+for the remote picker). The local path opens the daemon-backed directory picker
+at the daemon user's home (`~`) with `h`/`l` for parent/enter, `j`/`k`/`g`/`G`,
+Ctrl+d/u paging, Ctrl+r refresh, `d` for an inline `New folder:` field,
+Enter/`a` to select (Enter on a file selects the current directory), and Esc
+back. The remote host picker lists active hosts with shared traffic-light
+status glyphs, status label, detail and repo count plus an `Add new host…` row:
+`j`/`k`/`g`/`G` move, Enter/`l`/Right opens the remote directory picker for
+that host (`Host: <label> <glyph>  Path: …`), `a` (or Enter on the add-new row)
+starts the `/ssh` add-form hand-off, Esc returns to the add-target choice and
+`q`/`Q` close. The hand-off sets `ReposState::pending_remote_add` and opens the
+`/ssh` modal in Add mode; a successful add closes the SSH box and opens the
+remote directory picker for the new host with a fresh `ReposDirectoryList
+{ host_id: Some(..), path: None }` request (refresh with Ctrl+r if the host is
+not connected yet). Closing or cancelling the SSH box clears the pending
+hand-off; a failed add keeps it for retry. Directory requests, creates and
+selections carry `host_id: Option<String>`; `ReposState::directory_host_id`
+clears the previous listing on a target switch and rejects a mismatched-host
+listing with a typed error, and `ReposDirectoryCreated` completions whose host
+no longer matches are ignored. Esc in a remote directory picker returns to the
+host picker (local returns to the add-target choice).
+
+Selecting a local or remote directory opens the shared Confirm box
+(`Add Remote Repository` for remote hosts, naming the host and stating sessions
+start at the remote root). Confirmed local adds register a workspace then
+project; confirmed remote adds send `CoreRequest::WorkspaceRegisterRemote {
+host_id, root }` on the `Register` slot and finish through
+`ReposRegisterFinished` + refresh. Re-adding a local path or a remote
+directory restores the archived project and only sessions whose
 `archive_cause` is `project_removal`, while user-archived sessions stay
 archived (`crates/codegg-core/src/project_catalog.rs::restore_project_for_panel`).
-Local repository removal (Delete/Backspace on a repo row) confirms first and
-calls `ReposProjectRemove`, which archives the project and its active sessions
-with cause `project_removal` without deleting files, workspaces or worktrees
-(`project_catalog.rs::remove_project_for_panel`). Session delete is the
-existing soft delete; archive is the existing session archive.
+Repository removal (Delete/Backspace on a local or remote repo row) confirms
+first and calls `ReposProjectRemove`, which archives the project and its active
+sessions with cause `project_removal` without deleting files, workspaces or
+worktrees (`project_catalog.rs::remove_project_for_panel`). Session delete is
+the existing soft delete; archive is the existing session archive.
 
 The new-session box (`ReposMode::NewSession`) is three columns — repository,
 worktree, branch — driven by `ReposNewSessionOptions` and
@@ -5685,9 +5715,11 @@ worktree, branch — driven by `ReposNewSessionOptions` and
 (`h`/Esc steps back), `j`/`k` and Up/Down move, `g`/`G` edges, Ctrl+u/d page,
 `i` enters the NOR/INS filter for the active column, Enter chooses/advances
 and starts on the last step, and `a` starts with the current selections from
-any step. Worktree choices are `New worktree` plus existing managed worktrees
-or `Local root`; existing-worktree and local-root branch steps show the
-current branch read-only, while `New branch…` opens an inline base/target
+any step. The repository column merges local repos with every active remote
+host's repos (remote rows suffixed `  · <host label>`; the filter also matches
+the host label). Worktree choices are `New worktree` plus existing managed
+worktrees or `Local root`; existing-worktree and local-root branch steps show
+the current branch read-only, while `New branch…` opens an inline base/target
 field (`Base: <branch>  New branch:` with Enter start / Esc cancel). Defaults
 come from `ReposConfigDefaults::from_config` over `[repos]`:
 `new_session_worktree` (`new` default, `local` override — any other value
@@ -5697,6 +5729,16 @@ row/project, then last-worked, then configured default, then first
 alphabetical (`app/state/repos.rs::resolve_default_project_id`). From a pinned
 row `n` opens the default repository rather than binding to the pinned
 session's repo.
+
+For a remote repository the daemon returns only the remote root option
+(`worktrees = [local "Remote root"]`, empty branches, `default_branch` none,
+`default_worktree_kind = "local"`, plus an R006 `limitation`). The box always
+selects `local` for a remote repo even when `[repos].new_session_worktree =
+new`, renders `Remote root` / `remote root`, the notes `Managed worktrees
+unavailable (R006)` and `Current branch: unavailable (R006)`, and shows
+`options.limitation` in the status area; `a` on the repository step emits
+`worktree_kind = "local"`. The daemon refuses `new`/`existing` for a remote
+project with `remote_worktree_r006_dependency`.
 
 Docking: `DialogType::Repos` maps to `SidePanelId::Repos` in
 `dialog_map.rs` (`SidePanelId::Repos` is a full panel with hint
@@ -11017,3 +11059,5 @@ Checked 2026-12-20 for the `/ssh` hosts box and shared status colours:
 `crates/codegg-tui/src/commands/ssh.rs`;
 `rendered_host_glyphs_keep_traffic_light_colors_under_cyber_red_theme` and
 `remote_host_status_glyphs_use_traffic_light_policy_colors`.
+
+Checked 2026-12-20 for RP003 WP-B remote repositories: `src/core/daemon_repos.rs::{repos_panel_snapshot,RepoGroupSlot}`; `src/core/remote_hosts.rs::{panel_groups,handle_workspace_register_remote}`; `crates/codegg-tui/src/app/state/repos.rs::{ReposState::all_repositories,ReposState::begin_directory_request,ReposState::apply_directory,ReposState::directory_host_id,ReposState::pending_remote_add,ReposState::take_pending_remote_add}`; `crates/codegg-tui/src/app/state/dialog.rs::PendingReposAction::AddRemoteRepository`; `crates/codegg-tui/src/app/types.rs::{TuiMsg::ReposAddRemoteHost,TuiMsg::ReposDirectoryRequest,TuiMsg::ReposDirectoryCreate,TuiMsg::ReposDirectorySelect}`; `crates/codegg-tui/src/commands/repos.rs::{register_remote_repository,request_directory,create_directory,apply_directory_created,request_directory_selection,request_remote_add_confirmation,open_add_remote_host,open_remote_directory_picker}`; `crates/codegg-tui/src/commands/ssh.rs::apply_add_finished`; `crates/codegg-tui/src/app/mod.rs::{App::apply_core_event,App::close_dialog}`; `crates/codegg-tui/src/components/dialogs/repos.rs::{ReposMode::RemoteHosts,ReposDialog::open_remote_directory_picker,ReposDialog::handle_remote_hosts_key,ReposDialog::new_session_repos,ReposDialog::repo_is_remote,ReposDialog::default_worktree_kind_for,ReposDialog::new_session_start_shortcut,render_remote_hosts,repo_column_lines,worktree_column_lines,branch_column_lines}`; and tests `remote_host_picker_lists_status_and_browses_host_folders`, `empty_remote_host_picker_points_at_add_host`, `remote_directory_picker_carries_host_and_returns_to_host_list`, `remote_repository_header_removes_and_opens_new_session`, `remote_new_session_defaults_to_remote_root_and_shows_r006_limitation`, `remote_directory_and_registration_requests_carry_host_id`, `remote_directory_rejects_listing_for_another_host`, `repos_add_host_handoff_opens_ssh_add_and_cancels_with_the_dialog`, `remote_host_events_refresh_an_open_repos_panel`, `add_from_repos_picker_handoff_opens_remote_directory_picker`, and `same_remote_root_on_two_hosts_registers_two_workspaces_and_survives_host_delete`.

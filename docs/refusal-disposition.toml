@@ -148,6 +148,14 @@ disposition = "data-state"
 rule = "The core client was unavailable so the new-session request could not be sent; this reports daemon availability, not a missing-session prerequisite."
 
 [[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "request_remote_add_confirmation"
+subject = "session"
+messages = ["Add {label} on {host_label} as a remote repository? Sessions start at the remote root."]
+disposition = "data-state"
+rule = "The confirmation states that sessions for a remote repository start at the remote root; it does not refuse a sessionless action."
+
+[[site]]
 path = "crates/codegg-tui/src/commands/sessions.rs"
 symbol = "apply_new_session_created"
 subject = "session"

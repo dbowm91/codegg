@@ -167,6 +167,7 @@ pub(crate) fn apply_add_finished(
             .error("Could not add SSH host: daemon returned no host");
         return;
     };
+    let host_id = host.host_id.clone();
     let label = if host.display_name.trim().is_empty() {
         host.host.clone()
     } else {
@@ -176,6 +177,20 @@ pub(crate) fn apply_add_finished(
     app.messages_state
         .toasts
         .info(&format!("Added SSH host {label}"));
+    if app.repos_state.take_pending_remote_add() {
+        // The add form was opened from the repos panel's host picker: close
+        // the SSH box and continue into the remote directory picker for the
+        // new host. A disconnected host surfaces its typed error with ^r retry.
+        if app.focus_manager.active_dialog_type() == DialogType::Ssh {
+            let _ = app.close_dialog();
+        }
+        if crate::commands::repos::surface_open(app) {
+            crate::commands::repos::open_remote_directory_picker(app, &host_id);
+            crate::commands::repos::request_directory(app, Some(host_id), None);
+            crate::commands::repos::refresh(app);
+        }
+        return;
+    }
     refresh(app);
 }
 
@@ -771,5 +786,98 @@ mod tests {
             host_id: "rh_1".to_string(),
         }));
         assert!(app.ssh_state.hosts().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn add_from_repos_picker_handoff_opens_remote_directory_picker() {
+        let mut app = App::new_for_testing("/tmp/ssh-repos-handoff".to_string());
+        app.open_repos_picker();
+        crate::commands::repos::open_add_remote_host(&mut app);
+        assert!(app.repos_state.pending_remote_add());
+        assert_eq!(app.focus_manager.active_dialog_type(), DialogType::Ssh);
+        let (tx, mut rx) = mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        let client = Arc::new(SshClient::new(vec![reply(CoreResponse::RemoteHostAdded {
+            host: host("rh_9", "Build box", "disconnected"),
+        })]));
+        app.core_client = Some(client.clone());
+
+        add_host(&mut app, add_request());
+        let command = next_command(&mut rx).await;
+        let (request_id, added, error) = match command {
+            TuiCommand::SshAddFinished {
+                request_id,
+                host,
+                error,
+            } => (request_id, host, error),
+            _ => panic!("expected an add completion"),
+        };
+        assert!(error.is_none());
+        apply_add_finished(&mut app, request_id, added, error);
+        assert!(!app.repos_state.pending_remote_add());
+        assert_eq!(app.focus_manager.active_dialog_type(), DialogType::Repos);
+        assert_eq!(app.repos_state.directory_host_id(), Some("rh_9"));
+
+        let mut saw_directory = false;
+        let mut saw_snapshot = false;
+        for _ in 0..2 {
+            match next_command(&mut rx).await {
+                TuiCommand::ReposDirectoryLoaded { .. } => saw_directory = true,
+                TuiCommand::ReposSnapshotLoaded { .. } => saw_snapshot = true,
+                _ => panic!("unexpected completion after the add handoff"),
+            }
+        }
+        assert!(
+            saw_directory,
+            "the handoff requests the new host's home directory"
+        );
+        assert!(
+            saw_snapshot,
+            "the handoff refreshes the repos panel snapshot"
+        );
+        let requests = client.requests();
+        assert!(requests.iter().any(|request| matches!(
+            request,
+            CoreRequest::ReposDirectoryList {
+                host_id: Some(host_id),
+                path: None,
+            } if host_id == "rh_9"
+        )));
+        assert!(requests
+            .iter()
+            .any(|request| matches!(request, CoreRequest::ReposPanelQuery)));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn add_error_keeps_the_repos_handoff_pending_for_retry() {
+        let mut app = App::new_for_testing("/tmp/ssh-repos-handoff-error".to_string());
+        app.open_repos_picker();
+        crate::commands::repos::open_add_remote_host(&mut app);
+        assert!(app.repos_state.pending_remote_add());
+        let (tx, mut rx) = mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        let client = Arc::new(SshClient::new(vec![reply(CoreResponse::Error {
+            code: "remote_host_invalid".to_string(),
+            message: "host must not be empty".to_string(),
+        })]));
+        app.core_client = Some(client.clone());
+        add_host(&mut app, add_request());
+        let command = next_command(&mut rx).await;
+        let (request_id, added, error) = match command {
+            TuiCommand::SshAddFinished {
+                request_id,
+                host,
+                error,
+            } => (request_id, host, error),
+            _ => panic!("expected an add completion"),
+        };
+        assert!(added.is_none());
+        assert!(error.is_some());
+        apply_add_finished(&mut app, request_id, added, error);
+        assert!(
+            app.repos_state.pending_remote_add(),
+            "a failed add keeps the handoff for retry"
+        );
+        assert_eq!(app.focus_manager.active_dialog_type(), DialogType::Ssh);
     }
 }

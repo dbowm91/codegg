@@ -98,6 +98,12 @@ pub struct ReposState {
     directory_error: Option<String>,
     directory_revision: u64,
     directory_highlight_path: Option<String>,
+    /// Remote host whose directories the picker is browsing; `None` is the
+    /// daemon's local filesystem.
+    directory_host_id: Option<String>,
+    /// A remote-host add was launched from the repos panel and should open
+    /// the remote directory picker for the new host once it succeeds.
+    pending_remote_add: bool,
     flow_revision: u64,
     last_worked_project_id: Option<String>,
     pin_request: crate::app::state::AsyncUiRequestState,
@@ -130,6 +136,8 @@ impl Default for ReposState {
             directory_error: None,
             directory_revision: 0,
             directory_highlight_path: None,
+            directory_host_id: None,
+            pending_remote_add: false,
             flow_revision: 0,
             last_worked_project_id: None,
             pin_request: crate::app::state::AsyncUiRequestState::new(),
@@ -208,6 +216,8 @@ impl ReposState {
         self.directory_error = None;
         self.directory_revision = self.directory_revision.wrapping_add(1);
         self.directory_highlight_path = None;
+        self.directory_host_id = None;
+        self.pending_remote_add = false;
         self.flow_revision = self.flow_revision.wrapping_add(1);
         self.last_worked_project_id = None;
         self.pin_request = crate::app::state::AsyncUiRequestState::new();
@@ -231,6 +241,17 @@ impl ReposState {
             .filter(|value| !value.is_empty());
     }
 
+    /// Every visible repository: local groups first, then each active remote
+    /// host's groups in snapshot order.
+    pub fn all_repositories(&self) -> impl Iterator<Item = &RepoGroupDto> {
+        self.snapshot.repositories.iter().chain(
+            self.snapshot
+                .remote_hosts
+                .iter()
+                .flat_map(|host| host.repos.iter()),
+        )
+    }
+
     /// Resolve which repository the new-session box opens on.
     ///
     /// Order: the repository under the cursor (or current project), then the
@@ -248,7 +269,7 @@ impl ReposState {
             }
         }
         if let Some(selector) = self.config.default_repository() {
-            if let Some(repo) = self.snapshot.repositories.iter().find(|repo| {
+            if let Some(repo) = self.all_repositories().find(|repo| {
                 repo.project_id == selector
                     || repo.label.eq_ignore_ascii_case(selector)
                     || repo.root == selector
@@ -257,24 +278,37 @@ impl ReposState {
                 return Some(repo.project_id.clone());
             }
         }
-        self.snapshot
-            .repositories
-            .first()
+        self.all_repositories()
+            .next()
             .map(|repo| repo.project_id.clone())
     }
 
     pub fn has_repository(&self, project_id: &str) -> bool {
-        self.snapshot
-            .repositories
-            .iter()
+        self.all_repositories()
             .any(|repo| repo.project_id == project_id)
     }
 
     pub fn repository(&self, project_id: &str) -> Option<&RepoGroupDto> {
-        self.snapshot
-            .repositories
-            .iter()
+        self.all_repositories()
             .find(|repo| repo.project_id == project_id)
+    }
+
+    // ── Remote add hand-off with the /ssh box ───────────────────────────
+
+    pub fn pending_remote_add(&self) -> bool {
+        self.pending_remote_add
+    }
+
+    pub fn set_pending_remote_add(&mut self, pending: bool) {
+        self.pending_remote_add = pending;
+    }
+
+    pub fn take_pending_remote_add(&mut self) -> bool {
+        std::mem::take(&mut self.pending_remote_add)
+    }
+
+    pub fn clear_pending_remote_add(&mut self) {
+        self.pending_remote_add = false;
     }
 
     // ── Snapshot request fence ──────────────────────────────────────────
@@ -494,6 +528,10 @@ impl ReposState {
 
     // ── Directory listing fence ─────────────────────────────────────────
 
+    pub fn directory_host_id(&self) -> Option<&str> {
+        self.directory_host_id.as_deref()
+    }
+
     pub fn directory_listing(&self) -> Option<&ReposDirectoryListDto> {
         self.directory_listing.as_ref()
     }
@@ -518,7 +556,14 @@ impl ReposState {
         self.directory_highlight_path.take()
     }
 
-    pub fn begin_directory_request(&mut self) -> u64 {
+    pub fn begin_directory_request(&mut self, host_id: Option<&str>) -> u64 {
+        if self.directory_host_id.as_deref() != host_id {
+            // A target change starts from an empty view: the previous host's
+            // entries must never be selectable for the new target.
+            self.directory_host_id = host_id.map(str::to_string);
+            self.directory_listing = None;
+            self.directory_highlight_path = None;
+        }
         self.directory_generation = self.directory_generation.wrapping_add(1);
         self.directory_loading = true;
         self.directory_error = None;
@@ -546,9 +591,15 @@ impl ReposState {
         self.directory_loading = false;
         match listing {
             Some(listing) => {
-                self.directory_listing = Some(listing);
-                self.directory_error = None;
-                self.directory_highlight_path = None;
+                if listing.host_id.as_deref() != self.directory_host_id.as_deref() {
+                    self.directory_error = Some(
+                        "the daemon returned a directory listing for another host".to_string(),
+                    );
+                } else {
+                    self.directory_listing = Some(listing);
+                    self.directory_error = None;
+                    self.directory_highlight_path = None;
+                }
             }
             None => {
                 self.directory_error =
@@ -567,7 +618,9 @@ impl ReposState {
         entry: codegg::protocol::dto::ReposDirectoryEntryDto,
     ) {
         if let Some(listing) = self.directory_listing.as_mut() {
-            if listing.path == parent {
+            if listing.path == parent
+                && listing.host_id.as_deref() == self.directory_host_id.as_deref()
+            {
                 listing
                     .entries
                     .retain(|existing| existing.path != entry.path);
@@ -703,7 +756,8 @@ pub fn root_basename(path: &str) -> &str {
 mod tests {
     use super::*;
     use codegg::protocol::dto::{
-        PanelSessionRowDto, PinnedSessionRowDto, RepoKindDto, SessionActivityDto,
+        PanelSessionRowDto, PinnedSessionRowDto, RemoteHostGroupDto, RepoKindDto,
+        SessionActivityDto,
     };
 
     fn session(id: &str, title: &str, project: &str, active: bool) -> PanelSessionRowDto {
@@ -743,6 +797,33 @@ mod tests {
             pinned: Vec::new(),
             repositories: repos,
             remote_hosts: Vec::new(),
+        }
+    }
+
+    fn remote_repo(
+        project: &str,
+        label: &str,
+        host: &str,
+        sessions: Vec<PanelSessionRowDto>,
+    ) -> RepoGroupDto {
+        RepoGroupDto {
+            project_id: project.to_string(),
+            label: label.to_string(),
+            root: format!("/srv/{label}"),
+            root_workspace_id: Some(format!("ws-{project}")),
+            kind: RepoKindDto::Remote,
+            remote_host_id: Some(host.to_string()),
+            sessions,
+        }
+    }
+
+    fn remote_host(host_id: &str, label: &str, repos: Vec<RepoGroupDto>) -> RemoteHostGroupDto {
+        RemoteHostGroupDto {
+            host_id: host_id.to_string(),
+            label: label.to_string(),
+            status: "connected".to_string(),
+            status_detail: None,
+            repos,
         }
     }
 
@@ -816,8 +897,8 @@ mod tests {
     #[test]
     fn directory_requests_supersede_and_created_entries_are_folded_in() {
         let mut state = ReposState::new();
-        let first = state.begin_directory_request();
-        let second = state.begin_directory_request();
+        let first = state.begin_directory_request(None);
+        let second = state.begin_directory_request(None);
         assert!(!state.apply_directory(
             first,
             Some(ReposDirectoryListDto {
@@ -907,6 +988,153 @@ mod tests {
             session: session("s1", "One", "p1", true),
         });
         assert!(snapshot_has_active_turn(&snapshot));
+    }
+
+    #[test]
+    fn remote_repositories_resolve_and_match_config_defaults() {
+        let mut state = ReposState::new();
+        let mut snapshot = snapshot(1, vec![repo("p1", "alpha", vec![])]);
+        snapshot.remote_hosts = vec![remote_host(
+            "rh_1",
+            "Build box",
+            vec![remote_repo("p2", "beta", "rh_1", vec![])],
+        )];
+        assert!(state.adopt_snapshot(snapshot));
+        assert_eq!(state.all_repositories().count(), 2);
+        assert!(state.has_repository("p2"));
+        assert_eq!(
+            state.repository("p2").map(|repo| repo.kind),
+            Some(RepoKindDto::Remote)
+        );
+        assert_eq!(
+            state.resolve_default_project_id(None).as_deref(),
+            Some("p1"),
+            "local repositories lead the default order"
+        );
+        state.set_config_defaults(ReposConfigDefaults {
+            default_repository: Some("beta".into()),
+            ..ReposConfigDefaults::default()
+        });
+        assert_eq!(
+            state.resolve_default_project_id(Some("missing")).as_deref(),
+            Some("p2")
+        );
+        state.set_config_defaults(ReposConfigDefaults {
+            default_repository: Some("/srv/beta".into()),
+            ..ReposConfigDefaults::default()
+        });
+        assert_eq!(
+            state.resolve_default_project_id(Some("missing")).as_deref(),
+            Some("p2")
+        );
+
+        let mut remote_only = ReposState::new();
+        remote_only.adopt_snapshot(ReposPanelSnapshotDto {
+            generation: 1,
+            pinned: Vec::new(),
+            repositories: Vec::new(),
+            remote_hosts: vec![remote_host(
+                "rh_1",
+                "Build box",
+                vec![remote_repo("p2", "beta", "rh_1", vec![])],
+            )],
+        });
+        assert_eq!(
+            remote_only.resolve_default_project_id(None).as_deref(),
+            Some("p2"),
+            "a remote-only snapshot still selects a repository"
+        );
+    }
+
+    #[test]
+    fn directory_target_switches_clear_previous_listing_and_reject_wrong_host() {
+        let mut state = ReposState::new();
+        let local = state.begin_directory_request(None);
+        assert!(state.apply_directory(
+            local,
+            Some(ReposDirectoryListDto {
+                host_id: None,
+                path: "/home/me".into(),
+                parent: None,
+                entries: Vec::new(),
+                truncated: false,
+            }),
+            None
+        ));
+        assert_eq!(state.directory_host_id(), None);
+        assert_eq!(
+            state
+                .directory_listing()
+                .map(|listing| listing.path.as_str()),
+            Some("/home/me")
+        );
+
+        let remote = state.begin_directory_request(Some("rh_1"));
+        assert_eq!(state.directory_host_id(), Some("rh_1"));
+        assert!(
+            state.directory_listing().is_none(),
+            "switching hosts must not keep the previous target's entries"
+        );
+        assert!(state.apply_directory(
+            remote,
+            Some(ReposDirectoryListDto {
+                host_id: None,
+                path: "/home/me".into(),
+                parent: None,
+                entries: Vec::new(),
+                truncated: false,
+            }),
+            None
+        ));
+        assert_eq!(
+            state.directory_error(),
+            Some("the daemon returned a directory listing for another host")
+        );
+        assert!(state.directory_listing().is_none());
+
+        let retry = state.begin_directory_request(Some("rh_1"));
+        assert!(state.apply_directory(
+            retry,
+            Some(ReposDirectoryListDto {
+                host_id: Some("rh_1".into()),
+                path: "/srv".into(),
+                parent: None,
+                entries: Vec::new(),
+                truncated: false,
+            }),
+            None
+        ));
+        assert_eq!(state.directory_error(), None);
+        assert_eq!(
+            state
+                .directory_listing()
+                .and_then(|listing| listing.host_id.as_deref()),
+            Some("rh_1")
+        );
+        assert_eq!(
+            state
+                .directory_listing()
+                .map(|listing| listing.path.as_str()),
+            Some("/srv")
+        );
+    }
+
+    #[test]
+    fn pending_remote_add_handoff_is_one_shot_and_resets() {
+        let mut state = ReposState::new();
+        assert!(!state.pending_remote_add());
+        state.set_pending_remote_add(true);
+        assert!(state.pending_remote_add());
+        assert!(state.take_pending_remote_add());
+        assert!(!state.pending_remote_add());
+        assert!(!state.take_pending_remote_add());
+        state.set_pending_remote_add(true);
+        state.clear_pending_remote_add();
+        assert!(!state.pending_remote_add());
+        state.set_pending_remote_add(true);
+        state.reset();
+        assert!(!state.pending_remote_add());
+        assert_eq!(state.directory_host_id(), None);
     }
 
     #[test]

@@ -3812,6 +3812,7 @@ mod tests {
         assert_eq!(group.status, "connected");
         assert_eq!(group.status_detail, None);
         assert!(group.repos.is_empty());
+        assert!(snapshot.repositories.is_empty());
 
         let deleted = send_request(
             &daemon,
@@ -3827,6 +3828,7 @@ mod tests {
             .await
             .expect("repos panel snapshot after delete");
         assert!(snapshot.remote_hosts.is_empty());
+        assert!(snapshot.repositories.is_empty());
         assert!(snapshot.generation > 1);
         assert_eq!(connection.shutdowns(), 1);
         daemon.remote_hosts.shutdown().await;
@@ -4491,6 +4493,49 @@ mod tests {
             Some("/srv/project")
         );
 
+        let snapshot = daemon
+            .repos_panel_snapshot()
+            .await
+            .expect("repos panel snapshot with remote repositories");
+        assert!(
+            snapshot.repositories.is_empty(),
+            "remote projects must not appear in the local repository list"
+        );
+        assert_eq!(snapshot.remote_hosts.len(), 2);
+        for (host_id, label, workspace_id, project_id) in [
+            (
+                &first_host,
+                "First box",
+                &first_workspace.workspace_id,
+                &first_project.project_id,
+            ),
+            (
+                &second_host,
+                "Second box",
+                &second_workspace.workspace_id,
+                &second_project.project_id,
+            ),
+        ] {
+            let group = snapshot
+                .remote_hosts
+                .iter()
+                .find(|host| host.host_id == *host_id)
+                .expect("host group present");
+            assert_eq!(group.label, label);
+            assert_eq!(group.repos.len(), 1);
+            let repo = &group.repos[0];
+            assert_eq!(repo.project_id, *project_id);
+            assert_eq!(
+                repo.root_workspace_id.as_deref(),
+                Some(workspace_id.as_str())
+            );
+            assert_eq!(repo.kind, codegg_protocol::dto::RepoKindDto::Remote);
+            assert_eq!(repo.remote_host_id.as_deref(), Some(host_id.as_str()));
+            assert_eq!(repo.root, "/srv/project");
+            assert_eq!(repo.label, "project");
+            assert!(repo.sessions.is_empty());
+        }
+
         let deleted = send_request(
             &daemon,
             "req-delete-first-host",
@@ -4500,6 +4545,21 @@ mod tests {
         )
         .await;
         assert!(matches!(deleted, CoreResponse::RemoteHostDeleted { .. }));
+        let snapshot = daemon
+            .repos_panel_snapshot()
+            .await
+            .expect("repos panel snapshot after host delete");
+        assert!(
+            snapshot.repositories.is_empty(),
+            "tombstoning a host must not move its projects to the local list"
+        );
+        assert_eq!(snapshot.remote_hosts.len(), 1);
+        assert_eq!(snapshot.remote_hosts[0].host_id, second_host);
+        assert_eq!(snapshot.remote_hosts[0].repos.len(), 1);
+        assert_eq!(
+            snapshot.remote_hosts[0].repos[0].project_id,
+            second_project.project_id
+        );
         let catalog = codegg_core::project_catalog::ProjectCatalog::new(pool.clone());
         let still_bound = catalog
             .list_workspaces_for_project(
@@ -4545,6 +4605,22 @@ mod tests {
             daemon.remote_hosts.status(&first_host) == RemoteHostStatus::Connected
         })
         .await;
+        let snapshot = daemon
+            .repos_panel_snapshot()
+            .await
+            .expect("repos panel snapshot after host re-add");
+        assert_eq!(snapshot.remote_hosts.len(), 2);
+        let revived_group = snapshot
+            .remote_hosts
+            .iter()
+            .find(|host| host.host_id == first_host)
+            .expect("readded host group present");
+        assert_eq!(revived_group.repos.len(), 1);
+        assert_eq!(revived_group.repos[0].project_id, first_project.project_id);
+        assert_eq!(
+            revived_group.repos[0].root_workspace_id.as_deref(),
+            Some(first_workspace.workspace_id.as_str())
+        );
         let re_registered = send_request(
             &daemon,
             "req-reregister-first",

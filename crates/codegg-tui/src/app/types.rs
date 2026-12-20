@@ -970,17 +970,22 @@ pub enum TuiMsg {
         base_branch: Option<String>,
         target_branch: Option<String>,
     },
-    /// `/repos`: request one bounded directory listing (`None` = daemon home).
+    /// `/repos`: launch the remote-host add flow from the host picker.
+    ReposAddRemoteHost,
+    /// `/repos`: request one bounded directory listing (`None` = target home).
     ReposDirectoryRequest {
+        host_id: Option<String>,
         path: Option<String>,
     },
     /// `/repos`: create a directory under the current listing (`d`).
     ReposDirectoryCreate {
+        host_id: Option<String>,
         parent: String,
         name: String,
     },
     /// `/repos`: choose a directory from the picker and ask to add it.
     ReposDirectorySelect {
+        host_id: Option<String>,
         path: String,
         label: String,
     },

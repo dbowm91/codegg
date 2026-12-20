@@ -1835,6 +1835,15 @@ rule = "The pin request never reached the daemon; retain the cause in /toast his
 messages = ["\"Could not update pin: Core unavailable — check daemon status with /doctor\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/repos.rs"
+symbol = "register_remote_repository"
+constructor = "error"
+count = 1
+disposition = "alert"
+rule = "The remote add-repository request never reached the daemon; retain the cause in /toast history."
+messages = ["\"Could not add repository: Core unavailable — check daemon status with /doctor\","]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/research.rs"
 symbol = "report_research_failure"
 constructor = "error"
@@ -2381,7 +2390,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "The add-host request never reached the daemon; retain the cause so the operator knows the host was not saved."
-messages = ["\"Could not add SSH host: Core unavailable — check daemon status with /doctor\""]
+messages = ["\"Could not add SSH host: Core unavailable — check daemon status with /doctor\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/ssh.rs"
@@ -2435,7 +2444,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "The forced-connect request never reached the daemon; retain the cause so the operator knows no reconnect attempt was queued."
-messages = ["\"Could not connect SSH host: Core unavailable — check daemon status with /doctor\""]
+messages = ["\"Could not connect SSH host: Core unavailable — check daemon status with /doctor\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/ssh.rs"
@@ -2444,7 +2453,7 @@ constructor = "error"
 count = 1
 disposition = "alert"
 rule = "The delete-host request never reached the daemon; retain the cause so the operator knows the host was not removed."
-messages = ["\"Could not delete SSH host: Core unavailable — check daemon status with /doctor\""]
+messages = ["\"Could not delete SSH host: Core unavailable — check daemon status with /doctor\","]
 
 [[site]]
 path = "crates/codegg-tui/src/commands/subagent_steer.rs"

@@ -3764,12 +3764,13 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         }
         TuiCommand::ReposDirectoryCreated {
             request_id,
+            host_id,
             parent,
             entry,
             error,
         } => {
             super::super::commands::repos::apply_directory_created(
-                app, request_id, parent, entry, error,
+                app, request_id, host_id, parent, entry, error,
             );
         }
         TuiCommand::SshHostsLoaded {

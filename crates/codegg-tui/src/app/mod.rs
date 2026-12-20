@@ -3001,10 +3001,16 @@ impl App {
                     status_detail,
                     unauthenticated_fingerprints,
                 );
+                if crate::commands::repos::surface_open(self) {
+                    crate::commands::repos::refresh(self);
+                }
                 true
             }
             E::RemoteHostRemoved { host_id } => {
                 crate::commands::ssh::apply_removed(self, host_id);
+                if crate::commands::repos::surface_open(self) {
+                    crate::commands::repos::refresh(self);
+                }
                 true
             }
             _ => false,
@@ -7153,6 +7159,9 @@ impl App {
                     crate::components::component::DialogType::Ssh,
                     |live| live.clear_secret(),
                 );
+            // Cancelling the repos panel's add-host hand-off must not linger
+            // and hijack a later /ssh add.
+            self.repos_state.clear_pending_remote_add();
         }
 
         // Cancel background tasks and async request state scoped to
