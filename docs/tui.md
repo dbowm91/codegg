@@ -684,6 +684,13 @@ helper and rules); Insert mode adds `Home`/`End`/`PageUp`/`PageDown`.
 
 These stock behaviors remain deliberate divergences and are not implemented:
 
+- Shared-profile conventions: Helix `End`/`$`/`gl` park at the line content
+  boundary (stock Helix selects the last character; insertion at the boundary
+  appends at line end); Helix `Ctrl+a`/`Ctrl+x` increment the number token
+  under the cursor with VIM's rules (stock Helix increments the current
+  selection, so a one-character selection changes one digit); VIM indent
+  operators use the detected indent unit rather than `shiftwidth`; VIM `gq`
+  reflow is unbound.
 - Vimscript, plugins, Helix crates/plugins, VIM macros (`q`/`@`) and marks
   (`m`/`'`), and VIM's numbered/special registers beyond the named (`a`–`z`),
   unnamed, blackhole and read-only search registers.

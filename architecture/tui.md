@@ -8527,10 +8527,14 @@ falls back to the cursor line; delete-plus-indent doubled sequences such as
 and Insert adds `Home`/`End`/`PageUp`/`PageDown`. VIM's `.` repeats only the
 last insert, `R` is unbound in VIM (Helix `R` still replaces from the
 register), and macros, marks, numbered registers, the full ex language,
-window commands and Visual increment remain out of scope. Helix-only
-multi-selection and tree-sitter surfaces stay Helix-only. Stock divergences
-are recorded in `docs/tui.md` and the K003 parity receipt; do not silently bind
-one without updating this contract.
+window commands and Visual increment remain out of scope. Helix `End`/`$`/`gl`
+use the shared `LineEnd` content-boundary contract (stock Helix selects the
+last character), Helix `Ctrl+a`/`Ctrl+x` use the shared number-token rules
+rather than stock selection-text increment, `>`/`<` use the detected indent
+unit rather than Vim's `shiftwidth`, and VIM `gq` reflow is unbound.
+Helix-only multi-selection and tree-sitter surfaces stay Helix-only. Stock
+divergences are recorded in `docs/tui.md` and the K003 parity receipt; do not
+silently bind one without updating this contract.
 
 **Switching is immediate, global and persisted.** The profile switch is
 `commands/editor_vim.rs::switch_vim_profile`, which calls
