@@ -447,6 +447,10 @@ ADR-0089 is spent, and this worktree's next free number is **ADR-0091**, subject
 cross-branch check that ADR-0065's note records. Other branches were not exhaustively searched;
 if one has already allocated ADR-0090, renumber rather than merging two decisions into one file.
 
+## ADR-0107 human Git panel and editable split diff (proposed 2026-12-20)
+
+`ADR-0107-daemon-owned-human-git-panel-and-editable-split-diff.md` is **proposed** for workorder 7. It extends the daemon Git read model and adds typed human stage/commit/push and commit-message generation requests under an explicit human-attested `GitEnvPolicy` opt-in while leaving the model-facing Git refusals unchanged, adds the built-in `commit` agent and in-memory `DocumentScope::CommitMessage`, and defines the TUI Git panel and editable split diff viewer. Next free number after this allocation is ADR-0108, subject to the cross-branch check ADR-0065 records.
+
 ## ADR-0093 historical test reruns use source session authority (accepted 2026-12-14)
 
 `ADR-0093-historical-test-reruns-use-source-session-authority.md` was **accepted** by the repository owner (David Bowman) on 2026-12-14 in "Accept ADR-0093; proceed", choosing Option D: a historical Test rerun authorizes through a same-workspace session locator before manifest lookup, then honors a recorded source session as the effective validator/child identity after canonical binding checks; a no-origin run uses the locator, creating a `SessionOrigin::Action` locator through the separate `SessionCreate` permission when no same-workspace session is bound. On 2026-12-14 the owner answered the temporary Action-session residue question with "Retain and report it": an empty unlisted locator left after a denied rerun or ambiguous create is retained and reported, not deleted or automatically retried. Acceptance authorizes S006 only and does not add direct-project rerun authority, source-owner equality, or durable idempotency. ADR-0091 and ADR-0092 are allocated on the config-declared-languages line; this record follows them as ADR-0093.
