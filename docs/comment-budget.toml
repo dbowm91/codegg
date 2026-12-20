@@ -13,8 +13,8 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 145682
-max_comment_words = 1303628
+max_comment_lines = 145687
+max_comment_words = 1303683
 max_ratio = 0.121
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
@@ -652,7 +652,7 @@ max_ratio = 0.121
 "src/core/daemon_work_orders.rs" = { max_comment_lines = 75, max_ratio = 0.0599 }
 "src/core/daemon_workspace_dashboard.rs" = { max_comment_lines = 78, max_ratio = 0.1753 }
 "src/core/daemon_workspace_files.rs" = { max_comment_lines = 42, max_ratio = 0.0159 }
-"src/core/eggpool.rs" = { max_comment_lines = 727, max_ratio = 0.0972 }
+"src/core/eggpool.rs" = { max_comment_lines = 732, max_ratio = 0.0964 }
 "src/core/event_log.rs" = { max_comment_lines = 154, max_ratio = 0.1481 }
 "src/core/global_agent_authority.rs" = { max_comment_lines = 99, max_ratio = 1.1 }
 "src/core/instance.rs" = { max_comment_lines = 150, max_ratio = 0.2389 }

@@ -1727,13 +1727,14 @@ impl ProviderConnectionProvisioner {
         // A rotation/refresh installs a new revision, so the credential verdict is
         // re-derived from *this* probe rather than inherited: the previous
         // revision's verdict described a different credential.
-        sqlx::query("UPDATE provider_connection_health SET revision = ?, status = 'healthy', credential_status = ?, reason_code = NULL, duration_ms = ?, checked_at = ?, catalog_revision = ? WHERE connection_id = ?")
+        // Upsert: a config-materialized connection has no health row before its first probe.
+        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, reason_code, duration_ms, checked_at, catalog_revision) VALUES (?, ?, 'healthy', ?, NULL, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET revision = excluded.revision, status = excluded.status, credential_status = excluded.credential_status, reason_code = NULL, duration_ms = excluded.duration_ms, checked_at = excluded.checked_at, catalog_revision = excluded.catalog_revision")
+            .bind(connection_id.as_str())
             .bind(new_revision as i64)
             .bind(probe_result.credential.code())
             .bind(probe_result.duration_ms as i64)
             .bind(now_millis())
             .bind(&probe_result.catalog_revision)
-            .bind(connection_id.as_str())
             .execute(&mut *tx)
             .await
             .map_err(|_| RotationError::Storage)?;
@@ -2180,14 +2181,15 @@ impl ProviderConnectionProvisioner {
                 probe_result.credential,
                 CredentialVerification::NoCredentialRequired
             );
-        sqlx::query("UPDATE provider_connection_health SET revision = ?, status = 'healthy', credential_status = CASE WHEN ? THEN ? ELSE credential_status END, reason_code = NULL, duration_ms = ?, checked_at = ?, catalog_revision = ? WHERE connection_id = ?")
+        // Upsert: a config-materialized connection has no health row until a probe observes it.
+        sqlx::query("INSERT INTO provider_connection_health (connection_id, revision, status, credential_status, reason_code, duration_ms, checked_at, catalog_revision) VALUES (?, ?, 'healthy', ?, NULL, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET revision = excluded.revision, status = excluded.status, credential_status = CASE WHEN ? THEN excluded.credential_status ELSE credential_status END, reason_code = NULL, duration_ms = excluded.duration_ms, checked_at = excluded.checked_at, catalog_revision = excluded.catalog_revision")
+            .bind(connection_id.as_str())
             .bind(revision as i64)
-            .bind(i64::from(promotes_credential))
             .bind(probe_result.credential.code())
             .bind(probe_result.duration_ms as i64)
             .bind(now_millis())
             .bind(&probe_result.catalog_revision)
-            .bind(connection_id.as_str())
+            .bind(i64::from(promotes_credential))
             .execute(&mut *tx)
             .await
             .map_err(|_| RefreshError::Storage)?;
@@ -7211,6 +7213,126 @@ mod tests {
             rebuilt > 0,
             "refresh must rebuild a missing catalog even when the upstream digest is unchanged; revision {refreshed_to} holds no models"
         );
+    }
+
+    /// A config-materialized connection has no health row until a probe
+    /// observes it; refresh must record the observation so selection can read
+    /// the catalog revision instead of failing as stale.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refresh_records_health_for_a_config_materialized_connection() {
+        let _master = MasterKeyGuard::new("eggpool-materialized-health-master");
+        let directory = tempdir().expect("credential tempdir");
+        let credential_store = Arc::new(
+            codegg_providers::CredentialStore::at_path(directory.path().join("credentials.json"))
+                .expect("credential store"),
+        );
+        let pool = migrated_pool().await;
+        let store = codegg_core::provider_connections::ProviderConnectionStore::new(pool.clone());
+        let connection_id = ProviderConnectionId::parse("declared-eggpool").expect("connection id");
+        credential_store
+            .put(
+                "eggpool",
+                Some(connection_id.as_str()),
+                codegg_providers::CredentialKind::ApiKey,
+                "test-key",
+                None,
+                Vec::new(),
+            )
+            .expect("seed declared credential");
+        let (host, server) = fake_eggpool(Duration::ZERO);
+        let endpoint =
+            Endpoint::new(&format!("{host}/v1"), TlsPolicy::Disabled).expect("valid endpoint");
+        let binding = SecretBindingLocator::new(
+            SecretRef::parse(connection_id.as_str()).expect("secret ref"),
+            "eggpool",
+            connection_id.as_str(),
+        )
+        .expect("secret binding");
+        store
+            .materialize_declaration(
+                &connection_id,
+                NewProviderConnection {
+                    provider_kind: ProviderKind::Eggpool,
+                    display_name: "declared-eggpool".to_owned(),
+                    endpoint,
+                    tls_policy: TlsPolicy::Disabled,
+                    scope: ProviderScope::personal(
+                        PrincipalId::parse(codegg_core::team::LOCAL_OWNER_PRINCIPAL_ID)
+                            .expect("local owner id"),
+                    ),
+                    secret_binding: Some(binding),
+                },
+                ProviderConnectionState::Active,
+            )
+            .await
+            .expect("materialize config connection");
+        let health_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(connection_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .expect("count health rows");
+        assert_eq!(
+            health_rows, 0,
+            "materializing a declaration records no probe observation"
+        );
+
+        let provisioner =
+            EggpoolProvisioner::with_credential_store(pool.clone(), Some(credential_store));
+        let outcome = provisioner
+            .refresh_with_operation("refresh-declared", &connection_id, 1)
+            .await
+            .expect("refresh succeeds");
+        server.join().expect("refresh fake server joins");
+
+        let revision = outcome.revision.expect("refresh reports a revision");
+        let catalog_revision = outcome
+            .catalog_revision
+            .expect("refresh reports a catalog revision");
+        let (stored_revision, stored_catalog_revision, stored_credential_status): (
+            i64,
+            Option<String>,
+            String,
+        ) = sqlx::query_as(
+            "SELECT revision, catalog_revision, credential_status FROM provider_connection_health WHERE connection_id = ?",
+        )
+        .bind(connection_id.as_str())
+        .fetch_one(&pool)
+        .await
+        .expect("refresh records a health row for a config-materialized connection");
+        assert_eq!(stored_revision, revision as i64);
+        assert_eq!(
+            stored_catalog_revision.as_deref(),
+            Some(catalog_revision.as_str()),
+            "the health row carries the probe's catalog revision"
+        );
+        assert_eq!(
+            stored_credential_status,
+            CredentialVerification::Verified.code(),
+            "the first probe's credential verdict is recorded"
+        );
+        let selection_revision = codegg_core::session::selection_catalog::catalog_revision_for(
+            &store,
+            &connection_id,
+            revision,
+        )
+        .await
+        .expect("read catalog revision")
+        .expect("the selection service can read the refreshed catalog revision");
+        assert_eq!(
+            selection_revision, catalog_revision,
+            "the selection service sees the same catalog revision the dialog offers"
+        );
+        let models: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM provider_connection_models WHERE connection_id = ? AND revision = ?",
+        )
+        .bind(connection_id.as_str())
+        .bind(revision as i64)
+        .fetch_one(&pool)
+        .await
+        .expect("count models");
+        assert!(models > 0, "refresh installs the catalog at its revision");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
