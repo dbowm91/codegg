@@ -3707,6 +3707,124 @@ mod async_cmd_tests {
         }
     }
 
+    struct PolicyConfirmationClient {
+        requests: std::sync::Mutex<Vec<codegg::protocol::core::CoreRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl codegg::core::CoreClient for PolicyConfirmationClient {
+        async fn request(
+            &self,
+            request: codegg::protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+        ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+            let reply = match &request.payload {
+                codegg::protocol::core::CoreRequest::RuntimePolicySet { .. } => {
+                    codegg::protocol::core::CoreResponse::ApprovalPreference {
+                        preference: live_policy_preference(
+                            codegg::protocol::core::ApprovalModeDto::Yolo,
+                            codegg::protocol::core::SandboxProfileDto::WorkspaceWrite,
+                            2,
+                        ),
+                    }
+                }
+                _ => codegg::protocol::core::CoreResponse::Ack,
+            };
+            self.requests
+                .lock()
+                .expect("requests lock")
+                .push(request.payload);
+            Ok(reply)
+        }
+
+        fn subscribe(
+            &self,
+        ) -> tokio::sync::mpsc::Receiver<
+            codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+        > {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_selection_update_revision_reaches_the_next_yolo_request() {
+        use codegg::protocol::core::{ApprovalModeDto, CoreRequest, SandboxProfileDto};
+        let mut app = make_test_app();
+        let snapshot_request = app.policy_ui.request.begin();
+        crate::commands::policy::apply_snapshot_loaded(
+            &mut app,
+            snapshot_request,
+            crate::commands::policy::PolicySnapshotReason::StartupRestore,
+            Some(live_policy_preference(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                0,
+            )),
+            Some(live_policy_snapshot(
+                ApprovalModeDto::Interactive,
+                SandboxProfileDto::WorkspaceWrite,
+                0,
+            )),
+            None,
+        );
+        crate::runtime::command_dispatch::dispatch_tui_command(
+            &mut app,
+            crate::app::TuiCommand::SessionSelectionLoad {
+                session_id: "shell-test-session".to_string(),
+                focus_connection_id: None,
+                preference: Some(live_policy_preference(
+                    ApprovalModeDto::Interactive,
+                    SandboxProfileDto::WorkspaceWrite,
+                    1,
+                )),
+            },
+        )
+        .await;
+        assert_eq!(
+            app.policy_ui.cached.as_ref().and_then(|view| view.revision),
+            Some(1),
+            "a selection update must adopt the preference revision the daemon wrote"
+        );
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        app.tui_cmd_tx = Some(tx);
+        let client = std::sync::Arc::new(PolicyConfirmationClient {
+            requests: std::sync::Mutex::new(Vec::new()),
+        });
+        app.set_core_client(client.clone());
+        crate::commands::policy::request_policy_change(
+            &mut app,
+            Some(codegg_core::approval::ApprovalMode::Yolo),
+            None,
+        );
+        assert!(
+            app.dialog_state.pending_policy_confirm.is_some(),
+            "yolo alone still opens its confirmation dialog"
+        );
+        assert_eq!(app.ui_state.dialog, crate::app::Dialog::Confirm);
+
+        app.process_msg(crate::app::TuiMsg::ConfirmResult(Some(true)));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while client.requests.lock().expect("requests lock").is_empty()
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let requests = client.requests.lock().expect("requests lock");
+        assert!(
+            requests.iter().any(|request| matches!(
+                request,
+                CoreRequest::RuntimePolicySet {
+                    approval_mode: Some(mode),
+                    expected_revision: Some(1),
+                    ..
+                } if mode == "yolo"
+            )),
+            "confirming yolo must send RuntimePolicySet with the revision the selection update advertised: {requests:?}"
+        );
+    }
+
     #[test]
     fn reasoning_write_refreshes_policy_revision_for_the_next_approval_change() {
         use codegg::protocol::core::{ApprovalModeDto, ReasoningOverride, SandboxProfileDto};

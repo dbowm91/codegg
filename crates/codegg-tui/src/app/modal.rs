@@ -428,6 +428,7 @@ impl App {
         self.enqueue_tui_command(crate::app::TuiCommand::SessionSelectionLoad {
             session_id,
             focus_connection_id: None,
+            preference: None,
         });
         // The load answers per connection; a configured repo has none, so
         // the refresh carries the level.

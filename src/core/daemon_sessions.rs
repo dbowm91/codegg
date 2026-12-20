@@ -192,11 +192,12 @@ impl CoreDaemon {
                                         .await;
                                 }
                             }
+                            let mut preference = None;
                             if let Some(pool) = self.pool.clone() {
                                 let principal_id = authority.principal_id().as_str().to_owned();
                                 let preference_store =
                                     codegg_core::approval::RuntimePreferenceStore::new(pool);
-                                if let Err(error) = preference_store
+                                match preference_store
                                     .set_model_preference(
                                         &principal_id,
                                         Some(connection_id.as_str()),
@@ -205,11 +206,14 @@ impl CoreDaemon {
                                     )
                                     .await
                                 {
-                                    tracing::warn!(
-                                        error = %error,
-                                        session_id = %req.session_id,
-                                        "session selection persisted but last-used preference was not saved"
-                                    );
+                                    Ok(updated) => preference = Some(updated),
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            error = %error,
+                                            session_id = %req.session_id,
+                                            "session selection persisted but last-used preference was not saved"
+                                        );
+                                    }
                                 }
                             }
                             // The provider selection carries the
@@ -246,6 +250,9 @@ impl CoreDaemon {
                             Ok(CoreResponse::SessionSelectionUpdated {
                                 session_id: req.session_id,
                                 selection,
+                                preference: preference
+                                    .as_ref()
+                                    .map(crate::core::daemon_ops::approval_preference_to_dto),
                             })
                         }
                         other => Ok(CoreResponse::Error {

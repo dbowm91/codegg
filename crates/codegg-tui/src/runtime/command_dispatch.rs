@@ -1561,6 +1561,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         TuiCommand::SessionSelectionLoad {
                             session_id,
                             focus_connection_id,
+                            preference: None,
                         },
                     );
                 }
@@ -1569,7 +1570,11 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::SessionSelectionLoad {
             session_id,
             focus_connection_id,
+            preference,
         } => {
+            if let Some(preference) = preference {
+                app.adopt_runtime_preference_revision(preference.revision);
+            }
             crate::commands::session_selection::start_selection_refresh(
                 app,
                 session_id,
@@ -1625,6 +1630,7 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                         TuiCommand::SessionSelectionLoad {
                             session_id,
                             focus_connection_id: None,
+                            preference: None,
                         },
                     );
                 }

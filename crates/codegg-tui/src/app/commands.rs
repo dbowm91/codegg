@@ -569,6 +569,7 @@ pub enum TuiCommand {
     SessionSelectionLoad {
         session_id: String,
         focus_connection_id: Option<String>,
+        preference: Option<codegg::protocol::core::RuntimePreferenceDto>,
     },
     /// Persist an explicit model choice made in the `/model` dialog to
     /// the daemon's durable session selection.

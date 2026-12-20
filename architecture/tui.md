@@ -892,7 +892,10 @@ across the reasoning, policy and task-model caches through
 `App::adopt_runtime_preference_revision` (monotonic, so a late completion never
 moves a cache backwards). Without that, `/reasoning` followed by `/approval` —
 or the reverse — fails with `preference_conflict` before the daemon has any
-genuine concurrent writer.
+genuine concurrent writer. A session selection write bumps that row too:
+`SessionSelectionUpdated` returns the preference row the daemon wrote and the
+selection-load completion adopts its revision before refreshing the dialog, so
+committing a connection/model choice cannot leave the policy cache stale.
 
 Because the selection is daemon state, the turn carries **no** explicit
 override: `TurnSubmit.reasoning` is `None`, so the daemon's persisted
@@ -11061,3 +11064,11 @@ Checked 2026-12-20 for the `/ssh` hosts box and shared status colours:
 `remote_host_status_glyphs_use_traffic_light_policy_colors`.
 
 Checked 2026-12-20 for RP003 WP-B remote repositories: `src/core/daemon_repos.rs::{repos_panel_snapshot,RepoGroupSlot}`; `src/core/remote_hosts.rs::{panel_groups,handle_workspace_register_remote}`; `crates/codegg-tui/src/app/state/repos.rs::{ReposState::all_repositories,ReposState::begin_directory_request,ReposState::apply_directory,ReposState::directory_host_id,ReposState::pending_remote_add,ReposState::take_pending_remote_add}`; `crates/codegg-tui/src/app/state/dialog.rs::PendingReposAction::AddRemoteRepository`; `crates/codegg-tui/src/app/types.rs::{TuiMsg::ReposAddRemoteHost,TuiMsg::ReposDirectoryRequest,TuiMsg::ReposDirectoryCreate,TuiMsg::ReposDirectorySelect}`; `crates/codegg-tui/src/commands/repos.rs::{register_remote_repository,request_directory,create_directory,apply_directory_created,request_directory_selection,request_remote_add_confirmation,open_add_remote_host,open_remote_directory_picker}`; `crates/codegg-tui/src/commands/ssh.rs::apply_add_finished`; `crates/codegg-tui/src/app/mod.rs::{App::apply_core_event,App::close_dialog}`; `crates/codegg-tui/src/components/dialogs/repos.rs::{ReposMode::RemoteHosts,ReposDialog::open_remote_directory_picker,ReposDialog::handle_remote_hosts_key,ReposDialog::new_session_repos,ReposDialog::repo_is_remote,ReposDialog::default_worktree_kind_for,ReposDialog::new_session_start_shortcut,render_remote_hosts,repo_column_lines,worktree_column_lines,branch_column_lines}`; and tests `remote_host_picker_lists_status_and_browses_host_folders`, `empty_remote_host_picker_points_at_add_host`, `remote_directory_picker_carries_host_and_returns_to_host_list`, `remote_repository_header_removes_and_opens_new_session`, `remote_new_session_defaults_to_remote_root_and_shows_r006_limitation`, `remote_directory_and_registration_requests_carry_host_id`, `remote_directory_rejects_listing_for_another_host`, `repos_add_host_handoff_opens_ssh_add_and_cancels_with_the_dialog`, `remote_host_events_refresh_an_open_repos_panel`, `add_from_repos_picker_handoff_opens_remote_directory_picker`, and `same_remote_root_on_two_hosts_registers_two_workspaces_and_survives_host_delete`.
+
+Checked 2026-12-20 for selection-update preference revision adoption:
+`CoreResponse::SessionSelectionUpdated` in
+`crates/codegg-protocol/src/core.rs`, the `SessionSelectionUpdate` arm in
+`src/core/daemon_sessions.rs`, `TuiCommand::SessionSelectionLoad` and its
+dispatch in `crates/codegg-tui/src/runtime/command_dispatch.rs`, and the tests
+`a_successful_selection_update_reloads_the_connection_catalog` and
+`a_selection_update_revision_reaches_the_next_yolo_request`.

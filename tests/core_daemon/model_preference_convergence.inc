@@ -8,12 +8,15 @@
 
 use super::common;
 
+use codegg::core::daemon::CoreDaemon;
+use codegg::core::new_request;
 use codegg::core::session_selection::{
     apply_last_used_preference, apply_preference_error_code, canonical_runtime_model,
     durable_selected_runtime_model, has_explicit_selection, resolve_model_select_target,
     resolve_turn_provider, update_selection, ModelSelectResolveError, ModelSelectTarget,
     SelectionUpdateOutcome,
 };
+use codegg::protocol::core::{CoreRequest, CoreResponse};
 use codegg_core::approval::{PreferenceApplicationOutcome, RuntimePreferenceStore};
 use codegg_core::identity::{PrincipalId, ProviderConnectionId};
 use codegg_core::provider_connections::{
@@ -22,6 +25,7 @@ use codegg_core::provider_connections::{
 };
 use codegg_core::session::{CreateSession, SessionStore};
 use codegg_protocol::provider::SessionSelectionDto;
+use codegg_protocol::provider::UpdateSessionSelectionRequest;
 
 async fn migrated_pool() -> sqlx::SqlitePool {
     let pool = common::pool::isolated_pool().await;
@@ -728,4 +732,77 @@ async fn pre_m004_preference_rows_default_safely() {
             .await
             .unwrap();
     assert_eq!(outcome, PreferenceApplicationOutcome::NoPreference);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn selection_update_response_carries_the_preference_revision_it_bumped() {
+    let pool = migrated_pool().await;
+    let conn_store = ProviderConnectionStore::new(pool.clone());
+    let session_store = SessionStore::new(pool.clone());
+    let conn_id = seed_connection(&conn_store, ProviderKind::OpenAi, "OpenAI", "acct-a").await;
+    seed_models(&pool, &conn_id, &[("gpt-4o", "GPT-4o")], "cat-v1").await;
+    let session_id = seed_session(&session_store).await;
+    let daemon = CoreDaemon::new(Some(pool.clone()), None, None);
+
+    let response = daemon
+        .handle_request(new_request(
+            "selection-update-preference".to_string(),
+            CoreRequest::SessionSelectionUpdate {
+                request: Box::new(UpdateSessionSelectionRequest {
+                    session_id: session_id.clone(),
+                    connection_id: conn_id.as_str().to_string(),
+                    model_id: "gpt-4o".to_string(),
+                    expected_connection_revision: Some(1),
+                    expected_catalog_revision: Some("cat-v1".to_string()),
+                }),
+            },
+        ))
+        .await
+        .expect("daemon handles selection update");
+    let preference = match response {
+        CoreResponse::SessionSelectionUpdated {
+            preference: Some(preference),
+            ..
+        } => preference,
+        other => panic!("expected SessionSelectionUpdated with preference, got {other:?}"),
+    };
+    assert_eq!(preference.revision, 1);
+    assert_eq!(
+        preference.last_provider_connection_id.as_deref(),
+        Some(conn_id.as_str())
+    );
+    assert_eq!(preference.last_model_id.as_deref(), Some("gpt-4o"));
+
+    let response = daemon
+        .handle_request(new_request(
+            "policy-after-selection".to_string(),
+            CoreRequest::RuntimePolicySet {
+                approval_mode: Some("yolo".to_string()),
+                sandbox_profile: None,
+                expected_revision: Some(preference.revision),
+            },
+        ))
+        .await
+        .expect("daemon handles policy set");
+    match response {
+        CoreResponse::ApprovalPreference { preference } => {
+            assert_eq!(preference.revision, 2);
+            assert_eq!(
+                preference.approval_mode,
+                codegg_protocol::core::ApprovalModeDto::Yolo
+            );
+        }
+        other => panic!("expected ApprovalPreference, got {other:?}"),
+    }
+    let row = RuntimePreferenceStore::new(pool)
+        .get("local-owner")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.revision, 2);
+    assert_eq!(
+        row.last_model_id.as_deref(),
+        Some("gpt-4o"),
+        "the policy write must not drop the selection's last-used model preference"
+    );
 }

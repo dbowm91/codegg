@@ -387,10 +387,11 @@ pub(crate) fn start_selection_update(
                 // landed and the picker stopped being able to address either
                 // connection. The write's receipt is the write; what the
                 // dialog must show next is the authoritative load.
-                Ok(CoreResponse::SessionSelectionUpdated { .. }) => {
+                Ok(CoreResponse::SessionSelectionUpdated { preference, .. }) => {
                     Some(TuiCommand::SessionSelectionLoad {
                         session_id,
                         focus_connection_id: None,
+                        preference,
                     })
                 }
                 Ok(CoreResponse::Error { code, message }) => {
@@ -713,6 +714,22 @@ mod tests {
         assert_eq!(models[0].catalog_revision, "0");
     }
 
+    fn updated_preference(revision: u64) -> codegg_protocol::core::RuntimePreferenceDto {
+        codegg_protocol::core::RuntimePreferenceDto {
+            principal_id: "local-owner".to_string(),
+            approval_mode: codegg_protocol::core::ApprovalModeDto::Interactive,
+            sandbox_profile: codegg_protocol::core::SandboxProfileDto::WorkspaceWrite,
+            network_intent: codegg_protocol::core::NetworkIntentDto::LegacyUnrestricted,
+            revision,
+            updated_at_ms: 1,
+            last_provider_connection_id: Some("conn-1".to_string()),
+            last_model_id: Some("model-1".to_string()),
+            last_task_provider_connection_id: None,
+            last_task_model_id: None,
+            reasoning_selection: None,
+        }
+    }
+
     /// Answers a selection write and nothing else, so the completion the task
     /// posts is the only thing a test can observe.
     struct UpdateDaemon;
@@ -728,6 +745,7 @@ mod tests {
                     Ok(CoreResponse::SessionSelectionUpdated {
                         session_id: request.session_id,
                         selection: codegg_protocol::provider::SessionSelectionDto::Unselected {},
+                        preference: Some(updated_preference(9)),
                     })
                 }
                 other => panic!("unexpected request: {other:?}"),
@@ -773,11 +791,17 @@ mod tests {
             TuiCommand::SessionSelectionLoad {
                 session_id,
                 focus_connection_id,
+                preference,
             } => {
                 assert_eq!(session_id, "sess-1", "the reload names the written session");
                 assert_eq!(
                     focus_connection_id, None,
                     "the reload derives its own focus from the durable selection"
+                );
+                assert_eq!(
+                    preference.as_ref().map(|row| row.revision),
+                    Some(9),
+                    "the reload carries the preference row the write returned so its revision is adopted"
                 );
             }
             other => panic!(

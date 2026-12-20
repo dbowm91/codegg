@@ -1791,6 +1791,8 @@ pub enum CoreResponse {
     SessionSelectionUpdated {
         session_id: String,
         selection: SessionSelectionDto,
+        #[serde(default)]
+        preference: Option<RuntimePreferenceDto>,
     },
     Json {
         data: serde_json::Value,

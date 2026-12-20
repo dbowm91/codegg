@@ -357,8 +357,10 @@ interruption, and never treats raw compatibility events as projection state.
 `ToolProgramRecoveryDebugInspectReport`
 
 **Lifecycle Responses**: `SessionLifecycle`, `SessionSelection`,
-`SessionSelectionUpdated`, `AssetRefresh`, `AssetRefreshStatus`,
-`AssetRefreshCapabilities`, `JobRecoveryReport`
+`SessionSelectionUpdated` (carries the additive `preference:
+Option<RuntimePreferenceDto>` row the update wrote when it remembered the
+last-used identity; older daemons omit it), `AssetRefresh`,
+`AssetRefreshStatus`, `AssetRefreshCapabilities`, `JobRecoveryReport`
 
 **Reasoning Responses**: `ReasoningPreference` carries the caller's
 principal-scoped extended-thinking selection (M002); `ReasoningCapabilities`
@@ -920,3 +922,10 @@ against `crates/codegg-protocol/src/core.rs::{CoreRequest::ReposPanelQuery,CoreR
 `crates/codegg-protocol/src/dto.rs::{ReposPanelSnapshotDto,RepoGroupDto,ReposDirectoryEntryDto,ReposDirectoryListDto,ReposNewSessionOptionsDto,SessionActivityDto,REPOS_PIN_LABELS}`,
 `src/core/daemon_repos.rs::handle_repos_request`, and the variant totals in
 `architecture/overview.md` (CoreRequest 313, CoreResponse 209).
+
+Verified 2026-12-20 the additive `preference` field on
+`CoreResponse::SessionSelectionUpdated` against
+`crates/codegg-protocol/src/core.rs::CoreResponse::SessionSelectionUpdated`,
+the `SessionSelectionUpdate` arm in `src/core/daemon_sessions.rs` (it returns
+the successful `set_model_preference` row), and the regression test
+`selection_update_response_carries_the_preference_revision_it_bumped`.

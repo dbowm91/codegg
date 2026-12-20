@@ -10078,6 +10078,7 @@ impl App {
                 TuiCommand::SessionSelectionLoad {
                     session_id: sess_id.clone(),
                     focus_connection_id: None,
+                    preference: None,
                 },
             );
             // Adopt a model chosen *before* this session existed.
