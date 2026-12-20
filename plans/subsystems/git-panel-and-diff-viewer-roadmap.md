@@ -184,11 +184,13 @@ All four milestones closed with evidence; panel and diff driven live through tui
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| GP001 | active | `plans/implementation/git-panel-and-diff-viewer/001-daemon-git-panel-model-and-commit-agent.md` | — | — |
-| GP002 | ready | `plans/implementation/git-panel-and-diff-viewer/002-tui-git-panel-and-commit-editor.md` | — | GP001 |
-| GP003 | ready | `plans/implementation/git-panel-and-diff-viewer/003-editable-split-diff-viewer.md` | — | GP001, GP002 |
+| GP001 | closed 2026-12-20 | `plans/implementation/git-panel-and-diff-viewer/001-daemon-git-panel-model-and-commit-agent.md` | `plans/closure/git-panel-and-diff-viewer/001-status.md` | — |
+| GP002 | active | `plans/implementation/git-panel-and-diff-viewer/002-tui-git-panel-and-commit-editor.md` | — | — |
+| GP003 | ready | `plans/implementation/git-panel-and-diff-viewer/003-editable-split-diff-viewer.md` | — | GP002 |
 | GP004 | ready | `plans/implementation/git-panel-and-diff-viewer/004-git-command-panels-wiring-and-receipt.md` | — | GP002, GP003 |
 
 ## Source verification
 
 **2026-12-20** — roadmap drafted against repository baseline `efdf10bdf` after inspecting the protocol, daemon, Git policy, editor/document, panel/dialog, command catalog, and diff modules named in ADR-0107.
+
+**2026-12-20** — GP001 closed at implementation commit `1035dc484` with closure `plans/closure/git-panel-and-diff-viewer/001-status.md`: Changes/History reads and diff sources, human-attested stage/commit/push, built-in `commit` agent and one-shot generation, and `DocumentScope::CommitMessage`; focused tests and `scripts/verify.sh quick` 151 passed / 0 failed; GP002 promoted active.

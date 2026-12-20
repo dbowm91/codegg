@@ -1,6 +1,6 @@
 # Git Panel and Diff Viewer Milestone GP002 — TUI Git Panel and Commit-Message Editor
 
-Status: ready for handoff
+Status: active — GP001 closed 2026-12-20 (`plans/closure/git-panel-and-diff-viewer/001-status.md`)
 
 Repository baseline: `efdf10bdf` on `feat/auto-20261217-8ab62ae2` (2026-12-20)
 
