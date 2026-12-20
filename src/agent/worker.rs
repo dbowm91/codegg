@@ -123,6 +123,11 @@ pub struct SubAgentRequest {
     pub max_wall_clock_secs: Option<u64>,
     pub parent_model: Option<String>,
     pub workspace_root: Option<PathBuf>,
+    /// Remote execution binding when this child descends from a remote
+    /// workspace turn. A remote child carries no local workspace root and
+    /// builds a remote proxy tool registry; it never falls back to local.
+    pub remote_execution:
+        Option<std::sync::Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
     /// Relative directory captured from the parent turn. It is resolved
     /// beneath this child's workspace root, including an isolated checkout.
     pub default_working_directory: Option<PathBuf>,
@@ -1860,6 +1865,12 @@ async fn execute_agent_task(
         .find(|a| a.name == *agent_name)
         .ok_or_else(|| format!("Agent '{}' not found", agent_name))?;
 
+    let remote_execution = request.remote_execution.clone();
+    let is_remote = remote_execution.is_some();
+    if is_remote && request.workspace_root.is_some() {
+        return Err("remote subagent request must not carry a local workspace root".into());
+    }
+
     // Resolved before the pool is handed to the child's loop.
     let transcript_store = delegated_transcript_store(pool.as_ref(), request.run_id.as_ref());
     let attempt_store = delegated_attempt_store(pool.as_ref());
@@ -1894,6 +1905,18 @@ async fn execute_agent_task(
         profile.resolved_model,
     );
 
+    if is_remote
+        && matches!(
+            profile.runtime_kind,
+            crate::agent::AgentRuntimeKind::Research
+                | crate::agent::AgentRuntimeKind::SecurityReview
+        )
+    {
+        return Err(
+            "specialized agents require a local workspace and cannot run on a remote host".into(),
+        );
+    }
+
     let specialized_prepared = if matches!(
         profile.runtime_kind,
         crate::agent::AgentRuntimeKind::Research | crate::agent::AgentRuntimeKind::SecurityReview
@@ -1907,6 +1930,7 @@ async fn execute_agent_task(
             process_admission: request.process_admission.clone(),
             writer_fence: request.writer_fence.clone(),
             execution_audit: request.execution_audit.clone(),
+            remote_execution: remote_execution.clone(),
         };
         let preparation = crate::agent::specialized_runtime::prepare_delegated(
             profile.runtime_kind.clone(),
@@ -2073,20 +2097,32 @@ async fn execute_agent_task(
             bundle,
         )
     });
-    let m004_lsp_scope =
-        if security_bundle.is_some() && effective_child.requires_filesystem_containment() {
-            request.workspace_root.clone().and_then(|root| {
-                crate::agent::turn_runtime::create_m004_lsp_service_scope(
-                    effective_child,
-                    codegg_core::approval::NetworkIntent::default(),
-                    root,
-                    config.lsp.clone().unwrap_or_default(),
-                    None,
-                )
-            })
-        } else {
-            None
-        };
+    let m004_lsp_scope = if !is_remote
+        && security_bundle.is_some()
+        && effective_child.requires_filesystem_containment()
+    {
+        request.workspace_root.clone().and_then(|root| {
+            crate::agent::turn_runtime::create_m004_lsp_service_scope(
+                effective_child,
+                codegg_core::approval::NetworkIntent::default(),
+                root,
+                config.lsp.clone().unwrap_or_default(),
+                None,
+            )
+        })
+    } else {
+        None
+    };
+    let remote_template_root = if is_remote {
+        let root = crate::scratch::session_scratch_dir(usage_session_id)
+            .map_err(|error| format!("failed to prepare remote subagent scratch: {error}"))?
+            .join("remote-subagent-template");
+        std::fs::create_dir_all(&root)
+            .map_err(|error| format!("failed to create remote subagent scratch: {error}"))?;
+        Some(root)
+    } else {
+        None
+    };
     // Receive or refuse: the service a turn hands its tools is the daemon's, or
     // a containment-scoped one this turn owns. Building one here would start
     // language servers from a child turn with no admission, no live-process
@@ -2095,23 +2131,39 @@ async fn execute_agent_task(
     // answers `Some` only under filesystem containment, so an unconstrained
     // profile gets `None` here and the LSP tools report themselves unavailable
     // instead of running unadmitted.
-    let lsp_service = m004_lsp_scope.as_ref().map(|scope| scope.service());
+    let lsp_service = if is_remote {
+        None
+    } else {
+        m004_lsp_scope.as_ref().map(|scope| scope.service())
+    };
 
     let mut tool_registry = ToolRegistry::with_options(crate::tool::ToolRegistryOptions {
-        workspace_root: request.workspace_root.clone(),
-        working_directory: request.workspace_root.as_ref().and_then(|root| {
-            request
-                .default_working_directory
-                .as_ref()
-                .map(|relative| root.join(relative))
-        }),
+        workspace_root: if is_remote {
+            remote_template_root.clone()
+        } else {
+            request.workspace_root.clone()
+        },
+        working_directory: if is_remote {
+            None
+        } else {
+            request.workspace_root.as_ref().and_then(|root| {
+                request
+                    .default_working_directory
+                    .as_ref()
+                    .map(|relative| root.join(relative))
+            })
+        },
         tool_advisor: config.tool_advisor.clone(),
         decision_engine: config.decision_engine.clone(),
         command_intent: config.command_intent.clone(),
-        child_git_policy: request
-            .workspace_root
-            .as_ref()
-            .map(|_| crate::tool::git::ChildGitPolicy::LocalCommitOnly),
+        child_git_policy: if is_remote {
+            None
+        } else {
+            request
+                .workspace_root
+                .as_ref()
+                .map(|_| crate::tool::git::ChildGitPolicy::LocalCommitOnly)
+        },
         // Read-only git is a grant to *inspect*, and only to the agent that
         // asked for it. The tool re-checks per invocation, because `git` is one
         // tool covering both `branch` and `branch -d`.
@@ -2124,7 +2176,11 @@ async fn execute_agent_task(
         // A nested subagent inherits the parent's
         // process admission policy. The child can never be handed a wider
         // profile than the execution that delegated to it.
-        process_admission: request.process_admission.clone(),
+        process_admission: if is_remote {
+            None
+        } else {
+            request.process_admission.clone()
+        },
         ..Default::default()
     });
     // Subagents must NEVER have access to in-flight planning tools
@@ -2156,6 +2212,11 @@ async fn execute_agent_task(
                 .cloned()
                 .collect::<Vec<_>>(),
         );
+    }
+    if let Some(binding) = remote_execution.as_ref() {
+        tool_registry = binding.remote_registry(tool_registry).map_err(|error| {
+            format!("remote subagent tool registry could not be constructed: {error}")
+        })?;
     }
 
     // Nested delegation is opt-in at the resolved agent definition. The
@@ -2211,7 +2272,12 @@ async fn execute_agent_task(
         .with_spawnable_agents(subagent_pool.spawnable_agent_names())
         .with_depth(request.depth)
         .with_parent_model(Some(profile.resolved_model.clone()))
-        .with_workspace_root(request.workspace_root.clone())
+        .with_workspace_root(if is_remote {
+            None
+        } else {
+            request.workspace_root.clone()
+        })
+        .with_remote_execution(remote_execution.clone())
         .with_workspace_locks(request.workspace_locks.clone())
         .with_parent_allowed_paths(request.allowed_paths.clone());
         if let Some(run_id) = request.run_id.clone() {
@@ -2244,15 +2310,19 @@ async fn execute_agent_task(
         } else {
             task_tool = task_tool.with_max_depth(subagent_pool.max_depth as u32);
         }
-        let task_tool = match (
-            durable_submission,
-            durable_agent_runs,
-            request.workspace_root.clone(),
-        ) {
-            (Some(submission), Some(agent_runs), Some(root)) => task_tool
-                .with_submission(submission, root)
-                .with_agent_run_store(agent_runs),
-            _ => task_tool,
+        let task_tool = if is_remote {
+            task_tool
+        } else {
+            match (
+                durable_submission,
+                durable_agent_runs,
+                request.workspace_root.clone(),
+            ) {
+                (Some(submission), Some(agent_runs), Some(root)) => task_tool
+                    .with_submission(submission, root)
+                    .with_agent_run_store(agent_runs),
+                _ => task_tool,
+            }
         };
         let task_tool = match durable_run_control {
             Some(control) => task_tool.with_run_control_opt(Some(control)),
@@ -2364,10 +2434,14 @@ async fn execute_agent_task(
         }
     }
     let subagent_session_id_for_context = subagent_session_id.clone();
-    let workspace_root = request
-        .workspace_root
-        .clone()
-        .ok_or_else(|| "subagent execution requires an explicit workspace root".to_string())?;
+    let workspace_root = if is_remote {
+        std::path::PathBuf::new()
+    } else {
+        request
+            .workspace_root
+            .clone()
+            .ok_or_else(|| "subagent execution requires an explicit workspace root".to_string())?
+    };
     // A delegated run executes inside the managed checkout the
     // scheduler leased for it, so that checkout is the scope its native
     // writers are contained to.
@@ -2384,7 +2458,9 @@ async fn execute_agent_task(
     // into the shared checkout while a group sibling holds the permit. A
     // run that holds a managed checkout must therefore receive a real fence
     // or be REFUSED — never silently downgraded.
-    let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> =
+    let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> = if is_remote {
+        None
+    } else {
         match request.writer_fence.clone() {
             Some(fence) => Some(fence),
             None => {
@@ -2400,7 +2476,8 @@ async fn execute_agent_task(
                     crate::tool::writer_fence::WorkspaceWriterFence::new(workspace_root.clone()),
                 ))
             }
-        };
+        }
+    };
     let mut agent_loop = AgentLoop::new(
         agents.iter().cloned().collect(),
         provider,
@@ -2414,7 +2491,11 @@ async fn execute_agent_task(
         subagent_session_id,
         writer_fence,
         // The inherited process admission policy.
-        request.process_admission.clone(),
+        if is_remote {
+            None
+        } else {
+            request.process_admission.clone()
+        },
     );
     agent_loop.set_usage_session_id(usage_session_id);
     // The child's writes run on behalf of the actor
@@ -2510,12 +2591,20 @@ async fn execute_agent_task(
     // scheduler bound this job to, and install the policy for the root the
     // executor bound this run to. When that root is the workspace's
     // canonical root this is the same policy the parent turn holds.
-    if let Some(workspace_id) = request.workspace_id.clone() {
+    if let Some(workspace_id) = request.workspace_id.clone().or_else(|| {
+        remote_execution
+            .as_ref()
+            .map(|binding| binding.workspace_id.clone())
+    }) {
         agent_loop.set_workspace_id(workspace_id);
     }
-    agent_loop.set_workspace_path_policy(
-        codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root.clone()),
-    );
+    if let Some(binding) = remote_execution.as_ref() {
+        agent_loop.set_workspace_path_policy(binding.workspace_path_policy());
+    } else {
+        agent_loop.set_workspace_path_policy(
+            codegg_core::workspace_services::WorkspacePathPolicy::for_root(workspace_root.clone()),
+        );
+    }
     // Narrowed sandbox ceiling; inherited approval mode (never broader) and no human approval channel.
     agent_loop.set_approval_mode(effective_child_approval_mode);
     agent_loop.set_human_approval_channel(false);
@@ -2525,9 +2614,13 @@ async fn execute_agent_task(
     // The durable control service feeds these existing loop channels.  The
     // registration happens only after the loop owns the receivers, so a
     // persisted control can never race provider transcript mutation.
+    // The child loop always observes the cancellation watch: wall-clock
+    // timeout and run-control cancellation both flip it, and tools (including
+    // remote proxies) must see the signal before their invocation is
+    // abandoned.
+    agent_loop.set_cancel_receiver(child_cancel_rx.clone());
     let live_registration = if let Some(run_id) = request.run_id.clone() {
         let (steer_tx, steer_rx) = tokio::sync::mpsc::channel(32);
-        agent_loop.set_cancel_receiver(child_cancel_rx.clone());
         agent_loop.set_steer_receiver(steer_rx);
         let control = subagent_pool.durable_run_control.lock().await.clone();
         if let Some(control) = control {
@@ -3028,6 +3121,7 @@ mod admission_tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -3466,6 +3560,7 @@ mod writer_fence_tests {
             max_wall_clock_secs: None,
             parent_model: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: None,
@@ -3820,5 +3915,647 @@ mod prompt_ledger_tests {
         assert!(page.entries[0]
             .redacted_body
             .contains("source backend unavailable"));
+    }
+}
+#[cfg(test)]
+mod remote_execution_tests {
+    use super::*;
+    use std::path::Path;
+    use std::sync::Mutex as StdMutex;
+    use std::time::Duration;
+
+    use codegg_node_protocol::{
+        AttachResult, CancelResult, ErrorClass, InvocationRefParams, InvocationState, InvokeParams,
+        InvokeResult, IsolationFacts, IsolationProfile, NodeError, RemoteToolDescriptor,
+    };
+    use serde_json::{json, Value};
+
+    use crate::core::remote_execution::{coordinator_template_execution, RemoteExecutionBinding};
+    use crate::model_profile::types::TaskStatePolicy;
+    use crate::remote::{NodeClientError, RemoteFailureCode, RemoteNodeConnection};
+    use crate::tool::factory::{
+        build_session_tool_registry_with_run_store_root, SessionToolContext,
+    };
+    use crate::tool::remote::registry_remote_tool_descriptors;
+
+    struct WorkerRemoteNode {
+        root: String,
+        block_invoke: bool,
+        requests: StdMutex<Vec<(String, Value)>>,
+        invoke_started: tokio::sync::Notify,
+        cancel_seen: tokio::sync::Notify,
+    }
+
+    impl WorkerRemoteNode {
+        fn new(root: &str, block_invoke: bool) -> Arc<Self> {
+            Arc::new(Self {
+                root: root.to_owned(),
+                block_invoke,
+                requests: StdMutex::new(Vec::new()),
+                invoke_started: tokio::sync::Notify::new(),
+                cancel_seen: tokio::sync::Notify::new(),
+            })
+        }
+
+        fn requests(&self) -> Vec<(String, Value)> {
+            self.requests.lock().expect("requests lock").clone()
+        }
+
+        fn invoke_params(&self) -> Vec<InvokeParams> {
+            self.requests()
+                .into_iter()
+                .filter(|(method, _)| method == "invoke")
+                .map(|(_, params)| serde_json::from_value(params).expect("invoke params decode"))
+                .collect()
+        }
+
+        fn cancel_params(&self) -> Vec<InvocationRefParams> {
+            self.requests()
+                .into_iter()
+                .filter(|(method, _)| method == "cancel")
+                .map(|(_, params)| serde_json::from_value(params).expect("cancel params decode"))
+                .collect()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteNodeConnection for WorkerRemoteNode {
+        async fn request(
+            &self,
+            method: &str,
+            params: Value,
+            _timeout: Duration,
+        ) -> Result<Value, NodeClientError> {
+            self.requests
+                .lock()
+                .expect("requests lock")
+                .push((method.to_owned(), params.clone()));
+            match method {
+                "invoke" => {
+                    let invoke: InvokeParams = serde_json::from_value(params)
+                        .map_err(|_| NodeClientError::InvalidResponse)?;
+                    if invoke.root != self.root {
+                        let result = InvokeResult::failed(
+                            &invoke.invocation_id,
+                            NodeError::new(ErrorClass::AttachmentNotFound, "unknown attachment"),
+                        );
+                        return Ok(serde_json::to_value(result).expect("serialize invoke"));
+                    }
+                    self.invoke_started.notify_one();
+                    if self.block_invoke {
+                        self.cancel_seen.notified().await;
+                        let result = InvokeResult::cancelled(
+                            &invoke.invocation_id,
+                            "cancelled by coordinator",
+                        );
+                        return Ok(serde_json::to_value(result).expect("serialize invoke"));
+                    }
+                    let result = InvokeResult::completed(
+                        &invoke.invocation_id,
+                        "REMOTE_ONLY_CONTENT".to_owned(),
+                        false,
+                        None,
+                    );
+                    Ok(serde_json::to_value(result).expect("serialize invoke"))
+                }
+                "cancel" => {
+                    let _cancel: InvocationRefParams = serde_json::from_value(params)
+                        .map_err(|_| NodeClientError::InvalidResponse)?;
+                    self.cancel_seen.notify_one();
+                    let result = CancelResult {
+                        acknowledged: true,
+                        state: Some(InvocationState::Cancelled),
+                    };
+                    Ok(serde_json::to_value(result).expect("serialize cancel"))
+                }
+                _ => Err(NodeClientError::Closed(RemoteFailureCode::TransportFailure)),
+            }
+        }
+
+        async fn wait_closed(&self) -> RemoteFailureCode {
+            RemoteFailureCode::TransportFailure
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    #[derive(Clone)]
+    struct WorkerScriptedProvider {
+        responses: Arc<StdMutex<std::collections::VecDeque<Vec<crate::provider::ChatEvent>>>>,
+        requests: Arc<StdMutex<Vec<crate::provider::ChatRequest>>>,
+    }
+
+    impl WorkerScriptedProvider {
+        fn new(responses: Vec<Vec<crate::provider::ChatEvent>>) -> Self {
+            Self {
+                responses: Arc::new(StdMutex::new(responses.into())),
+                requests: Arc::new(StdMutex::new(Vec::new())),
+            }
+        }
+
+        fn request_log(&self) -> Arc<StdMutex<Vec<crate::provider::ChatRequest>>> {
+            Arc::clone(&self.requests)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::provider::Provider for WorkerScriptedProvider {
+        fn id(&self) -> &str {
+            "scripted"
+        }
+
+        fn name(&self) -> &str {
+            "Scripted Worker Provider"
+        }
+
+        fn clone_box(&self) -> Box<dyn crate::provider::Provider> {
+            Box::new(self.clone())
+        }
+
+        async fn stream(
+            &self,
+            request: &crate::provider::ChatRequest,
+        ) -> Result<crate::provider::EventStream, crate::provider::ProviderError> {
+            self.requests
+                .lock()
+                .expect("requests lock")
+                .push(request.clone());
+            let events = self
+                .responses
+                .lock()
+                .expect("responses lock")
+                .pop_front()
+                .unwrap_or_else(|| {
+                    vec![crate::provider::ChatEvent::Finish {
+                        stop_reason: "stop".to_string().into(),
+                        usage: crate::provider::TokenUsage::default(),
+                    }]
+                });
+            let stream = futures_util::stream::iter(
+                events
+                    .into_iter()
+                    .map(Ok::<_, crate::provider::ProviderError>),
+            );
+            Ok(Box::pin(stream))
+        }
+
+        async fn models(
+            &self,
+        ) -> Result<Vec<crate::provider::ModelInfo>, crate::provider::ProviderError> {
+            Ok(vec![crate::provider::ModelInfo {
+                id: "model".to_string(),
+                reasoning_capability: None,
+                name: "Model".to_string(),
+                provider: "scripted".to_string(),
+                context_window: 4096,
+                max_output_tokens: Some(2048),
+                supports_tools: true,
+                supports_vision: false,
+                variants: vec![],
+            }])
+        }
+    }
+
+    async fn worker_test_pool() -> SqlitePool {
+        use std::str::FromStr;
+        let name = format!("worker_remote_{}", uuid::Uuid::new_v4().simple());
+        let options = sqlx::sqlite::SqliteConnectOptions::from_str(&format!(
+            "file:{name}?mode=memory&cache=shared"
+        ))
+        .expect("valid sqlite options")
+        .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect in-memory sqlite");
+        codegg_core::session::schema::migrate(&pool)
+            .await
+            .expect("migrate schema");
+        pool
+    }
+
+    fn worker_config() -> Config {
+        let mut config = Config::default();
+        config.search = Some(crate::config::schema::SearchConfig {
+            backend: Some(crate::config::schema::SearchBackendConfig::Disabled),
+            ..Default::default()
+        });
+        config
+    }
+
+    fn node_descriptors(config: &Config, node_dir: &Path) -> Vec<RemoteToolDescriptor> {
+        let execution = coordinator_template_execution(
+            &codegg_core::workspace::WorkspaceId::new(),
+            "remote-worker-node-template",
+            node_dir.to_path_buf(),
+            CancellationToken::new(),
+        );
+        let (registry, _artifact_store) = build_session_tool_registry_with_run_store_root(
+            config,
+            None,
+            "remote-worker-node-template",
+            None,
+            TaskStatePolicy::default(),
+            Some("scripted/model".to_owned()),
+            execution,
+            SessionToolContext {
+                working_directory: Some(node_dir.to_path_buf()),
+                sandbox_profile: Some(codegg_core::approval::SandboxProfile::WorkspaceWrite),
+                ..Default::default()
+            },
+            Some(node_dir.join("runs")),
+        );
+        registry_remote_tool_descriptors(&registry)
+    }
+
+    fn remote_binding(
+        root: &str,
+        node: &Arc<WorkerRemoteNode>,
+        descriptors: Vec<RemoteToolDescriptor>,
+    ) -> Arc<RemoteExecutionBinding> {
+        let connection: Arc<dyn RemoteNodeConnection> = node.clone();
+        let attachment = crate::tool::remote::RemoteAttachment::from_attach_result(
+            "rh_worker",
+            connection,
+            AttachResult {
+                canonical_root: root.to_owned(),
+                working_directory: root.to_owned(),
+                tool_count: descriptors.len(),
+                requested_isolation: IsolationProfile::WorkspaceWrite,
+                obtained_isolation: IsolationFacts {
+                    backend: "none".to_owned(),
+                    abi: None,
+                    guarantees: Vec::new(),
+                    limits: Vec::new(),
+                },
+                tools: descriptors,
+            },
+        )
+        .expect("attachment");
+        Arc::new(
+            RemoteExecutionBinding::from_attachment(
+                codegg_core::workspace::WorkspaceId::new(),
+                codegg_core::workspace::RemoteHostRef::parse("rh_worker").expect("host ref"),
+                codegg_core::workspace::TargetRoot::new(root).expect("target root"),
+                attachment,
+            )
+            .expect("binding"),
+        )
+    }
+
+    fn remote_agent(runtime_kind: Option<crate::agent::AgentRuntimeKind>) -> Agent {
+        let mut agent = Agent {
+            name: "remote-test".to_string(),
+            description: "remote test agent".to_string(),
+            model: Some("scripted/model".to_string()),
+            system_prompt: Some("You are a remote test agent.".to_string()),
+            runtime_kind,
+            ..Agent::default()
+        };
+        agent
+            .permissions
+            .insert("read".to_string(), "allow".to_string());
+        agent
+    }
+
+    fn remote_request(
+        binding: Arc<RemoteExecutionBinding>,
+        agent: &str,
+        task_id: u64,
+    ) -> SubAgentRequest {
+        SubAgentRequest {
+            task_id,
+            child_instance_id: String::new(),
+            originating_turn_id: None,
+            run_id: None,
+            prompt: "read the remote file".to_string(),
+            agent: agent.to_string(),
+            parent_id: Some("remote-parent-session".to_string()),
+            parent_run_id: None,
+            denied_tools: Vec::new(),
+            allowed_paths: Vec::new(),
+            description: "remote child".to_string(),
+            depth: 0,
+            max_tool_calls: None,
+            max_wall_clock_secs: None,
+            parent_model: None,
+            workspace_root: None,
+            remote_execution: Some(binding),
+            default_working_directory: None,
+            workspace_id: None,
+            workspace_locks: None,
+            parent_sandbox_profile: None,
+            parent_approval_mode: None,
+            sandbox_profile: None,
+            process_admission: None,
+            writer_fence: None,
+            execution_audit: None,
+        }
+    }
+
+    async fn remote_subagent_pool(config: &Config, agent: &Agent) -> Arc<SubAgentPool> {
+        let session_store = Arc::new(SessionStore::new(worker_test_pool().await));
+        Arc::new(
+            SubAgentPool::new_with_store(
+                config,
+                Arc::new(TokioMutex::new(TaskStore::new())),
+                vec![agent.clone()],
+                ProviderRegistry::new(),
+                session_store,
+                None,
+            )
+            .await,
+        )
+    }
+
+    fn tool_call_events() -> Vec<Vec<crate::provider::ChatEvent>> {
+        use crate::provider::{ChatEvent, ToolCall};
+        vec![
+            vec![
+                ChatEvent::ToolCall(ToolCall {
+                    id: "call-remote-read".to_string().into(),
+                    name: "read".to_string().into(),
+                    arguments: json!({"path": "remote.txt"}),
+                }),
+                ChatEvent::Finish {
+                    stop_reason: "tool_calls".to_string().into(),
+                    usage: crate::provider::TokenUsage::default(),
+                },
+            ],
+            vec![
+                ChatEvent::TextDelta("remote child done".to_string().into()),
+                ChatEvent::Finish {
+                    stop_reason: "stop".to_string().into(),
+                    usage: crate::provider::TokenUsage::default(),
+                },
+            ],
+        ]
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_subagent_executes_on_node_without_touching_local_paths() {
+        let _scratch = crate::scratch::isolated_scratch_root("worker-remote-read");
+        let config = worker_config();
+        let node_dir = tempfile::tempdir().expect("node dir");
+        let local_dir = tempfile::tempdir().expect("local dir");
+        std::fs::write(local_dir.path().join("remote.txt"), "LOCAL_ONLY_CONTENT")
+            .expect("local fixture");
+        let root = format!(
+            "/nonexistent-codegg-worker-read-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let node = WorkerRemoteNode::new(&root, false);
+        let descriptors = node_descriptors(&config, node_dir.path());
+        let binding = remote_binding(&root, &node, descriptors);
+        let agent = remote_agent(None);
+        let provider = WorkerScriptedProvider::new(tool_call_events());
+        let request_log = provider.request_log();
+        let mut provider_registry = ProviderRegistry::new();
+        provider_registry.register(provider);
+        let pool = remote_subagent_pool(&config, &agent).await;
+        let session_store = Arc::new(SessionStore::new(worker_test_pool().await));
+        let request = remote_request(Arc::clone(&binding), "remote-test", 71);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(30),
+            execute_agent_task(
+                &request,
+                "remote-parent-session",
+                Arc::new(vec![agent]),
+                Arc::new(provider_registry),
+                Arc::new(config),
+                session_store,
+                None,
+                Arc::clone(&pool),
+                cancel_tx,
+                cancel_rx,
+                false,
+                CancellationToken::new(),
+            ),
+        )
+        .await
+        .expect("remote child completes within the timeout");
+        let (output, report, _validation, _artifacts, peer_fenced) =
+            outcome.expect("remote child must succeed");
+        assert_eq!(output, "remote child done");
+        assert!(report.is_none());
+        assert!(!peer_fenced);
+
+        let invokes = node.invoke_params();
+        assert_eq!(
+            invokes.len(),
+            1,
+            "the read must be dispatched once to the node"
+        );
+        assert_eq!(invokes[0].root, root);
+        assert_eq!(invokes[0].tool, "read");
+        assert_eq!(invokes[0].arguments, json!({"path": "remote.txt"}));
+        assert!(
+            codegg_node_protocol::validate_invocation_id(&invokes[0].invocation_id).is_ok(),
+            "invocation id must be valid, got {}",
+            invokes[0].invocation_id
+        );
+        assert!(
+            node.cancel_params().is_empty(),
+            "a completed remote read must not send a cancel"
+        );
+
+        let requests = request_log.lock().expect("request log").clone();
+        assert_eq!(requests.len(), 2, "the loop needs a tool result turn");
+        let tool_contents: Vec<String> = requests[1]
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                crate::provider::Message::Tool { content, .. } => Some(content.as_ref().clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_contents.len(), 1);
+        assert!(
+            tool_contents[0].contains("REMOTE_ONLY_CONTENT"),
+            "the provider must receive the node's tool output, got {:?}",
+            tool_contents[0]
+        );
+        assert!(
+            !tool_contents[0].contains("LOCAL_ONLY_CONTENT"),
+            "the coordinator's local file must never satisfy a remote read"
+        );
+        assert_eq!(
+            std::fs::read_to_string(local_dir.path().join("remote.txt")).expect("local fixture"),
+            "LOCAL_ONLY_CONTENT",
+            "the local fixture must remain untouched"
+        );
+        assert!(
+            !Path::new(&root).exists(),
+            "the remote root must never be created as a local path"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_subagent_cancellation_cancels_the_node_invocation() {
+        let _scratch = crate::scratch::isolated_scratch_root("worker-remote-cancel");
+        let config = worker_config();
+        let node_dir = tempfile::tempdir().expect("node dir");
+        let root = format!(
+            "/nonexistent-codegg-worker-cancel-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let node = WorkerRemoteNode::new(&root, true);
+        let descriptors = node_descriptors(&config, node_dir.path());
+        let binding = remote_binding(&root, &node, descriptors);
+        let agent = remote_agent(None);
+        let provider = WorkerScriptedProvider::new(tool_call_events());
+        let request_log = provider.request_log();
+        let mut provider_registry = ProviderRegistry::new();
+        provider_registry.register(provider);
+        let pool = remote_subagent_pool(&config, &agent).await;
+        let session_store = Arc::new(SessionStore::new(worker_test_pool().await));
+        let request = remote_request(binding, "remote-test", 72);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let cancel_watch = cancel_tx.clone();
+        let node_for_invoke = Arc::clone(&node);
+        let handle = tokio::spawn(async move {
+            execute_agent_task(
+                &request,
+                "remote-parent-session",
+                Arc::new(vec![agent]),
+                Arc::new(provider_registry),
+                Arc::new(config),
+                session_store,
+                None,
+                pool,
+                cancel_tx,
+                cancel_rx,
+                false,
+                CancellationToken::new(),
+            )
+            .await
+        });
+
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            node_for_invoke.invoke_started.notified(),
+        )
+        .await
+        .expect("the node invocation must start");
+        cancel_watch.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(20), handle)
+            .await
+            .expect("cancelled child finishes within the timeout")
+            .expect("child task joins");
+        assert!(
+            outcome.is_err(),
+            "a cancelled remote child must not report success"
+        );
+        let invokes = node.invoke_params();
+        assert_eq!(invokes.len(), 1);
+        let cancels = node.cancel_params();
+        assert_eq!(
+            cancels.len(),
+            1,
+            "cancellation must send exactly one cancel to the node"
+        );
+        assert_eq!(
+            cancels[0].invocation_id, invokes[0].invocation_id,
+            "cancel must name the in-flight node invocation"
+        );
+        assert_eq!(cancels[0].root, root);
+        let requests = request_log.lock().expect("request log").clone();
+        assert_eq!(
+            requests.len(),
+            1,
+            "cancellation must stop before the next provider turn"
+        );
+        assert!(
+            !Path::new(&root).exists(),
+            "the remote root must never be created as a local path"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_subagent_request_with_a_local_workspace_root_is_refused() {
+        let _scratch = crate::scratch::isolated_scratch_root("worker-remote-refuse-root");
+        let config = worker_config();
+        let node_dir = tempfile::tempdir().expect("node dir");
+        let local_dir = tempfile::tempdir().expect("local dir");
+        let root = format!(
+            "/nonexistent-codegg-worker-refuse-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let node = WorkerRemoteNode::new(&root, false);
+        let descriptors = node_descriptors(&config, node_dir.path());
+        let binding = remote_binding(&root, &node, descriptors);
+        let agent = remote_agent(None);
+        let pool = remote_subagent_pool(&config, &agent).await;
+        let session_store = Arc::new(SessionStore::new(worker_test_pool().await));
+        let mut request = remote_request(binding, "remote-test", 73);
+        request.workspace_root = Some(local_dir.path().to_path_buf());
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let error = execute_agent_task(
+            &request,
+            "remote-parent-session",
+            Arc::new(vec![agent]),
+            Arc::new(ProviderRegistry::new()),
+            Arc::new(config),
+            session_store,
+            None,
+            pool,
+            cancel_tx,
+            cancel_rx,
+            false,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("remote child with a local workspace root must be refused");
+        assert!(
+            error
+                .to_string()
+                .contains("remote subagent request must not carry a local workspace root"),
+            "unexpected refusal: {error}"
+        );
+        assert!(node.requests().is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn specialized_agent_is_refused_on_a_remote_host_before_provider_entry() {
+        let _scratch = crate::scratch::isolated_scratch_root("worker-remote-specialized");
+        let config = worker_config();
+        let node_dir = tempfile::tempdir().expect("node dir");
+        let root = format!(
+            "/nonexistent-codegg-worker-specialized-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let node = WorkerRemoteNode::new(&root, false);
+        let descriptors = node_descriptors(&config, node_dir.path());
+        let binding = remote_binding(&root, &node, descriptors);
+        let agent = remote_agent(Some(crate::agent::AgentRuntimeKind::Research));
+        let pool = remote_subagent_pool(&config, &agent).await;
+        let session_store = Arc::new(SessionStore::new(worker_test_pool().await));
+        let request = remote_request(binding, "remote-test", 74);
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let error = execute_agent_task(
+            &request,
+            "remote-parent-session",
+            Arc::new(vec![agent]),
+            Arc::new(ProviderRegistry::new()),
+            Arc::new(config),
+            session_store,
+            None,
+            pool,
+            cancel_tx,
+            cancel_rx,
+            false,
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("specialized remote child must be refused");
+        assert!(
+            error.to_string().contains(
+                "specialized agents require a local workspace and cannot run on a remote host"
+            ),
+            "unexpected refusal: {error}"
+        );
+        assert!(node.requests().is_empty());
     }
 }

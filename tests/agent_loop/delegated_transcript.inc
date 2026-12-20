@@ -273,6 +273,7 @@ fn request(run_id: AgentRunId, prompt: &str) -> SubAgentRequest {
         max_wall_clock_secs: None,
         parent_model: None,
         workspace_root: Some(std::env::current_dir().expect("workspace root")),
+        remote_execution: None,
         default_working_directory: None,
         workspace_id: None,
         workspace_locks: None,

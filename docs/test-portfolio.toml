@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 19955
+ceiling = 19970
 banked_on = "2026-12-20"
-banked_at = "c923cfd606435b64dc64e1a3551e7b95aa59297d"
-reason = "R005 WP-B: remote proxy/registry, broker gating, attach descriptors, and remote-host attachment cache tests"
+banked_at = "ab84575349f9dbc42d54693bfb8987a72b6820a9"
+reason = "R005 WP-C adds focused remote execution binding, daemon turn, worker subagent, and node parity tests for remote session/turn/tool-call behavior"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

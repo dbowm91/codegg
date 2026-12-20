@@ -1255,6 +1255,35 @@ impl ExecutionContext {
         }))
     }
 
+    /// Return a turn-scoped remote copy with a host-resolved default
+    /// working directory. The directory must lie within the context's
+    /// remote write roots; local path fields remain empty and no remote
+    /// value is converted to a local path.
+    pub fn with_remote_working_directory(
+        self: &Arc<Self>,
+        directory: TargetRoot,
+    ) -> Result<Arc<Self>, WorkspaceError> {
+        if self.target.remote_parts().is_none() {
+            return Err(WorkspaceError::RemotePathUnavailable);
+        }
+        if !remote_path_within_any(directory.as_str(), &self.remote_allowed_write_roots) {
+            return Err(WorkspaceError::RemoteTargetPathEscape);
+        }
+        Ok(Arc::new(Self {
+            workspace_id: self.workspace_id.clone(),
+            target: self.target.clone(),
+            workspace_root: PathBuf::new(),
+            working_directory: PathBuf::new(),
+            session_id: self.session_id.clone(),
+            allowed_read_roots: self.allowed_read_roots.clone(),
+            allowed_write_roots: self.allowed_write_roots.clone(),
+            remote_working_directory: Some(directory),
+            remote_allowed_read_roots: self.remote_allowed_read_roots.clone(),
+            remote_allowed_write_roots: self.remote_allowed_write_roots.clone(),
+            cancellation: self.cancellation.clone(),
+        }))
+    }
+
     /// Pick the directory a command should run in. `None` means "use
     /// the workspace root"; a relative path is resolved under the
     /// workspace root; an absolute path must fall under an explicitly
@@ -1763,6 +1792,51 @@ mod tests {
         assert!(matches!(
             context.resolve_write_path(Path::new("/etc/passwd")).await,
             Err(PathPolicyError::OutsideTargetAllowedRoots(_))
+        ));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_execution_context_keeps_local_paths_empty_and_scopes_remote_cwd() {
+        let context = ExecutionContext::new(
+            Arc::new(remote_workspace()),
+            Some("remote-session".to_string()),
+            Default::default(),
+        );
+        assert_eq!(
+            context
+                .target
+                .remote_parts()
+                .map(|(host, root)| (host.as_str(), root.as_str())),
+            Some(("host-a", "/srv/project"))
+        );
+        assert!(context.workspace_root.as_os_str().is_empty());
+        assert!(context.working_directory.as_os_str().is_empty());
+        assert_eq!(
+            context
+                .remote_working_directory
+                .as_ref()
+                .map(TargetRoot::as_str),
+            Some("/srv/project")
+        );
+        let local = temp_root("local");
+        assert!(matches!(
+            context.with_working_directory(local.path().to_path_buf()),
+            Err(WorkspaceError::RemotePathUnavailable)
+        ));
+        let nested = context
+            .with_remote_working_directory(TargetRoot::new("/srv/project/crates").unwrap())
+            .expect("nested remote working directory within the workspace root");
+        assert!(nested.workspace_root.as_os_str().is_empty());
+        assert!(nested.working_directory.as_os_str().is_empty());
+        let resolved = nested.resolve_relative_cwd(None).await.unwrap();
+        assert!(matches!(
+            resolved,
+            ResolvedWorkspacePath::Remote { host, root }
+                if host.as_str() == "host-a" && root.as_str() == "/srv/project/crates"
+        ));
+        assert!(matches!(
+            context.with_remote_working_directory(TargetRoot::new("/etc").unwrap()),
+            Err(WorkspaceError::RemoteTargetPathEscape)
         ));
     }
 

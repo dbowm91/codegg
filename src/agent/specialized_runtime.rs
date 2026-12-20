@@ -33,6 +33,9 @@ pub struct SpecializedChildAuthority {
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
     pub writer_fence: Option<crate::tool::writer_fence::SharedWriterFence>,
     pub execution_audit: Option<codegg_core::audit_instrumentation::TrustedExecutionAuditContext>,
+    /// Remote execution binding when the parent runs on an SSH workspace.
+    /// Specialized agents require a local workspace and refuse remote.
+    pub remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
 }
 
 pub const MAX_CHILD_TOOL_CALLS: usize = 24;
@@ -150,6 +153,13 @@ pub async fn prepare_delegated(
         AgentRuntimeKind::Research | AgentRuntimeKind::SecurityReview
     ) {
         return Ok(None);
+    }
+    if authority.remote_execution.is_some() {
+        return Err(SpecializedRuntimeStageError::new(
+            kind,
+            "preparation",
+            "specialized agents require a local workspace and cannot run on a remote host",
+        ));
     }
     if !scheduler_admitted {
         return Err(SpecializedRuntimeStageError::new(
@@ -361,6 +371,7 @@ fn research_child_request(
         process_admission: authority.process_admission.clone(),
         writer_fence: authority.writer_fence.clone(),
         execution_audit: authority.execution_audit.clone(),
+        remote_execution: None,
     }
 }
 

@@ -101,6 +101,7 @@ impl JobDispatcher for SubAgentJobDispatcher {
             max_wall_clock_secs: None,
             parent_model: model,
             workspace_root,
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: Some(job.workspace_id.clone()),
             workspace_locks: None,

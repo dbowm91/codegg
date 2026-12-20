@@ -178,6 +178,7 @@ impl AgentLoop {
             max_wall_clock_secs: None,
             parent_model,
             workspace_root: Some(self.workspace_root.clone()),
+            remote_execution: None,
             default_working_directory: None,
             workspace_id: None,
             workspace_locks: self.workspace_locks.clone(),

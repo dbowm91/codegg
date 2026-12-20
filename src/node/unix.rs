@@ -2745,6 +2745,111 @@ mod tests {
         assert_eq!(bash.category, "shell_exec");
     }
 
+    struct UnreachableNodeConnection;
+
+    #[async_trait::async_trait]
+    impl crate::remote::RemoteNodeConnection for UnreachableNodeConnection {
+        async fn request(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+            _timeout: Duration,
+        ) -> Result<serde_json::Value, crate::remote::NodeClientError> {
+            Err(crate::remote::NodeClientError::Closed(
+                crate::remote::RemoteFailureCode::TransportFailure,
+            ))
+        }
+
+        async fn wait_closed(&self) -> crate::remote::RemoteFailureCode {
+            crate::remote::RemoteFailureCode::TransportFailure
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    #[test]
+    fn coordinator_template_registry_converts_against_real_node_attach_metadata() {
+        let workspace = tempdir().expect("workspace");
+        let node_scratch = tempdir().expect("node scratch");
+        let coordinator_scratch = tempdir().expect("coordinator scratch");
+        let state = NodeState::new(node_scratch.path().join("outputs"));
+        let runtime = RuntimeInfo {
+            backend: "tested-backend".to_owned(),
+            helper: PathBuf::from("/fixture/helper"),
+        };
+        let attached = attach(
+            AttachParams {
+                root: workspace.path().to_string_lossy().into_owned(),
+                working_directory: None,
+                requested_isolation: Some(IsolationProfile::WorkspaceWrite),
+            },
+            &state,
+            &runtime,
+            node_scratch.path(),
+        )
+        .expect("node attach");
+        let template_root = coordinator_scratch.path().join("remote-coordinator");
+        std::fs::create_dir_all(&template_root).expect("template root");
+        let template_execution = crate::core::remote_execution::coordinator_template_execution(
+            &codegg_core::workspace::WorkspaceId::new(),
+            "remote-template-session",
+            template_root,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let config = crate::config::schema::Config::default();
+        let (registry, _artifact_store) =
+            crate::tool::factory::build_session_tool_registry_with_run_store_root(
+                &config,
+                None,
+                "remote-template-session",
+                None,
+                crate::model_profile::types::TaskStatePolicy::default(),
+                Some("test/model".to_string()),
+                template_execution,
+                crate::tool::factory::SessionToolContext {
+                    working_directory: None,
+                    sandbox_profile: Some(codegg_core::approval::SandboxProfile::WorkspaceWrite),
+                    ..Default::default()
+                },
+                Some(coordinator_scratch.path().join("runs")),
+            );
+        let connection: Arc<dyn crate::remote::RemoteNodeConnection> =
+            Arc::new(UnreachableNodeConnection);
+        let attachment = crate::tool::remote::RemoteAttachment::from_attach_result(
+            "rh_template",
+            connection,
+            attached,
+        )
+        .expect("attachment");
+        let remote = registry
+            .into_remote_registry(&attachment)
+            .expect("coordinator template registry must match node metadata");
+        assert!(remote.is_remote());
+        for name in [
+            "read",
+            "write",
+            "edit",
+            "replace",
+            "apply_patch",
+            "diff",
+            "glob",
+            "grep",
+            "list",
+            "bash",
+        ] {
+            let tool = remote.get(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(
+                tool.remote_class().is_forwarded(),
+                "{name} must be proxied from the node, got {}",
+                tool.remote_class()
+            );
+            assert!(
+                tool.has_functional_backend(),
+                "{name} proxy must advertise a functional backend"
+            );
+        }
+    }
+
     #[test]
     fn attach_paths_canonicalize_and_refuse_escape() {
         let workspace = tempdir().expect("workspace");

@@ -271,6 +271,30 @@ pub fn session_scratch_dir(session_id: &str) -> Result<PathBuf, ScratchError> {
     std::fs::canonicalize(session_root).map_err(ScratchError::Io)
 }
 
+/// Resolve a stable private local directory used as the coordinator-side
+/// asset-discovery scope for a remote workspace. No remote root is ever
+/// mapped into this directory; it exists so global asset discovery has a real
+/// local directory to anchor a published generation against.
+pub fn remote_workspace_asset_scope_dir(workspace_id: &str) -> Result<PathBuf, ScratchError> {
+    if workspace_id.is_empty() {
+        return Err(ScratchError::MissingSession);
+    }
+    let expected_uid = current_owner_uid()?;
+    let cache_root = scratch_cache_root()?;
+    ensure_private_cache_root(&cache_root, expected_uid)?;
+    let vendor_root = cache_root.join(SCRATCH_VENDOR_NAME);
+    let scratch_root = vendor_root.join(SCRATCH_ROOT_NAME);
+    let workspaces_root = scratch_root.join("workspaces");
+    ensure_private_directory(&vendor_root, expected_uid)?;
+    ensure_private_directory(&scratch_root, expected_uid)?;
+    ensure_private_directory(&workspaces_root, expected_uid)?;
+    let digest = resource_digest("remote-workspace-asset", workspace_id);
+    let dir = workspaces_root.join(hex_digest(&digest));
+    ensure_private_directory(&dir, expected_uid)?;
+    ensure_owner_record(&dir, &digest)?;
+    std::fs::canonicalize(dir).map_err(ScratchError::Io)
+}
+
 /// Resolve the private scratch root for one durable delegated agent run.
 /// The typed run identity is host-owned; callers never provide a path.
 pub fn agent_run_scratch_dir(

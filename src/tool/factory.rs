@@ -154,6 +154,10 @@ pub struct SessionToolContext {
     /// `None` leaves the session on the ordinary profile, where processes
     /// are unrestricted.
     pub process_admission: Option<crate::tool::process_admission::SharedProcessAdmission>,
+    /// Remote execution binding when this registry is being built for a
+    /// remote workspace session. The registry is constructed over a local
+    /// coordinator template and then converted into a remote proxy registry.
+    pub remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
 }
 
 /// Build a session-scoped [`ToolRegistry`] with default tools, goal tools,
@@ -239,7 +243,9 @@ pub fn build_session_tool_registry_with_run_store_root(
         project_identity,
         extension_catalog,
         process_admission,
+        remote_execution,
     } = session_context;
+    let is_remote = remote_execution.is_some();
     let todo_state = Arc::new(tokio::sync::Mutex::new(crate::task_state::TodoState::new()));
     let preview_apply_locks = workspace_locks.clone();
     let preview_apply_lsp_service = lsp_service.clone();
@@ -351,10 +357,14 @@ pub fn build_session_tool_registry_with_run_store_root(
         sandbox_profile,
         memory_store,
         memory_read_scope: Some(
-            codegg_core::memory::MemoryReadScope::resolve(
-                project_id.as_ref(),
-                Some(&execution.workspace_root),
-            )
+            if is_remote {
+                codegg_core::memory::MemoryReadScope::resolve(project_id.as_ref(), None)
+            } else {
+                codegg_core::memory::MemoryReadScope::resolve(
+                    project_id.as_ref(),
+                    Some(&execution.workspace_root),
+                )
+            }
             .with_session_id(session_id),
         ),
         project_identity,
@@ -362,82 +372,90 @@ pub fn build_session_tool_registry_with_run_store_root(
         // Carry the process admission policy into the
         // registry so the broker's final dispatch and every tool's
         // pre-spawn check see the same authority.
-        process_admission: process_admission.clone(),
+        process_admission: if is_remote {
+            None
+        } else {
+            process_admission.clone()
+        },
     });
     // This refusing stub is installed only on the owning session registry.
     // Delegated loops build an independent narrowed registry and cannot advertise it.
     tool_registry.register(crate::advisor::AdvisorTool);
 
-    if let (Some(pool), Some(session_id), Some(root)) = (
-        pool.clone(),
-        Some(session_id.to_owned()),
-        Some(execution.workspace_root.clone()),
-    ) {
-        // The proposal tool writes the promotion
-        // record into the daemon's own store, keyed on the canonical
-        // workspace. The rooted tool replaces the unrooted registration the
-        // base registry carries, so the tool can never record a proposal
-        // against a namespace the daemon does not own.
-        tool_registry.register(crate::tool::skill_proposal::SkillProposalTool::new(
+    if !is_remote {
+        if let (Some(pool), Some(session_id), Some(root)) = (
             pool.clone(),
-            execution.workspace_id.as_str(),
-            execution.workspace_root.clone(),
-            crate::core::daemon_skills::default_habit_root(),
-        ));
-        // `Present` verifies a declared
-        // deliverable against the turn's durable edit checkpoint before the
-        // declaration is recorded. It is registered here, in the daemon's
-        // per-turn registry, and deliberately NOT in
-        // `ToolRegistry::with_defaults`: a delegated child builds its registry
-        // through `with_options`, so this is the same denial mechanism that
-        // keeps every unreviewed tool out of a child. A child's result is
-        // machine-derived from Git state; a model-authored declaration about
-        // the same work would be a second, weaker claim.
-        tool_registry.register(crate::tool::present::PresentTool::new(
-            execution.workspace_root.clone(),
-            execution.workspace_id.as_str().to_owned(),
-            session_id.clone(),
-            turn_id.clone(),
-            Some(Arc::new(
-                crate::snapshot::checkpoint::EditCheckpointManager::new(
-                    pool.clone(),
-                    execution.workspace_root.clone(),
+            Some(session_id.to_owned()),
+            Some(execution.workspace_root.clone()),
+        ) {
+            // The proposal tool writes the promotion
+            // record into the daemon's own store, keyed on the canonical
+            // workspace. The rooted tool replaces the unrooted registration the
+            // base registry carries, so the tool can never record a proposal
+            // against a namespace the daemon does not own.
+            tool_registry.register(crate::tool::skill_proposal::SkillProposalTool::new(
+                pool.clone(),
+                execution.workspace_id.as_str(),
+                execution.workspace_root.clone(),
+                crate::core::daemon_skills::default_habit_root(),
+            ));
+            // `Present` verifies a declared
+            // deliverable against the turn's durable edit checkpoint before the
+            // declaration is recorded. It is registered here, in the daemon's
+            // per-turn registry, and deliberately NOT in
+            // `ToolRegistry::with_defaults`: a delegated child builds its registry
+            // through `with_options`, so this is the same denial mechanism that
+            // keeps every unreviewed tool out of a child. A child's result is
+            // machine-derived from Git state; a model-authored declaration about
+            // the same work would be a second, weaker claim.
+            tool_registry.register(crate::tool::present::PresentTool::new(
+                execution.workspace_root.clone(),
+                execution.workspace_id.as_str().to_owned(),
+                session_id.clone(),
+                turn_id.clone(),
+                Some(Arc::new(
+                    crate::snapshot::checkpoint::EditCheckpointManager::new(
+                        pool.clone(),
+                        execution.workspace_root.clone(),
+                    ),
+                )),
+            ));
+            tool_registry.register(
+                crate::tool::session_working_directory::SessionWorkingDirectoryTool::new(
+                    pool, session_id, root,
                 ),
-            )),
-        ));
-        tool_registry.register(
-            crate::tool::session_working_directory::SessionWorkingDirectoryTool::new(
-                pool, session_id, root,
-            ),
-        );
+            );
+        }
     }
 
     // Register the model-facing checked LSP apply adapter only when
     // every daemon-owned dependency is present. The adapter shares the same
     // service and preview handle as `lsp`; it never reconstructs a preview
     // from model input or routes through a synthetic CoreRequest.
-    if let (
-        Some(pool_for_preview_apply),
-        Some(workspace_locks_for_preview_apply),
-        Some(lsp_service_for_preview_apply),
-        Some(preview_registry),
-    ) = (
-        pool.clone(),
-        preview_apply_locks,
-        preview_apply_lsp_service,
-        tool_registry.lsp_preview_registry(),
-    ) {
-        tool_registry.register(crate::tool::lsp_preview_apply::LspPreviewApplyTool::new(
-            pool_for_preview_apply,
-            execution.workspace_root.clone(),
-            execution.workspace_id.as_str().to_owned(),
-            session_id.to_owned(),
-            turn_id.clone(),
-            workspace_locks_for_preview_apply,
-            lsp_service_for_preview_apply,
-            document_service.clone(),
-            preview_registry,
-        ));
+    if !is_remote {
+        if let (
+            Some(pool_for_preview_apply),
+            Some(workspace_locks_for_preview_apply),
+            Some(lsp_service_for_preview_apply),
+            Some(preview_registry),
+        ) = (
+            pool.clone(),
+            preview_apply_locks,
+            preview_apply_lsp_service,
+            tool_registry.lsp_preview_registry(),
+        ) {
+            tool_registry.register(crate::tool::lsp_preview_apply::LspPreviewApplyTool::new(
+                pool_for_preview_apply,
+                execution.workspace_root.clone(),
+                execution.workspace_id.as_str().to_owned(),
+                session_id.to_owned(),
+                turn_id.clone(),
+                workspace_locks_for_preview_apply,
+                lsp_service_for_preview_apply,
+                document_service.clone(),
+                preview_registry,
+            ));
+        }
     }
 
     // Register the task/subagent tool when a runtime is available.
@@ -450,7 +468,12 @@ pub fn build_session_tool_registry_with_run_store_root(
         )
         .with_spawnable_agents(runtime.spawnable_agent_names())
         .with_parent_model(parent_model.clone())
-        .with_default_working_directory(working_directory.clone())
+        .with_default_working_directory(if is_remote {
+            None
+        } else {
+            working_directory.clone()
+        })
+        .with_remote_execution(remote_execution.clone())
         .with_orchestration_config(config.orchestration.clone())
         .with_workspace_locks(workspace_locks)
         .with_turn_owner(session_id.to_string(), turn_id.clone().unwrap_or_default())
@@ -470,7 +493,14 @@ pub fn build_session_tool_registry_with_run_store_root(
         } else {
             task_tool
         };
-        let task_tool = if let Some(submission) = submission {
+        let task_tool = if is_remote {
+            task_tool
+                .with_agent_run_store_opt(agent_run_store.clone())
+                .with_run_control_opt(run_control.clone())
+                .with_run_group_service(run_group_service.clone())
+                .with_convergence_store(convergence_store.clone())
+                .with_project_context(project_id.clone(), repository_id.clone(), turn_id.clone())
+        } else if let Some(submission) = submission {
             task_tool
                 .with_submission(submission, execution.workspace_root.clone())
                 .with_agent_run_store_opt(agent_run_store.clone())

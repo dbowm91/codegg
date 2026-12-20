@@ -518,18 +518,54 @@ impl crate::core::daemon::CoreDaemon {
                 error.to_string(),
             )
         })?;
-        let Some(binding) = binding else {
+        let (root_workspace_id, root, is_remote) = if let Some(binding) = binding {
+            let workspace_id: String = binding
+                .try_get("workspace_id")
+                .map_err(|error| (error.to_string(), error.to_string()))?;
+            let canonical_root: String = binding
+                .try_get("canonical_root")
+                .map_err(|error| (error.to_string(), error.to_string()))?;
+            (workspace_id, canonical_root, false)
+        } else if let Some((workspace_id, root)) = self
+            .remote_root_binding(&pool, &project_id)
+            .await
+            .map_err(|error| {
+                (
+                    "repos_new_session_options_failed".to_string(),
+                    error.to_string(),
+                )
+            })?
+        {
+            (workspace_id, root, true)
+        } else {
             return Err((
                 "repos_project_root_unavailable".to_string(),
                 "repository has no local workspace root".to_string(),
             ));
         };
-        let root_workspace_id: String = binding
-            .try_get("workspace_id")
-            .map_err(|error| (error.to_string(), error.to_string()))?;
-        let root: String = binding
-            .try_get("canonical_root")
-            .map_err(|error| (error.to_string(), error.to_string()))?;
+        if is_remote {
+            let repo_label = repo_label_for_root(&root);
+            return Ok(ReposNewSessionOptionsDto {
+                project_id: project_id.as_str().to_string(),
+                repo_label,
+                root: root.clone(),
+                root_workspace_id: Some(root_workspace_id.clone()),
+                worktrees: vec![RepoWorktreeOptionDto {
+                    kind: "local".to_string(),
+                    worktree_id: None,
+                    workspace_id: Some(root_workspace_id),
+                    path: Some(root),
+                    label: "Remote root".to_string(),
+                    current_branch: None,
+                }],
+                branches: Vec::new(),
+                default_branch: None,
+                default_worktree_kind: "local".to_string(),
+                limitation: Some(
+                    "Remote branches and managed worktrees require remote Git support (R006); sessions start at the remote root.".to_string(),
+                ),
+            });
+        }
         let root_path = PathBuf::from(&root);
         let repo_label = repo_label_for_root(&root);
 
@@ -724,6 +760,16 @@ impl crate::core::daemon::CoreDaemon {
                         ))
                     }
                 };
+                let binding = match binding {
+                    Some(binding) => Some(binding),
+                    None => {
+                        self.remote_root_binding(&pool, &project_id)
+                            .await
+                            .map_err(|error| {
+                                crate::error::AppError::Other(anyhow::anyhow!(error.to_string()))
+                            })?
+                    }
+                };
                 let Some((workspace_id, root)) = binding else {
                     return Ok(repos_error(
                         "repos_project_root_unavailable",
@@ -873,6 +919,33 @@ impl crate::core::daemon::CoreDaemon {
             }
             other => Ok(other),
         }
+    }
+
+    /// Primary remote workspace binding for one project, if any. Returns the
+    /// workspace id and the host-canonicalized target root text stored on the
+    /// workspace row.
+    pub(crate) async fn remote_root_binding(
+        &self,
+        pool: &sqlx::SqlitePool,
+        project_id: &codegg_core::identity::ProjectId,
+    ) -> Result<Option<(String, String)>, sqlx::Error> {
+        let row = sqlx::query(
+            r#"SELECT b.workspace_id AS workspace_id, w.canonical_root AS canonical_root
+               FROM workspace_project_binding b
+               JOIN workspace w ON w.id = b.workspace_id
+               WHERE b.project_id = ? AND w.target_kind = 'ssh'
+               ORDER BY b.time_created ASC, b.workspace_id ASC
+               LIMIT 1"#,
+        )
+        .bind(project_id.as_str())
+        .fetch_optional(pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let workspace_id: String = row.try_get("workspace_id")?;
+        let root: String = row.try_get("canonical_root")?;
+        Ok(Some((workspace_id, root)))
     }
 
     /// Primary local workspace binding for one project, if any.

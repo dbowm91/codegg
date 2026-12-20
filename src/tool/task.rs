@@ -429,6 +429,10 @@ pub struct TaskTool {
     parent_model: Option<String>,
     submission: Option<Arc<crate::scheduler::JobSubmissionService>>,
     workspace_root: Option<std::path::PathBuf>,
+    /// Remote execution binding inherited by delegated children when the
+    /// parent turn runs against an SSH workspace. Remote delegation never
+    /// carries a local workspace root or durable local scheduler placement.
+    remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
     default_working_directory: Option<std::path::PathBuf>,
     workspace_locks: Option<Arc<codegg_core::workspace_services::WorkspaceLockTable>>,
     parent_allowed_paths: Vec<String>,
@@ -1477,6 +1481,7 @@ impl TaskTool {
             parent_model: None,
             submission: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_locks: None,
             parent_allowed_paths: Vec::new(),
@@ -1515,6 +1520,7 @@ impl TaskTool {
             parent_model: None,
             submission: None,
             workspace_root: None,
+            remote_execution: None,
             default_working_directory: None,
             workspace_locks: None,
             parent_allowed_paths: Vec::new(),
@@ -1657,6 +1663,17 @@ impl TaskTool {
 
     pub fn with_default_working_directory(mut self, directory: Option<std::path::PathBuf>) -> Self {
         self.default_working_directory = directory;
+        self
+    }
+
+    /// Carry the parent turn's remote execution binding into delegated
+    /// children. A remote delegation runs against the same host/root and
+    /// never falls back to a local workspace root.
+    pub fn with_remote_execution(
+        mut self,
+        remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
+    ) -> Self {
+        self.remote_execution = remote_execution;
         self
     }
 
@@ -3636,6 +3653,14 @@ impl TaskTool {
             }
             let parent_approval_mode = parent_approval_mode_from_context(ctx);
 
+            if self.remote_execution.is_some()
+                && (self.submission.is_some() || self.workspace_root.is_some())
+            {
+                return Err(ToolError::Execution(
+                    "remote delegated execution must not carry a local scheduler placement or workspace root".into(),
+                ));
+            }
+
             if let (Some(submission), Some(workspace_root)) =
                 (self.submission.clone(), self.workspace_root.clone())
             {
@@ -4004,17 +4029,25 @@ impl TaskTool {
                     max_tool_calls: None,
                     max_wall_clock_secs: spawn_wall_clock_secs,
                     parent_model: child_model,
-                    workspace_root: self.workspace_root.clone(),
-                    default_working_directory: self
-                        .default_working_directory
-                        .as_ref()
-                        .and_then(|path| {
-                            self.workspace_root
-                                .as_ref()
-                                .and_then(|root| path.strip_prefix(root).ok())
-                        })
-                        .filter(|path| !path.as_os_str().is_empty())
-                        .map(std::path::Path::to_path_buf),
+                    workspace_root: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        self.workspace_root.clone()
+                    },
+                    default_working_directory: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        self.default_working_directory
+                            .as_ref()
+                            .and_then(|path| {
+                                self.workspace_root
+                                    .as_ref()
+                                    .and_then(|root| path.strip_prefix(root).ok())
+                            })
+                            .filter(|path| !path.as_os_str().is_empty())
+                            .map(std::path::Path::to_path_buf)
+                    },
+                    remote_execution: self.remote_execution.clone(),
                     workspace_id: self.workspace_id.clone(),
                     workspace_locks: self.workspace_locks.clone(),
                     parent_sandbox_profile: Some(parent_sandbox),
@@ -4025,7 +4058,11 @@ impl TaskTool {
                     // A nested subagent inherits the
                     // parent's process admission policy, so it can never be
                     // handed a wider profile than its parent.
-                    process_admission: ctx.and_then(|c| c.process_admission.clone()),
+                    process_admission: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        ctx.and_then(|c| c.process_admission.clone())
+                    },
                     // Forward the parent's checkout
                     // writer fence. The nested child inherits the parent's
                     // workspace root, which for a delegated run IS the
@@ -4033,7 +4070,11 @@ impl TaskTool {
                     // child writing into the shared checkout without
                     // taking the writer permit, overlapping the group
                     // sibling that holds it.
-                    writer_fence: self.inherited_writer_fence(ctx),
+                    writer_fence: if self.remote_execution.is_some() {
+                        None
+                    } else {
+                        self.inherited_writer_fence(ctx)
+                    },
                     // The nested child runs on behalf of
                     // the same actor as this execution, so it carries the
                     // same trusted attribution. The nested child has no turn

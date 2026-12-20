@@ -710,11 +710,9 @@ impl CoreDaemon {
                                 repository_id: None,
                                 binding_state: Some("resolved".to_string()),
                                 binding_revision: None,
-                                compatibility_directory: Some(
-                                    runtime.directory.to_string_lossy().into_owned(),
-                                ),
+                                compatibility_directory: Some(runtime.display_directory()),
                             }),
-                            directory: runtime.directory.to_string_lossy().into_owned(),
+                            directory: runtime.display_directory(),
                             status,
                             selected_model: model,
                             selected_agent: agent,

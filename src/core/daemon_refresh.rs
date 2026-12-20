@@ -754,9 +754,15 @@ impl CoreDaemon {
                 context.binding_revision
             ))
         })?;
+        let workspace_root = if context.is_remote() {
+            crate::scratch::remote_workspace_asset_scope_dir(context.workspace_id.as_str())
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?
+        } else {
+            context.workspace_root.clone()
+        };
         let mut builder = crate::agent::asset_context::AssetContextBuilder::new()
             .with_project_id(project_id)
-            .with_workspace_root(context.workspace_root.clone())
+            .with_workspace_root(workspace_root)
             .with_config_revision(config_revision);
         if let Some(session_id) = session_id {
             builder = builder.with_session_id(session_id);
@@ -953,9 +959,15 @@ impl CoreDaemon {
     ) -> Result<crate::agent::asset_refresh::RefreshReport, AppError> {
         let project_id = crate::agent::asset_context::ProjectId::parse(&runtime.project_id)
             .map_err(|e| AppError::Other(anyhow::anyhow!(e.to_string())))?;
+        let asset_workspace_root = if runtime.is_remote() {
+            crate::scratch::remote_workspace_asset_scope_dir(runtime.workspace_id.as_str())
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?
+        } else {
+            runtime.workspace_root.clone()
+        };
         let mut builder = crate::agent::asset_context::AssetContextBuilder::new()
             .with_project_id(project_id)
-            .with_workspace_root(runtime.workspace_root.clone())
+            .with_workspace_root(asset_workspace_root)
             .with_session_id(session_id);
         if let Some(config_dir) = dirs::config_dir() {
             builder = builder.with_global_root(config_dir);
@@ -1405,16 +1417,15 @@ impl CoreDaemon {
                     .map(|id| id.as_str().to_string()),
                 binding_state: Some(context.binding_status.as_str().to_string()),
                 binding_revision: u64::try_from(context.binding_revision).ok(),
-                compatibility_directory: Some(
-                    context.workspace_root.to_string_lossy().into_owned(),
-                ),
+                compatibility_directory: Some(context.display_directory()),
             });
             dto.project_id = context.project_id.as_str().to_string();
             dto.workspace_id = Some(context.workspace_id.as_str().to_string());
             // The legacy directory field remains in the wire DTO, but when
             // the daemon has resolved the canonical binding it must carry
             // that root rather than the session row's compatibility locator.
-            dto.directory = context.workspace_root.to_string_lossy().into_owned();
+            // For a remote workspace that text is the target root text.
+            dto.directory = context.display_directory();
         }
         dto
     }
@@ -1429,12 +1440,20 @@ impl CoreDaemon {
         project_id: String,
         directory: std::path::PathBuf,
     ) -> Arc<crate::core::session_runtime::SessionRuntime> {
-        self.sessions.get_or_create(
+        let (workspace_root, runtime_directory) = if workspace.target.is_local() {
+            (workspace.canonical_root.clone(), directory)
+        } else {
+            // Remote roots live only as target text; the runtime's local
+            // path projections stay empty.
+            (std::path::PathBuf::new(), std::path::PathBuf::new())
+        };
+        self.sessions.get_or_create_with_target(
             session_id,
             workspace.id.clone(),
-            workspace.canonical_root.clone(),
+            workspace_root,
+            workspace.target.clone(),
             project_id,
-            directory,
+            runtime_directory,
         )
     }
 

@@ -97,11 +97,16 @@ pub fn build_agent_loop(input: AgentLoopBuildInput) -> crate::agent::r#loop::Age
     // The daemon turn's checkout scope. A top-level turn holds
     // no managed worktree, so the fence can contain the effect inside the
     // session's workspace but can never mint a checkout permit.
-    let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> = Some(
-        std::sync::Arc::new(crate::tool::writer_fence::WorkspaceWriterFence::new(
-            input.execution.workspace_root.clone(),
-        )),
-    );
+    let writer_fence: Option<crate::tool::writer_fence::SharedWriterFence> =
+        if input.execution.target.is_local() {
+            Some(std::sync::Arc::new(
+                crate::tool::writer_fence::WorkspaceWriterFence::new(
+                    input.execution.workspace_root.clone(),
+                ),
+            ))
+        } else {
+            None
+        };
     let mut agent_loop = crate::agent::r#loop::AgentLoop::new(
         input.agents,
         input.provider,
@@ -132,11 +137,14 @@ pub fn build_agent_loop(input: AgentLoopBuildInput) -> crate::agent::r#loop::Age
         // installing it here is the same policy the daemon would have
         // supplied — not a stand-in. Without it every tool call is refused
         // with "verified tool authority is missing workspace path policy".
-        agent_loop.set_workspace_path_policy(
+        let path_policy = if input.execution.target.is_local() {
             codegg_core::workspace_services::WorkspacePathPolicy::for_root(
                 input.execution.workspace_root.clone(),
-            ),
-        );
+            )
+        } else {
+            codegg_core::workspace_services::WorkspacePathPolicy::for_execution(&input.execution)
+        };
+        agent_loop.set_workspace_path_policy(path_policy);
     }
     if let Some(spool) = input.subagent_pool {
         agent_loop.set_subagent_pool(spool);

@@ -18,7 +18,7 @@ use crate::project_storage::{
     BindingStatus, ProjectStorage, ProjectStorageError, SessionBindingRecord,
     WorkspaceBindingRecord,
 };
-use crate::workspace::{WorkspaceError, WorkspaceStore};
+use crate::workspace::{WorkspaceError, WorkspaceStore, WorkspaceTarget};
 
 /// Maximum byte length accepted for a session identifier at this boundary.
 pub const MAX_SESSION_ID_LENGTH: usize = 128;
@@ -190,7 +190,12 @@ pub struct ProjectContext {
     pub project_id: ProjectId,
     pub workspace_id: WorkspaceId,
     pub session_id: Option<SessionId>,
+    /// Local workspace root. Empty for a remote workspace; the remote root is
+    /// carried as text by `workspace_target`.
     pub workspace_root: PathBuf,
+    /// Execution target of the resolved workspace.
+    #[serde(default)]
+    pub workspace_target: WorkspaceTarget,
     pub workspace_display_name: String,
     pub project_display_name: String,
     pub repository_id: Option<crate::identity::RepositoryId>,
@@ -201,6 +206,20 @@ pub struct ProjectContext {
 impl ProjectContext {
     pub fn is_resolved(&self) -> bool {
         self.binding_status == BindingStatus::Resolved
+    }
+
+    pub fn is_remote(&self) -> bool {
+        !self.workspace_target.is_local()
+    }
+
+    /// Display/compatibility directory text for this context. Local contexts
+    /// return the canonical local root; remote contexts return the target
+    /// root text and never a local path.
+    pub fn display_directory(&self) -> String {
+        match &self.workspace_target {
+            WorkspaceTarget::Local => self.workspace_root.to_string_lossy().into_owned(),
+            WorkspaceTarget::Ssh { root, .. } => root.as_str().to_owned(),
+        }
     }
 }
 
@@ -332,6 +351,7 @@ impl ProjectContextResolver {
             workspace_id: request.workspace_id,
             session_id: request.session_id,
             workspace_root: workspace.canonical_root,
+            workspace_target: workspace.target,
             workspace_display_name: workspace.display_name,
             project_display_name: project.display_name,
             repository_id: binding.repository_id,
@@ -549,6 +569,52 @@ fn map_storage_error(error: ProjectStorageError) -> ContextResolutionError {
 
 fn map_workspace_error(error: WorkspaceError) -> ContextResolutionError {
     ContextResolutionError::WorkspaceStoreFailure(bounded_error(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workspace::{RemoteHostRef, TargetRoot};
+
+    #[test]
+    fn project_context_carries_remote_target_text_and_never_a_local_root() {
+        let target = WorkspaceTarget::Ssh {
+            host: RemoteHostRef::parse("host-a").unwrap(),
+            root: TargetRoot::new("/srv/project").unwrap(),
+        };
+        let context = ProjectContext {
+            project_id: ProjectId::new(),
+            workspace_id: WorkspaceId::new(),
+            session_id: None,
+            workspace_root: PathBuf::new(),
+            workspace_target: target.clone(),
+            workspace_display_name: "project".to_string(),
+            project_display_name: "project".to_string(),
+            repository_id: None,
+            binding_status: BindingStatus::Resolved,
+            binding_revision: 1,
+        };
+        assert!(context.is_remote());
+        assert_eq!(context.display_directory(), "/srv/project");
+        let encoded = serde_json::to_string(&context).expect("serialize context");
+        let decoded: ProjectContext = serde_json::from_str(&encoded).expect("decode context");
+        assert_eq!(decoded.workspace_target, target);
+        assert_eq!(decoded.display_directory(), "/srv/project");
+        let legacy: ProjectContext = serde_json::from_str(
+            r#"{
+                "project_id": "p_legacy",
+                "workspace_id": "ws_legacy",
+                "workspace_root": "/tmp/local",
+                "workspace_display_name": "local",
+                "project_display_name": "local",
+                "binding_status": "resolved",
+                "binding_revision": 1
+            }"#,
+        )
+        .expect("legacy context without target decodes as local");
+        assert!(!legacy.is_remote());
+        assert_eq!(legacy.display_directory(), "/tmp/local");
+    }
 }
 
 /// Compatibility aliases for callers using the shorter domain terminology.

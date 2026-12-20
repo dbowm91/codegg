@@ -277,6 +277,9 @@ pub struct TurnRunInput {
     /// outside `CoreDaemon::TurnSubmit` should construct a context
     /// via `codegg_core::workspace::ExecutionContext::new`.
     pub execution: Arc<codegg_core::workspace::ExecutionContext>,
+    /// Remote execution binding when the turn workspace is an SSH target.
+    /// Always present for a remote execution and absent for a local one.
+    pub remote_execution: Option<Arc<crate::core::remote_execution::RemoteExecutionBinding>>,
     /// Daemon-owned heavy-job submission boundary.
     pub submission: Option<Arc<crate::scheduler::JobSubmissionService>>,
     /// Lease retaining the active workspace service and its shared mutation
@@ -505,17 +508,38 @@ impl TurnRuntime for DefaultTurnRuntime {
     async fn run_turn(&self, input: TurnRunInput) -> Result<TurnRunOutput, AppError> {
         use crate::agent::agent_loop_factory::AgentLoopBuildInput;
 
+        let is_remote = input.execution.target.remote_parts().is_some();
+        if is_remote {
+            let Some(binding) = input.remote_execution.as_ref() else {
+                return Err(AppError::Other(anyhow::anyhow!(
+                    "remote turn is missing its remote execution binding"
+                )));
+            };
+            binding
+                .validate_execution(&input.execution)
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error)))?;
+        } else if input.remote_execution.is_some() {
+            return Err(AppError::Other(anyhow::anyhow!(
+                "local turn must not carry a remote execution binding"
+            )));
+        }
         let profile = input
             .sandbox_profile
             .unwrap_or(codegg_core::approval::SandboxProfile::WorkspaceWrite);
-        let m004_lsp_scope = create_m004_lsp_service_scope(
-            profile,
-            input.network_intent.unwrap_or_default(),
-            input.execution.workspace_root.clone(),
-            input.config.lsp.clone().unwrap_or_default(),
-            input.lsp_process_budget.clone(),
-        );
-        let lsp_service = if profile.requires_filesystem_containment() {
+        let m004_lsp_scope = if is_remote {
+            None
+        } else {
+            create_m004_lsp_service_scope(
+                profile,
+                input.network_intent.unwrap_or_default(),
+                input.execution.workspace_root.clone(),
+                input.config.lsp.clone().unwrap_or_default(),
+                input.lsp_process_budget.clone(),
+            )
+        };
+        let lsp_service = if is_remote {
+            None
+        } else if profile.requires_filesystem_containment() {
             m004_lsp_scope.as_ref().map(|scope| scope.service())
         } else {
             input.lsp_service.clone()
@@ -545,6 +569,7 @@ impl TurnRuntime for DefaultTurnRuntime {
             lsp_context_input,
             plugin_service,
             execution,
+            remote_execution,
             submission,
             workspace_service_lease,
             agent_run_store,
@@ -575,39 +600,77 @@ impl TurnRuntime for DefaultTurnRuntime {
         // Each turn captures the durable session default once. If the stored
         // directory has disappeared or now resolves outside its immutable
         // workspace, refuse the turn rather than silently reverting to root.
-        let working_directory = match (pool.as_ref(), execution.workspace_root.canonicalize()) {
-            (Some(pool), Ok(root)) => {
+        let working_directory: Option<std::path::PathBuf> = if is_remote {
+            None
+        } else {
+            match (pool.as_ref(), execution.workspace_root.canonicalize()) {
+                (Some(pool), Ok(root)) => {
+                    let state =
+                        codegg_core::session::SessionWorkingDirectoryStore::new(pool.clone())
+                            .get(&session_id)
+                            .await
+                            .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
+                    let candidate = root.join(&state.relative_path);
+                    let canonical = candidate.canonicalize().map_err(|_| {
+                        AppError::Other(anyhow::anyhow!(
+                            "stored session working directory is unavailable; reset it before continuing"
+                        ))
+                    })?;
+                    if !canonical.starts_with(&root) || !canonical.is_dir() {
+                        return Err(AppError::Other(anyhow::anyhow!(
+                            "stored session working directory is outside the session workspace"
+                        )));
+                    }
+                    Some(canonical)
+                }
+                (None, Ok(root)) => Some(root),
+                (_, Err(error)) => {
+                    return Err(AppError::Other(anyhow::anyhow!(
+                        "session workspace root is unavailable: {error}"
+                    )))
+                }
+            }
+        };
+        let execution = if is_remote {
+            let mut execution = execution;
+            if let Some(pool) = pool.as_ref() {
                 let state = codegg_core::session::SessionWorkingDirectoryStore::new(pool.clone())
                     .get(&session_id)
                     .await
                     .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
-                let candidate = root.join(&state.relative_path);
-                let canonical = candidate.canonicalize().map_err(|_| {
-                    AppError::Other(anyhow::anyhow!(
-                        "stored session working directory is unavailable; reset it before continuing"
-                    ))
-                })?;
-                if !canonical.starts_with(&root) || !canonical.is_dir() {
+                let relative = state.relative_path.trim();
+                if !relative.is_empty() && relative != "." {
+                    // The node invoke envelope carries no per-invocation cwd;
+                    // node tools run at the attached workspace root.
                     return Err(AppError::Other(anyhow::anyhow!(
-                        "stored session working directory is outside the session workspace"
+                        "remote session working directory changes are not supported; remote tools run at the workspace root"
                     )));
                 }
-                Some(canonical)
             }
-            (None, Ok(root)) => Some(root),
-            (_, Err(error)) => {
-                return Err(AppError::Other(anyhow::anyhow!(
-                    "session workspace root is unavailable: {error}"
-                )))
+            if execution.remote_working_directory.is_none() {
+                let root = execution
+                    .target
+                    .remote_parts()
+                    .map(|(_, root)| root.clone())
+                    .ok_or_else(|| {
+                        AppError::Other(anyhow::anyhow!(
+                            "session workspace root is unavailable for a remote turn"
+                        ))
+                    })?;
+                execution = execution
+                    .with_remote_working_directory(root)
+                    .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
             }
+            execution
+        } else {
+            execution
+                .with_working_directory(working_directory.clone().ok_or_else(|| {
+                    AppError::Other(anyhow::anyhow!(
+                        "session working directory was not resolved"
+                    ))
+                })?)
+                .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?
         };
-        let execution = execution
-            .with_working_directory(working_directory.clone().ok_or_else(|| {
-                AppError::Other(anyhow::anyhow!(
-                    "session working directory was not resolved"
-                ))
-            })?)
-            .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
         let session_scratch = crate::scratch::session_scratch_dir(&session_id)
             .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
         let mut provider_context = ProviderRequestContext {
@@ -793,64 +856,101 @@ impl TurnRuntime for DefaultTurnRuntime {
         let task_tool_runtime = subagent_pool
             .as_ref()
             .map(crate::agent::task_tool_runtime::TaskToolRuntime::from_subagent_pool);
-        let memory_prompt_scope = codegg_core::memory::MemoryReadScope::resolve(
-            project_id.as_ref(),
-            Some(&execution.workspace_root),
-        )
+        let memory_prompt_scope = if is_remote {
+            codegg_core::memory::MemoryReadScope::resolve(project_id.as_ref(), None)
+        } else {
+            codegg_core::memory::MemoryReadScope::resolve(
+                project_id.as_ref(),
+                Some(&execution.workspace_root),
+            )
+        }
         .with_session_id(session_id.clone());
         let memory_project_identity = project_id
             .as_ref()
             .map(|project| project.as_str().to_owned())
-            .or_else(|| Some(execution.workspace_root.to_string_lossy().into_owned()));
-        let (mut tool_registry, artifact_store) = crate::tool::factory::build_session_tool_registry(
-            &config,
-            pool.clone(),
-            &session_id,
-            task_tool_runtime.as_ref(),
-            task_state_policy.clone(),
-            Some(model.clone()),
-            Arc::clone(&execution),
-            crate::tool::factory::SessionToolContext {
-                working_directory: working_directory.clone(),
-                submission: submission.clone(),
-                agent_run_store: Some(agent_run_store.clone()),
-                run_control: Some(run_control.clone()),
-                run_group_service: Some(run_group_service.clone()),
-                convergence_store: Some(convergence_store.clone()),
-                project_id,
-                repository_id,
-                turn_id: Some(turn_id.clone()),
-                notification_service: Some(notification_service.clone()),
-                job_notification_service: Some(job_notification_service.clone()),
-                ci_watch_service: Some(ci_watch_service.clone()),
-                workspace_locks,
-                lsp_service: lsp_service.clone(),
-                document_service,
-                runtime_assets: crate::tool::factory::RuntimeAssetContext {
-                    snapshot: asset_snapshot.clone(),
-                    pin: asset_pin.clone(),
+            .or_else(|| {
+                if is_remote {
+                    Some(execution.workspace_id.as_str().to_owned())
+                } else {
+                    Some(execution.workspace_root.to_string_lossy().into_owned())
+                }
+            });
+        let (template_execution, remote_run_store_root) = if is_remote {
+            let template_root = session_scratch.join("remote-coordinator");
+            std::fs::create_dir_all(&template_root).map_err(|error| {
+                AppError::Other(anyhow::anyhow!(format!(
+                    "failed to prepare remote coordinator scratch directory: {error}"
+                )))
+            })?;
+            let template_execution = crate::core::remote_execution::coordinator_template_execution(
+                &execution.workspace_id,
+                &session_id,
+                template_root,
+                tokio_util::sync::CancellationToken::new(),
+            );
+            (
+                template_execution,
+                Some(session_scratch.join("remote-coordinator-runs")),
+            )
+        } else {
+            (Arc::clone(&execution), None)
+        };
+        let (mut tool_registry, artifact_store) =
+            crate::tool::factory::build_session_tool_registry_with_run_store_root(
+                &config,
+                pool.clone(),
+                &session_id,
+                task_tool_runtime.as_ref(),
+                task_state_policy.clone(),
+                Some(model.clone()),
+                template_execution,
+                crate::tool::factory::SessionToolContext {
+                    working_directory: working_directory.clone(),
+                    submission: submission.clone(),
+                    agent_run_store: Some(agent_run_store.clone()),
+                    run_control: Some(run_control.clone()),
+                    run_group_service: Some(run_group_service.clone()),
+                    convergence_store: Some(convergence_store.clone()),
+                    project_id,
+                    repository_id,
+                    turn_id: Some(turn_id.clone()),
+                    notification_service: Some(notification_service.clone()),
+                    job_notification_service: Some(job_notification_service.clone()),
+                    ci_watch_service: Some(ci_watch_service.clone()),
+                    workspace_locks,
+                    lsp_service: lsp_service.clone(),
+                    document_service,
+                    runtime_assets: crate::tool::factory::RuntimeAssetContext {
+                        snapshot: asset_snapshot.clone(),
+                        pin: asset_pin.clone(),
+                    },
+                    search_runtime: Some(search_runtime.clone()),
+                    // Hand the research tool this turn's own provider and model
+                    // (the ones the title background task reuses) so evidence
+                    // extraction and semantic verification stay model-backed.
+                    research_provider: Some(Arc::from(provider.clone_box())),
+                    research_model: Some(model.clone()),
+                    // Thread the daemon-resolved sandbox profile into
+                    // ToolRegistry/BashTool construction so constrained turns
+                    // receive the Landlock policy for the authoritative
+                    // workspace root. `None` falls back to WorkspaceWrite.
+                    sandbox_profile,
+                    memory_store: memory_store.clone(),
+                    project_identity: memory_project_identity,
+                    extension_catalog,
+                    // The turn's process admission policy.
+                    // The registry carries it so the broker's final dispatch and
+                    // every process-capable tool's own pre-spawn check consult
+                    // the same authority.
+                    process_admission: if is_remote {
+                        None
+                    } else {
+                        process_admission.clone()
+                    },
+                    remote_execution: remote_execution.clone(),
                 },
-                search_runtime: Some(search_runtime.clone()),
-                // Hand the research tool this turn's own provider and model
-                // (the ones the title background task reuses) so evidence
-                // extraction and semantic verification stay model-backed.
-                research_provider: Some(Arc::from(provider.clone_box())),
-                research_model: Some(model.clone()),
-                // Thread the daemon-resolved sandbox profile into
-                // ToolRegistry/BashTool construction so constrained turns
-                // receive the Landlock policy for the authoritative
-                // workspace root. `None` falls back to WorkspaceWrite.
-                sandbox_profile,
-                memory_store: memory_store.clone(),
-                project_identity: memory_project_identity,
-                extension_catalog,
-                // The turn's process admission policy.
-                // The registry carries it so the broker's final dispatch and
-                // every process-capable tool's own pre-spawn check consult
-                // the same authority.
-                process_admission: process_admission.clone(),
-            },
-        );
+                remote_run_store_root,
+            );
 
         if let Some(plugin_svc) = plugin_service.as_ref() {
             let descriptors = if let Some(activation) = plugin_svc.pinned_activation() {
@@ -867,6 +967,13 @@ impl TurnRuntime for DefaultTurnRuntime {
                     plugin_svc.clone(),
                 ));
             }
+        }
+        if let Some(binding) = remote_execution.as_ref() {
+            tool_registry = binding.remote_registry(tool_registry).map_err(|error| {
+                AppError::Other(anyhow::anyhow!(format!(
+                    "remote tool registry could not be constructed: {error}"
+                )))
+            })?;
         }
 
         // The registry is complete: the contracts the turn runs against are
@@ -899,6 +1006,19 @@ impl TurnRuntime for DefaultTurnRuntime {
             .unwrap_or_else(|| {
                 crate::protocol_conversions::dto_to_agent(agents_dto[current_agent_idx].clone())
             })?;
+
+        if is_remote
+            && matches!(
+                selected_agent.runtime_kind,
+                Some(crate::agent::AgentRuntimeKind::SecurityReview)
+                    | Some(crate::agent::AgentRuntimeKind::Research)
+            )
+        {
+            return Err(AppError::Other(anyhow::anyhow!(format!(
+                "agent '{}' requires a local workspace and cannot run on a remote host",
+                selected_agent.name
+            ))));
+        }
 
         // SecurityReview is a host-owned preparation stage over the ordinary
         // AgentLoop: it supplies bounded deterministic evidence and turns it
@@ -956,6 +1076,7 @@ impl TurnRuntime for DefaultTurnRuntime {
                 process_admission: process_admission.clone(),
                 writer_fence: None,
                 execution_audit: None,
+                remote_execution: remote_execution.clone(),
             };
             let ledger = crate::agent::specialized_runtime::coordinate_research(
                 &plan,
@@ -1114,7 +1235,11 @@ impl TurnRuntime for DefaultTurnRuntime {
                 ));
             }
         }
-        let git_ctx = build_git_context_for_path(&execution.workspace_root).await;
+        let git_ctx = if is_remote {
+            String::new()
+        } else {
+            build_git_context_for_path(&execution.workspace_root).await
+        };
         if !git_ctx.trim().is_empty() {
             runtime_blocks.push(crate::agent::prompt::PromptBlock::optional(
                 crate::agent::prompt::PromptBlockKind::GitContext,
@@ -1189,7 +1314,9 @@ impl TurnRuntime for DefaultTurnRuntime {
                 }
             }
         }
-        append_workspace_root_disclosure(&mut messages_dto, execution.workspace_root.as_path());
+        if !is_remote {
+            append_workspace_root_disclosure(&mut messages_dto, execution.workspace_root.as_path());
+        }
         let agent_loop_input = AgentLoopBuildInput {
             agents,
             provider,
@@ -1217,7 +1344,11 @@ impl TurnRuntime for DefaultTurnRuntime {
             policy_principal_id,
             credential_observer,
             // The turn's process admission policy.
-            process_admission: process_admission.clone(),
+            process_admission: if is_remote {
+                None
+            } else {
+                process_admission.clone()
+            },
         };
         let mut agent_loop = crate::agent::agent_loop_factory::build_agent_loop(agent_loop_input);
         // P2: seed plan-mode from the turn input. The loop also toggles it via

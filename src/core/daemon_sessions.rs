@@ -375,8 +375,33 @@ impl CoreDaemon {
                             .await
                         {
                             Ok(context) => {
-                                let canonical_root =
-                                    match tokio::fs::canonicalize(&context.workspace_root).await {
+                                if context.is_remote() {
+                                    // A remote root is host-resolved text; it is
+                                    // never canonicalized or probed on the local
+                                    // filesystem. Turn admission re-attaches the
+                                    // host connection.
+                                    let Some(workspace) =
+                                        self.workspaces.resolve(&context.workspace_id).await
+                                    else {
+                                        return Ok(CoreResponse::Error {
+                                            code: "session_workspace_unavailable".to_string(),
+                                            message: "session remote workspace is unavailable"
+                                                .to_string(),
+                                        });
+                                    };
+                                    self.bind_runtime(
+                                        &session_id,
+                                        workspace,
+                                        context.project_id.as_str().to_string(),
+                                        std::path::PathBuf::new(),
+                                    );
+                                    Some(context)
+                                } else {
+                                    let canonical_root = match tokio::fs::canonicalize(
+                                        &context.workspace_root,
+                                    )
+                                    .await
+                                    {
                                         Ok(root) if root.is_dir() => root,
                                         _ => {
                                             return Ok(CoreResponse::Error {
@@ -387,24 +412,25 @@ impl CoreDaemon {
                                             });
                                         }
                                     };
-                                if canonical_root != context.workspace_root {
-                                    return Ok(CoreResponse::Error {
-                                        code: "session_workspace_unavailable".to_string(),
-                                        message: "session workspace locator no longer resolves to its canonical root"
-                                            .to_string(),
-                                    });
+                                    if canonical_root != context.workspace_root {
+                                        return Ok(CoreResponse::Error {
+                                            code: "session_workspace_unavailable".to_string(),
+                                            message: "session workspace locator no longer resolves to its canonical root"
+                                                .to_string(),
+                                        });
+                                    }
+                                    if let Some(workspace) =
+                                        self.workspaces.resolve(&context.workspace_id).await
+                                    {
+                                        self.bind_runtime(
+                                            &session_id,
+                                            workspace,
+                                            context.project_id.as_str().to_string(),
+                                            context.workspace_root.clone(),
+                                        );
+                                    }
+                                    Some(context)
                                 }
-                                if let Some(workspace) =
-                                    self.workspaces.resolve(&context.workspace_id).await
-                                {
-                                    self.bind_runtime(
-                                        &session_id,
-                                        workspace,
-                                        context.project_id.as_str().to_string(),
-                                        context.workspace_root.clone(),
-                                    );
-                                }
-                                Some(context)
                             }
                             Err(e) => {
                                 tracing::warn!(
@@ -955,11 +981,16 @@ impl CoreDaemon {
                         });
                     }
                 };
+                let session_directory = if context.is_remote() {
+                    context.display_directory()
+                } else {
+                    directory
+                };
                 match store
                     .create_with_binding(
                         crate::session::CreateSession {
                             project_id: context.project_id.as_str().to_string(),
-                            directory,
+                            directory: session_directory,
                             title: Some(template.name),
                             parent_id: None,
                             workspace_id: Some(context.workspace_id.as_str().to_string()),
@@ -1206,11 +1237,18 @@ impl CoreDaemon {
         authz_decision: &codegg_core::authorization::AuthorizationDecision,
     ) -> Result<CoreResponse, AppError> {
         let store = crate::session::SessionStore::new(pool.clone());
+        // A remote session stores the target root text as its compatibility
+        // directory, never an empty local path or a local canonical path.
+        let session_directory = if context.is_remote() {
+            context.display_directory()
+        } else {
+            directory
+        };
         match store
             .create_with_binding(
                 crate::session::CreateSession {
                     project_id: context.project_id.as_str().to_string(),
-                    directory,
+                    directory: session_directory,
                     title,
                     parent_id: None,
                     workspace_id: Some(context.workspace_id.as_str().to_string()),
@@ -1319,10 +1357,26 @@ impl CoreDaemon {
         let resolved = match storage.project_repository(&project_id).await {
             Ok(Some(resolved)) => resolved,
             Ok(None) => {
+                if let Some((_workspace_id, root)) = self
+                    .remote_root_binding(pool, &project_id)
+                    .await
+                    .map_err(|error| {
+                        AppError::Other(anyhow::anyhow!(
+                            "remote project binding lookup failed: {error}"
+                        ))
+                    })?
+                {
+                    return Ok(CoreResponse::Error {
+                        code: "remote_worktree_r006_dependency".to_string(),
+                        message: format!(
+                            "managed worktrees for the remote repository at {root} require remote Git support (R006); start a session at the remote root instead"
+                        ),
+                    });
+                }
                 return Ok(CoreResponse::Error {
                     code: "project_context_required".to_string(),
                     message: "project has no resolved repository to launch from".to_string(),
-                })
+                });
             }
             Err(error) => {
                 return Ok(CoreResponse::Error {

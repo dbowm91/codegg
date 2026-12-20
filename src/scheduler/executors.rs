@@ -2235,6 +2235,7 @@ impl JobExecutor for SubagentJobExecutor {
                 .and_then(|context| context.max_wall_clock_secs),
             parent_model: model,
             workspace_root: Some(workspace_root),
+            remote_execution: None,
             default_working_directory,
             // The scheduler bound this job to a workspace; the child runs
             // under that identity rather than inventing one.

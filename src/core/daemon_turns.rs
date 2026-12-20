@@ -520,29 +520,78 @@ impl CoreDaemon {
                         });
                     }
                 };
-                if let Some(refusal) =
-                    super::daemon_projects::agent_execution_refusal(self, &runtime.workspace_root)
-                        .await
-                {
-                    // A refused turn that leaves no trace is indistinguishable
-                    // from one that never happened, so the denial is recorded
-                    // where the user can read it later.
-                    tracing::warn!(
-                        directory = %runtime.workspace_root.display(),
-                        session_id = %session_id,
-                        "agent trust refused the turn: the directory may not run agents"
-                    );
-                    // A refusal is a turn failure and the frontend's error row
-                    // is fed by this event, not by the response.
-                    if let CoreResponse::Error { message, .. } = &refusal {
-                        crate::bus::global::GlobalEventBus::publish(
-                            crate::bus::events::AppEvent::Error {
-                                session_id: Some(session_id.clone()),
-                                message: message.clone(),
-                            },
-                        );
+                let mut remote_workspace_record: Option<
+                    Arc<codegg_core::workspace::WorkspaceRecord>,
+                > = None;
+                let mut remote_binding: Option<
+                    Arc<crate::core::remote_execution::RemoteExecutionBinding>,
+                > = None;
+                if runtime.is_remote() {
+                    let Some(record) = self.workspaces.resolve(&runtime.workspace_id).await else {
+                        return Ok(CoreResponse::Error {
+                            code: "workspace_unavailable".to_string(),
+                            message: "session remote workspace is not registered".to_string(),
+                        });
+                    };
+                    match crate::core::remote_execution::RemoteExecutionBinding::resolve(
+                        &self.remote_hosts,
+                        &record,
+                    )
+                    .await
+                    {
+                        Ok(Some(binding)) => {
+                            remote_workspace_record = Some(record);
+                            remote_binding = Some(binding);
+                        }
+                        Ok(None) => {
+                            return Ok(CoreResponse::Error {
+                                code: "remote_workspace_attach_invalid_response".to_string(),
+                                message: "remote session workspace resolved as a local target"
+                                    .to_string(),
+                            });
+                        }
+                        Err(error) => {
+                            let message = error.message();
+                            crate::bus::global::GlobalEventBus::publish(
+                                crate::bus::events::AppEvent::Error {
+                                    session_id: Some(session_id.clone()),
+                                    message: message.clone(),
+                                },
+                            );
+                            return Ok(CoreResponse::Error {
+                                code: error.code().to_string(),
+                                message,
+                            });
+                        }
                     }
-                    return Ok(refusal);
+                }
+                if !runtime.is_remote() {
+                    if let Some(refusal) = super::daemon_projects::agent_execution_refusal(
+                        self,
+                        &runtime.workspace_root,
+                    )
+                    .await
+                    {
+                        // A refused turn that leaves no trace is indistinguishable
+                        // from one that never happened, so the denial is recorded
+                        // where the user can read it later.
+                        tracing::warn!(
+                            directory = %runtime.workspace_root.display(),
+                            session_id = %session_id,
+                            "agent trust refused the turn: the directory may not run agents"
+                        );
+                        // A refusal is a turn failure and the frontend's error row
+                        // is fed by this event, not by the response.
+                        if let CoreResponse::Error { message, .. } = &refusal {
+                            crate::bus::global::GlobalEventBus::publish(
+                                crate::bus::events::AppEvent::Error {
+                                    session_id: Some(session_id.clone()),
+                                    message: message.clone(),
+                                },
+                            );
+                        }
+                        return Ok(refusal);
+                    }
                 }
 
                 if let Some(store) = self.controller_store() {
@@ -1046,6 +1095,30 @@ impl CoreDaemon {
                 let (asset_snapshot, asset_pin) = asset_snapshot
                     .map(|(snapshot, pin)| (Some(snapshot), Some(pin)))
                     .unwrap_or((None, None));
+                if runtime.is_remote() {
+                    let agent_name = agents
+                        .get(current_agent_idx)
+                        .map(|agent| agent.name.as_str())
+                        .unwrap_or_default();
+                    if let Some(resolved) = asset_snapshot
+                        .as_deref()
+                        .and_then(|snapshot| snapshot.get_agent(agent_name))
+                    {
+                        if matches!(
+                            resolved.agent.runtime_kind.as_ref(),
+                            Some(crate::agent::AgentRuntimeKind::SecurityReview)
+                                | Some(crate::agent::AgentRuntimeKind::Research)
+                        ) {
+                            return Ok(CoreResponse::Error {
+                                code: "remote_agent_unsupported".to_string(),
+                                message: format!(
+                                    "agent '{}' requires a local workspace and cannot run on a remote host",
+                                    agent_name
+                                ),
+                            });
+                        }
+                    }
+                }
 
                 let turn_id = {
                     let mut active = runtime.active_turn.write().await;
@@ -1213,39 +1286,55 @@ impl CoreDaemon {
                 // Build an immutable execution context from the bound
                 // runtime's workspace identity. The context flows through
                 // every daemon-owned execution path inside the turn.
-                let workspace_record = codegg_core::workspace::WorkspaceRecord {
-                    id: runtime.workspace_id.clone(),
-                    target: codegg_core::workspace::WorkspaceTarget::Local,
-                    canonical_root: runtime.workspace_root.clone(),
-                    display_name: runtime
-                        .workspace_root
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| runtime.workspace_root.to_string_lossy().into_owned()),
-                    created_at: chrono::Utc::now(),
-                    last_opened_at: chrono::Utc::now(),
-                    archived_at: None,
-                };
+                let workspace_record: Arc<codegg_core::workspace::WorkspaceRecord> =
+                    match remote_workspace_record.clone() {
+                        Some(record) => record,
+                        None => Arc::new(codegg_core::workspace::WorkspaceRecord {
+                            id: runtime.workspace_id.clone(),
+                            target: codegg_core::workspace::WorkspaceTarget::Local,
+                            canonical_root: runtime.workspace_root.clone(),
+                            display_name: runtime
+                                .workspace_root
+                                .file_name()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| {
+                                    runtime.workspace_root.to_string_lossy().into_owned()
+                                }),
+                            created_at: chrono::Utc::now(),
+                            last_opened_at: chrono::Utc::now(),
+                            archived_at: None,
+                        }),
+                    };
                 let execution = codegg_core::workspace::ExecutionContext::new(
-                    Arc::new(workspace_record),
+                    workspace_record,
                     Some(session_id.clone()),
                     Default::default(),
                 );
+                if let Some(binding) = remote_binding.as_ref() {
+                    if let Err(error) = binding.validate_execution(&execution) {
+                        return Ok(CoreResponse::Error {
+                            code: "remote_execution_binding_invalid".to_string(),
+                            message: error,
+                        });
+                    }
+                }
                 // The daemon-resolved root of this
                 // turn. The process admission policy is scoped to it, so the
                 // scope never comes from a request payload.
                 let turn_workspace_root = execution.workspace_root.clone();
-                let reclaimed = crate::workspace_cache::gc_workspace_caches(
-                    &execution.workspace_root,
-                    chrono::Utc::now().timestamp_millis(),
-                );
-                if reclaimed > 0 {
-                    tracing::info!(
-                        session_id = %session_id,
-                        workspace_root = %execution.workspace_root.display(),
-                        reclaimed,
-                        "workspace caches reclaimed",
+                if !runtime.is_remote() {
+                    let reclaimed = crate::workspace_cache::gc_workspace_caches(
+                        &execution.workspace_root,
+                        chrono::Utc::now().timestamp_millis(),
                     );
+                    if reclaimed > 0 {
+                        tracing::info!(
+                            session_id = %session_id,
+                            workspace_root = %execution.workspace_root.display(),
+                            reclaimed,
+                            "workspace caches reclaimed",
+                        );
+                    }
                 }
                 // Pin the resolved root to the log: a turn whose tools
                 // all fail with "not a directory" is otherwise
@@ -1253,7 +1342,7 @@ impl CoreDaemon {
                 tracing::info!(
                     session_id = %session_id,
                     turn_id = %turn_id,
-                    workspace_root = %execution.workspace_root.display(),
+                    workspace_root = %runtime.display_directory(),
                     "turn execution context bound",
                 );
 
@@ -1272,8 +1361,11 @@ impl CoreDaemon {
                         Ok(mut contextual) => {
                             // Bind plugin invocation context to the
                             // authoritative workspace root rather than the
-                            // daemon process CWD.
-                            contextual.set_workspace_root(execution.workspace_root.clone());
+                            // daemon process CWD. A remote workspace has no
+                            // local root to bind.
+                            if !runtime.is_remote() {
+                                contextual.set_workspace_root(execution.workspace_root.clone());
+                            }
                             Some(Arc::new(contextual))
                         }
                         Err(error) => {
@@ -1294,11 +1386,16 @@ impl CoreDaemon {
                 // turn. This keeps its canonical lock table alive until the
                 // loop exits, so checkpoint capture and native mutation share
                 // one inter-session repository authority.
-                let workspace_service_lease = self
-                    .workspace_services
-                    .acquire(&runtime.workspace_id)
-                    .await
-                    .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?;
+                let workspace_service_lease = if runtime.is_remote() {
+                    None
+                } else {
+                    Some(
+                        self.workspace_services
+                            .acquire(&runtime.workspace_id)
+                            .await
+                            .map_err(|error| AppError::Other(anyhow::anyhow!(error.to_string())))?,
+                    )
+                };
                 // Resolve the persisted principal approval/sandbox
                 // preference for this turn and seed the daemon-owned live
                 // projection. Restart reloads the last preference; explicit
@@ -1351,8 +1448,9 @@ impl CoreDaemon {
                     lsp_context_input: None,
                     plugin_service,
                     execution,
+                    remote_execution: remote_binding.clone(),
                     submission: self.deps.submission.clone(),
-                    workspace_service_lease: Some(workspace_service_lease),
+                    workspace_service_lease,
                     agent_run_store: self.deps.agent_run_store.clone(),
                     convergence_store: self.deps.convergence_store.clone(),
                     run_control: self.deps.run_control.clone(),
@@ -1378,11 +1476,15 @@ impl CoreDaemon {
                     // the authority is the daemon's shared service, so the
                     // turn cannot be handed a wider profile than the
                     // checkout it is bound to.
-                    process_admission: super::process_admission::build_process_admission(
-                        Some(self.process_admission.clone()),
-                        &turn_workspace_root,
-                        None,
-                    ),
+                    process_admission: if runtime.is_remote() {
+                        None
+                    } else {
+                        super::process_admission::build_process_admission(
+                            Some(self.process_admission.clone()),
+                            &turn_workspace_root,
+                            None,
+                        )
+                    },
                 };
                 let turn_output = match self.deps.turn_runtime.run_turn(turn_input).await {
                     Ok(output) => output,
@@ -2050,7 +2152,7 @@ impl CoreDaemon {
                 let config = super::load_config_or_default();
                 let agents = match crate::agent::resolve_agents_with_context(
                     &config,
-                    Some(runtime.workspace_root.as_path()),
+                    runtime.local_workspace_root(),
                 ) {
                     Ok(agents) => agents,
                     Err(error) => {
@@ -3551,16 +3653,14 @@ impl CoreDaemon {
                 )
             })?;
         let config = super::load_config_or_default();
-        let agents = crate::agent::resolve_agents_with_context(
-            &config,
-            Some(runtime.workspace_root.as_path()),
-        )
-        .map_err(|error| {
-            PromptCompositionError::new(
-                "agents_unresolvable",
-                format!("Agent configuration cannot be resolved: {error}"),
-            )
-        })?;
+        let agents =
+            crate::agent::resolve_agents_with_context(&config, runtime.local_workspace_root())
+                .map_err(|error| {
+                    PromptCompositionError::new(
+                        "agents_unresolvable",
+                        format!("Agent configuration cannot be resolved: {error}"),
+                    )
+                })?;
         if agents.is_empty() {
             return Err(PromptCompositionError::new(
                 "agents_unresolvable",
@@ -3666,6 +3766,7 @@ mod tests {
     //! `pub` crate-module seams that a `tests/` integration binary cannot
     //! observe through the daemon's private plumbing.
 
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -3684,6 +3785,30 @@ mod tests {
         classify_durable_model_selection, resolve_turn_provider, DurableModelSelection,
     };
 
+    #[derive(Debug, Clone)]
+    struct CapturedRemoteBinding {
+        workspace_id: String,
+        host: String,
+        root: String,
+        attachment_host: String,
+        attachment_root: String,
+        attachment_tools: usize,
+    }
+
+    #[derive(Debug, Clone)]
+    struct CapturedTurn {
+        model: String,
+        workspace_id: String,
+        target: codegg_core::workspace::WorkspaceTarget,
+        workspace_root: std::path::PathBuf,
+        working_directory: std::path::PathBuf,
+        remote_working_directory: Option<String>,
+        remote_binding: Option<CapturedRemoteBinding>,
+        has_workspace_service_lease: bool,
+        has_process_admission: bool,
+        project_id: Option<String>,
+    }
+
     /// Records that the turn actually reached the injected runtime, so a
     /// test can tell "accepted" from "rejected early" without a provider
     /// call ever leaving the process.
@@ -3693,9 +3818,19 @@ mod tests {
         /// resolved for the admitted turn.
         reasoning_override: std::sync::Mutex<Option<crate::protocol::core::ReasoningOverride>>,
         selected_model_info: std::sync::Mutex<Option<crate::provider::ModelInfo>>,
+        captured: std::sync::Mutex<Option<CapturedTurn>>,
     }
 
     impl RecordingTurnRuntime {
+        fn new() -> Self {
+            Self {
+                called: AtomicBool::new(false),
+                reasoning_override: std::sync::Mutex::new(None),
+                selected_model_info: std::sync::Mutex::new(None),
+                captured: std::sync::Mutex::new(None),
+            }
+        }
+
         fn reasoning_override(&self) -> Option<crate::protocol::core::ReasoningOverride> {
             self.reasoning_override
                 .lock()
@@ -3708,6 +3843,10 @@ mod tests {
                 .lock()
                 .expect("selected model info lock")
                 .clone()
+        }
+
+        fn captured(&self) -> Option<CapturedTurn> {
+            self.captured.lock().expect("captured turn lock").clone()
         }
     }
 
@@ -3726,6 +3865,31 @@ mod tests {
                 .selected_model_info
                 .lock()
                 .expect("selected model info lock") = input.selected_model_info.clone();
+            *self.captured.lock().expect("captured turn lock") = Some(CapturedTurn {
+                model: input.model.clone(),
+                workspace_id: input.execution.workspace_id.as_str().to_owned(),
+                target: input.execution.target.clone(),
+                workspace_root: input.execution.workspace_root.clone(),
+                working_directory: input.execution.working_directory.clone(),
+                remote_working_directory: input
+                    .execution
+                    .remote_working_directory
+                    .as_ref()
+                    .map(|root| root.as_str().to_owned()),
+                remote_binding: input.remote_execution.as_ref().map(|binding| {
+                    CapturedRemoteBinding {
+                        workspace_id: binding.workspace_id.as_str().to_owned(),
+                        host: binding.host.as_str().to_owned(),
+                        root: binding.root.as_str().to_owned(),
+                        attachment_host: binding.attachment.host_id.clone(),
+                        attachment_root: binding.attachment.canonical_root.as_str().to_owned(),
+                        attachment_tools: binding.attachment.tools.len(),
+                    }
+                }),
+                has_workspace_service_lease: input.workspace_service_lease.is_some(),
+                has_process_admission: input.process_admission.is_some(),
+                project_id: input.project_id.as_ref().map(|id| id.as_str().to_owned()),
+            });
             let (cancel_tx, _cancel_rx) = tokio::sync::watch::channel(false);
             let (steer_tx, _steer_rx) = tokio::sync::mpsc::channel(32);
             Ok(crate::agent::turn_runtime::TurnRunOutput {
@@ -3759,11 +3923,7 @@ mod tests {
     }
 
     async fn daemon(pool: sqlx::SqlitePool) -> (CoreDaemon, Arc<RecordingTurnRuntime>) {
-        let runtime = Arc::new(RecordingTurnRuntime {
-            called: AtomicBool::new(false),
-            reasoning_override: std::sync::Mutex::new(None),
-            selected_model_info: std::sync::Mutex::new(None),
-        });
+        let runtime = Arc::new(RecordingTurnRuntime::new());
         let deps = CoreRuntimeDeps::new(Some(pool), None, None)
             .with_turn_runtime(
                 Arc::clone(&runtime) as Arc<dyn crate::agent::turn_runtime::TurnRuntime>
@@ -5819,6 +5979,621 @@ mod tests {
         assert!(
             !runtime.called.load(Ordering::SeqCst),
             "the turn must not run against the ambient store"
+        );
+    }
+
+    struct RemoteTestConnection {
+        closed: tokio::sync::watch::Sender<Option<crate::remote::RemoteFailureCode>>,
+        attach_results:
+            parking_lot::Mutex<VecDeque<Result<serde_json::Value, crate::remote::NodeClientError>>>,
+        requests: parking_lot::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    impl RemoteTestConnection {
+        fn new() -> Arc<Self> {
+            let (closed, _) = tokio::sync::watch::channel(None);
+            Arc::new(Self {
+                closed,
+                attach_results: parking_lot::Mutex::new(VecDeque::new()),
+                requests: parking_lot::Mutex::new(Vec::new()),
+            })
+        }
+
+        fn queue_attach(&self, result: Result<serde_json::Value, crate::remote::NodeClientError>) {
+            self.attach_results.lock().push_back(result);
+        }
+
+        fn clear_attaches(&self) {
+            self.attach_results.lock().clear();
+        }
+
+        fn requests(&self) -> Vec<(String, serde_json::Value)> {
+            self.requests.lock().clone()
+        }
+
+        fn attach_roots(&self) -> Vec<String> {
+            self.requests()
+                .into_iter()
+                .filter(|(method, _)| method == "attach")
+                .filter_map(|(_, params)| {
+                    params
+                        .get("root")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::remote::RemoteNodeConnection for RemoteTestConnection {
+        async fn request(
+            &self,
+            method: &str,
+            params: serde_json::Value,
+            _timeout: std::time::Duration,
+        ) -> Result<serde_json::Value, crate::remote::NodeClientError> {
+            self.requests.lock().push((method.to_string(), params));
+            if method == "attach" {
+                if let Some(result) = self.attach_results.lock().pop_front() {
+                    return result;
+                }
+            }
+            Err(crate::remote::NodeClientError::Closed(
+                crate::remote::RemoteFailureCode::TransportFailure,
+            ))
+        }
+
+        async fn wait_closed(&self) -> crate::remote::RemoteFailureCode {
+            let mut closed = self.closed.subscribe();
+            loop {
+                if let Some(code) = *closed.borrow() {
+                    return code;
+                }
+                if closed.changed().await.is_err() {
+                    return crate::remote::RemoteFailureCode::TransportFailure;
+                }
+            }
+        }
+
+        async fn shutdown(&self) {}
+    }
+
+    struct RemoteTestConnector {
+        connection: Arc<RemoteTestConnection>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::core::remote_hosts::RemoteHostConnector for RemoteTestConnector {
+        async fn connect(
+            &self,
+            _host: &codegg_core::remote_host::RemoteHostRecord,
+            _password: Option<&str>,
+            _handshake_timeout: std::time::Duration,
+        ) -> Result<Arc<dyn crate::remote::RemoteNodeConnection>, crate::remote::RemoteFailure>
+        {
+            let connection: Arc<dyn crate::remote::RemoteNodeConnection> = self.connection.clone();
+            Ok(connection)
+        }
+    }
+
+    struct ImmediateRetrySleeper;
+
+    impl crate::core::remote_hosts::RetrySleeper for ImmediateRetrySleeper {
+        fn sleep(
+            &self,
+            _duration: std::time::Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    fn remote_attach_result(root: &str) -> serde_json::Value {
+        serde_json::to_value(codegg_node_protocol::AttachResult {
+            canonical_root: root.to_owned(),
+            working_directory: root.to_owned(),
+            tool_count: 1,
+            requested_isolation: codegg_node_protocol::IsolationProfile::WorkspaceWrite,
+            obtained_isolation: codegg_node_protocol::IsolationFacts {
+                backend: "none".to_owned(),
+                abi: None,
+                guarantees: Vec::new(),
+                limits: Vec::new(),
+            },
+            tools: vec![codegg_node_protocol::RemoteToolDescriptor {
+                name: "read".to_owned(),
+                description: "Read a remote file".to_owned(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}}
+                }),
+                category: "read_only".to_owned(),
+                remote_class: "forwarded".to_owned(),
+                contract: None,
+                expose_in_definitions: true,
+                defer_loading: false,
+                has_functional_backend: true,
+            }],
+        })
+        .expect("attach result serializes")
+    }
+
+    async fn remote_daemon(
+        pool: sqlx::SqlitePool,
+        data_dir: &std::path::Path,
+        connection: &Arc<RemoteTestConnection>,
+    ) -> (CoreDaemon, Arc<RecordingTurnRuntime>) {
+        let runtime = Arc::new(RecordingTurnRuntime::new());
+        let deps = CoreRuntimeDeps::new(Some(pool.clone()), None, None)
+            .with_daemon_data_root(data_dir.to_path_buf())
+            .with_turn_runtime(
+                Arc::clone(&runtime) as Arc<dyn crate::agent::turn_runtime::TurnRuntime>
+            );
+        let mut daemon = CoreDaemon::with_deps(deps);
+        let connector: Arc<dyn crate::core::remote_hosts::RemoteHostConnector> =
+            Arc::new(RemoteTestConnector {
+                connection: Arc::clone(connection),
+            });
+        daemon.remote_hosts = Arc::new(crate::core::remote_hosts::RemoteHostSupervisor::for_tests(
+            Some(pool),
+            data_dir.to_path_buf(),
+            daemon.event_log.clone(),
+            connector,
+            crate::core::remote_hosts::RemoteRetryPolicy::default(),
+            Arc::new(ImmediateRetrySleeper),
+            std::time::Duration::from_secs(2),
+        ));
+        daemon.workspaces.set_remote_host_gate(Some(Arc::new(
+            crate::core::remote_hosts::SupervisorRemoteHostGate::new(Arc::clone(
+                &daemon.remote_hosts,
+            )),
+        )));
+        daemon.hydrate_workspace_registry().await.expect("hydrate");
+        (daemon, runtime)
+    }
+
+    struct RemoteSessionSetup {
+        _env: MiniMaxEnv,
+        daemon: CoreDaemon,
+        runtime: Arc<RecordingTurnRuntime>,
+        connection: Arc<RemoteTestConnection>,
+        host_id: String,
+        workspace_id: String,
+        project_id: String,
+        session_id: String,
+        root: String,
+        _data_dir: tempfile::TempDir,
+    }
+
+    async fn remote_session_setup(label: &str) -> RemoteSessionSetup {
+        let env = MiniMaxEnv::acquire();
+        let pool = pool().await;
+        let data_dir = tempfile::tempdir().expect("remote data dir");
+        let connection = RemoteTestConnection::new();
+        let root = format!(
+            "/nonexistent-codegg-{label}-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        connection.queue_attach(Ok(remote_attach_result(&root)));
+        let (daemon, runtime) = remote_daemon(pool.clone(), data_dir.path(), &connection).await;
+
+        let added = daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-add".into(),
+                CoreRequest::RemoteHostAdd {
+                    request: codegg_protocol::dto::RemoteHostAddRequestDto {
+                        display_name: "Builder".to_string(),
+                        host: "builder.example.com".to_string(),
+                        port: 22,
+                        user: None,
+                        config_source: "codegg".to_string(),
+                        identity_kind: None,
+                        identity_path: None,
+                        node_binary: None,
+                        password: None,
+                    },
+                },
+            ))
+            .await
+            .expect("add remote host");
+        let host_id = match added {
+            CoreResponse::RemoteHostAdded { host } => host.host_id,
+            other => panic!("expected RemoteHostAdded, got {other:?}"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if daemon.remote_hosts.status(&host_id)
+                == crate::core::remote_hosts::RemoteHostStatus::Connected
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for the remote host to connect"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+
+        let registered = daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-register".into(),
+                CoreRequest::WorkspaceRegisterRemote {
+                    request: codegg_protocol::dto::WorkspaceRegisterRemoteRequestDto {
+                        host_id: host_id.clone(),
+                        root: root.clone(),
+                    },
+                },
+            ))
+            .await
+            .expect("register remote workspace");
+        let (workspace_id, project_id) = match registered {
+            CoreResponse::WorkspaceRegisteredRemote { workspace, project } => {
+                assert_eq!(workspace.target_kind, "ssh");
+                assert_eq!(workspace.canonical_root, "");
+                assert_eq!(workspace.remote_host_id.as_deref(), Some(host_id.as_str()));
+                assert_eq!(workspace.remote_root.as_deref(), Some(root.as_str()));
+                (workspace.workspace_id, project.project_id)
+            }
+            other => panic!("expected WorkspaceRegisteredRemote, got {other:?}"),
+        };
+
+        connection.queue_attach(Ok(remote_attach_result(&root)));
+        let created = daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-session".into(),
+                CoreRequest::SessionCreate {
+                    directory: root.clone(),
+                    title: Some("Remote session".to_string()),
+                    project_id: Some(project_id.clone()),
+                    workspace_id: Some(workspace_id.clone()),
+                    origin: crate::protocol::core::SessionOrigin::Explicit,
+                },
+            ))
+            .await
+            .expect("create remote session");
+        let session = match created {
+            CoreResponse::Session { session } => session,
+            other => panic!("expected Session, got {other:?}"),
+        };
+        assert_eq!(session.directory, root);
+        assert_eq!(session.workspace_id.as_deref(), Some(workspace_id.as_str()));
+        assert_eq!(
+            session
+                .binding
+                .as_ref()
+                .and_then(|binding| binding.compatibility_directory.as_deref()),
+            Some(root.as_str())
+        );
+        let session_id = session.id;
+
+        let connection_id =
+            seed_connection(&pool, ProviderKind::Other("minimax".to_string())).await;
+        seed_catalog(&pool, &connection_id, &["minimax-m3"]).await;
+        let connection_row = ProviderConnectionStore::new(pool.clone())
+            .get(&connection_id)
+            .await
+            .expect("get connection")
+            .expect("connection row");
+        write_durable_selection(
+            &pool,
+            &session_id,
+            &connection_id,
+            connection_row.revision,
+            "minimax-m3",
+        )
+        .await;
+
+        RemoteSessionSetup {
+            _env: env,
+            daemon,
+            runtime,
+            connection,
+            host_id,
+            workspace_id,
+            project_id,
+            session_id,
+            root,
+            _data_dir: data_dir,
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_turn_binds_remote_execution_without_local_trust_and_attaches_live_node() {
+        let setup = remote_session_setup("turn").await;
+        assert!(
+            !std::path::Path::new(&setup.root).exists(),
+            "the remote root must never be created or canonicalized on the coordinator"
+        );
+
+        let loaded = setup
+            .daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-load".into(),
+                CoreRequest::SessionLoad {
+                    session_id: setup.session_id.clone(),
+                },
+            ))
+            .await
+            .expect("session load");
+        match loaded {
+            CoreResponse::Session { session } => {
+                assert_eq!(session.directory, setup.root);
+                assert_eq!(
+                    session
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| binding.compatibility_directory.as_deref()),
+                    Some(setup.root.as_str())
+                );
+            }
+            other => panic!("expected Session, got {other:?}"),
+        }
+
+        let response = setup
+            .daemon
+            .handle_request(turn_request(&setup.session_id, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        assert!(
+            !matches!(response, CoreResponse::Error { .. }),
+            "an untrusted remote workspace must admit the turn, got {response:?}"
+        );
+        assert!(
+            setup.runtime.called.load(Ordering::SeqCst),
+            "the remote turn must reach the runtime"
+        );
+        let captured = setup
+            .runtime
+            .captured()
+            .expect("the admitted turn must be captured");
+        assert_eq!(captured.model, "minimax/minimax-m3");
+        assert_eq!(captured.workspace_id, setup.workspace_id);
+        assert_eq!(
+            captured.target,
+            codegg_core::workspace::WorkspaceTarget::Ssh {
+                host: codegg_core::workspace::RemoteHostRef::parse(&setup.host_id)
+                    .expect("host ref"),
+                root: codegg_core::workspace::TargetRoot::new(setup.root.clone()).expect("root"),
+            }
+        );
+        assert!(
+            captured.workspace_root.as_os_str().is_empty(),
+            "a remote execution must carry no local workspace root"
+        );
+        assert!(
+            captured.working_directory.as_os_str().is_empty(),
+            "a remote execution must carry no local working directory"
+        );
+        assert_eq!(
+            captured.remote_working_directory.as_deref(),
+            Some(setup.root.as_str())
+        );
+        let binding = captured
+            .remote_binding
+            .expect("the remote execution binding must reach the runtime");
+        assert_eq!(binding.workspace_id, setup.workspace_id);
+        assert_eq!(binding.host, setup.host_id);
+        assert_eq!(binding.root, setup.root);
+        assert_eq!(binding.attachment_host, setup.host_id);
+        assert_eq!(binding.attachment_root, setup.root);
+        assert_eq!(binding.attachment_tools, 1);
+        assert!(
+            !captured.has_workspace_service_lease,
+            "a remote turn must not hold a local workspace service lease"
+        );
+        assert!(
+            !captured.has_process_admission,
+            "a remote turn must not hold local process admission"
+        );
+        assert_eq!(
+            captured.project_id.as_deref(),
+            Some(setup.project_id.as_str())
+        );
+        assert!(
+            setup.runtime.selected_model_info().is_some(),
+            "the coordinator resolves the durable model selection for a remote turn"
+        );
+        assert_eq!(
+            setup.connection.attach_roots(),
+            vec![setup.root.clone(), setup.root.clone()],
+            "registration and turn admission each attach the remote root once"
+        );
+        assert!(
+            !std::path::Path::new(&setup.root).exists(),
+            "neither admission nor attachment may touch a local path for the remote root"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_turn_refuses_when_the_node_attach_fails_before_the_agent_run() {
+        let setup = remote_session_setup("attachfail").await;
+        setup.connection.clear_attaches();
+        setup
+            .connection
+            .queue_attach(Err(crate::remote::NodeClientError::Node(
+                codegg_node_protocol::NodeError::new(
+                    codegg_node_protocol::ErrorClass::WorkspaceUnavailable,
+                    "root disappeared",
+                ),
+            )));
+        let response = setup
+            .daemon
+            .handle_request(turn_request(&setup.session_id, "minimax/minimax-m3"))
+            .await
+            .expect("turn submit");
+        let (code, message) = error_of(&response);
+        assert_eq!(code, "remote_workspace_root_unavailable");
+        assert!(
+            message.contains("could not attach"),
+            "the refusal must name the failed attach: {message}"
+        );
+        assert!(
+            !setup.runtime.called.load(Ordering::SeqCst),
+            "no agent run may start without a live node attachment"
+        );
+        let bound = setup
+            .daemon
+            .sessions
+            .get(&setup.session_id)
+            .expect("bound runtime");
+        assert!(
+            bound.active_turn.read().await.is_none(),
+            "a refused remote turn must not claim the session"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_turn_refuses_specialized_agent_before_claiming_the_session() {
+        let setup = remote_session_setup("specialized").await;
+        let research = crate::agent::builtins::generated_builtin_agents()
+            .into_iter()
+            .find(|agent| agent.name == "research")
+            .expect("research builtin agent");
+        let response = setup
+            .daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-specialized".into(),
+                CoreRequest::TurnSubmit {
+                    session_id: setup.session_id.clone(),
+                    text: "research the repository".into(),
+                    plan_mode: false,
+                    human_shell_promotion_ids: vec![],
+                    model: "minimax/minimax-m3".into(),
+                    agents: vec![
+                        crate::protocol_conversions::agent_to_dto(research).expect("agent dto")
+                    ],
+                    current_agent_idx: 0,
+                    messages: vec![],
+                    reasoning: None,
+                },
+            ))
+            .await
+            .expect("turn submit");
+        let (code, message) = error_of(&response);
+        assert_eq!(code, "remote_agent_unsupported");
+        assert!(
+            message.contains("local workspace"),
+            "the refusal must say why the agent cannot run remotely: {message}"
+        );
+        assert!(
+            !setup.runtime.called.load(Ordering::SeqCst),
+            "a specialized agent must not reach the runtime on a remote workspace"
+        );
+        let bound = setup
+            .daemon
+            .sessions
+            .get(&setup.session_id)
+            .expect("bound runtime");
+        assert!(
+            bound.active_turn.read().await.is_none(),
+            "a refused specialized remote turn must not claim the session"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn remote_repository_options_and_launch_use_remote_root_without_local_paths() {
+        let setup = remote_session_setup("repos").await;
+        let options = setup
+            .daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-repos-options".into(),
+                CoreRequest::ReposNewSessionOptions {
+                    project_id: setup.project_id.clone(),
+                },
+            ))
+            .await
+            .expect("repos options");
+        let options = match options {
+            CoreResponse::ReposNewSessionOptions { options } => options,
+            other => panic!("expected ReposNewSessionOptions, got {other:?}"),
+        };
+        assert_eq!(options.project_id, setup.project_id);
+        assert_eq!(options.root, setup.root);
+        assert_eq!(
+            options.root_workspace_id.as_deref(),
+            Some(setup.workspace_id.as_str())
+        );
+        assert_eq!(options.worktrees.len(), 1);
+        assert_eq!(options.worktrees[0].kind, "local");
+        assert_eq!(options.worktrees[0].label, "Remote root");
+        assert_eq!(
+            options.worktrees[0].path.as_deref(),
+            Some(setup.root.as_str())
+        );
+        assert_eq!(
+            options.worktrees[0].workspace_id.as_deref(),
+            Some(setup.workspace_id.as_str())
+        );
+        assert!(options.worktrees[0].worktree_id.is_none());
+        assert!(options.worktrees[0].current_branch.is_none());
+        assert!(options.branches.is_empty());
+        assert!(options.default_branch.is_none());
+        assert_eq!(options.default_worktree_kind, "local");
+        assert!(
+            options
+                .limitation
+                .as_deref()
+                .is_some_and(|text| text.contains("R006")),
+            "remote options must state the R006 limitation, got {:?}",
+            options.limitation
+        );
+
+        let refused = setup
+            .daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-repos-new".into(),
+                CoreRequest::ReposNewSessionStart {
+                    project_id: setup.project_id.clone(),
+                    worktree_kind: "new".into(),
+                    worktree_id: None,
+                    base_branch: None,
+                    target_branch: None,
+                    idempotency_key: Some("remote-new-1".into()),
+                },
+            ))
+            .await
+            .expect("repos start new");
+        let (code, message) = error_of(&refused);
+        assert_eq!(code, "remote_worktree_r006_dependency");
+        assert!(
+            message.contains("R006"),
+            "the refusal must name the dependency: {message}"
+        );
+
+        let started = setup
+            .daemon
+            .handle_request(crate::core::new_request(
+                "req-remote-repos-local".into(),
+                CoreRequest::ReposNewSessionStart {
+                    project_id: setup.project_id.clone(),
+                    worktree_kind: "local".into(),
+                    worktree_id: None,
+                    base_branch: None,
+                    target_branch: None,
+                    idempotency_key: None,
+                },
+            ))
+            .await
+            .expect("repos start local");
+        let session = match started {
+            CoreResponse::Session { session } => session,
+            other => panic!("expected Session, got {other:?}"),
+        };
+        assert_eq!(session.directory, setup.root);
+        assert_eq!(
+            session.workspace_id.as_deref(),
+            Some(setup.workspace_id.as_str())
+        );
+        assert_eq!(
+            session
+                .binding
+                .as_ref()
+                .and_then(|binding| binding.compatibility_directory.as_deref()),
+            Some(setup.root.as_str())
+        );
+        assert!(
+            !std::path::Path::new(&setup.root).exists(),
+            "remote repository launch must not create a local path"
         );
     }
 }
