@@ -374,6 +374,26 @@ impl App {
         crate::commands::ssh::refresh(self);
     }
 
+    /// Open the Git panel (`/git`).
+    ///
+    /// Mounting the box starts one generation-fenced Changes read so the
+    /// first frame is not empty before the tick; the box adopts the
+    /// app-owned state and display projection each frame.
+    pub fn open_git_dialog(&mut self) {
+        use crate::components::dialogs::git::GitDialog;
+        if self
+            .focus_manager
+            .has_dialog(crate::components::component::DialogType::Git)
+        {
+            self.ui_state.dialog = Dialog::Git;
+            crate::commands::git_panel::refresh(self);
+            return;
+        }
+        let dialog = GitDialog::new();
+        self.push_dialog(Dialog::Git, Box::new(dialog));
+        crate::commands::git_panel::refresh(self);
+    }
+
     pub fn open_file_picker(&mut self) {
         use crate::components::dialogs::files::FilesDialog;
         let active_root = self.active_workspace_root();
@@ -525,6 +545,9 @@ impl App {
             }
             Dialog::Ssh => {
                 self.open_ssh_dialog();
+            }
+            Dialog::Git => {
+                self.open_git_dialog();
             }
             Dialog::Agents => {
                 // An empty roster on purpose: `open_agents_box` loads it before

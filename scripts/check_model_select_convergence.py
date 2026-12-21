@@ -205,6 +205,18 @@ def _self_test() -> int:
             lambda text: text.replace("TuiMsg::SelectModel", "TuiMsg::ChooseModel"),
         )
 
+    def tui_commit_pick_persists(tree: Path) -> None:
+        # GP002: the commit-message pick belongs to the Git panel; writing the
+        # session's durable selection from it changes what the next turn runs.
+        edit(
+            tree,
+            "crates/codegg-tui/src/app/input.rs",
+            lambda text: text.replace(
+                "crate::commands::git_panel::set_commit_model(self, model, reasoning);",
+                "self.persist_durable_model_selection_with(model.clone(), None);",
+            ),
+        )
+
     def set_session_adopts_unconditionally(tree: Path) -> None:
         # The gate matters as much as the call: without it a restored session's
         # own durable selection is overwritten at attach time.
@@ -409,6 +421,12 @@ def _self_test() -> int:
         "missing 'TuiMsg::SelectModel'",
     )
     case(
+        "the commit-message pick writes the session's durable selection",
+        tui_commit_pick_persists,
+        1,
+        "ModelTarget::CommitMessage branch must not touch the session model",
+    )
+    case(
         "set_session adopts without a gate",
         set_session_adopts_unconditionally,
         1,
@@ -531,7 +549,7 @@ def _self_test() -> int:
         for failure in failures:
             print(f"model-select-convergence self-test failed: {failure}")
         return 1
-    print("model-select-convergence self-test ok (21 cases)")
+    print("model-select-convergence self-test ok (22 cases)")
     return 0
 
 
@@ -595,12 +613,25 @@ def main() -> int:
         failures.append("approval.rs missing PreferenceApplicationOutcome")
 
     # The TUI half of the contract: `/model` must reach the durable
-    # selection, and the refusal must be reportable.
-    select_arm = extract_arm(TUI_INPUT, "TuiMsg::SelectModel", 40)
+    # selection, and the refusal must be reportable. The window covers the
+    # CommitMessage and Advisor early-return branches that precede the
+    # session path; a 40-line window stopped before the persistence call.
+    select_arm = extract_arm(TUI_INPUT, "TuiMsg::SelectModel", 80)
     if "persist_durable_model_selection" not in select_arm:
         failures.append(
             "tui SelectModel arm must persist the choice via "
             "persist_durable_model_selection"
+        )
+    commit_branch = select_arm.split("ModelTarget::Advisor", 1)[0]
+    if "set_commit_model" not in commit_branch:
+        failures.append(
+            "tui SelectModel ModelTarget::CommitMessage branch must hand the "
+            "pick to the Git panel (set_commit_model)"
+        )
+    if "persist" in commit_branch or "current_model" in commit_branch:
+        failures.append(
+            "tui SelectModel ModelTarget::CommitMessage branch must not touch "
+            "the session model or its durable selection"
         )
     commands_rs = TUI_COMMANDS.read_text()
     for variant in ("ModelSelectPersist", "ModelSelectPersisted"):

@@ -13,6 +13,7 @@ pub(super) mod editor;
 pub(super) mod editor_vim;
 pub(super) mod exit_control;
 pub(super) mod file_tree;
+pub(super) mod git_panel;
 pub(super) mod git_sidebar;
 pub(super) mod goals;
 pub(super) mod help;

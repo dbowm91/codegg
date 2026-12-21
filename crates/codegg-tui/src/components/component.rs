@@ -25,6 +25,7 @@ pub enum DialogType {
     Files,
     Repos,
     Ssh,
+    Git,
     Theme,
     Permission,
     PanelManager,

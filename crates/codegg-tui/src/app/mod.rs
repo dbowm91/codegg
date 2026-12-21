@@ -804,6 +804,12 @@ pub struct App {
 
     /// Daemon-owned remote SSH host cache and request fences for `/ssh`.
     pub ssh_state: crate::app::state::ssh::SshState,
+
+    /// Daemon-owned Git panel projection, request fences, commit-message
+    /// document state and commit-message model choice (ADR-0107). Painting
+    /// and keys read only this cache; every mutation is an intent the command
+    /// layer turns into a daemon request.
+    pub git_panel_state: crate::app::state::git_panel::GitPanelState,
 }
 
 const MAX_SNIPPET_COMPLETION_ROWS: usize = 64;
@@ -1514,6 +1520,7 @@ impl App {
                 state
             },
             ssh_state: crate::app::state::ssh::SshState::default(),
+            git_panel_state: crate::app::state::git_panel::GitPanelState::default(),
         };
         crate::commands::appearance::seed_session_panel_sections(
             &mut app,
@@ -2319,6 +2326,7 @@ impl App {
             change_review_state: crate::app::state::change_review::ChangeReviewState::default(),
             repos_state: crate::app::state::repos::ReposState::default(),
             ssh_state: crate::app::state::ssh::SshState::default(),
+            git_panel_state: crate::app::state::git_panel::GitPanelState::default(),
         }
     }
 
@@ -4661,6 +4669,7 @@ impl App {
         self.workspace_changes_state.reset();
         self.repos_state.reset();
         self.ssh_state.reset();
+        self.git_panel_state.reset();
         self.close_space_menu();
         self.ui_state.dialog = Dialog::None;
         self.ui_state.command_mode = false;
@@ -13127,7 +13136,15 @@ impl App {
         if self.editor_state.generation == generation {
             return Some(&mut self.editor_state);
         }
-        self.ui_state.files.parked_with_generation(generation)
+        if let Some(state) = self.ui_state.files.parked_with_generation(generation) {
+            return Some(state);
+        }
+        // A closed commit-message tab keeps its attachment and undo
+        // history alive in the Git panel state; a completion that lands
+        // after the tab closed still belongs to that document.
+        self.git_panel_state
+            .retained_commit_editor_mut()
+            .filter(|state| state.generation == generation)
     }
 
     fn enter_editor_route(&mut self) {

@@ -4668,6 +4668,68 @@ flags are reported honestly (`truncated`, `line_ranges_truncated`) and do not
 drop the entries the daemon included; an older daemon refusing the unknown
 operation degrades to no highlight with no local fallback.
 
+### Git panel and commit-message editor (GP002, ADR-0107)
+
+`Dialog::Git` hosts the Git box (`components/dialogs/git.rs::GitDialog`) and
+contributes `SidePanelId::Git` to the panel registry through the `dialog_map!`
+arm `Git: Dialog::Git => Dialog::Git => Some(SidePanelId::Git)`.
+`SidePanelId::Git` is a hosted full panel (title `GIT`, config key `git`, hint
+`changes · commit`). Every fact and mutation is daemon-owned: the panel never
+runs `git` or reads `.git`; `commands/git_panel.rs` issues
+`CoreRequest::GitRead`, `GitStage`, `GitCommit`, `GitPush` and
+`GitCommitMessageGenerate`, and applies their completion commands.
+
+**State and fencing.** `app/state/git_panel.rs::GitPanelState` is keyed on
+`(project_id, workspace_id)` with monotonic generations for Changes, History,
+staging, generation and notice. It retains no buffer text;
+`GitPanelDisplay` (`commands/git_panel.rs::compute_display`) is a bounded
+per-frame projection (500-row Changes ceiling, 200-row History ceiling, 4 KiB /
+6-row / 120-char commit preview, 240-char notice, 8 KiB pending commit
+candidate). `GIT_PANEL_REFRESH_INTERVAL` (1000 ms) drives the bounded tick
+while a Git box or docked panel is visible; `GIT_COMMIT_DEBOUNCE` (2000 ms)
+arms one generation-fenced request only after a refresh shows the staged set
+changed, never on the first baseline load. Stale completions are dropped by
+generation, and a sync-key change resets projections while counters stay
+monotonic.
+
+**Changes and History.** `GitDialog` lists collapsible Tracked/Untracked groups:
+`j/k`, `g/G` (and arrows/Home/End) move, `←`/`→` fold and unfold (`h` stays
+History), `Enter`/Space toggles the selected row or whole group through
+`GitStage`, `d` opens the diff (placeholder until GP003), `c` opens the commit
+confirm overlay, `r` refreshes, `Tab` activates the pending generated message
+and opens the Preview overlay (`Enter` commits, `e` edits, `q` backs out), `n`
+blanks the message, `e`/`i` focuses the commit editor in Insert mode, `p` opens
+the push-choice overlay (Normal, SetUpstream, ForceWithLease, PullRequest;
+nothing is pushed until Enter), `m` opens `/models` in
+`ModelTarget::CommitMessage` mode, and `q`/Esc closes the overlay or box. The
+History view lists commits with `j/k`, toggles a local graph glyph column with
+`t`, returns to Changes with `c`, refreshes with `h` or `r`, and opens the
+commit diff with `Enter` or `d` (placeholder until GP003).
+`GitPushChoice::PullRequest` dispatches the push and reports that PR automation
+is unavailable; it opens no PR.
+
+**Commit-message editor.** The message is a daemon-owned document under
+`DocumentScope::CommitMessage` at `COMMIT_MESSAGE_VIRTUAL_PATH`
+(`COMMIT_EDITMSG`), opened through the standard `DocumentController` path rather
+than a tab-local string. One `FileTab` (`FileTabId::new(COMMIT_EDITMSG,
+CommitMessage)`) is reused: closing it parks the `EditorState` with its daemon
+attachment and undo history in `GitPanelState::retained_commit_editor`, and
+`e`/`i`/`n` take it back without a second daemon open. `:w` shows the no-op
+notice `Commit message is not saved to disk; it stays with this tab` and starts
+no save; `:q`/`:wq` close the view into retained state without closing the
+daemon document. `apply_editor_opened` routes commit-scope completions to
+`git_panel::after_commit_document_opened`, including a completion that lands
+after the tab closed (found by generation through
+`App::editor_state_for_generation`). A generated candidate is applied only when
+Tab activates it, as one whole-document undoable `TextTransaction`
+(`replace_in_state`); `n` blanks the document the same way. The commit request
+reads the current buffer snapshot (or a queued activation when the document is
+not materialised yet) plus checked paths (`Some(paths)` when non-empty, else
+`None`); the daemon refuses an empty message with
+`git_commit_invalid_message`. The footer shows the actual model/reasoning labels
+via `GitPanelState::display_labels`; the panel's commit-model pick lives only in
+panel state and never mutates the session model or its durable selection.
+
 ### Swappable side panel (`crates/codegg-tui/src/panels/`)
 
 The panel column is a **panel host**, not a widget chosen by an `if` in the render
@@ -4882,6 +4944,7 @@ are one implementation (`panels/hosted.rs`):
 | Reports | `Logs` `Context` `Cost` `Usage` `Stats` `Doctor` `ShellShow` `Security` |
 | Pickers | `Models` `Agents` `Mcp` `Keybinds` `Themes` `Plugins` `Team` `Control` `TaskView` `Diff` `Review` |
 | Browsers | `Files` `Repos` |
+| Git | `Git` |
 
 Agent rows omit the description column when fewer than 20 columns remain for it,
 and cap that column at 60.
@@ -11182,7 +11245,7 @@ and the render tests in `crates/codegg-tui/tests/tui_render/tui_panel_placement.
 `brackets_and_backslash_are_text_while_composing`,
 `focused_panel_and_modal_own_the_panel_toggle_keys`) and
 `crates/codegg-tui/tests/tui_render/tui_panel_docking.inc::every_viewer_box_docks_from_the_one_shared_gesture`.
-The bespoke/hosted split was re-read from `SidePanelId::is_bespoke` (4 bespoke, 30 hosted of `SidePanelId::ALL`).
+The bespoke/hosted split was re-read from `SidePanelId::is_bespoke` (4 bespoke, 31 hosted of `SidePanelId::ALL`).
 
 Checked 2026-12-20 for RP003 WP-A `/ssh`: `Component::handles_tab` in
 `crates/codegg-tui/src/components/component.rs`; `FocusManager::handle_key`
@@ -11233,3 +11296,16 @@ Checked 2026-12-20 for the Helix/VIM parity audit against
 the K003 tests in `crates/codegg-tui/src/commands/editor_tests.rs`, and the
 stock Vim 9.1 / Helix 25.07 comparison receipt
 `/Users/davidbowman/projects/screenshots/workorder6/receipts/k003-parity/`.
+
+Checked 2026-12-21 for GP002 (ADR-0107) the hosted Git panel and commit-message editor against
+`crates/codegg-tui/src/app/state/git_panel.rs::{GitPanelState,GitPanelView,GitPushChoice,PendingCommitAction,PendingCommitMessage,GIT_PANEL_REFRESH_INTERVAL,GIT_COMMIT_DEBOUNCE,MAX_PENDING_COMMIT_MESSAGE_BYTES,MAX_GIT_NOTICE_CHARS}`,
+`crates/codegg-tui/src/commands/git_panel.rs::{compute_display,tick_interval,service_refresh,refresh,refresh_history,toggle_stage,confirm_commit,execute_push,spawn_generation,activate_generated_preview,blank_commit_message,edit_commit_message,ensure_commit_document,after_commit_document_opened,on_commit_open_failed,commit_message_text}`,
+`crates/codegg-tui/src/commands/editor.rs::{apply_editor_opened,save_editor,close_editor,close_file_tab,run_editor_command}`,
+`crates/codegg-tui/src/app/mod.rs::App::editor_state_for_generation`,
+`crates/codegg-tui/src/components/dialogs/git.rs::{GitDialog,Overlay,Group,ChangeRow}`,
+`crates/codegg-tui/src/panels/mod.rs::SidePanelId::Git`, `crates/codegg-tui/src/dialog_map.rs`, and the focused
+tests in `crates/codegg-tui/src/commands/git_panel.rs::tests`,
+`crates/codegg-tui/src/components/dialogs/git.rs::tests`,
+`crates/codegg-tui/src/app/state/git_panel.rs::tests`,
+`crates/codegg-tui/src/commands/editor_tests.rs`, and
+`crates/codegg-tui/src/command_route_tests.rs`.

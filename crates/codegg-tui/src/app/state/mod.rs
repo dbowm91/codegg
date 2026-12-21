@@ -8,6 +8,7 @@ pub mod dialog;
 pub mod editor;
 pub mod execution_context;
 pub mod file_tree;
+pub mod git_panel;
 pub mod manifest;
 pub mod messages;
 pub mod observe;
@@ -59,6 +60,9 @@ pub use editor::{
 };
 pub use execution_context::{
     resolve_active as resolve_active_execution_context, ProjectExecutionContext,
+};
+pub use git_panel::{
+    GitPanelState, GitPanelView, GitPushChoice, PendingCommitAction, PendingCommitMessage,
 };
 pub use messages::MessagesState;
 pub use observe::{

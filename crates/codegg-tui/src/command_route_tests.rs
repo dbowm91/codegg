@@ -1553,3 +1553,66 @@ async fn the_session_pick_still_sends_the_model_select() {
         "the session's own pick must set the session's model"
     );
 }
+
+/// /models for the Git panel opens the box in commit-message mode.
+#[test]
+fn the_git_panel_picker_opens_the_model_box_in_commit_message_mode() {
+    let mut app = App::new_for_testing("/tmp/git-panel".to_string());
+
+    crate::commands::git_panel::open_model_picker(&mut app);
+
+    let target = app
+        .focus_manager
+        .with_dialog::<crate::components::dialogs::model::ModelDialog, _>(
+            crate::components::component::DialogType::Model,
+            |dialog| dialog.target(),
+        );
+    assert_eq!(
+        target,
+        Some(crate::components::dialogs::model::ModelTarget::CommitMessage),
+        "the Git panel's picker must ask the commit-message question"
+    );
+}
+
+/// A commit-message model pick belongs to the Git panel: it sets the panel's
+/// model and leaves the session's model and durable selection untouched.
+#[test]
+fn the_commit_message_pick_sets_the_panel_model_and_not_the_sessions() {
+    let mut app = App::new_for_testing("/tmp/git-panel".to_string());
+    app.agent_state.current_model = "session-model".to_string();
+    app.dialog_state
+        .model_dialog
+        .set_target(crate::components::dialogs::model::ModelTarget::CommitMessage);
+    app.open_dialog(crate::app::Dialog::Model);
+    let session_model_before = app.agent_state.current_model.clone();
+
+    app.process_msg(crate::app::TuiMsg::SelectModel {
+        model: "openai/gpt-5".to_string(),
+        reasoning: Some(codegg::protocol::core::ReasoningMode::Effort(
+            "high".to_string(),
+        )),
+        target: crate::components::dialogs::model::ModelTarget::CommitMessage,
+    });
+
+    assert_eq!(
+        app.git_panel_state.commit_model(),
+        Some("openai/gpt-5"),
+        "the commit pick must set the panel's commit model"
+    );
+    assert_eq!(
+        app.git_panel_state.commit_reasoning(),
+        Some(&codegg::protocol::core::ReasoningMode::Effort(
+            "high".to_string()
+        )),
+        "the commit pick must carry the chosen reasoning"
+    );
+    assert_eq!(
+        app.agent_state.current_model, session_model_before,
+        "the commit pick must not change the session's model"
+    );
+    assert_eq!(
+        app.ui_state.dialog,
+        crate::app::Dialog::None,
+        "the picker closes after the commit-model pick"
+    );
+}

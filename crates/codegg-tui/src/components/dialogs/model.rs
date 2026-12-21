@@ -47,6 +47,8 @@ pub enum ModelTarget {
     Session,
     /// The advisor's model for this checkout (`/advisor`).
     Advisor,
+    /// The Git panel's commit-message generation model (`/git`).
+    CommitMessage,
 }
 
 #[derive(Debug, Clone)]
@@ -2562,6 +2564,7 @@ impl Component for ModelDialog {
         let title = match self.target {
             ModelTarget::Session => "Models",
             ModelTarget::Advisor => "Advisor model",
+            ModelTarget::CommitMessage => "Commit message model",
         };
         let inner = Section::new(title, theme)
             .focused(true)

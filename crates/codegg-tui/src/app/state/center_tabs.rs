@@ -1007,6 +1007,34 @@ impl FileTabs {
         self.remove_tab(&id)
     }
 
+    /// Ensure a tab exists for `path` without changing which tab is active.
+    ///
+    /// A background document (the Git commit message) needs a home and a tab
+    /// strip entry before the user brings it on screen; taking focus here
+    /// would take the keyboard from the surface that asked for it.
+    pub fn ensure_tab(
+        &mut self,
+        path: &str,
+        scope: codegg_protocol::document::DocumentScope,
+    ) -> Option<FileTabId> {
+        let id = FileTabId::new(path, scope);
+        if self.tabs.contains_key(&id) {
+            return Some(id);
+        }
+        if self.is_at_capacity() {
+            return None;
+        }
+        let tab = FileTab {
+            id: id.clone(),
+            path: path.to_string(),
+            scope,
+            parked: None,
+        };
+        self.tabs.insert(id.clone(), tab);
+        self.order.push(id.clone());
+        Some(id)
+    }
+
     pub fn open_or_focus(
         &mut self,
         path: &str,

@@ -120,6 +120,14 @@ impl App {
                 reasoning,
                 target,
             } => {
+                if target == crate::components::dialogs::model::ModelTarget::CommitMessage {
+                    // The commit-message model belongs to the Git panel, not
+                    // the session: a pick here must not change what the next
+                    // turn runs.
+                    crate::commands::git_panel::set_commit_model(self, model, reasoning);
+                    self.close_dialog();
+                    return;
+                }
                 if target == crate::components::dialogs::model::ModelTarget::Advisor {
                     // The advisor's model belongs to the checkout, not the session: an `/advisor` pick must not change what the next turn runs.
                     crate::commands::diagnostics::dispatch_advisor_model(self, &model);
@@ -1237,6 +1245,44 @@ impl App {
             }
             TuiMsg::SshClose => {
                 crate::commands::ssh::close_ssh_box(self);
+            }
+            TuiMsg::GitPanelRefresh => {
+                let history = self.git_panel_state.view()
+                    == crate::app::state::git_panel::GitPanelView::History;
+                crate::commands::git_panel::refresh(self);
+                if history {
+                    crate::commands::git_panel::refresh_history(self);
+                }
+            }
+            TuiMsg::GitPanelSetView { view } => {
+                crate::commands::git_panel::set_view(self, view);
+            }
+            TuiMsg::GitPanelToggleStage { paths, stage } => {
+                crate::commands::git_panel::toggle_stage(self, paths, stage);
+            }
+            TuiMsg::GitPanelOpenDiff { path, commit } => {
+                crate::commands::git_panel::open_diff_placeholder(self, path, commit);
+            }
+            TuiMsg::GitPanelActivatePreview => {
+                crate::commands::git_panel::activate_generated_preview(self);
+            }
+            TuiMsg::GitPanelBlankMessage => {
+                crate::commands::git_panel::blank_commit_message(self);
+            }
+            TuiMsg::GitPanelEditMessage => {
+                crate::commands::git_panel::edit_commit_message(self);
+            }
+            TuiMsg::GitPanelConfirmCommit => {
+                crate::commands::git_panel::confirm_commit(self);
+            }
+            TuiMsg::GitPanelPush { choice } => {
+                crate::commands::git_panel::execute_push(self, choice);
+            }
+            TuiMsg::GitPanelModelPicker => {
+                crate::commands::git_panel::open_model_picker(self);
+            }
+            TuiMsg::GitPanelClose => {
+                crate::commands::git_panel::close_panel(self);
             }
             TuiMsg::Snippet(intent) => {
                 crate::commands::snippet::handle_intent(self, intent);

@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20073
-banked_on = "2026-12-20"
-banked_at = "ed230eba5d528665071d33357a0ca8ec909f036d"
-reason = "GP001 adds protocol and daemon tests for Git panel reads, human-attested demo policy, commit agent generation, and commit-message document lifecycle"
+ceiling = 20106
+banked_on = "2026-12-21"
+banked_at = "60e29b8c86b15819ccef0798ea7fbdfa34544100"
+reason = "GP002: TUI Git panel and commit-message editor tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

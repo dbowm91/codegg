@@ -2163,6 +2163,48 @@ pub enum TuiCommand {
         host_id: String,
         error: Option<String>,
     },
+    /// `/git`: changes snapshot completion (generation-fenced).
+    GitChangesLoaded {
+        generation: u64,
+        project_id: String,
+        workspace_id: String,
+        result: Option<codegg::protocol::git::GitChangesDto>,
+        error: Option<String>,
+    },
+    /// `/git`: history snapshot completion (generation-fenced).
+    GitHistoryLoaded {
+        generation: u64,
+        project_id: String,
+        workspace_id: String,
+        result: Option<codegg::protocol::git::GitHistoryDto>,
+        error: Option<String>,
+    },
+    /// `/git`: stage/unstage completion.
+    GitStageFinished {
+        request_id: u64,
+        paths: Vec<String>,
+        result: Option<codegg::protocol::git::GitStageResultDto>,
+        error: Option<String>,
+    },
+    /// `/git`: commit completion.
+    GitCommitFinished {
+        request_id: u64,
+        result: Option<codegg::protocol::git::GitCommitResultDto>,
+        error: Option<String>,
+    },
+    /// `/git`: push completion.
+    GitPushFinished {
+        request_id: u64,
+        choice: crate::app::state::git_panel::GitPushChoice,
+        result: Option<codegg::protocol::git::GitPushResultDto>,
+        error: Option<String>,
+    },
+    /// `/git`: commit-message generation completion (generation-fenced).
+    GitCommitMessageGenerated {
+        generation: u64,
+        outcome: Option<codegg::protocol::git::GitCommitMessageOutcome>,
+        error: Option<String>,
+    },
 }
 
 /// Send a command on the bounded TUI effect channel.

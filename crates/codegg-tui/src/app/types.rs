@@ -24,6 +24,7 @@ pub enum Dialog {
     Files,
     Repos,
     Ssh,
+    Git,
     Theme,
     Question,
     Permission,
@@ -123,6 +124,7 @@ impl Dialog {
                 | Self::Files
                 | Self::Repos
                 | Self::Ssh
+                | Self::Git
                 | Self::Agents
                 | Self::Theme
                 | Self::Question
@@ -1005,6 +1007,38 @@ pub enum TuiMsg {
     },
     /// `/ssh`: close the box (`q`/`Shift+Q`); inert when another modal is on top.
     SshClose,
+    /// `/git`: request a fresh panel snapshot now.
+    GitPanelRefresh,
+    /// `/git`: switch between Changes and History.
+    GitPanelSetView {
+        view: crate::app::state::git_panel::GitPanelView,
+    },
+    /// `/git`: stage or unstage one path or section.
+    GitPanelToggleStage {
+        paths: Vec<String>,
+        stage: bool,
+    },
+    /// `/git`: open the split diff for a path or commit.
+    GitPanelOpenDiff {
+        path: Option<String>,
+        commit: Option<String>,
+    },
+    /// `/git`: activate the pending generated commit message in preview.
+    GitPanelActivatePreview,
+    /// `/git`: blank the commit message and open the editor in Insert.
+    GitPanelBlankMessage,
+    /// `/git`: edit the commit message in the commit editor.
+    GitPanelEditMessage,
+    /// `/git`: confirm the commit from the confirm surface.
+    GitPanelConfirmCommit,
+    /// `/git`: execute the selected push option.
+    GitPanelPush {
+        choice: crate::app::state::git_panel::GitPushChoice,
+    },
+    /// `/git`: open the model picker for commit-message generation.
+    GitPanelModelPicker,
+    /// `/git`: close the panel (`q`).
+    GitPanelClose,
     Snippet(crate::commands::snippet::SnippetIntent),
     Skill {
         name: String,

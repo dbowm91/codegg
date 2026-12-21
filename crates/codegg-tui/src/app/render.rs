@@ -777,6 +777,7 @@ impl App {
         self.refresh_file_tree_surfaces();
         self.refresh_repos_surfaces();
         self.refresh_ssh_surfaces();
+        self.refresh_git_surfaces();
         // One rect per *occupied* edge, named rather than positional: the
         // transcript reads `regions.main` whatever the panels do, so adding a
         // second column cannot renumber the thing underneath it.
@@ -1784,6 +1785,32 @@ impl App {
         self.focus_manager
             .with_dialog_mut::<SshDialog, ()>(DialogType::Ssh, |dialog| {
                 dialog.adopt(state);
+            });
+    }
+
+    /// Push the Git panel snapshot, revision fences and bounded display into
+    /// every mounted Git surface once per frame. The display projection is
+    /// derived here, once per frame, and adopted by both the docked column and
+    /// the modal box.
+    fn refresh_git_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::git::GitDialog;
+
+        let insert = matches!(self.ui_state.routes.current(), crate::route::Route::Editor)
+            && self.editor_state.path.as_deref()
+                == Some(codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH)
+            && self.editor_state.scope == codegg::protocol::document::DocumentScope::CommitMessage
+            && self.ui_state.input_mode == crate::input::InputMode::Insert;
+        self.git_panel_state.set_insert_mode(insert);
+        let display = crate::commands::git_panel::compute_display(self);
+        let state = &self.git_panel_state;
+        self.focus_manager
+            .with_dialog_mut::<GitDialog, ()>(DialogType::Git, |dialog| {
+                dialog.adopt(state, &display);
+            });
+        self.panel_host
+            .with_hosted_mut::<GitDialog, ()>(SidePanelId::Git, |dialog| {
+                dialog.adopt(state, &display);
             });
     }
 

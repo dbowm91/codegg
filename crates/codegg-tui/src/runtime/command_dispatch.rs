@@ -3807,6 +3807,74 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             super::super::commands::ssh::apply_connect_finished(app, request_id, host_id, error);
         }
+        TuiCommand::GitChangesLoaded {
+            generation,
+            project_id,
+            workspace_id,
+            result,
+            error,
+        } => {
+            super::super::commands::git_panel::apply_changes_loaded(
+                app,
+                generation,
+                project_id,
+                workspace_id,
+                result,
+                error,
+            );
+        }
+        TuiCommand::GitHistoryLoaded {
+            generation,
+            project_id,
+            workspace_id,
+            result,
+            error,
+        } => {
+            super::super::commands::git_panel::apply_history_loaded(
+                app,
+                generation,
+                project_id,
+                workspace_id,
+                result,
+                error,
+            );
+        }
+        TuiCommand::GitStageFinished {
+            request_id,
+            paths,
+            result,
+            error,
+        } => {
+            super::super::commands::git_panel::apply_stage_finished(
+                app, request_id, paths, result, error,
+            );
+        }
+        TuiCommand::GitCommitFinished {
+            request_id,
+            result,
+            error,
+        } => {
+            super::super::commands::git_panel::apply_commit_finished(
+                app, request_id, result, error,
+            );
+        }
+        TuiCommand::GitPushFinished {
+            request_id,
+            choice,
+            result,
+            error,
+        } => {
+            super::super::commands::git_panel::apply_push_finished(
+                app, request_id, choice, result, error,
+            );
+        }
+        TuiCommand::GitCommitMessageGenerated {
+            generation,
+            outcome,
+            error,
+        } => {
+            super::super::commands::git_panel::apply_generated(app, generation, outcome, error);
+        }
     }
 }
 

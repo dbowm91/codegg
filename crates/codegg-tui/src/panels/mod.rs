@@ -519,6 +519,8 @@ pub enum SidePanelId {
     Files,
     /// `/repos` — repositories and sessions panel.
     Repos,
+    /// `/git` — working-tree changes and history panel.
+    Git,
 }
 
 impl SidePanelId {
@@ -570,6 +572,7 @@ impl SidePanelId {
         SidePanelId::Review,
         SidePanelId::Files,
         SidePanelId::Repos,
+        SidePanelId::Git,
     ];
 
     /// Short label shown in the title bar and the manager.
@@ -609,6 +612,7 @@ impl SidePanelId {
             SidePanelId::Diff => "Diff",
             SidePanelId::Review => "Review",
             SidePanelId::Repos => "Repos",
+            SidePanelId::Git => "Git",
         }
     }
 
@@ -654,6 +658,7 @@ impl SidePanelId {
             SidePanelId::Diff => "DIFF",
             SidePanelId::Review => "REVIEW",
             SidePanelId::Repos => "REPOS",
+            SidePanelId::Git => "GIT",
         }
     }
 
@@ -704,6 +709,7 @@ impl SidePanelId {
             SidePanelId::Diff => "diff",
             SidePanelId::Review => "review",
             SidePanelId::Repos => "repos",
+            SidePanelId::Git => "git",
         }
     }
 
@@ -745,7 +751,8 @@ impl SidePanelId {
             | Self::Team
             | Self::Control
             | Self::Workspace
-            | Self::Repos => PanelClass::Full,
+            | Self::Repos
+            | Self::Git => PanelClass::Full,
             _ => PanelClass::Detail,
         }
     }
@@ -845,6 +852,7 @@ impl SidePanelId {
             SidePanelId::Diff => "hunks · files",
             SidePanelId::Review => "changed files",
             SidePanelId::Repos => "pinned · sessions",
+            SidePanelId::Git => "changes · commit",
         }
     }
 }

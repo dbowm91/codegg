@@ -720,6 +720,10 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             app.open_dialog(Dialog::Repos);
             PanelFill::Filled
         }
+        P::Git => {
+            app.open_dialog(Dialog::Git);
+            PanelFill::Filled
+        }
     }
 }
 
@@ -783,6 +787,9 @@ pub(crate) fn focus_panel(app: &mut App) -> bool {
         if app.panel_host.active() == crate::panels::SidePanelId::Files {
             crate::commands::workspace_changes::refresh(app);
         }
+        if app.panel_host.active() == crate::panels::SidePanelId::Git {
+            crate::commands::git_panel::on_panel_focused(app);
+        }
     }
     sync_workspace_focus(app);
     focused
@@ -818,6 +825,9 @@ pub(crate) fn focus_panel_at(app: &mut App, placement: PanelPlacement) {
         load_visible_panel(app);
         if app.panel_host.active() == crate::panels::SidePanelId::Files {
             crate::commands::workspace_changes::refresh(app);
+        }
+        if app.panel_host.active() == crate::panels::SidePanelId::Git {
+            crate::commands::git_panel::on_panel_focused(app);
         }
     }
     sync_workspace_focus(app);

@@ -14,6 +14,7 @@ use crate::app::state::project_tabs::{ProjectTabId, ProjectTabState, ProjectTabs
 use crate::commands::agent_editor::{agent_rows_for_root, AgentRoots};
 use codegg::core::CoreClient;
 
+use crate::app::state::git_panel::{PendingCommitAction, PendingCommitMessage};
 use crate::app::state::EditorState;
 use crate::input::InputMode;
 use async_trait::async_trait;
@@ -133,6 +134,9 @@ struct FakeDaemon {
     in_flight: AtomicU64,
     max_in_flight: AtomicU64,
     open_count: AtomicU64,
+    save_count: AtomicU64,
+    close_count: AtomicU64,
+    scope: std::sync::Mutex<DocumentScope>,
 }
 
 impl FakeDaemon {
@@ -151,6 +155,9 @@ impl FakeDaemon {
             in_flight: AtomicU64::new(0),
             max_in_flight: AtomicU64::new(0),
             open_count: AtomicU64::new(0),
+            save_count: AtomicU64::new(0),
+            close_count: AtomicU64::new(0),
+            scope: std::sync::Mutex::new(DocumentScope::Workspace),
         })
     }
 
@@ -173,7 +180,7 @@ impl FakeDaemon {
                 conflicted: false,
                 writer: self.writer,
                 disk_base_digest: "digest".into(),
-                scope: DocumentScope::Workspace,
+                scope: *self.scope.lock().expect("scope lock"),
             },
             writer_lease: self.writer.then(|| "lease-1".to_string()),
             lsp_degraded: false,
@@ -190,8 +197,9 @@ impl DocumentTransport for FakeDaemon {
             return Err("daemon socket closed".to_string());
         }
         match request {
-            CoreRequest::DocumentOpen { .. } => {
+            CoreRequest::DocumentOpen { scope, .. } => {
                 self.open_count.fetch_add(1, Ordering::AcqRel);
+                *self.scope.lock().expect("scope lock") = scope;
                 if *self.gone.lock().expect("gone lock") {
                     return Ok(CoreResponse::Error {
                         code: "document_not_found".into(),
@@ -218,6 +226,7 @@ impl DocumentTransport for FakeDaemon {
                 })
             }
             CoreRequest::DocumentSave { .. } => {
+                self.save_count.fetch_add(1, Ordering::AcqRel);
                 if *self.conflicts_on_save.lock().expect("conflict lock") {
                     return Ok(CoreResponse::Error {
                         code: "document_disk_conflict".into(),
@@ -251,7 +260,10 @@ impl DocumentTransport for FakeDaemon {
                     lsp_degraded: false,
                 })
             }
-            CoreRequest::DocumentClose { .. } => Ok(CoreResponse::Ack),
+            CoreRequest::DocumentClose { .. } => {
+                self.close_count.fetch_add(1, Ordering::AcqRel);
+                Ok(CoreResponse::Ack)
+            }
             _ => Err("unexpected request".to_string()),
         }
     }
@@ -291,6 +303,17 @@ async fn open_state(daemon: &Arc<FakeDaemon>, writer: bool) -> EditorState {
 /// The same fixture attached to `path`, for a test whose subject is the
 /// grammar the path selects.
 async fn open_state_at(daemon: &Arc<FakeDaemon>, writer: bool, path: &str) -> EditorState {
+    open_scoped_state(daemon, writer, path, DocumentScope::Workspace).await
+}
+
+/// Open one document in an explicit scope, for the commit-message tab whose
+/// attachment is daemon-owned under `DocumentScope::CommitMessage`.
+async fn open_scoped_state(
+    daemon: &Arc<FakeDaemon>,
+    writer: bool,
+    path: &str,
+    scope: DocumentScope,
+) -> EditorState {
     let controller = Arc::new(DocumentController::new(daemon.clone()));
     controller
         .open(
@@ -298,7 +321,7 @@ async fn open_state_at(daemon: &Arc<FakeDaemon>, writer: bool, path: &str) -> Ed
             "workspace-1".into(),
             path.into(),
             writer,
-            DocumentScope::Workspace,
+            scope,
         )
         .await
         .expect("open succeeds");
@@ -308,6 +331,7 @@ async fn open_state_at(daemon: &Arc<FakeDaemon>, writer: bool, path: &str) -> Ed
     EditorState {
         status,
         path: Some(path.into()),
+        scope,
         wants_writer: writer,
         session: Some(session),
         ..EditorState::default()
@@ -332,6 +356,19 @@ async fn opened_writer_at(path: &str, text: &str) -> (EditorState, Arc<FakeDaemo
 async fn opened_reader(text: &str) -> (EditorState, Arc<FakeDaemon>) {
     let daemon = FakeDaemon::new(text, true);
     let state = open_state(&daemon, false).await;
+    (state, daemon)
+}
+
+/// The commit-message document attached as its own scope, ready to edit.
+async fn opened_commit_writer(text: &str) -> (EditorState, Arc<FakeDaemon>) {
+    let daemon = FakeDaemon::new(text, true);
+    let state = open_scoped_state(
+        &daemon,
+        true,
+        codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH,
+        DocumentScope::CommitMessage,
+    )
+    .await;
     (state, daemon)
 }
 
@@ -13162,4 +13199,336 @@ async fn insert_mode_home_end_and_page_keys_move_the_cursor() {
         10,
         "PageUp moves a page up in Insert mode"
     );
+}
+
+// ── Commit-message document tests ─────────────────────────────────────
+
+/// A Changes projection with one row, staged or unstaged.
+fn commit_changes(staged: bool) -> codegg::protocol::git::GitChangesDto {
+    codegg::protocol::git::GitChangesDto {
+        branch: Some("main".to_string()),
+        head: Some("abc123".to_string()),
+        detached: false,
+        upstream: None,
+        ahead: Some(0),
+        behind: Some(0),
+        tracked: vec![codegg::protocol::git::GitChangeRowDto {
+            path: "src/lib.rs".to_string(),
+            old_path: None,
+            kind: codegg::protocol::git::GitChangeKindDto::Modified,
+            staged,
+            unstaged: !staged,
+            conflicted: false,
+        }],
+        untracked: Vec::new(),
+        staged_count: if staged { 1 } else { 0 },
+        unstaged_count: if staged { 0 } else { 1 },
+        untracked_count: 0,
+        conflicted_count: 0,
+        total_files: 1,
+        truncated: false,
+        consistency: codegg::protocol::git::GitReadConsistencyDto::LiveMutable,
+    }
+}
+
+/// Put a generated commit message into the panel's pending candidate slot.
+fn arm_pending_commit_message(app: &mut App, text: &str) {
+    let now = std::time::Instant::now();
+    let key = ("project-1".to_string(), "workspace-1".to_string());
+    let generation = app
+        .git_panel_state
+        .begin_changes_request(key.clone(), now)
+        .expect("changes request");
+    assert!(app.git_panel_state.apply_changes(
+        generation,
+        &key,
+        Some(commit_changes(true)),
+        None,
+        now,
+    ));
+    app.git_panel_state.arm_generation_now();
+    let generation = app
+        .git_panel_state
+        .begin_generate(std::time::Instant::now())
+        .expect("generation starts");
+    assert!(app.git_panel_state.apply_generated(
+        generation,
+        text.to_string(),
+        "panel-model".to_string(),
+        None,
+    ));
+}
+
+#[tokio::test]
+async fn commit_scope_write_is_a_noop_notice_and_never_saves_to_the_daemon() {
+    let (state, daemon) = opened_commit_writer("feat: add panel").await;
+    let mut app = app_on_the_editor_route(state).await;
+
+    save_editor(&mut app);
+    assert_eq!(
+        app.editor_state.notice,
+        Some(EditorNotice::Note(
+            "Commit message is not saved to disk; it stays with this tab".to_string()
+        )),
+        "saving a commit message explains why it is a no-op"
+    );
+    assert_eq!(
+        daemon.save_count.load(Ordering::Acquire),
+        0,
+        "the daemon must never receive a save for the commit document"
+    );
+
+    app.editor_state.clear_notice();
+    run_editor_command(&mut app, EditorCommandName::Write, None);
+    assert_eq!(
+        app.editor_state.notice,
+        Some(EditorNotice::Note(
+            "Commit message is not saved to disk; it stays with this tab".to_string()
+        )),
+        "write shows the same no-op notice"
+    );
+    assert_eq!(daemon.save_count.load(Ordering::Acquire), 0);
+    assert_eq!(daemon.daemon_text(), "feat: add panel");
+    assert_eq!(editor_text(&app.editor_state), "feat: add panel");
+    assert!(
+        app.editor_state.operation.is_none(),
+        "a no-op save starts no lifecycle operation"
+    );
+}
+
+#[tokio::test]
+async fn closing_the_commit_tab_retains_its_attachment_without_closing_the_daemon() {
+    let (state, daemon) = opened_commit_writer("feat: draft").await;
+    let generation = state.generation;
+    let mut app = app_with_the_editor_attached(state).await;
+    let id = app
+        .ui_state
+        .files
+        .ensure_tab(
+            codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH,
+            DocumentScope::CommitMessage,
+        )
+        .expect("commit tab");
+    assert!(app.ui_state.files.set_active(&id));
+
+    close_file_tab(&mut app, &id);
+
+    assert!(
+        app.ui_state.files.get(&id).is_none(),
+        "the tab entry closes"
+    );
+    assert!(
+        app.git_panel_state.has_retained_commit_editor(),
+        "the attachment and undo history stay with the panel"
+    );
+    let retained = app
+        .git_panel_state
+        .retained_commit_editor()
+        .expect("retained commit editor");
+    assert!(retained.is_open(), "the daemon attachment stays open");
+    assert_eq!(retained.generation, generation);
+    assert_eq!(retained.scope, DocumentScope::CommitMessage);
+    assert_eq!(editor_text(retained), "feat: draft");
+    assert_eq!(
+        daemon.close_count.load(Ordering::Acquire),
+        0,
+        "closing the commit tab must not close the daemon document"
+    );
+    assert!(app.editor_state.path.is_none());
+}
+
+#[tokio::test]
+async fn reopening_the_commit_editor_reuses_the_tab_and_retained_attachment() {
+    let (state, daemon) = opened_commit_writer("feat: draft").await;
+    let generation = state.generation;
+    let mut app = app_with_the_editor_attached(state).await;
+    let id = app
+        .ui_state
+        .files
+        .ensure_tab(
+            codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH,
+            DocumentScope::CommitMessage,
+        )
+        .expect("commit tab");
+    assert!(app.ui_state.files.set_active(&id));
+    close_file_tab(&mut app, &id);
+    assert!(app.ui_state.files.get(&id).is_none());
+    assert!(app.git_panel_state.has_retained_commit_editor());
+
+    crate::commands::git_panel::edit_commit_message(&mut app);
+
+    assert_eq!(app.ui_state.files.len(), 1, "one commit tab, reused");
+    assert!(app.ui_state.files.get(&id).is_some());
+    assert!(
+        app.editor_state.is_open(),
+        "the retained attachment is reused rather than re-opened"
+    );
+    assert_eq!(app.editor_state.scope, DocumentScope::CommitMessage);
+    assert_eq!(app.editor_state.generation, generation);
+    assert_eq!(editor_text(&app.editor_state), "feat: draft");
+    assert_eq!(
+        daemon.open_count.load(Ordering::Acquire),
+        1,
+        "reopening an attached document starts no second open request"
+    );
+    assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+}
+
+#[tokio::test]
+async fn activating_a_generated_message_replaces_the_buffer_as_one_undo_step() {
+    let (state, _daemon) = opened_commit_writer("draft").await;
+    let mut app = app_on_the_editor_route(state).await;
+    arm_pending_commit_message(&mut app, "feat: generated message");
+
+    crate::commands::git_panel::activate_generated_preview(&mut app);
+
+    assert_eq!(editor_text(&app.editor_state), "feat: generated message");
+    assert_eq!(
+        app.git_panel_state.notice(),
+        Some("Commit message ready — Enter commits, e edits")
+    );
+    assert!(
+        app.git_panel_state.pending_generated().is_none(),
+        "Tab consumes the candidate it activates"
+    );
+
+    editor_undo(&mut app.editor_state);
+    assert_eq!(
+        editor_text(&app.editor_state),
+        "draft",
+        "one undo restores the whole previous message"
+    );
+    editor_redo(&mut app.editor_state);
+    assert_eq!(editor_text(&app.editor_state), "feat: generated message");
+}
+
+#[tokio::test]
+async fn blanking_the_commit_message_clears_the_candidate_as_one_undo_step() {
+    let (state, daemon) = opened_commit_writer("draft").await;
+    let mut app = app_on_the_editor_route(state).await;
+    arm_pending_commit_message(&mut app, "feat: candidate");
+
+    crate::commands::git_panel::blank_commit_message(&mut app);
+
+    assert!(
+        app.git_panel_state.pending_generated().is_none(),
+        "blanking cancels the pending candidate"
+    );
+    assert_eq!(editor_text(&app.editor_state), "");
+    assert_eq!(app.ui_state.input_mode, InputMode::Insert);
+    assert!(app.git_panel_state.insert_mode());
+    assert_eq!(
+        daemon.save_count.load(Ordering::Acquire),
+        0,
+        "blanking never saves the commit document"
+    );
+
+    editor_undo(&mut app.editor_state);
+    assert_eq!(
+        editor_text(&app.editor_state),
+        "draft",
+        "one undo restores the blanked message"
+    );
+    editor_redo(&mut app.editor_state);
+    assert_eq!(editor_text(&app.editor_state), "");
+}
+
+#[tokio::test]
+async fn a_stale_commit_open_completion_updates_the_retained_editor() {
+    let (state, _daemon) = opened_commit_writer("old message").await;
+    let mut retained = state;
+    retained.generation = 7;
+    retained.operation = Some(EditorOperation::Open);
+    retained.status = EditorStatus::Opening;
+    let request_id = retained.request.begin();
+    let mut active = EditorState::default();
+    active.generation = 8;
+    let mut app = app_with_the_editor_attached(active).await;
+    app.git_panel_state
+        .set_retained_commit_editor(Some(retained));
+    app.git_panel_state
+        .set_pending_commit_action(PendingCommitAction::Activate(PendingCommitMessage {
+            message: "generated while retained".to_string(),
+            model: "panel-model".to_string(),
+            reasoning: None,
+        }));
+
+    apply_editor_opened(&mut app, request_id, 7, None, DocumentState::Synced);
+
+    let retained = app
+        .git_panel_state
+        .retained_commit_editor()
+        .expect("retained commit editor");
+    assert_eq!(
+        editor_text(retained),
+        "generated while retained",
+        "the queued activation applies to the retained editor by generation"
+    );
+    assert_eq!(
+        retained.status,
+        EditorStatus::DirtyLocal,
+        "the completion clears Opening and the applied message marks it dirty"
+    );
+    assert!(retained.operation.is_none());
+    assert_eq!(
+        app.editor_state.generation, 8,
+        "the active document is untouched by the stale completion"
+    );
+    assert!(
+        app.editor_state.session.is_none(),
+        "no attachment is installed on the other document"
+    );
+}
+
+#[tokio::test]
+async fn commit_sends_the_commit_document_text_not_a_pending_candidate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_path_buf();
+    let daemon = FakeDaemon::new("feat: typed in the buffer", true);
+    let state = open_scoped_state(
+        &daemon,
+        true,
+        codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH,
+        DocumentScope::CommitMessage,
+    )
+    .await;
+    let mut app = app_with_a_bound_project(&root);
+    app.editor_state = state;
+    let fake = FakeDocumentClient::new(root.clone());
+    app.set_core_client(fake.clone());
+    app.ensure_tui_cmd_channel();
+    app.git_panel_state
+        .set_pending_commit_action(PendingCommitAction::Activate(PendingCommitMessage {
+            message: "feat: stale candidate".to_string(),
+            model: "panel-model".to_string(),
+            reasoning: None,
+        }));
+
+    crate::commands::git_panel::confirm_commit(&mut app);
+
+    let command = next_matching_command(&mut app, "the commit completion", |command| {
+        matches!(command, TuiCommand::GitCommitFinished { .. })
+    })
+    .await;
+    let TuiCommand::GitCommitFinished { error, .. } = command else {
+        unreachable!("the predicate selected a commit completion")
+    };
+    assert!(
+        error.is_some(),
+        "the fixture answers GitCommit with an unsupported error"
+    );
+    let requests = fake.requests.lock().await;
+    let request = requests
+        .iter()
+        .find_map(|request| match request {
+            CoreRequest::GitCommit { request } => Some(request),
+            _ => None,
+        })
+        .expect("a Git commit request was sent");
+    assert_eq!(
+        request.message, "feat: typed in the buffer",
+        "the commit sends the commit-document buffer, not the candidate"
+    );
+    assert_eq!(request.project_id, "project-1");
+    assert_eq!(request.workspace_id, "workspace-1");
 }

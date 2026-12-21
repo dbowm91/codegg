@@ -805,21 +805,39 @@ pub(crate) fn apply_editor_opened(
 ) {
     if app.editor_state.generation != generation {
         // The open belongs to a document that is no longer on screen.
+        let mut commit_failure: Option<String> = None;
+        let mut commit_success = false;
         if let Some(editor) = app.editor_state_for_generation(generation) {
+            let commit = editor.scope == DocumentScope::CommitMessage;
             if let Some(message) = error {
-                let _ = editor.request.fail(request_id, message);
+                let _ = editor.request.fail(request_id, message.clone());
+                if commit {
+                    commit_failure = Some(message);
+                }
             } else {
                 let _ = editor.request.finish(request_id);
                 editor.status = EditorStatus::from_state(&state);
                 if let Some(session) = editor.session.as_mut() {
                     session.presentation_mut().reset_for_open();
                 }
+                commit_success = commit;
             }
             editor.operation = None;
         }
+        if let Some(message) = commit_failure {
+            super::git_panel::on_commit_open_failed(app, &message);
+        } else if commit_success {
+            super::git_panel::after_commit_document_opened(app);
+        }
         return;
     }
+    let commit_document = app.editor_state.scope == DocumentScope::CommitMessage;
     if let Some(message) = error {
+        let failure_text = if commit_document {
+            Some(message.clone())
+        } else {
+            None
+        };
         if !app.editor_state.request.fail(request_id, message) {
             return;
         }
@@ -832,9 +850,13 @@ pub(crate) fn apply_editor_opened(
         app.retained_editor_locator = None;
         app.schedule_manifest_save();
         leave_editor_view(app);
-        app.messages_state
-            .toasts
-            .warning("Cannot open document: see the editor status line");
+        if let Some(message) = failure_text {
+            super::git_panel::on_commit_open_failed(app, &message);
+        } else {
+            app.messages_state
+                .toasts
+                .warning("Cannot open document: see the editor status line");
+        }
         return;
     }
     if !app.editor_state.request.finish(request_id) {
@@ -844,6 +866,13 @@ pub(crate) fn apply_editor_opened(
     app.editor_state.status = EditorStatus::from_state(&state);
     if let Some(session) = app.editor_state.session.as_mut() {
         session.presentation_mut().reset_for_open();
+    }
+    if commit_document {
+        // The commit message is a daemon-owned buffer: no clipboard seed,
+        // no file-tree handoff, no LSP sync and no disk manifest entry.
+        app.schedule_manifest_save();
+        super::git_panel::after_commit_document_opened(app);
+        return;
     }
     apply_pending_editor_presentation(app);
     app.editor_state.locator_suppressed = false;
@@ -2461,6 +2490,16 @@ pub(crate) fn close_editor(app: &mut App) {
         leave_editor_view(app);
         return;
     }
+    if app.editor_state.scope == DocumentScope::CommitMessage {
+        // A commit-message document with no tab entry still keeps its
+        // attachment and undo history when the view closes.
+        if app.editor_state.is_open() || app.editor_state.session.is_some() {
+            let state = std::mem::take(&mut app.editor_state);
+            super::git_panel::retain_commit_state(app, state);
+        }
+        leave_editor_view(app);
+        return;
+    }
     if !app.editor_state.is_open() {
         leave_editor_view(app);
         return;
@@ -2585,6 +2624,14 @@ async fn close_and_discard(
 }
 
 pub(crate) fn close_file_tab(app: &mut App, id: &FileTabId) {
+    if let Some(tab) = app.ui_state.files.get(id) {
+        if tab.scope == DocumentScope::CommitMessage {
+            // The commit message is retained with its attachment and undo
+            // history rather than closed on the daemon.
+            super::git_panel::retain_commit_tab(app, id);
+            return;
+        }
+    }
     if app.ui_state.files.active_id() == Some(id) {
         // Hand the document back to its tab so the close finds it in one place.
         app.swap_editor_state(None);
@@ -2668,6 +2715,12 @@ fn leave_editor_view(app: &mut App) {
 /// A disk conflict is surfaced with the retained draft. never
 /// auto-reloads, auto-replays, or auto-discards.
 pub(crate) fn save_editor(app: &mut App) {
+    if app.editor_state.scope == DocumentScope::CommitMessage {
+        app.editor_state.notice = Some(EditorNotice::Note(
+            "Commit message is not saved to disk; it stays with this tab".to_string(),
+        ));
+        return;
+    }
     start_operation(
         app,
         EditorOperation::Save,
@@ -2913,7 +2966,7 @@ pub(crate) fn apply_document_deleted(
     }
 }
 
-fn describe_error(error: &DocumentControllerError) -> String {
+pub(crate) fn describe_error(error: &DocumentControllerError) -> String {
     EditorNotice::from_error(error).message()
 }
 
@@ -5115,8 +5168,20 @@ fn goto_editor_line(app: &mut App, line: usize) {
 /// "save and the new agent appears" a single operation rather than two.
 fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Option<String>) {
     match command {
-        EditorCommandName::Write | EditorCommandName::WriteAll => save_editor(app),
+        EditorCommandName::Write | EditorCommandName::WriteAll => {
+            if app.editor_state.scope == DocumentScope::CommitMessage {
+                app.editor_state.notice = Some(EditorNotice::Note(
+                    "Commit message is not saved to disk; it stays with this tab".to_string(),
+                ));
+                return;
+            }
+            save_editor(app)
+        }
         EditorCommandName::Quit => {
+            if app.editor_state.scope == DocumentScope::CommitMessage {
+                close_editor(app);
+                return;
+            }
             // The refusal must actually *prevent* the close; warning and
             // closing anyway would discard the draft the warning exists to
             // protect, which is the worst of both.
@@ -5125,6 +5190,12 @@ fn run_editor_command(app: &mut App, command: EditorCommandName, argument: Optio
             }
         }
         EditorCommandName::WriteQuit => {
+            if app.editor_state.scope == DocumentScope::CommitMessage {
+                // The commit message is never written to disk; `:wq` closes
+                // the view and keeps the buffer with the panel.
+                close_editor(app);
+                return;
+            }
             // Defer the close to the save completion: closing here would
             // detach the controller and discard the unsaved draft.
             app.editor_state.close_after_save = true;
