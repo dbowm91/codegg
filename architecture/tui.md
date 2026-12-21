@@ -4762,6 +4762,28 @@ notices, applies a single-file `DiffViewer` directly, and renders a
 through `TuiMsg::GitDiffReturnToPanel`, clearing the hosted Diff content and
 focusing Git or reopening the Git box.
 
+### `/git` and `/panels` wiring (GP004, ADR-0107)
+
+`BuiltinSlashAction::Git` dispatches through
+`App::dispatch_frontend_action(FrontendAction::OpenGitPanel, argument)`;
+`frontend_action.rs::FrontendAction::OpenGitPanel` is a `NonMutating`
+`FrontendEffect` serving all eight `("git", …)` forms (`""`, `changes`,
+`history`, `diff`, `stage`, `unstage`, `commit`, `push`).
+`commands/git_panel.rs::dispatch_git` splits the form through
+`command_route::split_form("git", argument)`: bare and `changes`/`history` open
+`Dialog::Git` and choose `GitPanelView`, `diff` calls
+`commands/diff_viewer.rs::open_diff`, `stage`/`unstage` require a path and call
+`toggle_stage` from the Changes view, and `commit`/`push` open the panel with
+`GitPanelOverlay::CommitPreview` or `GitPanelOverlay::PushOptions`.
+`GitPanelOverlay` is an App-owned one-shot request in `GitPanelState`; the next
+frame's `App::refresh_git_surfaces` takes it and passes it to `GitDialog::adopt`,
+which opens the dialog's existing `Overlay::Confirm` or `Overlay::Push` box, so
+commit and push still wait for their normal confirmation. Missing paths and
+extra arguments leave the panel open with a usage notice and issue no daemon
+mutation. The panel is also in `SidePanelId::ALL`: `/panels` lists and selects
+`SidePanelId::Git`, and `commands/panels.rs::open_panel_box` opens `Dialog::Git`
+with `PanelFill::Filled` so selection docks the same box without a modal overlay.
+
 ### Swappable side panel (`crates/codegg-tui/src/panels/`)
 
 The panel column is a **panel host**, not a widget chosen by an `if` in the render
@@ -11352,3 +11374,14 @@ diff browsers against `crates/codegg-tui/src/app/state/diff_view.rs::{DiffReques
 `crates/codegg-tui/src/unified_diff.rs::parse_patch`, and the
 `commands::diff_viewer`, `components::diff`, `components::dialogs::diff`, and
 `unified_diff` tests.
+
+Checked 2026-12-21 for GP004 (ADR-0107) the `/git` and `/panels` wiring against
+`crates/codegg-core/src/command_catalog.rs` (`/git` forms),
+`crates/codegg-core/src/frontend_action.rs::{FrontendAction::OpenGitPanel,FrontendAction::ALL}`,
+`crates/codegg-tui/src/command.rs::BuiltinSlashAction::Git`,
+`crates/codegg-tui/src/app/mod.rs::App::dispatch_frontend_action`,
+`crates/codegg-tui/src/commands/git_panel.rs::dispatch_git`,
+`crates/codegg-tui/src/app/state/git_panel.rs::GitPanelOverlay`,
+`crates/codegg-tui/src/components/dialogs/git.rs::GitDialog::adopt`,
+`crates/codegg-tui/src/commands/panels.rs::open_panel_box`, and
+`crates/codegg-tui/src/dialog_map.rs`.

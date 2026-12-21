@@ -20,7 +20,7 @@ use super::super::super::theme::Theme;
 use super::super::component::{centered_rect, Component, DialogEscDisposition, DialogType};
 use super::super::hint_line::HintLine;
 use super::super::section::{Section, SectionFrame};
-use crate::app::state::git_panel::{GitPanelState, GitPanelView, GitPushChoice};
+use crate::app::state::git_panel::{GitPanelOverlay, GitPanelState, GitPanelView, GitPushChoice};
 use crate::app::TuiMsg;
 use crate::commands::git_panel::GitPanelDisplay;
 use codegg::protocol::git::{
@@ -137,7 +137,12 @@ impl GitDialog {
 
     /// Adopt the authority's bounded projections by revision, and the
     /// per-frame display rows/labels unconditionally.
-    pub(crate) fn adopt(&mut self, state: &GitPanelState, display: &GitPanelDisplay) {
+    pub(crate) fn adopt(
+        &mut self,
+        state: &GitPanelState,
+        display: &GitPanelDisplay,
+        overlay: Option<GitPanelOverlay>,
+    ) {
         self.display = display.clone();
         let view_revision = state.view_revision();
         if view_revision != self.view_revision {
@@ -184,6 +189,15 @@ impl GitDialog {
         self.history_error = state.history_error().map(str::to_string);
         self.changes_loading = state.changes_loading();
         self.history_loading = state.history_loading();
+        if let Some(overlay) = overlay {
+            match overlay {
+                GitPanelOverlay::CommitPreview => self.overlay = Overlay::Confirm,
+                GitPanelOverlay::PushOptions => {
+                    self.push_cursor = 0;
+                    self.overlay = Overlay::Push;
+                }
+            }
+        }
     }
 
     fn effective_checked(&self, row: &GitChangeRowDto) -> bool {
@@ -1349,7 +1363,7 @@ mod tests {
 
     fn adopted(state: &GitPanelState) -> GitDialog {
         let mut dialog = GitDialog::new();
-        dialog.adopt(state, &total_display());
+        dialog.adopt(state, &total_display(), None);
         dialog
     }
 
@@ -1418,7 +1432,7 @@ mod tests {
             .begin_stage(&["src/main.rs".to_string()], false)
             .expect("pending stage");
         assert!(request_id > 0);
-        dialog.adopt(&state, &total_display());
+        dialog.adopt(&state, &total_display(), None);
         assert!(matches!(
             dialog.changes_rows[0],
             ChangeRow::Header { checked: 0, .. }
@@ -1614,7 +1628,7 @@ mod tests {
         expanded.insert_mode = true;
         expanded.model = "model-b".to_string();
         expanded.reasoning = "low".to_string();
-        dialog.adopt(&state, &expanded);
+        dialog.adopt(&state, &expanded, None);
         assert_eq!(dialog.display.rows.len(), 3);
         assert!(dialog.display.insert_mode);
         assert_eq!(dialog.display.model, "model-b");
@@ -1624,8 +1638,24 @@ mod tests {
         assert!(dialog.overlay != Overlay::None);
         let mut other = state;
         other.set_view(GitPanelView::History);
-        dialog.adopt(&other, &expanded);
+        dialog.adopt(&other, &expanded, None);
         assert_eq!(dialog.overlay, Overlay::None);
         assert_eq!(dialog.view, GitPanelView::History);
+    }
+
+    #[test]
+    fn an_overlay_request_opens_the_confirm_or_push_box() {
+        let state = state_with_changes();
+        let mut dialog = adopted(&state);
+        dialog.adopt(
+            &state,
+            &total_display(),
+            Some(GitPanelOverlay::CommitPreview),
+        );
+        assert_eq!(dialog.overlay, Overlay::Confirm);
+
+        let mut dialog = adopted(&state);
+        dialog.adopt(&state, &total_display(), Some(GitPanelOverlay::PushOptions));
+        assert_eq!(dialog.overlay, Overlay::Push);
     }
 }

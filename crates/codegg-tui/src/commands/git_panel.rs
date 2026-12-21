@@ -20,7 +20,9 @@ use codegg::protocol::git::{
 
 use crate::app::state::center_tabs::{CenterTabRef, FileTabId};
 use crate::app::state::editor::{EditorOperation, EditorState, EditorStatus};
-use crate::app::state::git_panel::{GitPanelView, GitPushChoice, PendingCommitAction};
+use crate::app::state::git_panel::{
+    GitPanelOverlay, GitPanelView, GitPushChoice, PendingCommitAction,
+};
 use crate::app::{App, Dialog, TuiCommand};
 use crate::components::component::DialogType;
 use crate::document_session::TuiDocumentSession;
@@ -91,6 +93,70 @@ pub(crate) fn scope_key(app: &App) -> Option<(String, String, Option<String>)> {
         context.workspace_id?,
         context.session_id,
     ))
+}
+
+/// Serve `/git [form] [args]`.
+///
+/// Every form is a frontend effect: it opens or focuses the panel and asks the
+/// panel's existing workflow to act. The daemon still owns every read and
+/// mutation, and the commit preview and push options stay the panel's own boxes.
+pub(crate) fn dispatch_git(app: &mut App, argument: &str) {
+    app.ui_state.command_mode = false;
+    let (form, rest) = crate::command_route::split_form("git", argument);
+    match form {
+        "" if rest.is_empty() => app.open_git_dialog(),
+        "changes" => {
+            app.open_git_dialog();
+            set_view(app, GitPanelView::Changes);
+        }
+        "history" => {
+            app.open_git_dialog();
+            set_view(app, GitPanelView::History);
+        }
+        "diff" => {
+            app.open_git_dialog();
+            let path = (!rest.is_empty()).then(|| rest.to_string());
+            crate::commands::diff_viewer::open_diff(app, path, None);
+        }
+        "stage" | "unstage" => {
+            if rest.is_empty() {
+                app.open_git_dialog();
+                app.git_panel_state
+                    .set_notice(format!("Usage: /git {form} <path>"));
+                return;
+            }
+            app.open_git_dialog();
+            set_view(app, GitPanelView::Changes);
+            toggle_stage(app, vec![rest.to_string()], form == "stage");
+        }
+        "commit" => {
+            if !rest.is_empty() {
+                app.open_git_dialog();
+                app.git_panel_state.set_notice("Usage: /git commit");
+                return;
+            }
+            app.open_git_dialog();
+            set_view(app, GitPanelView::Changes);
+            app.git_panel_state
+                .request_overlay(GitPanelOverlay::CommitPreview);
+        }
+        "push" => {
+            if !rest.is_empty() {
+                app.open_git_dialog();
+                app.git_panel_state.set_notice("Usage: /git push");
+                return;
+            }
+            app.open_git_dialog();
+            app.git_panel_state
+                .request_overlay(GitPanelOverlay::PushOptions);
+        }
+        _ => {
+            app.open_git_dialog();
+            app.git_panel_state.set_notice(
+                "Usage: /git [changes|history|diff [path]|stage <path>|unstage <path>|commit|push]",
+            );
+        }
+    }
 }
 
 pub(crate) fn format_git_error(code: &str, message: &str) -> String {
@@ -2166,5 +2232,51 @@ mod tests {
             &requests[0],
             CoreRequest::GitRead { request } if request.operation == GitReadOperationDto::History
         ));
+    }
+
+    #[test]
+    fn git_forms_open_the_panel_and_choose_their_views() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_git(&mut app, "");
+        assert_eq!(app.ui_state.dialog, Dialog::Git);
+        assert_eq!(app.git_panel_state.view(), GitPanelView::Changes);
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_git(&mut app, "history");
+        assert_eq!(app.ui_state.dialog, Dialog::Git);
+        assert_eq!(app.git_panel_state.view(), GitPanelView::History);
+    }
+
+    #[test]
+    fn commit_and_push_request_the_panels_own_overlays() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_git(&mut app, "commit");
+        assert_eq!(app.ui_state.dialog, Dialog::Git);
+        assert_eq!(
+            app.git_panel_state.take_overlay_request(),
+            Some(GitPanelOverlay::CommitPreview)
+        );
+        assert_eq!(app.git_panel_state.view(), GitPanelView::Changes);
+
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_git(&mut app, "push");
+        assert_eq!(app.ui_state.dialog, Dialog::Git);
+        assert_eq!(
+            app.git_panel_state.take_overlay_request(),
+            Some(GitPanelOverlay::PushOptions)
+        );
+    }
+
+    #[test]
+    fn stage_without_a_path_reports_the_usage_in_the_panel() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        dispatch_git(&mut app, "stage");
+        assert_eq!(app.ui_state.dialog, Dialog::Git);
+        assert!(
+            app.git_panel_state
+                .notice()
+                .is_some_and(|notice| notice.contains("/git stage <path>")),
+            "the panel must say what the form requires"
+        );
     }
 }

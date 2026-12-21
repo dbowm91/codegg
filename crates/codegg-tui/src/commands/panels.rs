@@ -1609,6 +1609,39 @@ mod tests {
     }
 
     #[test]
+    fn git_is_listed_and_selection_materializes_and_docks_its_panel() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        assert!(SidePanelId::ALL.contains(&SidePanelId::Git));
+        assert_eq!(SidePanelId::Git.label(), "Git");
+        assert!(
+            crate::components::dialogs::panel_list::PanelListState::new(SidePanelId::Git)
+                .matches(SidePanelId::Git),
+            "the manager list must match Git by name"
+        );
+        assert_eq!(
+            crate::components::component::DialogType::Git.dock_target(),
+            Some(SidePanelId::Git),
+            "the Git box docks into the Git panel"
+        );
+
+        assert_eq!(
+            select_panel(&mut app, SidePanelId::Git),
+            SelectOutcome::Selected
+        );
+        assert_eq!(app.panel_host.active(), SidePanelId::Git);
+        assert_eq!(
+            app.panel_host.hosted_panel_has_content(SidePanelId::Git),
+            Some(true),
+            "selecting Git must leave the panel holding the Git box"
+        );
+        assert_eq!(
+            app.ui_state.dialog,
+            crate::app::Dialog::None,
+            "the selected panel must not stay covered by a modal"
+        );
+    }
+
+    #[test]
     fn pending_notifications_open_as_a_box_and_are_consumed_once() {
         let mut app = App::new_for_testing("/tmp".to_string());
         app.pending_logs_view = Some(crate::app::LogsView::Notifications);

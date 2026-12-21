@@ -158,6 +158,8 @@ pub enum BuiltinSlashAction {
     /// the panel switcher is reachable while composing a prompt — where
     /// `Shift+S` is the letter `S` and must stay typeable.
     Panels,
+    /// Open the Git panel, or one of its command forms.
+    Git,
     Chat,
     Sessions,
     Share,
@@ -731,6 +733,10 @@ impl CommandRegistry {
                 .with_description(
                     "Open the side-panel manager: pick which panel the side column holds and bind its Ctrl+digit hotkey (hotkey Shift+S in Normal mode)",
                 ),
+            Command::new("/git", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Git))
+                .with_description(
+                    "Open the Git panel, or run one of its forms: changes, history, diff, stage, unstage, commit, push",
+                ),
             Command::new("/chat", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Chat))
                 .with_description("Show project chat for the active project (/chat)"),
             Command::new(
@@ -1044,8 +1050,9 @@ mod tests {
         // `/edit-reapply`, `/edit-checkpoints`, `/tool-backends`,
         // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
         // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84,
-        // `/repos` 85, `/ssh` 86, `/vim` 87, `/helix` 88.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 88);
+        // `/repos` 85, `/ssh` 86, `/vim` 87, `/helix` 88,
+        // `/git` 89.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 89);
     }
 
     /// `/Statusline` is the footer's element picker, and the two halves of
@@ -1350,6 +1357,7 @@ mod tests {
             B::Observe,
             B::StopObserving,
             B::Panels,
+            B::Git,
             B::Chat,
             B::Sessions,
             B::Share,

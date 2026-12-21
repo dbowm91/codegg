@@ -1874,15 +1874,16 @@ impl App {
             && self.editor_state.scope == codegg::protocol::document::DocumentScope::CommitMessage
             && self.ui_state.input_mode == crate::input::InputMode::Insert;
         self.git_panel_state.set_insert_mode(insert);
+        let overlay = self.git_panel_state.take_overlay_request();
         let display = crate::commands::git_panel::compute_display(self);
         let state = &self.git_panel_state;
         self.focus_manager
             .with_dialog_mut::<GitDialog, ()>(DialogType::Git, |dialog| {
-                dialog.adopt(state, &display);
+                dialog.adopt(state, &display, overlay);
             });
         self.panel_host
             .with_hosted_mut::<GitDialog, ()>(SidePanelId::Git, |dialog| {
-                dialog.adopt(state, &display);
+                dialog.adopt(state, &display, overlay);
             });
     }
 

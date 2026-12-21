@@ -720,7 +720,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | `ProjectionEvent` variants | 54 | `crates/codegg-protocol/src/projection/event.rs` |
 | Authorized operations | 317 | `operation_descriptor` (`crates/codegg-core/src/authorization/policy.rs`); the exhaustive request classification is the inventory. `representative_requests()` is a test sample, not the operation set |
 | Identity newtypes | 19 | `typed_identity!` (`crates/codegg-core/src/identity.rs`) |
-| Built-in slash commands | 88 | asserted by `built_in_command_count_matches_release_docs` (`crates/codegg-tui/src/command.rs`) — the daemon's own catalog agrees: `crates/codegg-core/src/command_catalog.rs` carries 96 `command_id` literals over 88 distinct ids |
+| Built-in slash commands | 89 | asserted by `built_in_command_count_matches_release_docs` (`crates/codegg-tui/src/command.rs`) — the daemon's own catalog agrees: `crates/codegg-core/src/command_catalog.rs` carries 97 `command_id` literals over 89 distinct ids |
 | Built-in agents | 11 | `assets/agents/*.toml` |
 | Bundled themes | 50 | `assets/themes/**/*.toml` |
 | TUI state modules | 42 (43 `.rs` files incl. `mod.rs`) | `crates/codegg-tui/src/app/state/` |
@@ -729,7 +729,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 20136 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,824 · `crates/` 10,227, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 20142 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,824 · `crates/` 10,233, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 309 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 143 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 143 |
 | CI guard scripts | 123 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
@@ -2141,3 +2141,21 @@ files 309, guard scripts 143/123, architecture docs 96, Git operations 54, risk 
 `.opencode/skills/tui/SKILL.md` section. Comment and skill ceilings were re-banked via
 their sanctioned writers (`docs/comment-budget.toml` 146,166 lines / 1,308,209 words;
 `docs/skill-budget.toml` 373,154 bytes).
+
+**2026-12-21 (workorder 7 GP004).** `/git`, `FrontendAction::OpenGitPanel`, and
+`/panels` Git inclusion added one catalog identity and six tests. Re-measured with
+`python3 scripts/measure_overview_counts.py`,
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/check_test_portfolio.py --bank --reason "GP004: /git routing,
+Git panel overlays and /panels selection tests"`: *Built-in slash commands*
+88 → **89** (the catalog carries 97 `command_id` literals over 89 distinct ids) and
+*Test functions* 20,136 → **20,142** (`tests/` 4,085 · `src/` 5,824 · `crates/`
+10,233), with the banked ceiling in `docs/test-portfolio.toml` moved to 20,142.
+Every other row was re-measured and matched (`CoreRequest` 322, `CoreResponse`
+218, authorized operations 317, built-in agents 11, TUI state modules 42,
+integration test files 309, guard scripts 143/123, architecture docs 96, Git
+operations 54, risk classes 11, workspace members 18 (+ root)). The feature
+contract lives in `architecture/tui.md` (`/git` and `/panels` wiring) and the
+matching `.opencode/skills/tui/SKILL.md` section. Comment and skill ceilings were
+re-banked via their sanctioned writers (`docs/comment-budget.toml` 146,185 lines /
+1,308,407 words; `docs/skill-budget.toml` 374,849 bytes).

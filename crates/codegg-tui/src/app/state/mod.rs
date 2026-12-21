@@ -63,7 +63,8 @@ pub use execution_context::{
     resolve_active as resolve_active_execution_context, ProjectExecutionContext,
 };
 pub use git_panel::{
-    GitPanelState, GitPanelView, GitPushChoice, PendingCommitAction, PendingCommitMessage,
+    GitPanelOverlay, GitPanelState, GitPanelView, GitPushChoice, PendingCommitAction,
+    PendingCommitMessage,
 };
 pub use messages::MessagesState;
 pub use observe::{

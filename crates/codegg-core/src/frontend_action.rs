@@ -46,6 +46,8 @@ pub enum FrontendAction {
     OpenStatsDialog,
     ToggleTts,
     OpenPanelManager,
+    /// Open the Git panel box, or one of its command forms.
+    OpenGitPanel,
     FocusChat,
     OpenSessionDialog,
     ShowAdvisory,
@@ -134,6 +136,7 @@ impl FrontendAction {
             Self::OpenStatsDialog => "open_stats_dialog",
             Self::ToggleTts => "toggle_tts",
             Self::OpenPanelManager => "open_panel_manager",
+            Self::OpenGitPanel => "open_git_panel",
             Self::FocusChat => "focus_chat",
             Self::OpenSessionDialog => "open_session_dialog",
             Self::ShowAdvisory => "show_advisory",
@@ -202,6 +205,7 @@ impl FrontendAction {
         FrontendAction::OpenStatsDialog,
         FrontendAction::ToggleTts,
         FrontendAction::OpenPanelManager,
+        FrontendAction::OpenGitPanel,
         FrontendAction::FocusChat,
         FrontendAction::OpenSessionDialog,
         FrontendAction::ShowAdvisory,
@@ -353,6 +357,24 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
         action: FrontendAction::OpenPanelManager,
         disposition: FrontendActionDisposition::NonMutating,
         forms: &[("panels", "")],
+    },
+    // `/git` opens or focuses the hosted Git panel and asks its existing
+    // workflow to act. The frontend writes no Git state itself: every read and
+    // mutation goes to the daemon as a request, so the action stays
+    // non-mutating like `/worktree new`.
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenGitPanel,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[
+            ("git", ""),
+            ("git", "changes"),
+            ("git", "history"),
+            ("git", "diff"),
+            ("git", "stage"),
+            ("git", "unstage"),
+            ("git", "commit"),
+            ("git", "push"),
+        ],
     },
     FrontendActionDeclaration {
         action: FrontendAction::FocusChat,

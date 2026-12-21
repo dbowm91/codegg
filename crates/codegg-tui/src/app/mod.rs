@@ -6011,6 +6011,7 @@ impl App {
             }
             A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
             A::OpenReviewDialog => self.open_dialog(Dialog::Review),
+            A::OpenGitPanel => crate::commands::git_panel::dispatch_git(self, argument),
             // The bare `/advisor` form opens the model box in advisor-target mode.
             A::OpenAdvisorPicker => {
                 self.dialog_state
@@ -6111,6 +6112,10 @@ impl App {
             B::Observe => observe::dispatch_observe(self, argument),
             B::StopObserving => observe::dispatch_stop_observing(self),
             B::Panels => panels::dispatch_panels(self),
+            B::Git => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenGitPanel,
+                argument,
+            ),
             B::Chat => {
                 let (form, rest) = crate::command_route::split_form("chat", argument);
                 match form {

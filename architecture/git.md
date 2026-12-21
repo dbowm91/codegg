@@ -632,6 +632,16 @@ and `commit_message_empty_output`.
 is in-memory only and never touches disk or LSP. See
 `architecture/document.md`.
 
+**Human TUI entry points.** The TUI's `/git` family and `/panels` list open
+the same daemon-backed Git panel without introducing a second mutation path:
+bare `/git`, `/git changes`, `/git history`, `/git diff [path]`,
+`/git stage <path>`, `/git unstage <path>`, `/git commit`, and `/git push` are
+frontend effects that call the panel's existing daemon requests and overlay
+confirmations. The command surface is catalogued in
+`crates/codegg-core/src/command_catalog.rs` and dispatched by
+`crates/codegg-tui/src/commands/git_panel.rs::dispatch_git`; the daemon
+contracts below remain the only readers and writers.
+
 ### Managed worktrees
 
 The M003 `WorktreeService` owns only CodeGG-managed local worktree
@@ -1153,6 +1163,15 @@ descriptors), `crates/egggit/src/process.rs`
 (`handle_git_commit_message_generate`, `resolve_commit_message_model`),
 `assets/agents/commit.toml`, and
 `src/agent/definition.rs::AgentRuntimeKind::Commit`.
+
+### Pass of 2026-12-21
+
+Re-verified the human TUI entry points for the human Git panel against
+`crates/codegg-core/src/command_catalog.rs` (`/git`),
+`crates/codegg-tui/src/commands/git_panel.rs::dispatch_git`,
+`crates/codegg-tui/src/commands/panels.rs::open_panel_box`, and
+`crates/codegg-tui/src/app/state/git_panel.rs::GitPanelOverlay`; every form
+still routes to the daemon requests and confirmation boxes described above.
 
 ### Pass of 2026-10-23
 

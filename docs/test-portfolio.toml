@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20136
+ceiling = 20142
 banked_on = "2026-12-21"
-banked_at = "99ca14f156f17a80b56bfd7369a93381e9d9adbb"
-reason = "GP003 editable split diff viewer adds focused state, render, and end-to-end diff tests"
+banked_at = "57c5e35c98f5a14d552afb49611f2f3b1a901cf6"
+reason = "GP004: /git routing, Git panel overlays and /panels selection tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

@@ -71,6 +71,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/retry` | Retry the last failed turn; unavailable while a turn is running |
 | `/files` | Browse project files |
 | `/repos` | Browse pinned sessions and repositories; rename, pin, archive, delete, fork and start sessions; add or remove repositories |
+| `/git` | Open the Git panel: working-tree changes, history, diff, stage/unstage, commit preview and push options |
 | `/ssh` | List SSH hosts with status icons; filter, force connect, add or delete hosts |
 | `/vim` | Switch the editor to the VIM keymap profile; saves the global `vim_mode` setting |
 | `/helix`, `/hx` | Switch the editor to the Helix keymap profile; saves the global `vim_mode` setting |
@@ -83,7 +84,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 
 `/retry` retries the last failed turn instead of re-sending a prompt from the transcript. It refuses while a turn is running, starts a new turn from the daemon's recorded prompt using the session's current model selection (or the model the failed turn recorded when the session has no durable selection), and clears the stopped/failed badge when the retry is admitted. It does not restart subagents: failed child notices are delivered on the next turn boundary, including a retry or follow-up.
 
-Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
+Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/git changes|history|diff|stage|unstage|commit|push`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
 
 Keybindings depend on the focused surface and mode. These common bindings are available:
 
@@ -193,7 +194,7 @@ Text entered while a turn is running is retained for a later turn. Use `/queue` 
 
 Use `Shift+Arrow` or `Shift+H/J/K/L` in Normal mode to move between the composer and docked panels. The direction depends on panel placement. `Shift+Q` leaves a focused panel and returns to the composer. `Ctrl+B` closes the panel the keyboard is in, and the same key re-opens it with **the panel that was there** — the edge keeps its occupant. The edge keeps its panel across close and reopen. Placement and the arranged layout are saved when you dock, move or cycle a panel, so the next start lands where you left off; the default is the right column.
 
-Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Repos, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
+Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Repos, Git, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
 
 A command-opened box can be moved into its matching panel with `Shift+H/J/K/L`; placement moves the same view rather than opening a second one. `/toast` opens Notifications as a box, and placing it in Logs keeps Notifications selected. On `/projects`, `/chat` opens Chat for the selected project as a box; placing it in Chat docks that same view.
 
@@ -321,6 +322,12 @@ Worktree choices are **New worktree**, existing managed worktrees, and **Local r
 **Status bubbles.** Completed sessions show a green bubble, partially completed (subagent-in-progress) sessions blue, errored sessions red, and open or idle sessions gray. An active session shows a single-line spinner at the right border. Status is live: if the daemon restarts, previously completed, errored or partial rows show as open/gray until new turns run.
 
 The Repositories panel is also a full-interface panel in `/panels`; `Shift+H/J/K/L` docks the box while you are not typing in an inline field (rename, filter, branch target or new-folder field keeps its letters as text). In the main composer's Normal mode, `[` temporarily puts Repositories on the left edge and a second `[` restores the previous left panel, including a hidden edge; see [Panels](#panels) for `]` and `\`.
+
+## Git panel
+
+`/git` opens the Git box; `/git changes` and `/git history` open it on that view, `/git diff [path]` opens the working-tree diff or the aggregate changes browser, `/git stage <path>` and `/git unstage <path>` stage or unstage that path in the Changes view, and `/git commit` and `/git push` open the commit preview and push-options boxes. A missing path or an invalid form leaves the panel open with its usage notice.
+
+The Git panel is also listed in `/panels` as **Git**; selecting it docks the box into the side column without a modal overlay, and `Shift+H/J/K+L` moves it like any other panel. All Git reads and mutations remain daemon-owned: the panel asks the daemon for changes, history, diffs, staging, commits and pushes, and never runs `git` itself.
 
 ## SSH hosts
 
@@ -1794,3 +1801,5 @@ Checked 2026-12-20 the VIM profile and global switch against
 `crates/codegg-core/src/command_catalog.rs` (`/vim`, `/helix`),
 `crates/codegg-core/src/frontend_action.rs::{FrontendAction::EnableVimMode,FrontendAction::DisableVimMode}`,
 `crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Vim,BuiltinSlashAction::Helix}`.
+
+Checked 2026-12-21 for GP004 (ADR-0107) the `/git` and `/panels` Git entry points against `crates/codegg-core/src/command_catalog.rs` (`/git`), `crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenGitPanel`, `crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Git,BuiltinSlashAction::Panels}`, `crates/codegg-tui/src/commands/git_panel.rs::{dispatch_git,toggle_stage}`, `crates/codegg-tui/src/commands/panels.rs::{dispatch_panels,open_panel_box,select_panel}`, `crates/codegg-tui/src/app/state/git_panel.rs::GitPanelOverlay`, `crates/codegg-tui/src/components/dialogs/git.rs::GitDialog::adopt`, and `crates/codegg-tui/src/dialog_map.rs`.

@@ -302,8 +302,8 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Version 22 adds `/snippet` and its `SnippetTitles` argument source;
-    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`; v27 adds `/ssh`; v28 adds `/vim` and `/helix`.
-    version: 28,
+    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`; v27 adds `/ssh`; v28 adds `/vim` and `/helix`; v29 adds `/git`.
+    version: 29,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -2547,6 +2547,73 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "git",
+            name: "/git",
+            aliases: &[],
+            description: "Open the Git panel, or run one of its forms: changes, history, diff, stage, unstage, commit, push",
+            category: CommandCategory::System,
+            domain: CommandDomain::GitReview,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "changes | history | diff | stage | unstage | commit | push",
+                    argument_required: false,
+                    summary: "Open the Git panel",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "changes",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Show working-tree changes in the Git panel",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "history",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Show commit history in the Git panel",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "diff",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "[path]",
+                    summary: "Open the diff for one working-tree path or the whole tree",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "stage",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<path>",
+                    argument_required: true,
+                    summary: "Stage one working-tree path",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "unstage",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<path>",
+                    argument_required: true,
+                    summary: "Unstage one path",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "commit",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Open the commit preview for the checked paths",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "push",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Open the push options box",
+                    ..CommandForm::DEFAULT
+                },
+            ],
+        },
+        CommandDescriptor {
             command_id: "chat",
             name: "/chat",
             aliases: &[],
@@ -3224,7 +3291,7 @@ mod tests {
 
     #[test]
     fn the_catalog_version_includes_retry_repos_and_ssh() {
-        assert_eq!(catalog_version(), 28);
+        assert_eq!(catalog_version(), 29);
     }
 
     #[test]

@@ -35,6 +35,16 @@ pub enum GitPanelView {
     History,
 }
 
+/// A panel overlay a command asked to open on the next frame.
+///
+/// The overlay itself stays local to the Git dialog; this carries only that
+/// request from the command layer into the dialog's next adoption pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitPanelOverlay {
+    CommitPreview,
+    PushOptions,
+}
+
 /// Which push method the options box selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitPushChoice {
@@ -133,6 +143,7 @@ pub struct GitPanelState {
     pending_commit_action: Option<PendingCommitAction>,
     insert_after_open: bool,
     insert_mode: bool,
+    overlay_request: Option<GitPanelOverlay>,
 }
 
 impl Default for GitPanelState {
@@ -177,6 +188,7 @@ impl Default for GitPanelState {
             pending_commit_action: None,
             insert_after_open: false,
             insert_mode: false,
+            overlay_request: None,
         }
     }
 }
@@ -319,6 +331,16 @@ impl GitPanelState {
         }
         self.view = view;
         self.view_revision = self.view_revision.wrapping_add(1);
+    }
+
+    /// Ask the mounted Git dialog to open one of its overlays.
+    pub fn request_overlay(&mut self, overlay: GitPanelOverlay) {
+        self.overlay_request = Some(overlay);
+    }
+
+    /// Take the pending overlay request for the next dialog adoption.
+    pub fn take_overlay_request(&mut self) -> Option<GitPanelOverlay> {
+        self.overlay_request.take()
     }
 
     pub fn notice(&self) -> Option<&str> {
