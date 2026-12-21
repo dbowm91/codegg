@@ -1,6 +1,6 @@
 # Git Panel and Diff Viewer Milestone GP003 — Editable Split-Pane Diff Viewer
 
-Status: ready for handoff
+Status: closed (implemented) — closure `plans/closure/git-panel-and-diff-viewer/003-status.md`; implementation commit `9b36623a3`
 
 Repository baseline: `efdf10bdf` on `feat/auto-20261217-8ab62ae2` (2026-12-20)
 
