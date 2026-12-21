@@ -1023,6 +1023,8 @@ pub enum TuiMsg {
         path: Option<String>,
         commit: Option<String>,
     },
+    /// The diff browser asks to return to the Git panel.
+    GitDiffReturnToPanel,
     /// `/git`: activate the pending generated commit message in preview.
     GitPanelActivatePreview,
     /// `/git`: blank the commit message and open the editor in Insert.

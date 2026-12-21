@@ -1722,6 +1722,16 @@ impl SidePanelHost {
         }
     }
 
+    /// Drop the adopted box of a hosted panel, leaving its placeholder.
+    ///
+    /// Used when leaving a read-only diff surface: the next selection must
+    /// not resurrect the previous diff before its own read lands.
+    pub fn clear_hosted_panel(&mut self, id: SidePanelId) {
+        if let Some(panel) = self.hosted_mut(id) {
+            panel.reset();
+        }
+    }
+
     /// Hand a just-unmounted box to the panel that can hold it.
     ///
     /// This is what makes docking a *move* rather than a copy: the component

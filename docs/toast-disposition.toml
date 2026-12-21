@@ -746,6 +746,15 @@ rule = "Keep the toast for modal requests; the selected diff panel placeholder c
 messages = ["\"The diff returned an unexpected response\""]
 
 [[site]]
+path = "crates/codegg-tui/src/commands/diff_viewer.rs"
+symbol = "apply_editable_finished"
+constructor = "warning"
+count = 1
+disposition = "alert"
+rule = "Rule 1/2: this asynchronous alert may be missed; /toast keeps its persistent history."
+messages = ["&text"]
+
+[[site]]
 path = "crates/codegg-tui/src/commands/edit_history.rs"
 symbol = "dispatch_edit_checkpoints"
 constructor = "warning"

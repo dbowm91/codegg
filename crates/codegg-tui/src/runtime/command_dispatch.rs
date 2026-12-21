@@ -3875,6 +3875,15 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         } => {
             super::super::commands::git_panel::apply_generated(app, generation, outcome, error);
         }
+        TuiCommand::GitDiffFinished {
+            request_id,
+            response,
+            error,
+        } => {
+            super::super::commands::diff_viewer::apply_diff_finished(
+                app, request_id, response, error,
+            );
+        }
     }
 }
 

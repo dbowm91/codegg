@@ -11,7 +11,7 @@ use super::super::super::theme::Theme;
 use super::super::component::{Component, DialogType};
 use super::super::section::{Section, SectionFrame};
 use crate::app::TuiMsg;
-use crate::components::diff::{lines_from, DiffMode, DiffViewer};
+use crate::components::diff::{DiffMode, DiffViewer};
 use crate::components::hint_line::HintLine;
 
 /// The verbs this box implements, for the panel host to reuse verbatim.
@@ -155,42 +155,8 @@ impl DiffDialog {
         let header = ratatui::widgets::Paragraph::new(title_line);
         frame.render_widget(header, chunks[0]);
 
-        let visible_lines = content_height as usize;
-
-        for (y, line) in lines_from(&self.viewer.hunks, self.viewer.scroll.get())
-            .take(visible_lines)
-            .enumerate()
-        {
-            let fg_color = match line.tag {
-                similar::ChangeTag::Delete => theme.error,
-                similar::ChangeTag::Insert => theme.success,
-                similar::ChangeTag::Equal => theme.foreground,
-            };
-
-            let old_num = line
-                .line_number_old
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-            let new_num = line
-                .line_number_new
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-
-            let prefix = match line.tag {
-                similar::ChangeTag::Delete => "-",
-                similar::ChangeTag::Insert => "+",
-                similar::ChangeTag::Equal => " ",
-            };
-
-            let content = format!("{}{} │ {}", old_num, new_num, line.content);
-            let full_line = format!("{}{}", prefix, &content[1..]);
-
-            let styled_line =
-                Line::from(vec![Span::styled(full_line, Style::default().fg(fg_color))]);
-
-            let line_area = Rect::new(chunks[1].x, chunks[1].y + y as u16, chunks[1].width, 1);
-            frame.render_widget(styled_line, line_area);
-        }
+        self.viewer
+            .render_content_in(&self.viewer.hunks, chunks[1], frame.buffer_mut(), theme);
     }
 
     /// One diff routine for both render paths.
@@ -256,42 +222,8 @@ impl DiffDialog {
         let header = ratatui::widgets::Paragraph::new(title_line);
         frame.render_widget(header, chunks[0]);
 
-        let visible_lines = content_height as usize;
-
-        for (y, line) in lines_from(&self.viewer.hunks, self.viewer.scroll.get())
-            .take(visible_lines)
-            .enumerate()
-        {
-            let fg_color = match line.tag {
-                similar::ChangeTag::Delete => theme.error,
-                similar::ChangeTag::Insert => theme.success,
-                similar::ChangeTag::Equal => theme.foreground,
-            };
-
-            let old_num = line
-                .line_number_old
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-            let new_num = line
-                .line_number_new
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-
-            let prefix = match line.tag {
-                similar::ChangeTag::Delete => "-",
-                similar::ChangeTag::Insert => "+",
-                similar::ChangeTag::Equal => " ",
-            };
-
-            let content = format!("{}{} │ {}", old_num, new_num, line.content);
-            let full_line = format!("{}{}", prefix, &content[1..]);
-
-            let styled_line =
-                Line::from(vec![Span::styled(full_line, Style::default().fg(fg_color))]);
-
-            let line_area = Rect::new(chunks[1].x, chunks[1].y + y as u16, chunks[1].width, 1);
-            frame.render_widget(styled_line, line_area);
-        }
+        self.viewer
+            .render_content_in(&self.viewer.hunks, chunks[1], frame.buffer_mut(), theme);
     }
 }
 
@@ -313,6 +245,9 @@ pub struct DiffBrowserDialog {
     /// Whether keys scroll the patch instead of moving the file index.
     focus_patch: bool,
     viewer: DiffViewer,
+    title: String,
+    return_to_git: bool,
+    message: Option<String>,
 }
 
 impl DiffBrowserDialog {
@@ -322,12 +257,73 @@ impl DiffBrowserDialog {
     /// state, and this type is only constructed for a non-empty answer.
     pub fn new(files: Vec<codegg::protocol::git::GitDiffFileDto>, truncated: bool) -> Self {
         let viewer = viewer_for(&files, 0);
+        let truncated = truncated || files.iter().any(|file| file.truncated);
         Self {
             files,
             selected: 0,
             truncated,
             focus_patch: false,
             viewer,
+            title: String::new(),
+            return_to_git: false,
+            message: None,
+        }
+    }
+
+    /// Build the read-only surface from one daemon diff answer.
+    pub fn from_result(
+        result: codegg::protocol::git::GitDiffResultDto,
+        return_to_git: bool,
+    ) -> Self {
+        let title = result.title.clone();
+        let truncated = result.truncated || result.files.iter().any(|file| file.truncated);
+        if result.files.is_empty() {
+            let viewer = DiffViewer::new(
+                result.old_content.into_boxed_str(),
+                result.new_content.into_boxed_str(),
+                result.title.into_boxed_str(),
+            );
+            return Self {
+                files: Vec::new(),
+                selected: 0,
+                truncated,
+                focus_patch: false,
+                viewer,
+                title,
+                return_to_git,
+                message: None,
+            };
+        }
+        let viewer = viewer_for(&result.files, 0);
+        Self {
+            files: result.files,
+            selected: 0,
+            truncated,
+            focus_patch: false,
+            viewer,
+            title,
+            return_to_git,
+            message: None,
+        }
+    }
+
+    /// Build an explicit empty or failed read surface.
+    pub fn from_message(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        return_to_git: bool,
+    ) -> Self {
+        let title = title.into();
+        let viewer = DiffViewer::from_hunks(title.clone().into_boxed_str(), Vec::new());
+        Self {
+            files: Vec::new(),
+            selected: 0,
+            truncated: false,
+            focus_patch: false,
+            viewer,
+            title,
+            return_to_git,
+            message: Some(message.into()),
         }
     }
 
@@ -343,6 +339,26 @@ impl DiffBrowserDialog {
     /// Index of the file the patch pane is showing.
     pub fn selected(&self) -> usize {
         self.selected
+    }
+
+    /// The surface's header title.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The explicit empty or error message, if one is shown.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// The read-only viewer the patch pane renders.
+    pub fn viewer(&self) -> &DiffViewer {
+        &self.viewer
+    }
+
+    /// Whether leaving this surface returns to the Git panel.
+    pub fn return_to_git(&self) -> bool {
+        self.return_to_git
     }
 
     fn select(&mut self, index: usize) {
@@ -378,64 +394,83 @@ impl DiffBrowserDialog {
         if area.height == 0 || area.width == 0 {
             return;
         }
+        if let Some(message) = &self.message {
+            let mut lines = Vec::new();
+            if !self.title.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    self.title.clone(),
+                    Style::default().fg(theme.foreground),
+                )));
+                lines.push(Line::from(""));
+            }
+            lines.push(Line::from(Span::styled(
+                message.clone(),
+                Style::default().fg(theme.muted),
+            )));
+            frame.render_widget(
+                ratatui::widgets::Paragraph::new(lines)
+                    .alignment(ratatui::layout::Alignment::Center)
+                    .wrap(ratatui::widgets::Wrap { trim: true }),
+                area,
+            );
+            return;
+        }
         let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(area);
+        frame.render_widget(
+            ratatui::widgets::Paragraph::new(self.header_line(theme)),
+            chunks[0],
+        );
+        if let Some(file) = self.selected_file() {
+            if file.binary {
+                frame.render_widget(
+                    ratatui::widgets::Paragraph::new(Line::from(Span::styled(
+                        " binary file — no textual patch",
+                        Style::default().fg(theme.muted),
+                    ))),
+                    chunks[1],
+                );
+                return;
+            }
+        }
+        self.viewer
+            .render_content_in(&self.viewer.hunks, chunks[1], frame.buffer_mut(), theme);
+    }
+
+    /// The one header line: title, selected file, mode, and truncation.
+    fn header_line(&self, theme: &Theme) -> Line<'static> {
         let mode_str = match self.viewer.mode {
             DiffMode::Inline => "Inline",
             DiffMode::SideBySide => "Side-by-Side",
         };
-        let title = Line::from(vec![
-            Span::styled("Diff: ", Style::default().fg(theme.primary)),
-            Span::styled(
-                self.viewer.title.to_string(),
-                Style::default().fg(theme.foreground),
-            ),
-            Span::raw(" | "),
-            Span::styled(mode_str, Style::default().fg(theme.secondary)),
-        ]);
-        frame.render_widget(ratatui::widgets::Paragraph::new(title), chunks[0]);
-
-        let Some(file) = self.selected_file() else {
-            return;
+        let primary = if self.title.is_empty() {
+            self.viewer.title.clone()
+        } else {
+            self.title.clone()
         };
-        if file.binary {
-            frame.render_widget(
-                ratatui::widgets::Paragraph::new(Line::from(Span::styled(
-                    " binary file — no textual patch",
-                    Style::default().fg(theme.muted),
-                ))),
-                chunks[1],
-            );
-            return;
-        }
-        let visible = chunks[1].height as usize;
-        for (y, line) in lines_from(&self.viewer.hunks, self.viewer.scroll.get())
-            .take(visible)
-            .enumerate()
+        let mut spans = vec![
+            Span::styled("Diff: ", Style::default().fg(theme.primary)),
+            Span::styled(primary, Style::default().fg(theme.foreground)),
+        ];
+        if !self.title.is_empty()
+            && !self.viewer.title.is_empty()
+            && self.viewer.title != self.title
         {
-            let fg_color = match line.tag {
-                similar::ChangeTag::Delete => theme.error,
-                similar::ChangeTag::Insert => theme.success,
-                similar::ChangeTag::Equal => theme.foreground,
-            };
-            let old_num = line
-                .line_number_old
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-            let new_num = line
-                .line_number_new
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-            let prefix = match line.tag {
-                similar::ChangeTag::Delete => "-",
-                similar::ChangeTag::Insert => "+",
-                similar::ChangeTag::Equal => " ",
-            };
-            let content = format!("{}{} │ {}", old_num, new_num, line.content);
-            let full_line = format!("{}{}", prefix, &content[1..]);
-            let styled = Line::from(vec![Span::styled(full_line, Style::default().fg(fg_color))]);
-            let row = Rect::new(chunks[1].x, chunks[1].y + y as u16, chunks[1].width, 1);
-            frame.render_widget(styled, row);
+            spans.push(Span::raw(" · "));
+            spans.push(Span::styled(
+                self.viewer.title.clone(),
+                Style::default().fg(theme.foreground),
+            ));
         }
+        spans.push(Span::raw(" | "));
+        spans.push(Span::styled(mode_str, Style::default().fg(theme.secondary)));
+        if self.truncated || self.viewer.truncated {
+            spans.push(Span::raw(" | "));
+            spans.push(Span::styled(
+                "truncated",
+                Style::default().fg(theme.warning),
+            ));
+        }
+        Line::from(spans)
     }
 
     /// Paint the file index.
@@ -495,15 +530,16 @@ impl DiffBrowserDialog {
 /// Build the patch viewer for one file in the change set.
 fn viewer_for(files: &[codegg::protocol::git::GitDiffFileDto], index: usize) -> DiffViewer {
     let file = files.get(index);
-    let title = file
+    let title: Box<str> = file
         .map(|file| file.path.clone())
         .unwrap_or_else(|| "Diff".to_string())
         .into_boxed_str();
-    let patch = file
-        .map(|file| file.patch.clone())
-        .unwrap_or_default()
-        .into_boxed_str();
-    DiffViewer::new(Box::from(""), patch, title)
+    let patch = file.map(|file| file.patch.as_str()).unwrap_or("");
+    let mut viewer = DiffViewer::from_patch(title, patch);
+    if file.is_some_and(|file| file.truncated) {
+        viewer.truncated = true;
+    }
+    viewer
 }
 
 impl Component for DiffBrowserDialog {
@@ -513,7 +549,11 @@ impl Component for DiffBrowserDialog {
     fn handle_key(&mut self, key: KeyEvent) -> Option<TuiMsg> {
         use crossterm::event::KeyCode;
         match key.code {
-            KeyCode::Esc => Some(TuiMsg::CloseDialog),
+            KeyCode::Esc => Some(if self.return_to_git {
+                TuiMsg::GitDiffReturnToPanel
+            } else {
+                TuiMsg::CloseDialog
+            }),
             KeyCode::Char('s') if key.modifiers.is_empty() => {
                 self.viewer.toggle_mode();
                 None
@@ -595,6 +635,14 @@ impl Component for DiffBrowserDialog {
         if body_height == 0 {
             return;
         }
+        if self.files.len() <= 1 {
+            self.render_patch(
+                frame,
+                Rect::new(inner.x, inner.y, inner.width, body_height),
+                theme,
+            );
+            return;
+        }
         let list_width = (inner.width / 3).clamp(16, 40);
         let chunks = Layout::horizontal([
             Constraint::Length(list_width),
@@ -609,6 +657,10 @@ impl Component for DiffBrowserDialog {
     /// The host has already drawn the column's border and title.
     fn render_in_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
         if area.height == 0 || area.width < 16 {
+            return;
+        }
+        if self.files.len() <= 1 {
+            self.render_patch(frame, area, theme);
             return;
         }
         let list_width = (area.width / 3).clamp(14, 36);
@@ -675,42 +727,8 @@ impl DiffDialog {
         let header = ratatui::widgets::Paragraph::new(title_line);
         header.render(chunks[0], buf);
 
-        let visible_lines = content_height as usize;
-
-        for (y, line) in lines_from(&self.viewer.hunks, self.viewer.scroll.get())
-            .take(visible_lines)
-            .enumerate()
-        {
-            let fg_color = match line.tag {
-                similar::ChangeTag::Delete => theme.error,
-                similar::ChangeTag::Insert => theme.success,
-                similar::ChangeTag::Equal => theme.foreground,
-            };
-
-            let old_num = line
-                .line_number_old
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-            let new_num = line
-                .line_number_new
-                .map(|n| format!("{:4}", n))
-                .unwrap_or_else(|| "    ".to_string());
-
-            let prefix = match line.tag {
-                similar::ChangeTag::Delete => "-",
-                similar::ChangeTag::Insert => "+",
-                similar::ChangeTag::Equal => " ",
-            };
-
-            let content = format!("{}{} │ {}", old_num, new_num, line.content);
-            let full_line = format!("{}{}", prefix, &content[1..]);
-
-            let styled_line =
-                Line::from(vec![Span::styled(full_line, Style::default().fg(fg_color))]);
-
-            let line_area = Rect::new(chunks[1].x, chunks[1].y + y as u16, chunks[1].width, 1);
-            styled_line.render(line_area, buf);
-        }
+        self.viewer
+            .render_content_in(&self.viewer.hunks, chunks[1], buf, theme);
     }
 }
 
@@ -1028,5 +1046,200 @@ mod tests {
             rows.contains("FIVE"),
             "End blanked a two-hunk diff instead of painting its tail: {rows:?}"
         );
+    }
+
+    #[test]
+    fn pressing_s_on_the_diff_dialog_paints_real_side_by_side_columns() {
+        let mut d = dialog();
+        assert_eq!(
+            Component::handle_key(&mut d, KeyEvent::from(crossterm::event::KeyCode::Char('s'))),
+            None
+        );
+        assert_eq!(d.viewer.mode, DiffMode::SideBySide);
+        let rows = modal_rows(&mut d, 80, 16);
+        let all = rows.join("\n");
+        assert!(
+            all.contains("Side-by-Side"),
+            "the header names the mode: {all:?}"
+        );
+        let split_row = rows
+            .iter()
+            .find(|row| row.contains("two changed"))
+            .expect("the new side is painted");
+        let parts: Vec<&str> = split_row.split('│').collect();
+        assert!(parts.len() >= 6, "bordered split row: {split_row:?}");
+        assert!(
+            parts[1].contains("-    2"),
+            "left gutter marks the removed line: {:?}",
+            parts[1]
+        );
+        assert!(
+            parts[2].contains("two") && !parts[2].contains("two changed"),
+            "left pane shows the old line: {:?}",
+            parts[2]
+        );
+        assert!(
+            parts[3].contains("+    2"),
+            "right gutter marks the changed line: {:?}",
+            parts[3]
+        );
+        assert!(
+            parts[4].contains("two changed"),
+            "right pane shows the changed line: {:?}",
+            parts[4]
+        );
+    }
+
+    fn browser_rows(dialog: &mut DiffBrowserDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| Component::render(dialog, frame, frame.area(), &theme))
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect::<Vec<_>>()
+            .chunks(width as usize)
+            .map(|row| row.concat())
+            .collect()
+    }
+
+    fn file(
+        path: &str,
+        patch: &str,
+        binary: bool,
+        truncated: bool,
+    ) -> codegg::protocol::git::GitDiffFileDto {
+        codegg::protocol::git::GitDiffFileDto {
+            path: path.to_string(),
+            patch: patch.to_string(),
+            binary,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn a_browser_parses_each_file_patch_and_merges_the_file_with_the_set_truncation() {
+        let result = codegg::protocol::git::GitDiffResultDto {
+            project_id: "p".into(),
+            workspace_id: "w".into(),
+            path: None,
+            old_content: String::new(),
+            new_content: String::new(),
+            title: "Repository Diff".into(),
+            files: vec![
+                file(
+                    "src/lib.rs",
+                    "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n",
+                    false,
+                    true,
+                ),
+                file("assets/logo.png", "", true, false),
+            ],
+            truncated: true,
+        };
+        let mut browser = DiffBrowserDialog::from_result(result, true);
+        assert_eq!(browser.len(), 2);
+        assert_eq!(browser.title(), "Repository Diff");
+        assert!(
+            browser.viewer().hunks.len() == 1,
+            "the first file patch was parsed"
+        );
+        let rows = browser_rows(&mut browser, 90, 14).join("\n");
+        assert!(rows.contains("Repository Diff"), "{rows:?}");
+        assert!(rows.contains("src/lib.rs"), "selected file name: {rows:?}");
+        assert!(rows.contains("truncated"), "truncation disclosed: {rows:?}");
+        assert!(
+            rows.contains("TWO"),
+            "the patch content is painted: {rows:?}"
+        );
+        assert!(
+            rows.contains("assets/logo.png"),
+            "the index lists every file"
+        );
+    }
+
+    #[test]
+    fn a_browser_renders_binary_files_as_an_explicit_notice() {
+        let mut browser =
+            DiffBrowserDialog::new(vec![file("assets/logo.png", "", true, false)], false);
+        let rows = browser_rows(&mut browser, 60, 10).join("\n");
+        assert!(
+            rows.contains("binary file — no textual patch"),
+            "binary files must say so: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_browser_with_one_file_skips_the_index() {
+        let patch = "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+        let mut browser =
+            DiffBrowserDialog::new(vec![file("src/lib.rs", patch, false, false)], false);
+        let rows = browser_rows(&mut browser, 70, 12);
+        let first_body = rows.get(1).cloned().unwrap_or_default();
+        assert!(
+            first_body.contains("Diff: src/lib.rs"),
+            "the single file's diff spans the full body: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_message_state_renders_the_title_and_the_message() {
+        let mut browser =
+            DiffBrowserDialog::from_message("Commit abc", "No changes in this diff.", true);
+        assert_eq!(browser.message(), Some("No changes in this diff."));
+        assert_eq!(browser.title(), "Commit abc");
+        let rows = browser_rows(&mut browser, 60, 10).join("\n");
+        assert!(rows.contains("Commit abc"), "{rows:?}");
+        assert!(rows.contains("No changes in this diff."), "{rows:?}");
+    }
+
+    #[test]
+    fn esc_returns_to_the_git_panel_only_when_asked() {
+        let mut from_git = DiffBrowserDialog::from_message("Commit abc", "none", true);
+        assert_eq!(
+            Component::handle_key(
+                &mut from_git,
+                KeyEvent::from(crossterm::event::KeyCode::Esc)
+            ),
+            Some(TuiMsg::GitDiffReturnToPanel)
+        );
+        let mut standalone = DiffBrowserDialog::new(
+            vec![file(
+                "src/lib.rs",
+                "@@ -1,1 +1,1 @@\n-a\n+b\n",
+                false,
+                false,
+            )],
+            false,
+        );
+        assert_eq!(
+            Component::handle_key(
+                &mut standalone,
+                KeyEvent::from(crossterm::event::KeyCode::Esc)
+            ),
+            Some(TuiMsg::CloseDialog)
+        );
+    }
+
+    #[test]
+    fn s_toggles_the_browser_to_side_by_side() {
+        let patch = "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+        let mut browser =
+            DiffBrowserDialog::new(vec![file("src/lib.rs", patch, false, false)], false);
+        assert_eq!(
+            Component::handle_key(
+                &mut browser,
+                KeyEvent::from(crossterm::event::KeyCode::Char('s'))
+            ),
+            None
+        );
+        assert_eq!(browser.viewer().mode, DiffMode::SideBySide);
+        let rows = browser_rows(&mut browser, 80, 12).join("\n");
+        assert!(rows.contains("Side-by-Side"), "{rows:?}");
     }
 }

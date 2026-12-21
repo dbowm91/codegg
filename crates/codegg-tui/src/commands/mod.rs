@@ -8,6 +8,7 @@ pub(super) mod compaction;
 pub(super) mod control;
 pub(super) mod diagnostics;
 pub(super) mod diff;
+pub(super) mod diff_viewer;
 pub(super) mod edit_history;
 pub(super) mod editor;
 pub(super) mod editor_vim;

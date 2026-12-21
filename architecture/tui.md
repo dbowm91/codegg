@@ -4695,8 +4695,8 @@ monotonic.
 **Changes and History.** `GitDialog` lists collapsible Tracked/Untracked groups:
 `j/k`, `g/G` (and arrows/Home/End) move, `←`/`→` fold and unfold (`h` stays
 History), `Enter`/Space toggles the selected row or whole group through
-`GitStage`, `d` opens the diff (placeholder until GP003), `c` opens the commit
-confirm overlay, `r` refreshes, `Tab` activates the pending generated message
+`GitStage`, `d` opens the selected file's diff or the all-changes browser,
+`c` opens the commit confirm overlay, `r` refreshes, `Tab` activates the pending generated message
 and opens the Preview overlay (`Enter` commits, `e` edits, `q` backs out), `n`
 blanks the message, `e`/`i` focuses the commit editor in Insert mode, `p` opens
 the push-choice overlay (Normal, SetUpstream, ForceWithLease, PullRequest;
@@ -4704,7 +4704,7 @@ nothing is pushed until Enter), `m` opens `/models` in
 `ModelTarget::CommitMessage` mode, and `q`/Esc closes the overlay or box. The
 History view lists commits with `j/k`, toggles a local graph glyph column with
 `t`, returns to Changes with `c`, refreshes with `h` or `r`, and opens the
-commit diff with `Enter` or `d` (placeholder until GP003).
+commit diff with `Enter` or `d`.
 `GitPushChoice::PullRequest` dispatches the push and reports that PR automation
 is unavailable; it opens no PR.
 
@@ -4729,6 +4729,38 @@ not materialised yet) plus checked paths (`Some(paths)` when non-empty, else
 `git_commit_invalid_message`. The footer shows the actual model/reasoning labels
 via `GitPanelState::display_labels`; the panel's commit-model pick lives only in
 panel state and never mutates the session model or its durable selection.
+
+### Editable split diff and read-only diff browsers (GP003, ADR-0107)
+
+`commands/diff_viewer.rs::open_diff` routes the Git panel's `d` and History
+`Enter`/`d`: a working-tree file opens in `Route::Editor` with an editable
+split, while the aggregate change set, a commit and a commit file open as
+read-only browsers in the hosted `SidePanelId::Diff` panel. The daemon
+`GitDiff` request carries `path`/`commit`/`staged`; `apply_diff_finished`
+fences stale completions by request id (`DiffViewState::take_request`) and by
+the editor generation/path/scope for working files.
+
+**Editable split.** `app/state/diff_view.rs::EditableSplit` is App-owned and
+holds only the baseline (`old_content`) and the computed changed ranges —
+never live text. The right pane is the standard editor route:
+`render_editor_view` draws `components/diff.rs::render_baseline_pane` on the
+left, a separator and `EditorWidget` on the right over the same
+`DocumentSnapshot`. `EditableSplit::apply_result` records `old_changed` and
+`new_changed`, and `EditableSplit::refresh_changed` recomputes the live ranges
+from the baseline and the snapshot text, memoized by `DocumentRevision`.
+`DiffViewState::editable_split_active` requires the open document's path, scope
+and generation to match. Edits go through `handle_editor_key` and
+`DocumentController::apply_local`, and save through `save_editor`, so the file
+keeps dirty/conflict semantics. In Normal mode, Esc closes the split and
+returns to the Git panel (`GitDiffReturnToPanel`); in Insert mode, Esc remains
+the mode step. The split hides the file tree.
+
+**Read-only browsers.** `components/dialogs/diff.rs::DiffBrowserDialog` uses
+`DiffViewer::from_patch` per file for aggregate and commit diffs, shows binary
+notices, applies a single-file `DiffViewer` directly, and renders a
+`from_message` state for empty/error answers. Its Esc returns to the Git panel
+through `TuiMsg::GitDiffReturnToPanel`, clearing the hosted Diff content and
+focusing Git or reopening the Git box.
 
 ### Swappable side panel (`crates/codegg-tui/src/panels/`)
 
@@ -11309,3 +11341,14 @@ tests in `crates/codegg-tui/src/commands/git_panel.rs::tests`,
 `crates/codegg-tui/src/app/state/git_panel.rs::tests`,
 `crates/codegg-tui/src/commands/editor_tests.rs`, and
 `crates/codegg-tui/src/command_route_tests.rs`.
+
+Checked 2026-12-21 for GP003 (ADR-0107) the editable split diff and read-only
+diff browsers against `crates/codegg-tui/src/app/state/diff_view.rs::{DiffRequestKind,DiffViewState,EditableSplit,changed_ranges}`,
+`crates/codegg-tui/src/commands/diff_viewer.rs::{open_diff,apply_diff_finished,apply_editable_finished,return_to_git_panel}`,
+`crates/codegg-tui/src/components/diff.rs::{DiffViewer::from_patch,render_baseline_pane}`,
+`crates/codegg-tui/src/components/dialogs/diff.rs::DiffBrowserDialog`,
+`crates/codegg-tui/src/app/render.rs::App::render_editor_view`,
+`crates/codegg-tui/src/commands/editor.rs::{dispatch_editor_key,handle_editor_key,save_editor,apply_editor_operation_finished}`,
+`crates/codegg-tui/src/unified_diff.rs::parse_patch`, and the
+`commands::diff_viewer`, `components::diff`, `components::dialogs::diff`, and
+`unified_diff` tests.

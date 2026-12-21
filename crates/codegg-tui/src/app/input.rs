@@ -1261,7 +1261,10 @@ impl App {
                 crate::commands::git_panel::toggle_stage(self, paths, stage);
             }
             TuiMsg::GitPanelOpenDiff { path, commit } => {
-                crate::commands::git_panel::open_diff_placeholder(self, path, commit);
+                crate::commands::diff_viewer::open_diff(self, path, commit);
+            }
+            TuiMsg::GitDiffReturnToPanel => {
+                crate::commands::diff_viewer::return_to_git_panel(self);
             }
             TuiMsg::GitPanelActivatePreview => {
                 crate::commands::git_panel::activate_generated_preview(self);

@@ -810,6 +810,9 @@ pub struct App {
     /// and keys read only this cache; every mutation is an intent the command
     /// layer turns into a daemon request.
     pub git_panel_state: crate::app::state::git_panel::GitPanelState,
+
+    /// Diff viewer request fences and the editable split's baseline.
+    pub diff_view_state: crate::app::state::diff_view::DiffViewState,
 }
 
 const MAX_SNIPPET_COMPLETION_ROWS: usize = 64;
@@ -1521,6 +1524,7 @@ impl App {
             },
             ssh_state: crate::app::state::ssh::SshState::default(),
             git_panel_state: crate::app::state::git_panel::GitPanelState::default(),
+            diff_view_state: crate::app::state::diff_view::DiffViewState::default(),
         };
         crate::commands::appearance::seed_session_panel_sections(
             &mut app,
@@ -2327,6 +2331,7 @@ impl App {
             repos_state: crate::app::state::repos::ReposState::default(),
             ssh_state: crate::app::state::ssh::SshState::default(),
             git_panel_state: crate::app::state::git_panel::GitPanelState::default(),
+            diff_view_state: crate::app::state::diff_view::DiffViewState::default(),
         }
     }
 
@@ -4670,6 +4675,9 @@ impl App {
         self.repos_state.reset();
         self.ssh_state.reset();
         self.git_panel_state.reset();
+        self.diff_view_state = crate::app::state::diff_view::DiffViewState::default();
+        self.panel_host
+            .clear_hosted_panel(crate::panels::SidePanelId::Diff);
         self.close_space_menu();
         self.ui_state.dialog = Dialog::None;
         self.ui_state.command_mode = false;

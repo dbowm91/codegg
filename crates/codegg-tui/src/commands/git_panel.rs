@@ -84,7 +84,7 @@ pub(crate) fn tick_interval(app: &App) -> Option<std::time::Duration> {
     Some(interval)
 }
 
-fn scope_key(app: &App) -> Option<(String, String, Option<String>)> {
+pub(crate) fn scope_key(app: &App) -> Option<(String, String, Option<String>)> {
     let context = app.project_execution_context().ok()?;
     Some((
         context.project_id?,
@@ -93,7 +93,7 @@ fn scope_key(app: &App) -> Option<(String, String, Option<String>)> {
     ))
 }
 
-fn format_git_error(code: &str, message: &str) -> String {
+pub(crate) fn format_git_error(code: &str, message: &str) -> String {
     if code == "daemon_unavailable" {
         format!("daemon unavailable: {message}")
     } else {
@@ -863,23 +863,6 @@ pub(crate) fn apply_push_finished(
     if app.git_panel_state.history_loaded() || app.git_panel_state.view() == GitPanelView::History {
         let _ = refresh_history(app);
     }
-}
-
-/// Goal-1 placeholder for the diff viewer shipped in GP003.
-pub(crate) fn open_diff_placeholder(app: &mut App, path: Option<String>, commit: Option<String>) {
-    let message = match (path, commit) {
-        (_, Some(oid)) => {
-            let short = &oid[..oid.len().min(7)];
-            format!("Diff viewer for commit {short} arrives with the diff viewer (GP003)")
-        }
-        (Some(path), None) => {
-            format!("Diff viewer for {path} arrives with the diff viewer (GP003)")
-        }
-        (None, None) => {
-            "Diff viewer for all changes arrives with the diff viewer (GP003)".to_string()
-        }
-    };
-    app.git_panel_state.set_notice(message);
 }
 
 // ── Commit-message document lifecycle ───────────────────────────────────────

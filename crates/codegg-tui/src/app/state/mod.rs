@@ -5,6 +5,7 @@ pub mod change_review;
 pub mod chat;
 pub mod diagnostics;
 pub mod dialog;
+pub mod diff_view;
 pub mod editor;
 pub mod execution_context;
 pub mod file_tree;

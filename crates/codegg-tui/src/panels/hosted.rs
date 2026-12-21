@@ -99,6 +99,11 @@ impl HostPanel {
         self.widget = widget;
     }
 
+    /// Drop the adopted box and return to the unrequested placeholder.
+    pub fn reset(&mut self) {
+        self.widget = Box::new(Placeholder::new(self.id, None));
+    }
+
     /// Mutate the adopted component, when it is of type `T`.
     ///
     /// The typed seam a surface's own state needs: the host holds a

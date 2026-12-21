@@ -2205,6 +2205,12 @@ pub enum TuiCommand {
         outcome: Option<codegg::protocol::git::GitCommitMessageOutcome>,
         error: Option<String>,
     },
+    /// `/git`: diff read completion (request-fenced).
+    GitDiffFinished {
+        request_id: u64,
+        response: Option<codegg::protocol::core::CoreResponse>,
+        error: Option<String>,
+    },
 }
 
 /// Send a command on the bounded TUI effect channel.

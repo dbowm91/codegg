@@ -207,6 +207,9 @@ pub(crate) fn open_editor_in(app: &mut App, raw_path: &str, scope: DocumentScope
     if !open_document_as_tab(app, &path, scope) {
         return;
     }
+    // A different document replaces any editable split; reopening the same
+    // document returns above and keeps its split alive.
+    app.diff_view_state.close_editable();
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
@@ -680,6 +683,9 @@ pub(crate) fn open_editor_template_in(
     if !open_document_as_tab(app, &path, scope) {
         return;
     }
+    // A template document replaces the route's document, so an editable
+    // split tied to the replaced document is closed with it.
+    app.diff_view_state.close_editable();
     let context = match app.project_execution_context() {
         Ok(context) => context,
         Err(error) => {
@@ -2706,6 +2712,7 @@ fn leave_editor_view(app: &mut App) {
     // The count is the same kind of partial gesture, so it goes for the same
     // reason and in the same place.
     clear_count(&mut app.editor_state);
+    app.diff_view_state.close_editable();
 }
 
 // ── Save / reload / resync ───────────────────────────────────────────────────
@@ -4446,6 +4453,20 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
         {
             if let Some(session) = app.editor_state.session.as_mut() {
                 session.presentation_mut().command_palette = None;
+            }
+            return true;
+        }
+        if app.ui_state.input_mode == crate::input::InputMode::Normal
+            && app.diff_view_state.editable_split_active(&app.editor_state)
+        {
+            let return_to_git = app
+                .diff_view_state
+                .editable
+                .as_ref()
+                .is_some_and(|split| split.return_to_git);
+            app.diff_view_state.close_editable();
+            if return_to_git {
+                super::diff_viewer::return_to_git_panel(app);
             }
             return true;
         }

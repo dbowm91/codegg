@@ -1577,8 +1577,33 @@ impl App {
         // is rendered first and borrows only its own state, so the editor's
         // controller replica is still borrowed and dropped inside its own
         // render below — the frame holds no document buffer either way.
-        let (tree_area, editor_area) =
-            crate::components::file_tree::split_pane(area, self.file_tree_state.visible);
+        // An editable diff split hides the tree and gives the viewport to
+        // baseline left, separator, live editable document right.
+        let split_active = self
+            .diff_view_state
+            .editable_split_active(&self.editor_state);
+        let (tree_area, editor_area) = if split_active {
+            (None, area)
+        } else {
+            crate::components::file_tree::split_pane(area, self.file_tree_state.visible)
+        };
+        let split_chunks: Option<Vec<Rect>> = if split_active {
+            Some(
+                Layout::horizontal([
+                    Constraint::Percentage(50),
+                    Constraint::Length(1),
+                    Constraint::Percentage(50),
+                ])
+                .split(editor_area)
+                .to_vec(),
+            )
+        } else {
+            None
+        };
+        let right_area = split_chunks
+            .as_ref()
+            .map(|chunks| chunks[2])
+            .unwrap_or(editor_area);
         let shell = |frame: &mut Frame, message: String, style: Style, area: Rect| {
             let block = Block::default()
                 .title(" Editor (/open <project-relative path> · Esc leaves) ")
@@ -1668,7 +1693,54 @@ impl App {
         let writable = self.editor_state.is_writer();
         let busy = self.editor_state.is_busy();
         self.render_file_tree_pane(frame, tree_area);
-        let changed_lines = self.workspace_changes_state.ranges_for(&path);
+        let mut split_changed: Vec<codegg::protocol::git::GitLineRangeDto> = Vec::new();
+        let mut split_first_line = 0usize;
+        if let Some(chunks) = split_chunks.as_deref() {
+            if let Some(split) = self.diff_view_state.editable.as_mut() {
+                let live = snapshot
+                    .read_bytes(0, snapshot.len_bytes())
+                    .unwrap_or_default();
+                split.refresh_changed(snapshot.revision(), &live);
+                if let Some(session) = self.editor_state.session.as_mut() {
+                    let right_inner = Block::default().borders(Borders::ALL).inner(chunks[2]);
+                    let text_height = right_inner
+                        .height
+                        .saturating_sub(crate::components::editor::CHROME_ROWS);
+                    if right_inner.width > 0 && text_height > 0 {
+                        let viewport = crate::editor::resolve_viewport(
+                            session.presentation_mut(),
+                            &snapshot,
+                            right_inner.width,
+                            text_height,
+                        );
+                        split_first_line = viewport.first_line;
+                    }
+                }
+                split_changed = split.new_changed.clone();
+            }
+            let separator = Block::default()
+                .borders(Borders::LEFT)
+                .border_style(Style::default().fg(theme.border));
+            frame.render_widget(separator, chunks[1]);
+            if let Some(split) = self.diff_view_state.editable.as_ref() {
+                crate::components::diff::render_baseline_pane(
+                    frame,
+                    chunks[0],
+                    &split.path,
+                    &split.baseline,
+                    &split.old_changed,
+                    split_first_line,
+                    split.truncated,
+                    split.loaded && split.old_changed.is_empty() && split.new_changed.is_empty(),
+                    &theme,
+                );
+            }
+        }
+        let changed_lines: &[codegg::protocol::git::GitLineRangeDto] = if split_chunks.is_some() {
+            &split_changed
+        } else {
+            self.workspace_changes_state.ranges_for(&path)
+        };
         if let Some(session) = self.editor_state.session.as_mut() {
             crate::components::editor::EditorWidget {
                 path: &path,
@@ -1702,7 +1774,7 @@ impl App {
             }
             .render_with_inline_assist(
                 frame,
-                editor_area,
+                right_area,
                 Some(&self.editor_state.inline_assist),
                 region_applies,
             );

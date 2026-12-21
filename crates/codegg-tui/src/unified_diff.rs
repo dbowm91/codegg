@@ -211,49 +211,49 @@ pub fn parse_patch(path: &str, patch: &str) -> ParsedPatch {
             break;
         }
 
-        let (tag, content, line_number) = match line.chars().next() {
-            Some('-') => (ChangeTag::Delete, &line[1..], old_line),
-            Some('+') => (ChangeTag::Insert, &line[1..], new_line),
-            Some(' ') => (ChangeTag::Equal, &line[1..], new_line),
+        let (tag, content) = match line.chars().next() {
+            Some('-') => (ChangeTag::Delete, &line[1..]),
+            Some('+') => (ChangeTag::Insert, &line[1..]),
+            Some(' ') => (ChangeTag::Equal, &line[1..]),
             // A bare empty line is a context line whose leading space was lost
             // to trimming; treating it as context matches how patches are
             // commonly produced and never invents an insertion.
-            None => (ChangeTag::Equal, "", new_line),
+            None => (ChangeTag::Equal, ""),
             // `@@` inside a hunk, or any other prefix, is not a diff line.
             Some(_) => continue,
         };
         match tag {
             ChangeTag::Delete => {
-                old_line += 1;
                 hunk.old_count += 1;
                 hunk.lines.push(DiffLine {
-                    line_number_old: Some(line_number),
+                    line_number_old: Some(old_line),
                     line_number_new: None,
                     content: content.to_string(),
                     tag,
                 });
+                old_line += 1;
             }
             ChangeTag::Insert => {
-                new_line += 1;
                 hunk.new_count += 1;
                 hunk.lines.push(DiffLine {
                     line_number_old: None,
-                    line_number_new: Some(line_number),
+                    line_number_new: Some(new_line),
                     content: content.to_string(),
                     tag,
                 });
+                new_line += 1;
             }
             _ => {
-                old_line += 1;
-                new_line += 1;
                 hunk.old_count += 1;
                 hunk.new_count += 1;
                 hunk.lines.push(DiffLine {
-                    line_number_old: Some(line_number),
-                    line_number_new: Some(line_number),
+                    line_number_old: Some(old_line),
+                    line_number_new: Some(new_line),
                     content: content.to_string(),
                     tag,
                 });
+                old_line += 1;
+                new_line += 1;
             }
         }
     }
@@ -358,6 +358,28 @@ mod tests {
             .find(|line| line.tag == ChangeTag::Insert)
             .expect("insert in the second hunk");
         assert_eq!(second_insert.line_number_new, Some(11));
+    }
+
+    #[test]
+    fn context_after_an_edit_keeps_old_and_new_numbers_in_step() {
+        // One delete at the top shifts the new side one line behind the old.
+        let patch = "@@ -1,5 +1,5 @@\n-a\n b\n+X\n c\n-d\n+E\n f\n";
+        let parsed = parse_patch("x.rs", patch);
+        let hunk = &parsed.hunks[0];
+        assert_eq!(hunk.old_count, 5);
+        assert_eq!(hunk.new_count, 5);
+        let equal = |content: &str| {
+            hunk.lines
+                .iter()
+                .find(|line| line.tag == ChangeTag::Equal && line.content == content)
+                .expect("context line")
+        };
+        let b = equal("b");
+        assert_eq!((b.line_number_old, b.line_number_new), (Some(2), Some(1)));
+        let c = equal("c");
+        assert_eq!((c.line_number_old, c.line_number_new), (Some(3), Some(3)));
+        let f = equal("f");
+        assert_eq!((f.line_number_old, f.line_number_new), (Some(5), Some(5)));
     }
 
     #[test]

@@ -44,7 +44,7 @@ use crate::theme::Theme;
 /// (the pending prefix, the find note, the notice) are transient, and a
 /// transient signal belongs in the row that is always there rather than in a
 /// row that has to be allocated to hold it.
-const CHROME_ROWS: u16 = 1;
+pub(crate) const CHROME_ROWS: u16 = 1;
 
 /// How readily a chrome-cluster element may be dropped when the row is too
 /// narrow to hold all of it.
