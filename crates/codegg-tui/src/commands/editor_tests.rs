@@ -137,6 +137,7 @@ struct FakeDaemon {
     save_count: AtomicU64,
     close_count: AtomicU64,
     scope: std::sync::Mutex<DocumentScope>,
+    relative_path: std::sync::Mutex<String>,
 }
 
 impl FakeDaemon {
@@ -158,7 +159,14 @@ impl FakeDaemon {
             save_count: AtomicU64::new(0),
             close_count: AtomicU64::new(0),
             scope: std::sync::Mutex::new(DocumentScope::Workspace),
+            relative_path: std::sync::Mutex::new("src/lib.rs".to_string()),
         })
+    }
+
+    fn new_at_path(text: &str, writer: bool, relative_path: &str) -> Arc<Self> {
+        let daemon = Self::new(text, writer);
+        *daemon.relative_path.lock().expect("relative path lock") = relative_path.to_string();
+        daemon
     }
 
     fn daemon_text(&self) -> String {
@@ -168,12 +176,17 @@ impl FakeDaemon {
     fn snapshot_blocking(&self) -> CoreResponse {
         let text = self.text.lock().expect("text lock").clone();
         let revision = self.revision.load(Ordering::Acquire);
+        let relative_path = self
+            .relative_path
+            .lock()
+            .expect("relative path lock")
+            .clone();
         CoreResponse::DocumentSnapshot {
             snapshot: codegg_protocol::document::DocumentSnapshotDto {
                 document_id: "doc-1".into(),
                 project_id: "project-1".into(),
                 workspace_id: "workspace-1".into(),
-                relative_path: "src/lib.rs".into(),
+                relative_path,
                 revision,
                 text,
                 dirty: false,
@@ -5356,6 +5369,42 @@ async fn the_completion_request_is_never_issued_when_the_config_disables_the_pop
         !enabled.messages_state.toasts.is_empty(),
         "the enabled popup does ask for completions"
     );
+}
+
+#[tokio::test]
+async fn commit_message_edits_never_arm_insert_completion() {
+    let path = codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH;
+    let daemon = FakeDaemon::new_at_path("", true, path);
+    let mut state = open_scoped_state(&daemon, true, path, DocumentScope::CommitMessage).await;
+    assert_eq!(
+        normal(&mut state, KeyCode::Char('i')),
+        BufferKey::EnterInsert,
+        "the commit editor must be in insert mode for completion to apply"
+    );
+    let root = tempfile::tempdir().expect("tempdir");
+    let mut app = app_with_a_bound_project(root.path());
+    app.editor_state = state;
+    app.ui_state.routes.navigate_to(crate::route::Route::Editor);
+    app.ui_state.input_mode = InputMode::Insert;
+    assert!(
+        current_lsp_scope(&app).is_some(),
+        "the bound fixture has an LSP scope; only the commit scope is refused"
+    );
+    assert!(current_completion_scope(&app).is_err());
+
+    assert!(handle_editor_key(&mut app, key(KeyCode::Char('c'))));
+    assert_eq!(editor_text(&app.editor_state), "c");
+    assert!(
+        !app.editor_state.completion_debounce_is_armed(),
+        "a virtual commit-message edit arms no completion timer"
+    );
+    assert!(!service_editor_completion_debounce(
+        &mut app,
+        Instant::now() + EDITOR_COMPLETION_DEBOUNCE
+    ));
+    assert!(!app.editor_state.completion.is_open());
+    assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+    assert_eq!(app.editor_state.mode(), EditorMode::Normal);
 }
 
 #[tokio::test]

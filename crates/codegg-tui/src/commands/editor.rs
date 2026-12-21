@@ -2058,6 +2058,9 @@ enum CompletionScopeError {
 /// attachment is a client bug, and an over-budget line is an explicit
 /// refusal — neither is ever sent half-formed.
 fn current_completion_scope(app: &App) -> Result<EditorCompletionScope, CompletionScopeError> {
+    if app.editor_state.scope != DocumentScope::Workspace {
+        return Err(CompletionScopeError::Unavailable);
+    }
     let read_scope = current_lsp_scope(app).ok_or(CompletionScopeError::Unavailable)?;
     let session = app
         .editor_state
