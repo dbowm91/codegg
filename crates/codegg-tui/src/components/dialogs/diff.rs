@@ -654,22 +654,27 @@ impl Component for DiffBrowserDialog {
         self.render_patch(frame, chunks[2], theme);
     }
 
-    /// The host has already drawn the column's border and title.
+    /// The host has already drawn the column's border and title, and hands
+    /// over the whole column; inset through the hosted section before
+    /// painting the index and the patch.
     fn render_in_panel(&mut self, frame: &mut Frame, area: Rect, theme: &Arc<Theme>) {
-        if area.height == 0 || area.width < 16 {
+        let inner = Section::plain(theme)
+            .frame(SectionFrame::Hosted)
+            .draw(area, frame.buffer_mut());
+        if inner.height == 0 || inner.width < 16 {
             return;
         }
         if self.files.len() <= 1 {
-            self.render_patch(frame, area, theme);
+            self.render_patch(frame, inner, theme);
             return;
         }
-        let list_width = (area.width / 3).clamp(14, 36);
+        let list_width = (inner.width / 3).clamp(14, 36);
         let chunks = Layout::horizontal([
             Constraint::Length(list_width),
             Constraint::Length(1),
             Constraint::Min(0),
         ])
-        .split(area);
+        .split(inner);
         self.render_index(frame, chunks[0], theme, !self.focus_patch);
         self.render_patch(frame, chunks[2], theme);
     }
@@ -1106,6 +1111,84 @@ mod tests {
             .chunks(width as usize)
             .map(|row| row.concat())
             .collect()
+    }
+
+    /// Render through the panel host: host chrome first, then
+    /// `render_in_panel` over the *same* rect, as `render_hosted` does.
+    fn hosted_browser_rows(dialog: &mut DiffBrowserDialog, width: u16, height: u16) -> Vec<String> {
+        let theme = Arc::new(Theme::dark());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(" Diff ● ")
+                        .border_style(Style::default().fg(theme.border)),
+                    frame.area(),
+                );
+                dialog.render_in_panel(frame, frame.area(), &theme);
+            })
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol().to_string())
+            .collect::<Vec<_>>()
+            .chunks(width as usize)
+            .map(|row| row.concat())
+            .collect()
+    }
+
+    /// The hosted browser receives the host's whole column. It must keep the
+    /// host's edge and paint the index and patch inside it, in every branch:
+    /// multi-file, single-file and the explicit message.
+    #[test]
+    fn a_hosted_browser_keeps_the_host_title_and_paints_inside_its_edge() {
+        let patch_one = "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n";
+        let patch_two = "@@ -1,1 +1,1 @@\n-a\n+b\n";
+        let files = || {
+            vec![
+                file("src/lib.rs", patch_one, false, false),
+                file("README.md", patch_two, false, false),
+            ]
+        };
+        for (width, height) in [(90u16, 20u16), (50, 12), (24, 8)] {
+            let mut browser = DiffBrowserDialog::new(files(), false);
+            let rows = hosted_browser_rows(&mut browser, width, height);
+            assert!(
+                rows[0].contains("Diff ●"),
+                "{width}x{height}: the host's title was overwritten — row 0 is {:?}",
+                rows[0]
+            );
+            assert!(
+                rows[1].trim_start_matches('│').starts_with(">src/lib.rs"),
+                "{width}x{height}: the index must start inside the host — row 1 is {:?}",
+                rows[1]
+            );
+            let interior = rows[1].trim_start_matches('│').trim_end_matches('│');
+            for corner in ['┌', '┐', '└', '┘'] {
+                assert!(
+                    !interior.contains(corner),
+                    "{width}x{height}: a second box appeared — row 1 is {:?}",
+                    rows[1]
+                );
+            }
+        }
+        let mut single = DiffBrowserDialog::new(vec![files()[0].clone()], false);
+        let rows = hosted_browser_rows(&mut single, 60, 12);
+        assert!(rows[0].contains("Diff ●"), "single: {:?}", rows[0]);
+        assert!(
+            rows[1].contains("Diff: src/lib.rs"),
+            "single file: the header must sit inside the host — row 1 is {:?}",
+            rows[1]
+        );
+        let mut message =
+            DiffBrowserDialog::from_message("Commit abc", "No changes in this diff.", true);
+        let rows = hosted_browser_rows(&mut message, 60, 12);
+        assert!(rows[0].contains("Diff ●"), "message: {:?}", rows[0]);
     }
 
     fn file(

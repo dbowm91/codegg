@@ -13,8 +13,8 @@ max_block_lines = 50
 unlisted_max_comment_lines = 20
 
 [global]
-max_comment_lines = 146185
-max_comment_words = 1308407
+max_comment_lines = 146192
+max_comment_words = 1308480
 max_ratio = 0.1195
 
 # Per-file ceilings. A file may shrink; it may not grow past what is
@@ -347,7 +347,7 @@ max_ratio = 0.1195
 "crates/codegg-tui/src/components/dialogs/connect.rs" = { max_comment_lines = 161, max_ratio = 0.0665 }
 "crates/codegg-tui/src/components/dialogs/connection_selection.rs" = { max_comment_lines = 141, max_ratio = 0.1896 }
 "crates/codegg-tui/src/components/dialogs/device_secret.rs" = { max_comment_lines = 31, max_ratio = 0.1266 }
-"crates/codegg-tui/src/components/dialogs/diff.rs" = { max_comment_lines = 149, max_ratio = 0.1474 }
+"crates/codegg-tui/src/components/dialogs/diff.rs" = { max_comment_lines = 156, max_ratio = 0.1438 }
 "crates/codegg-tui/src/components/dialogs/files.rs" = { max_comment_lines = 249, max_ratio = 0.1507 }
 "crates/codegg-tui/src/components/dialogs/git.rs" = { max_comment_lines = 29, max_ratio = 0.0187 }
 "crates/codegg-tui/src/components/dialogs/help.rs" = { max_comment_lines = 188, max_ratio = 0.1961 }

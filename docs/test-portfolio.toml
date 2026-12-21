@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20142
+ceiling = 20143
 banked_on = "2026-12-21"
-banked_at = "57c5e35c98f5a14d552afb49611f2f3b1a901cf6"
-reason = "GP004: /git routing, Git panel overlays and /panels selection tests"
+banked_at = "7e25c28203df8bd606e3d696707c91e02956d30f"
+reason = "GP004 hosted Diff browser inset regression test: a_hosted_browser_keeps_the_host_title_and_paints_inside_its_edge"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by
