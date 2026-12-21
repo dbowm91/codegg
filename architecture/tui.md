@@ -8716,14 +8716,19 @@ it through `EditorWidget::status_caveat`. The `F2` list stays manual. The TUI ha
 and progress prose are skipped rather than inferred.
 
 **The Insert-mode completion request is a schedule, not an accept path**
-(M004). After an Insert-mode edit changes the document, `handle_editor_key`
-arms one deadline (200 ms, `EDITOR_COMPLETION_DEBOUNCE`) on the editor state.
+(M004). After an Insert-mode edit changes a workspace document,
+`handle_editor_key` arms one deadline (200 ms,
+`EDITOR_COMPLETION_DEBOUNCE`) on the editor state.
 A newer edit, leaving Insert, closing or switching the document, a generation
 bump, or any explicit trigger (`F8`, Insert `Ctrl-x`, `:complete`) cancels it,
 and the explicit triggers call `start_editor_completion` immediately instead.
 `service_editor_completion_debounce` re-checks the generation, the active
 editor view, the Insert mode, the local document revision and the completion
 scope before it issues anything; a mismatch drops the schedule without a
+request. Only a workspace-scoped document can arm completion:
+`commands/editor.rs::current_completion_scope` rejects every scope other than
+`DocumentScope::Workspace` with `CompletionScopeError::Unavailable`, so the
+virtual `COMMIT_EDITMSG` document never schedules debounce or issues an LSP
 request. The fired request reuses the explicit path and the existing popup.
 Acceptance is unchanged: nothing is inserted on arrival, and a candidate
 applies only on the explicit key through the revision witness. The timer is
@@ -11385,3 +11390,10 @@ Checked 2026-12-21 for GP004 (ADR-0107) the `/git` and `/panels` wiring against
 `crates/codegg-tui/src/components/dialogs/git.rs::GitDialog::adopt`,
 `crates/codegg-tui/src/commands/panels.rs::open_panel_box`, and
 `crates/codegg-tui/src/dialog_map.rs`.
+
+Checked 2026-12-21 for workspace-only completion scoping:
+`crates/codegg-tui/src/commands/editor.rs::current_completion_scope` rejects
+every scope except `DocumentScope::Workspace`, and
+`commands::editor::tests::commit_message_edits_never_arm_insert_completion`
+pins that Insert edits in the virtual `COMMIT_EDITMSG` document arm no
+debounce and issue no LSP completion request.

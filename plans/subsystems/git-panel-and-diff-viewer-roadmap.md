@@ -1,6 +1,6 @@
 # Git Panel and Diff Viewer Roadmap
 
-Status: active
+Status: closed (2026-12-21)
 
 Long-term references:
 
@@ -187,7 +187,7 @@ All four milestones closed with evidence; panel and diff driven live through tui
 | GP001 | closed 2026-12-20 | `plans/implementation/git-panel-and-diff-viewer/001-daemon-git-panel-model-and-commit-agent.md` | `plans/closure/git-panel-and-diff-viewer/001-status.md` | — |
 | GP002 | closed 2026-12-21 | `plans/implementation/git-panel-and-diff-viewer/002-tui-git-panel-and-commit-editor.md` | `plans/closure/git-panel-and-diff-viewer/002-status.md` | — |
 | GP003 | closed 2026-12-21 | `plans/implementation/git-panel-and-diff-viewer/003-editable-split-diff-viewer.md` | `plans/closure/git-panel-and-diff-viewer/003-status.md` | — |
-| GP004 | active | `plans/implementation/git-panel-and-diff-viewer/004-git-command-panels-wiring-and-receipt.md` | — | — |
+| GP004 | closed 2026-12-21 | `plans/implementation/git-panel-and-diff-viewer/004-git-command-panels-wiring-and-receipt.md` | `plans/closure/git-panel-and-diff-viewer/004-status.md` | — |
 
 ## Source verification
 
@@ -198,3 +198,5 @@ All four milestones closed with evidence; panel and diff driven live through tui
 **2026-12-21** — GP002 closed at implementation commit `a207cf499` with closure `plans/closure/git-panel-and-diff-viewer/002-status.md`: hosted TUI Git panel with Changes/History, collapsible groups, checkbox staging, debounced model-targeted commit-message generation, Tab preview/commit and push overlays, NOR/INS commit box, reusable commit-message editor tab and daemon commit dispatch; focused tests and `scripts/verify.sh quick` 151 passed / 0 failed; GP003 promoted active.
 
 **2026-12-21** — GP003 closed at implementation commit `9b36623a3` with closure `plans/closure/git-panel-and-diff-viewer/003-status.md`: editable split working-tree diff over the editor route with read-only baseline pane and document-pipeline save, read-only aggregate/commit diff browsers in the hosted Diff panel, request-id and editor-generation fencing, Normal-Esc return to the Git panel, per-file patch parsing through `DiffViewer::from_patch`, inline and paired diff rendering, and focused diff/git_panel/dialog/editor tests plus `scripts/verify.sh quick` green; GP004 promoted active.
+
+**2026-12-21** — GP004 closed at implementation commits `7e25c2820`, `7ef325341`, and `fb31517da` with closure `plans/closure/git-panel-and-diff-viewer/004-status.md`: canonical `/git` forms and `FrontendAction::OpenGitPanel`, hosted Git panel overlays and `/panels` docking, docs/architecture/skills, the 25-step isolated live `tui-test` receipt at `/Users/davidbowman/projects/screenshots/workorder7/receipts/gp004-live/`, hosted Diff browser inset, and workspace-only completion scoping. All GP001–GP004 are closed; no push was performed.

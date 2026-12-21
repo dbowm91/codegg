@@ -729,7 +729,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 20142 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,824 · `crates/` 10,233, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 20144 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,824 · `crates/` 10,235, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 309 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 143 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 143 |
 | CI guard scripts | 123 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
@@ -2159,3 +2159,21 @@ contract lives in `architecture/tui.md` (`/git` and `/panels` wiring) and the
 matching `.opencode/skills/tui/SKILL.md` section. Comment and skill ceilings were
 re-banked via their sanctioned writers (`docs/comment-budget.toml` 146,185 lines /
 1,308,407 words; `docs/skill-budget.toml` 374,849 bytes).
+
+**2026-12-21 (workorder 7 GP004 follow-ups).** Two receipt-driven follow-ups
+after the initial GP004 reconciliation added one regression each:
+`7ef325341` pinned the hosted Diff browser inset (20,142 → 20,143) and
+`fb31517da` pinned workspace-only completion scoping for the virtual
+commit-message document (20,143 → 20,144). Re-measured with
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/check_test_portfolio.py --bank --reason "GP004 regression:
+commit-message Insert edits must not arm LSP completion"`: *Test functions*
+**20,144** (`tests/` 4,085 · `src/` 5,824 · `crates/` 10,235), and every other
+measured row matched (`CoreRequest` 322, `CoreResponse` 218, authorized
+operations 317, built-in agents 11, built-in slash commands 89, TUI state
+modules 42/43 files, integration test files 309, guard scripts 143/123,
+architecture docs 96, Git operations 54, risk classes 11, workspace members
+18 (+ root)). The workspace-only completion contract lives in
+`architecture/tui.md` and `.opencode/skills/tui/SKILL.md`; the skill ceiling
+was re-banked via its sanctioned writer (`docs/skill-budget.toml` 375,339
+bytes).

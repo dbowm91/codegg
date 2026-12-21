@@ -1,6 +1,6 @@
 # Git Panel and Diff Viewer Milestone GP004 — `/git`, `/panels`, Live Receipt, and Closure
 
-Status: ready for handoff
+Status: closed (implemented) — closure `plans/closure/git-panel-and-diff-viewer/004-status.md`; implementation commits `7e25c2820`, `7ef325341`, `fb31517da`
 
 Repository baseline: `efdf10bdf` on `feat/auto-20261217-8ab62ae2` (2026-12-20)
 
