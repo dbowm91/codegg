@@ -1349,6 +1349,80 @@ mod tests {
     }
 
     #[test]
+    fn fresh_global_profile_writes_preferences_to_jsonc_and_existing_yaml_stays_narrow() {
+        let _lock = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let sandbox = tempfile::tempdir().expect("temporary config sandbox");
+        let home = sandbox.path().join("home");
+        let config_home = sandbox.path().join("config");
+        std::fs::create_dir_all(&home).expect("isolated home directory");
+        let saved = [
+            ("HOME", std::env::var_os("HOME")),
+            ("XDG_CONFIG_HOME", std::env::var_os("XDG_CONFIG_HOME")),
+            ("APPDATA", std::env::var_os("APPDATA")),
+        ];
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::set_var("APPDATA", &config_home);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let config_dir = dirs::config_dir()
+                .expect("isolated config directory")
+                .join("codegg");
+            let jsonc = config_dir.join("codegg.jsonc");
+            assert_eq!(paths::global_config_path(), Some(jsonc.clone()));
+            assert!(!jsonc.exists(), "fresh profile has no config candidate");
+
+            let deltas = [
+                ConfigDelta::new("vim_mode", Value::Bool(true)),
+                ConfigDelta::string_map("panel_layout", [("editor", "right")]),
+            ];
+            let receipt = apply_deltas(ConfigLayerKind::Global, &deltas)
+                .expect("fresh-profile preference write applies");
+            assert_eq!(receipt.path, jsonc);
+            assert!(receipt.created);
+            let written = std::fs::read_to_string(&jsonc).expect("read new global config");
+            let parsed: crate::schema::Config =
+                serde_json::from_str(&written).expect("written config parses as Config");
+            assert_eq!(parsed.vim_mode, Some(true));
+            assert_eq!(
+                parsed
+                    .panel_layout
+                    .as_ref()
+                    .and_then(|layout| layout.get("editor"))
+                    .map(String::as_str),
+                Some("right")
+            );
+
+            std::fs::remove_file(&jsonc).expect("remove JSONC to isolate YAML precedence");
+            let yaml = config_dir.join("codegg.yaml");
+            let original_yaml = "version: 1\n";
+            std::fs::write(&yaml, original_yaml).expect("existing YAML config");
+            assert_eq!(paths::global_config_path(), Some(yaml.clone()));
+            let error = apply_deltas(ConfigLayerKind::Global, &deltas)
+                .expect_err("preference writes remain outside the narrow YAML contract");
+            assert!(matches!(error, ConfigWriteError::YamlRefused { .. }));
+            assert_eq!(
+                std::fs::read_to_string(&yaml).expect("read back existing YAML"),
+                original_yaml
+            );
+            assert!(
+                !jsonc.exists(),
+                "a YAML refusal does not create JSONC fallback"
+            );
+        }));
+
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        outcome.expect("isolated global writes keep their format contract");
+    }
+
+    #[test]
     fn refuses_a_file_it_cannot_parse_instead_of_writing_over_it() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let path = dir.path().join("codegg.jsonc");

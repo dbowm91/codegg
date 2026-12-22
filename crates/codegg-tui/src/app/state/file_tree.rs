@@ -200,6 +200,12 @@ pub fn join_relative_name(parent: &str, name: &str) -> String {
 /// root all match the record; a stale answer (a newer mutation superseded it,
 /// or the user moved to another workspace) is dropped without touching the
 /// current listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileMutationHistoryDirection {
+    Undo,
+    Redo,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMutationFence {
     /// Monotonic request serial allocated by the authority.
@@ -215,6 +221,8 @@ pub struct FileMutationFence {
     /// inferring it from the echoed journal operation, which names the same
     /// operation for an undo or redo.
     pub operation: Option<WorkspaceFileOperationDto>,
+    /// History direction for undo/redo; `None` for a direct mutation.
+    pub history_direction: Option<FileMutationHistoryDirection>,
 }
 
 /// What a peek motion decided to do.
@@ -428,10 +436,8 @@ pub struct FileTreeState {
     pub redo_available: bool,
     /// The workspace-relative row marked by `Shift+C` for a later paste.
     ///
-    /// Transient panel state: it survives scope navigation and repeated
-    /// pastes, and clears when the workspace root or project changes. It is
-    /// never persisted and grants no authority — the daemon still validates
-    /// every path in the paste request.
+    /// Transient panel state: survives scope navigation, reconciles after a
+    /// completed rename or delete, and never grants authority.
     pub paste_source: Option<String>,
     /// Monotonic serial allocated to each workspace file mutation request.
     pub mutation_serial: u64,
@@ -1182,8 +1188,21 @@ impl FileTreeState {
             request_id: request_id.clone(),
             root,
             operation,
+            history_direction: None,
         });
         (serial, request_id)
+    }
+
+    pub fn begin_pending_history(
+        &mut self,
+        root: PathBuf,
+        history_direction: FileMutationHistoryDirection,
+    ) -> (u64, String) {
+        let result = self.begin_pending_mutation(root, None);
+        if let Some(pending) = self.pending_mutation.as_mut() {
+            pending.history_direction = Some(history_direction);
+        }
+        result
     }
 
     /// Retire the pending mutation fence when the completion matches it.
@@ -1198,6 +1217,19 @@ impl FileTreeState {
         request_id: &str,
         root: &std::path::Path,
     ) -> Option<Option<WorkspaceFileOperationDto>> {
+        self.finish_pending_mutation_with_history(serial, request_id, root)
+            .map(|(operation, _)| operation)
+    }
+
+    pub fn finish_pending_mutation_with_history(
+        &mut self,
+        serial: u64,
+        request_id: &str,
+        root: &std::path::Path,
+    ) -> Option<(
+        Option<WorkspaceFileOperationDto>,
+        Option<FileMutationHistoryDirection>,
+    )> {
         let matches = self.pending_mutation.as_ref().is_some_and(|pending| {
             pending.serial == serial
                 && pending.request_id == request_id
@@ -1206,11 +1238,11 @@ impl FileTreeState {
         if !matches {
             return None;
         }
-        let pending = self.pending_mutation.take();
+        let pending = self.pending_mutation.take()?;
         if self.root.as_deref().is_some_and(|current| current != root) {
             return None;
         }
-        Some(pending.and_then(|pending| pending.operation))
+        Some((pending.operation, pending.history_direction))
     }
 
     /// Mirror the daemon's reported undo/redo availability.
@@ -1227,9 +1259,78 @@ impl FileTreeState {
     }
 
     /// Mark `path` as the row a later `Shift+P` pastes into the selected
-    /// directory. Presentation state only; cleared on workspace change.
+    /// directory. Completions reconcile it; workspace changes clear it.
     pub fn mark_paste_source(&mut self, path: &str) {
         self.paste_source = Some(path.to_string());
+    }
+
+    pub fn reconcile_paste_source(
+        &mut self,
+        operation: Option<&WorkspaceFileOperationDto>,
+        result_path: Option<&str>,
+        history_direction: Option<FileMutationHistoryDirection>,
+    ) {
+        let Some(source) = self.paste_source.as_deref() else {
+            return;
+        };
+        if !is_safe_workspace_relative_path(source) {
+            self.clear_paste_source();
+            return;
+        }
+        let Some(operation) = operation else {
+            return;
+        };
+
+        match operation {
+            WorkspaceFileOperationDto::MoveToTrash { relative_path }
+                if history_direction != Some(FileMutationHistoryDirection::Undo) =>
+            {
+                if is_same_or_descendant(source, relative_path) {
+                    self.clear_paste_source();
+                }
+            }
+            WorkspaceFileOperationDto::DeletePermanent { relative_path } => {
+                if is_same_or_descendant(source, relative_path) {
+                    self.clear_paste_source();
+                }
+            }
+            WorkspaceFileOperationDto::Rename { from, to } => {
+                let (source_root, destination) =
+                    if history_direction == Some(FileMutationHistoryDirection::Undo) {
+                        let Some(renamed_path) = rename_destination(from, to, None) else {
+                            self.clear_paste_source();
+                            return;
+                        };
+                        if !is_same_or_descendant(source, &renamed_path) {
+                            return;
+                        }
+                        if result_path.is_some_and(|path| path != from) {
+                            self.clear_paste_source();
+                            return;
+                        }
+                        (renamed_path, from.clone())
+                    } else {
+                        let Some(destination) = rename_destination(from, to, result_path) else {
+                            if is_same_or_descendant(source, from) {
+                                self.clear_paste_source();
+                            }
+                            return;
+                        };
+                        (from.clone(), destination)
+                    };
+                if !is_same_or_descendant(source, &source_root) {
+                    return;
+                }
+                let suffix = &source[source_root.len()..];
+                let remapped = format!("{destination}{suffix}");
+                if is_safe_workspace_relative_path(&remapped) {
+                    self.paste_source = Some(remapped);
+                } else {
+                    self.clear_paste_source();
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Forget the paste source (`Shift+P` then becomes a no-op again).
@@ -1424,6 +1525,54 @@ impl FileTreeState {
         self.status = FileTreeStatus::Idle;
         self.bump();
     }
+}
+
+fn is_safe_workspace_relative_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && !(bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn is_same_or_descendant(path: &str, parent: &str) -> bool {
+    is_safe_workspace_relative_path(path)
+        && is_safe_workspace_relative_path(parent)
+        && (path == parent
+            || path
+                .strip_prefix(parent)
+                .is_some_and(|suffix| suffix.starts_with('/')))
+}
+
+fn rename_destination(from: &str, to: &str, result_path: Option<&str>) -> Option<String> {
+    let destination = full_rename_destination(from, to)?;
+    match result_path {
+        Some(path) if is_safe_workspace_relative_path(path) && path == destination => {
+            Some(path.to_string())
+        }
+        Some(_) => None,
+        None => Some(destination),
+    }
+}
+
+fn full_rename_destination(from: &str, to: &str) -> Option<String> {
+    if !is_safe_workspace_relative_path(from) || !is_safe_workspace_relative_path(to) {
+        return None;
+    }
+    if to.contains('/') {
+        return (parent_path(from) == parent_path(to)).then(|| to.to_string());
+    }
+    let parent = parent_path(from);
+    let destination = if parent.is_empty() {
+        to.to_string()
+    } else {
+        format!("{parent}/{to}")
+    };
+    is_safe_workspace_relative_path(&destination).then_some(destination)
 }
 
 /// The parent of a workspace-relative path.
@@ -3322,6 +3471,193 @@ mod tests {
         assert!(
             state.paste_source.is_none(),
             "a project reset clears the paste source"
+        );
+    }
+
+    #[test]
+    fn completed_mutations_reconcile_exact_and_descendant_paste_sources() {
+        let mut state = FileTreeState::default();
+        state.mark_paste_source("src/file.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "src/file.rs".to_string(),
+            }),
+            Some("src/file.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "trash clears the exact source"
+        );
+
+        state.mark_paste_source("src/nested/file.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::DeletePermanent {
+                relative_path: "src".to_string(),
+            }),
+            Some("src"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "directory deletion clears a descendant"
+        );
+
+        state.mark_paste_source("src/old.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old.rs".to_string(),
+                to: "new.rs".to_string(),
+            }),
+            Some("src/new.rs"),
+            None,
+        );
+        assert_eq!(state.paste_source.as_deref(), Some("src/new.rs"));
+
+        state.mark_paste_source("src/old/nested/file.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old".to_string(),
+                to: "new".to_string(),
+            }),
+            Some("src/new"),
+            None,
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/new/nested/file.rs"),
+            "renaming a directory remaps the marked descendant"
+        );
+
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::CreateFile {
+                relative_path: "unrelated.txt".to_string(),
+            }),
+            Some("unrelated.txt"),
+            None,
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/new/nested/file.rs"),
+            "an unrelated completed operation leaves the source alone"
+        );
+    }
+
+    #[test]
+    fn unsafe_paste_sources_or_rename_destinations_are_cleared() {
+        let mut state = FileTreeState::default();
+        state.mark_paste_source("src/old.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old.rs".to_string(),
+                to: "../outside.rs".to_string(),
+            }),
+            Some("../outside.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "traversal destinations are rejected"
+        );
+
+        state.mark_paste_source("src/old.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "src/old.rs".to_string(),
+                to: "new.rs".to_string(),
+            }),
+            Some("/outside/new.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "absolute result paths are rejected"
+        );
+
+        state.mark_paste_source("../outside.rs");
+        state.reconcile_paste_source(None, Some("../outside.rs"), None);
+        assert!(
+            state.paste_source.is_none(),
+            "an unsafe stored source is cleared"
+        );
+
+        state.mark_paste_source("/outside.rs");
+        state.reconcile_paste_source(
+            Some(&WorkspaceFileOperationDto::Rename {
+                from: "inside.rs".to_string(),
+                to: "new.rs".to_string(),
+            }),
+            Some("new.rs"),
+            None,
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "an absolute stored source is cleared"
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_reconcile_journaled_rename_and_trash_in_the_right_direction() {
+        let mut state = FileTreeState::default();
+        let rename = WorkspaceFileOperationDto::Rename {
+            from: "src/old".to_string(),
+            to: "new".to_string(),
+        };
+        state.mark_paste_source("src/new/nested/child.txt");
+        state.reconcile_paste_source(
+            Some(&rename),
+            Some("src/old"),
+            Some(FileMutationHistoryDirection::Undo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/old/nested/child.txt")
+        );
+
+        state.reconcile_paste_source(
+            Some(&rename),
+            Some("src/new"),
+            Some(FileMutationHistoryDirection::Redo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/new/nested/child.txt")
+        );
+
+        state.mark_paste_source("unrelated/source.txt");
+        state.reconcile_paste_source(
+            Some(&rename),
+            Some("unexpected/path"),
+            Some(FileMutationHistoryDirection::Undo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("unrelated/source.txt"),
+            "an unrelated source survives an inconsistent undo result path"
+        );
+
+        let trash = WorkspaceFileOperationDto::MoveToTrash {
+            relative_path: "src/file.rs".to_string(),
+        };
+        state.mark_paste_source("src/file.rs");
+        state.reconcile_paste_source(
+            Some(&trash),
+            Some("src/file.rs"),
+            Some(FileMutationHistoryDirection::Undo),
+        );
+        assert_eq!(
+            state.paste_source.as_deref(),
+            Some("src/file.rs"),
+            "undo restores the source rather than clearing it"
+        );
+        state.reconcile_paste_source(
+            Some(&trash),
+            Some("src/file.rs"),
+            Some(FileMutationHistoryDirection::Redo),
+        );
+        assert!(
+            state.paste_source.is_none(),
+            "redo removes the source again"
         );
     }
 

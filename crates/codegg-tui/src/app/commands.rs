@@ -600,6 +600,7 @@ pub enum TuiCommand {
     /// Completion for ModelDialogConnectionsLoad.
     ModelDialogConnectionsLoaded {
         connections: Vec<codegg::protocol::provider::ProviderConnectionSummaryDto>,
+        models: Vec<codegg::protocol::provider::SelectedModelDto>,
         error: Option<String>,
     },
     /// Load the daemon-owned global model favorites.

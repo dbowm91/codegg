@@ -237,3 +237,15 @@ plan/roadmap/registry, and the live receipt package at
 `logs/verify-quick.txt`, `logs/verify-quick-first-run.txt`, `text/` and
 `screens/` captures). Re-ran focused tests, static guards and
 `scripts/verify.sh quick` as recorded in §4. No push.
+
+## Record correction — 2026-12-22
+
+Workorder 9 Goal 1 review correction: K001's delivered `editor.toml` work is
+TUI-only. The shared `codegg-config::editor` parser feeds the TUI resolver and
+its global, editor, composer and panel focus scopes; the desktop does not consume
+`editor.toml` at this baseline. `apps/desktop/src/keymap.ts` holds a
+renderer-local `localStorage` keymap and has no `parse_editor_config` or
+`editor.toml` reader. Desktop `editor.toml` consumption is deferred (Workorder 6
+Goal 1 says the desktop is not a current priority, and the roadmap §3 rejects
+desktop widget binding adoption). This note corrects the Workorder 6 Goal 1
+cross-surface claim to TUI-only; it does not change the K001 implementation.

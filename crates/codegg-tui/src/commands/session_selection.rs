@@ -489,11 +489,10 @@ pub(crate) fn start_model_select_persist(
     );
 }
 
-/// Load the connection catalog for a model dialog with no session.
+/// Load connection and model catalogs for a model dialog with no session.
 ///
-/// ProviderConnectionList is deliberately sessionless, so it answers the one
-/// fact the picker needs before a session exists: which connections are live
-/// and what they are called.
+/// Both provider requests are deliberately sessionless; this keeps a fresh
+/// project picker usable without dispatching the `models refresh` command.
 pub(crate) fn start_model_dialog_connections(app: &mut App) {
     let core_client = app.core_client.clone();
     let tx = app.tui_cmd_tx.clone();
@@ -515,7 +514,67 @@ pub(crate) fn start_model_dialog_connections(app: &mut App) {
                 Ok(other) => (Vec::new(), Some(format!("unexpected response: {other:?}"))),
                 Err(e) => (Vec::new(), Some(format!("connection list failed: {e}"))),
             };
-            Some(TuiCommand::ModelDialogConnectionsLoaded { connections, error })
+            let mut models = Vec::new();
+            if error.is_none() {
+                for connection in connections
+                    .iter()
+                    .filter(|connection| connection.state == "active")
+                {
+                    match core_client
+                        .request(envelope(CoreRequest::ProviderConnectionModels {
+                            connection_id: connection.id.clone(),
+                        }))
+                        .await
+                    {
+                        Ok(CoreResponse::ProviderConnectionModels {
+                            catalog_revision,
+                            models: catalog,
+                            ..
+                        }) => {
+                            let catalog_revision =
+                                catalog_revision.unwrap_or_else(|| "0".to_string());
+                            models.extend(catalog.into_iter().map(|model| SelectedModelDto {
+                                connection_id: connection.id.clone(),
+                                model_id: model.id,
+                                model_name: model.name,
+                                context_window: model.context_window,
+                                max_output_tokens: model.max_output_tokens,
+                                supports_tools: model.supports_tools,
+                                supports_vision: model.supports_vision,
+                                catalog_revision: catalog_revision.clone(),
+                                reasoning_capability: model.reasoning_capability,
+                            }));
+                        }
+                        Ok(CoreResponse::Error { code, message }) => {
+                            tracing::warn!(
+                                connection_id = %connection.id,
+                                %code,
+                                %message,
+                                "model dialog catalog read failed"
+                            );
+                        }
+                        Ok(other) => {
+                            tracing::warn!(
+                                connection_id = %connection.id,
+                                response = ?other,
+                                "model dialog catalog read returned an unexpected response"
+                            );
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                connection_id = %connection.id,
+                                %error,
+                                "model dialog catalog read failed"
+                            );
+                        }
+                    }
+                }
+            }
+            Some(TuiCommand::ModelDialogConnectionsLoaded {
+                connections,
+                models,
+                error,
+            })
         },
     );
 }
@@ -712,6 +771,108 @@ mod tests {
             .await
             .expect("model fetch");
         assert_eq!(models[0].catalog_revision, "0");
+    }
+
+    struct SessionlessPickerDaemon(std::sync::Mutex<Vec<CoreRequest>>);
+
+    #[async_trait::async_trait]
+    impl CoreClient for SessionlessPickerDaemon {
+        async fn request(
+            &self,
+            request: RequestEnvelope<CoreRequest>,
+        ) -> Result<CoreResponse, AppError> {
+            self.0
+                .lock()
+                .expect("request lock")
+                .push(request.payload.clone());
+            match request.payload {
+                CoreRequest::ProviderConnectionList => {
+                    let connection =
+                        |id: &str| codegg_protocol::provider::ProviderConnectionSummaryDto {
+                            id: id.to_string(),
+                            provider_kind: "provider".to_string(),
+                            display_name: id.to_string(),
+                            endpoint: "https://provider.test".to_string(),
+                            tls_policy: "required".to_string(),
+                            scope: "account".to_string(),
+                            state: "active".to_string(),
+                            revision: 1,
+                            model_count: 1,
+                            catalog_revision: Some(format!("catalog-{id}")),
+                            health: None,
+                            credential_hint: None,
+                        };
+                    Ok(CoreResponse::ProviderConnections {
+                        connections: vec![connection("conn-a"), connection("conn-b")],
+                    })
+                }
+                CoreRequest::ProviderConnectionModels { connection_id } => {
+                    Ok(CoreResponse::ProviderConnectionModels {
+                        connection_id: connection_id.clone(),
+                        catalog_revision: Some(format!("catalog-{connection_id}")),
+                        models: vec![ProviderModelDto {
+                            id: format!("provider/model-{connection_id}"),
+                            name: format!("Model {connection_id}"),
+                            context_window: 128_000,
+                            max_output_tokens: Some(8_192),
+                            supports_tools: true,
+                            supports_vision: false,
+                            reasoning_capability: None,
+                        }],
+                    })
+                }
+                other => panic!("unexpected request: {other:?}"),
+            }
+        }
+
+        fn subscribe(&self) -> tokio::sync::mpsc::Receiver<EventEnvelope<CoreEvent>> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            rx
+        }
+    }
+
+    #[tokio::test]
+    async fn sessionless_picker_reads_models_without_a_models_command() {
+        let daemon = Arc::new(SessionlessPickerDaemon(std::sync::Mutex::new(Vec::new())));
+        let mut app = App::new_for_testing("/tmp/model-picker".to_string());
+        app.set_core_client(daemon.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        app.tui_cmd_tx = Some(tx);
+
+        start_model_dialog_connections(&mut app);
+
+        let command = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("the picker catalog read must finish")
+            .expect("the picker load posts a completion");
+        let (connections, models) = match command {
+            TuiCommand::ModelDialogConnectionsLoaded {
+                connections,
+                models,
+                error: None,
+            } => (connections, models),
+            other => panic!("unexpected picker load completion: {other:?}"),
+        };
+        assert_eq!(connections.len(), 2);
+        assert_eq!(models.len(), 2);
+        assert!(models.iter().any(|model| {
+            model.connection_id == "conn-a"
+                && model.model_id == "provider/model-conn-a"
+                && model.catalog_revision == "catalog-conn-a"
+        }));
+        assert!(models.iter().any(|model| {
+            model.connection_id == "conn-b"
+                && model.model_id == "provider/model-conn-b"
+                && model.catalog_revision == "catalog-conn-b"
+        }));
+        assert!(matches!(
+            daemon.0.lock().expect("request lock").as_slice(),
+            [
+                CoreRequest::ProviderConnectionList,
+                CoreRequest::ProviderConnectionModels { connection_id: first },
+                CoreRequest::ProviderConnectionModels { connection_id: second },
+            ] if first == "conn-a" && second == "conn-b"
+        ));
     }
 
     fn updated_preference(revision: u64) -> codegg_protocol::core::RuntimePreferenceDto {

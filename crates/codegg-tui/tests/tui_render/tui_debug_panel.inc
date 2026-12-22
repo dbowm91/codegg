@@ -279,7 +279,7 @@ async fn empty_debug_panel_renders_breakpoints_and_launcher() {
     let buf = render(&mut app, 100, 36);
     let text = buffer_text(&buf);
     for needle in [
-        "No active session",
+        "Debug launcher",
         "Breakpoints",
         "No Breakpoints Set",
         "Sessions",
@@ -295,6 +295,7 @@ async fn empty_debug_panel_renders_breakpoints_and_launcher() {
             "empty panel missing {needle:?}:\n{text}"
         );
     }
+    assert!(!text.contains("No active session"), "{text}");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -442,7 +443,8 @@ fn hosted_debug_panel_paints_inside_the_panel_column() {
     );
     let text = buffer_text(&buf);
     assert!(text.contains('┌'), "host chrome is painted: {text}");
-    assert!(text.contains("No active session"), "{text}");
+    assert!(text.contains("Debug launcher"), "{text}");
+    assert!(!text.contains("No active session"), "{text}");
     assert!(text.contains("Session Launcher"), "{text}");
     assert!(text.contains("New Session"), "{text}");
     assert_eq!(

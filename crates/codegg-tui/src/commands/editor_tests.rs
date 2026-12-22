@@ -1161,6 +1161,14 @@ fn normal_event(state: &mut EditorState, event: KeyEvent) -> BufferKey {
     editor_buffer_key(state, InputMode::Normal, event)
 }
 
+fn configure_editor_keymap(state: &mut EditorState, source: &str) {
+    let config = codegg::config::editor::parse_editor_config(source).expect("valid editor config");
+    let mut keymap = crate::editor_keymap::EditorKeymap::defaults();
+    keymap.apply(&config);
+    assert!(keymap.problems.is_empty(), "{:?}", keymap.problems);
+    state.keymap = keymap;
+}
+
 /// The cursor's byte offset, and the desired column beside it, as one read
 /// so a test can assert a *pair* of facts about one keystroke without two
 /// lookups that could disagree if one of them is re-derived.
@@ -8230,6 +8238,134 @@ async fn a_configured_normal_sequence_runs_and_hands_back_an_unmatched_key() {
         "an unmatched second key still reaches the Helix arm"
     );
     assert_eq!(prefix_on_app(&app), EditorPrefix::Idle);
+}
+
+#[tokio::test]
+async fn vim_mode_honors_configured_editor_binding_and_falls_back_to_vim_motion() {
+    let text = "one\ntwo\nthree\n";
+
+    let (mut state, _daemon) = opened_writer(text).await;
+    state.vim_mode = true;
+    configure_editor_keymap(
+        &mut state,
+        r#"[keys.editor.normal]
+j = "move_char_right"
+"#,
+    );
+    assert_eq!(normal(&mut state, KeyCode::Char('j')), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        1,
+        "the configured action wins once instead of also applying VIM's j motion"
+    );
+    assert_eq!(editor_text(&state), text);
+
+    let (mut state, _daemon) = opened_writer(text).await;
+    state.vim_mode = true;
+    configure_editor_keymap(
+        &mut state,
+        r#"[keys.editor.normal.x]
+l = "move_char_right"
+"#,
+    );
+    assert_eq!(normal(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
+    assert!(matches!(
+        state
+            .session
+            .as_ref()
+            .expect("open")
+            .presentation()
+            .pending_prefix,
+        crate::editor::EditorPrefix::Keymap(_)
+    ));
+    assert_eq!(normal(&mut state, KeyCode::Char('l')), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        1,
+        "the configured second key runs in VIM mode"
+    );
+    assert!(matches!(
+        state
+            .session
+            .as_ref()
+            .expect("open")
+            .presentation()
+            .pending_prefix,
+        crate::editor::EditorPrefix::Idle
+    ));
+
+    let (mut state, _daemon) = opened_writer(text).await;
+    state.vim_mode = true;
+    configure_editor_keymap(
+        &mut state,
+        r#"[keys.editor.normal.x]
+l = "move_char_right"
+"#,
+    );
+    assert_eq!(normal(&mut state, KeyCode::Char('j')), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        4,
+        "an unconfigured key keeps its VIM motion"
+    );
+
+    let (mut state, _daemon) = opened_writer(text).await;
+    state.vim_mode = true;
+    configure_editor_keymap(
+        &mut state,
+        r#"[keys.editor.normal.x]
+l = "move_char_right"
+"#,
+    );
+    assert_eq!(normal(&mut state, KeyCode::Char('x')), BufferKey::Consumed);
+    assert_eq!(normal(&mut state, KeyCode::Char('j')), BufferKey::Consumed);
+    assert_eq!(cursor(&state), 4, "a prefix mismatch falls through to VIM");
+    assert!(matches!(
+        state
+            .session
+            .as_ref()
+            .expect("open")
+            .presentation()
+            .pending_prefix,
+        crate::editor::EditorPrefix::Idle
+    ));
+
+    let (mut state, _daemon) = opened_writer(text).await;
+    state.vim_mode = true;
+    configure_editor_keymap(
+        &mut state,
+        r#"[keys.editor.normal]
+j = "move_char_right"
+"#,
+    );
+    assert_eq!(normal(&mut state, KeyCode::Char('2')), BufferKey::Consumed);
+    assert_eq!(normal(&mut state, KeyCode::Char('j')), BufferKey::Consumed);
+    assert_eq!(
+        cursor(&state),
+        8,
+        "an active VIM count keeps priority over the keymap"
+    );
+    assert_eq!(state.vim.count, None);
+
+    let (mut state, _daemon) = opened_writer(text).await;
+    state.vim_mode = true;
+    configure_editor_keymap(
+        &mut state,
+        r#"[keys.editor.normal]
+j = "move_char_right"
+"#,
+    );
+    assert_eq!(normal(&mut state, KeyCode::Char('d')), BufferKey::Consumed);
+    assert_eq!(
+        state.vim.operator,
+        Some(super::super::editor_vim::VimOperator::Delete)
+    );
+    assert_eq!(normal(&mut state, KeyCode::Char('j')), BufferKey::Consumed);
+    assert_eq!(
+        state.vim.operator, None,
+        "the pending operator consumes its motion"
+    );
+    assert_ne!(editor_text(&state), text, "VIM's operator/motion edit ran");
 }
 
 #[tokio::test]

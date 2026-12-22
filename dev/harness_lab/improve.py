@@ -1132,8 +1132,7 @@ def authorize_binary_fingerprint(checkpoint: Checkpoint, binary_digest: str) -> 
 CANDIDATE_GATE_SEQUENCE: tuple[tuple[str, ...], ...] = (
     ("cargo", "fmt", "--all", "--", "--check"),
     ("cargo", "build", "--bin", "codegg", "--bin", "codegg-sandbox-helper"),
-    ("cargo", "test", "-p", "codegg", "--test", "ide_protocols", "--",
-     "acp_stdio", "--test-threads=1"),
+    ("cargo", "test", "-p", "codegg-cli", "--test", "cli_protocols", "--", "acp"),
 )
 
 

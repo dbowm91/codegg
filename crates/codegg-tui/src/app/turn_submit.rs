@@ -97,11 +97,11 @@ impl TurnSubmitOutcome {
 
     /// Whether this outcome is a turn failure for latched-reporting purposes.
     ///
-    /// Contention is excluded: the turn is still running, so latching an error
-    /// on the row above the composer would replace the live turn's status with
-    /// a stale `✗` line (see `App::situational_facts`'s documented
-    /// precedence). The refusal is reported as a toast instead, which is
-    /// transient by design and is retained in `/logs`.
+    /// Contention is excluded: the turn is still running, and the row above
+    /// the composer gives `last_error` precedence over the live status, so
+    /// latching an error would replace it with a stale `✗` line. The refusal
+    /// is reported as a toast instead, which is transient by design and is
+    /// retained in `/logs`.
     pub fn reports_as_turn_failure(&self) -> bool {
         matches!(
             self,

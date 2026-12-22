@@ -1290,6 +1290,27 @@ mod async_cmd_tests {
         App::new_for_testing("/tmp".into())
     }
 
+    fn prompt_test_session() -> codegg::session::Session {
+        codegg::session::Session {
+            id: "shell-test-session".into(),
+            project_id: "/tmp".into(),
+            workspace_id: Some("workspace-1".into()),
+            directory: "/tmp".into(),
+            ..Default::default()
+        }
+    }
+
+    fn bind_prompt_test_tab(app: &mut App, session_id: Option<&str>) {
+        let tab = app
+            .project_tabs
+            .active_mut()
+            .expect("test app has an active project tab");
+        tab.project_id = Some("/tmp".into());
+        tab.workspace_id = Some("workspace-1".into());
+        tab.workspace_root = Some(std::path::PathBuf::from("/tmp"));
+        tab.session_id = session_id.map(str::to_owned);
+    }
+
     fn connection_summary(
         id: &str,
         provider_kind: &str,
@@ -2419,13 +2440,10 @@ mod async_cmd_tests {
         app.attach_core_client(client.clone());
         let (command_tx, mut command_rx) = tokio::sync::mpsc::channel(4);
         app.tui_cmd_tx = Some(command_tx);
-        // Pre-existing session: submit straight into it.
-        app.session_state.session = Some(codegg::session::Session {
-            id: "shell-test-session".into(),
-            project_id: "/tmp".into(),
-            directory: "/tmp".into(),
-            ..Default::default()
-        });
+        // Pre-existing session: submit straight into its bound project tab.
+        let session = prompt_test_session();
+        bind_prompt_test_tab(&mut app, Some(&session.id));
+        app.session_state.session = Some(session);
 
         app.prompt_state.prompt.set_text("hello".into());
         app.send_prompt();
@@ -2848,6 +2866,9 @@ mod async_cmd_tests {
     #[test]
     fn attach_mode_with_a_remote_channel_still_uses_the_remote_input_path() {
         let mut app = make_test_app();
+        let session = prompt_test_session();
+        bind_prompt_test_tab(&mut app, Some(&session.id));
+        app.session_state.session = Some(session);
         app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
             endpoint: "ws://127.0.0.1:8080".into(),
         };
@@ -2872,6 +2893,40 @@ mod async_cmd_tests {
         assert!(
             !toasts.iter().any(|t| t.contains("not submitted")),
             "the attach path must not be treated as socket-daemon, got {toasts:?}"
+        );
+    }
+
+    #[test]
+    fn attach_mode_refuses_a_session_not_bound_to_the_active_tab() {
+        let mut app = make_test_app();
+        let session = prompt_test_session();
+        bind_prompt_test_tab(&mut app, None);
+        app.session_state.session = Some(session);
+        app.ui_state.mode = crate::app::state::AppMode::RemoteCore {
+            endpoint: "ws://127.0.0.1:8080".into(),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        app.remote_send_tx = Some(tx);
+
+        app.prompt_state.prompt.set_text("must not be sent".into());
+        app.send_prompt();
+
+        assert!(
+            rx.try_recv().is_err(),
+            "an unbound session must not reach the remote channel"
+        );
+        assert!(!app.prompt_state.pending_send);
+        let toasts: Vec<String> = app
+            .messages_state
+            .toasts
+            .iter()
+            .map(|t| t.message.clone())
+            .collect();
+        assert!(
+            toasts
+                .iter()
+                .any(|toast| toast.contains("selected session does not match")),
+            "the strict session-target gate must refuse the prompt, got {toasts:?}"
         );
     }
 
@@ -2919,9 +2974,12 @@ mod async_cmd_tests {
         );
     }
 
-    #[tokio::test]
-    async fn narrowing_the_event_stream_reaches_the_client_with_the_session_id() {
-        struct RecordingClient(tokio::sync::mpsc::UnboundedSender<String>);
+    #[tokio::test(flavor = "current_thread")]
+    async fn ensure_session_event_stream_resumes_and_resets_its_cursor() {
+        struct RecordingClient {
+            tx: tokio::sync::mpsc::UnboundedSender<(String, Option<u64>, u64)>,
+            generation: u64,
+        }
 
         #[async_trait::async_trait]
         impl codegg::core::CoreClient for RecordingClient {
@@ -2931,10 +2989,7 @@ mod async_cmd_tests {
                     codegg::protocol::core::CoreRequest,
                 >,
             ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
-                Ok(codegg::protocol::core::CoreResponse::Error {
-                    code: "stub".into(),
-                    message: "stub".into(),
-                })
+                Ok(codegg::protocol::core::CoreResponse::Ack)
             }
 
             fn subscribe(
@@ -2946,29 +3001,113 @@ mod async_cmd_tests {
                 rx
             }
 
+            fn connection_generation(&self) -> u64 {
+                self.generation
+            }
+
             async fn subscribe_session_events(
                 &self,
                 session_id: String,
-                _from_event_seq: Option<u64>,
+                from_event_seq: Option<u64>,
             ) -> Result<(), codegg::error::AppError> {
-                let _ = self.0.send(session_id);
+                let _ = self.tx.send((session_id, from_event_seq, self.generation));
                 Ok(())
             }
         }
 
+        async fn next_subscription(
+            rx: &mut tokio::sync::mpsc::UnboundedReceiver<(String, Option<u64>, u64)>,
+        ) -> (String, Option<u64>, u64) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("the client must be asked to narrow the filter")
+                .expect("the recording channel must stay open")
+        }
+
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut app = make_test_app();
-        app.attach_core_client(std::sync::Arc::new(RecordingClient(tx)));
+        app.session_state.session = Some(codegg::session::Session {
+            id: "shell-test-session".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.set_core_client(std::sync::Arc::new(RecordingClient {
+            tx: tx.clone(),
+            generation: 1,
+        }));
 
-        app.ensure_session_event_stream("s-42");
-
-        let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
-            .await
-            .expect("the client must be asked to narrow the filter")
-            .expect("the channel must stay open");
+        app.ensure_session_event_stream("shell-test-session");
         assert_eq!(
-            got, "s-42",
-            "the daemon filter must name the session whose events the TUI needs"
+            next_subscription(&mut rx).await,
+            ("shell-test-session".into(), None, 1),
+            "a first subscription must reconstruct from sequence zero"
+        );
+
+        assert!(
+            app.apply_core_event_envelope(codegg::protocol::core::EventEnvelope {
+                protocol_version: 1,
+                event_seq: 7,
+                timestamp_ms: 0,
+                session_id: Some("shell-test-session".into()),
+                turn_id: None,
+                payload: codegg::protocol::core::CoreEvent::SessionUpdated {
+                    session_id: "shell-test-session".into(),
+                    title: Some("updated".into()),
+                    summary: None,
+                },
+            })
+        );
+        app.ensure_session_event_stream("shell-test-session");
+        assert_eq!(
+            next_subscription(&mut rx).await,
+            ("shell-test-session".into(), Some(7), 1),
+            "a repeat subscription must resume after the applied envelope"
+        );
+
+        app.set_core_client(std::sync::Arc::new(RecordingClient {
+            tx: tx.clone(),
+            generation: 2,
+        }));
+        app.ensure_session_event_stream("shell-test-session");
+        assert_eq!(
+            next_subscription(&mut rx).await,
+            ("shell-test-session".into(), None, 2),
+            "replacing the connection must clear its prior cursor"
+        );
+
+        assert!(
+            app.apply_core_event_envelope(codegg::protocol::core::EventEnvelope {
+                protocol_version: 1,
+                event_seq: 8,
+                timestamp_ms: 0,
+                session_id: Some("shell-test-session".into()),
+                turn_id: None,
+                payload: codegg::protocol::core::CoreEvent::SessionUpdated {
+                    session_id: "shell-test-session".into(),
+                    title: Some("updated again".into()),
+                    summary: None,
+                },
+            })
+        );
+        app.ensure_session_event_stream("shell-test-session");
+        app.begin_draft_session();
+        app.session_state.session = Some(codegg::session::Session {
+            id: "next-session".into(),
+            project_id: "/tmp".into(),
+            directory: "/tmp".into(),
+            ..Default::default()
+        });
+        app.ensure_session_event_stream("next-session");
+        assert_eq!(
+            next_subscription(&mut rx).await,
+            ("next-session".into(), None, 2),
+            "a session reset must start from zero and suppress a queued stale subscribe"
+        );
+        tokio::task::yield_now().await;
+        assert!(
+            rx.try_recv().is_err(),
+            "the stale session subscribe was discarded"
         );
     }
 

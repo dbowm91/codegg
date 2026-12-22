@@ -461,7 +461,6 @@ impl App {
             // box lists bare provider ids and a kind with two connections
             // cannot be selected at all.
             self.enqueue_tui_command(crate::app::TuiCommand::ModelDialogConnectionsLoad);
-            self.refresh_models();
             return;
         };
         self.dialog_state.model_dialog.set_capabilities_loading();
@@ -470,9 +469,6 @@ impl App {
             focus_connection_id: None,
             preference: None,
         });
-        // The load answers per connection; a configured repo has none, so
-        // the refresh carries the level.
-        self.refresh_models();
     }
 
     pub fn open_dialog(&mut self, dialog: Dialog) {

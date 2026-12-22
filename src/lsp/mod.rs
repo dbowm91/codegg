@@ -170,13 +170,6 @@ fn language_catalog(project_root: Option<&Path>) -> egglsp::catalog::LanguageCat
     LanguageCatalog::from_declarations(languages, servers, loaded.problems)
 }
 
-pub fn configured_service(
-    config: &crate::config::schema::Config,
-) -> Result<Arc<LspService>, egglsp::error::LspError> {
-    let project_root = std::env::current_dir().unwrap_or_default();
-    configured_service_at_root(config, &project_root)
-}
-
 pub fn configured_service_at_root(
     config: &crate::config::schema::Config,
     project_root: &Path,
@@ -273,7 +266,7 @@ impl Lsp {
 
 #[cfg(test)]
 mod tests {
-    use super::{config_lsp_to_egglsp, configured_service, configured_service_at_root};
+    use super::{config_lsp_to_egglsp, configured_service_at_root};
 
     #[test]
     fn lsp_config_conversion_round_trips_default() {
@@ -285,26 +278,28 @@ mod tests {
     }
 
     #[test]
-    fn configured_service_preserves_unlimited_default_and_validates_opt_in_limits() {
+    fn configured_service_at_root_preserves_unlimited_default_and_validates_opt_in_limits() {
+        let temp = tempfile::tempdir().expect("project tempdir");
+        let project_root = temp.path();
         let default = crate::config::schema::Config::default();
-        assert!(configured_service(&default).is_ok());
+        assert!(configured_service_at_root(&default, project_root).is_ok());
 
         let mut bounded = crate::config::schema::Config {
             lsp_process_admission: Some(crate::config::schema::LspProcessAdmissionConfig::default()),
             ..crate::config::schema::Config::default()
         };
-        assert!(configured_service(&bounded).is_ok());
+        assert!(configured_service_at_root(&bounded, project_root).is_ok());
 
         bounded.lsp_process_admission = Some(crate::config::schema::LspProcessAdmissionConfig {
             max_concurrent_starts: 3,
             max_admitted_starts: 2,
             max_live_servers: None,
         });
-        assert!(configured_service(&bounded).is_err());
+        assert!(configured_service_at_root(&bounded, project_root).is_err());
     }
 
     #[test]
-    fn configured_service_loads_the_project_language_catalog_at_its_root() {
+    fn configured_service_at_root_loads_the_project_language_catalog_at_its_root() {
         let temp = tempfile::tempdir().expect("project tempdir");
         let project_root = temp.path();
         let config_dir = project_root.join(".codegg");

@@ -106,9 +106,13 @@ breakpoint:
 - `stop` bounds the disconnect and exit waits, sets
   `stop_reason Some("stopped")`, and the process monitor removes the entry on
   exit (marking `Failed` only if not already `Terminated`);
-- `set_breakpoints` validates the source path against the workspace, bounds
-  lines per source, stores the in-memory line set and applies it to active
-  sessions; `apply_breakpoints` merges adapter verification and
+- `set_breakpoints` validates the source path against the workspace and bounds
+  lines per source. It snapshots the prior entry, applies a provisional set to
+  active selected sessions, and retains the merged result only after every apply
+  succeeds; failures compare-and-restore the prior entry. A per-source apply
+  mutex serializes sets and clears without holding the cache mutex across DAP
+  waits. With no active sessions, the desired unverified set is retained for a
+  later launch. `apply_breakpoints` merges adapter verification and
   `get_breakpoints` aggregates across sessions, reporting disagreement;
 - `threads`/`stack`/`scopes`/`variables`/`evaluate`/`console` read the
   session's cached DAP state; `stack` does not mutate owner selection;
@@ -142,7 +146,8 @@ It has no process or filesystem authority: every value comes from a
   late result cannot replace the termination notice or re-activate a stale
   session.
 - `DebugDialog` renders the launcher, picker and active-session views and owns
-  their keys; selected rows use `selection_text` on `selection`.
+  their keys; launcher copy describes the debug panel rather than making an
+  app-wide session claim; selected rows use `selection_text` on `selection`.
 - The editor draws `●` breakpoints and the `▶` execution line from this panel
   state; `F9` in Normal mode sends `SetBreakpoints` after loading the daemon
   list when the cache is stale.
@@ -193,20 +198,10 @@ conditional/log/function breakpoints or exception filters. See
 
 ## Source verification
 
-**2026-12-22** — verified against `crates/codegg-protocol/src/debug.rs`
-(`DebugRequestDto`, `DebugOperationDto::is_control`, `DebugResultDto` and the
-`MAX_DEBUG_*` constants), `crates/codegg-core/src/team.rs`
-(`Capability::DebugRead`, `Capability::DebugControl`),
-`crates/codegg-core/src/authorization/policy.rs` (`operation_descriptor`),
-`crates/codegg-core/src/command_catalog.rs` (`command_id: "debug"`),
-`src/core/daemon_debug.rs` (`handle_debug_request`),
-`src/core/daemon_family.rs` (`DaemonRequestFamily::Debug`),
-`src/debug/adapter.rs` (`spawn_adapter`, `debug_adapter_definitions`),
-`src/debug/config.rs` (`load_project_configurations`, `parse_entry`),
-`src/debug/dap.rs` (`DapClient`), `src/debug/manager.rs`
-(`DebugSessionManager`), `crates/codegg-tui/src/app/state/debug_panel.rs`
-(`DebugPanelState`, `abandon_session`), `crates/codegg-tui/src/commands/debug_panel.rs`,
-`crates/codegg-tui/src/components/dialogs/debug.rs` (`DebugDialog`),
-`crates/codegg-tui/src/editor_effect.rs`
-(`EditorPendingEffect::ToggleBreakpoint`), and `docs/execution-ownership.toml`
-at head `65cc901b9` with uncommitted Workorder 8 changes.
+**2026-12-22** — rechecked the debugger contract against `src/debug/manager.rs`
+(`DebugSessionManager::set_breakpoints`, `breakpoint_apply_lock`,
+`restore_breakpoints`, `apply_breakpoints`),
+`src/core/tests/fake_dap_adapter.py` (`setBreakpoints` response modes),
+`crates/codegg-tui/src/components/dialogs/debug.rs`
+(`DebugDialog::launcher_lines`), and
+`crates/codegg-tui/tests/tui_render/tui_debug_panel.inc`.

@@ -1,6 +1,6 @@
 # Workorder Review Corrective Roadmap
 
-Status: active
+Status: closed 2026-12-22 — R001–R007 closed locally; Workorder 9 Goal 2 complete
 
 Long-term references:
 
@@ -270,14 +270,18 @@ R001–R007 are implemented with their focused regression evidence, `scripts/ver
 
 | Milestone | Status | Implementation plan | Closure record | Blockers |
 |---|---|---|---|---|
-| R001 | ready for handoff | `plans/implementation/workorder-review-corrective/001-session-event-stream-continuity.md` | pending | none |
-| R002 | ready for handoff | `plans/implementation/workorder-review-corrective/002-diff-anchors-and-paste-source.md` | pending | none |
-| R003 | ready for handoff | `plans/implementation/workorder-review-corrective/003-acp-binding-and-harness-gate.md` | pending | none |
-| R004 | ready for handoff | `plans/implementation/workorder-review-corrective/004-debug-publication-and-launcher-copy.md` | pending | none |
-| R005 | ready for handoff | `plans/implementation/workorder-review-corrective/005-keymap-and-config-persistence.md` | pending | none |
-| R006 | ready for handoff | `plans/implementation/workorder-review-corrective/006-test-baseline-and-cwd-wrapper.md` | pending | none |
-| R007 | ready for handoff | `plans/implementation/workorder-review-corrective/007-review-record-and-comment-truthfulness.md` | pending | none |
+| R001 | closed 2026-12-22 | `plans/implementation/workorder-review-corrective/001-session-event-stream-continuity.md` | `plans/closure/workorder-review-corrective/001-status.md` | none |
+| R002 | closed 2026-12-22 | `plans/implementation/workorder-review-corrective/002-diff-anchors-and-paste-source.md` | `plans/closure/workorder-review-corrective/002-status.md` | none |
+| R003 | closed 2026-12-22 | `plans/implementation/workorder-review-corrective/003-acp-binding-and-harness-gate.md` | `plans/closure/workorder-review-corrective/003-status.md` | none |
+| R004 | closed 2026-12-22 | `plans/implementation/workorder-review-corrective/004-debug-publication-and-launcher-copy.md` | `plans/closure/workorder-review-corrective/004-status.md` | none |
+| R005 | closed 2026-12-22 | `plans/implementation/workorder-review-corrective/005-keymap-and-config-persistence.md` | `plans/closure/workorder-review-corrective/005-status.md` | none |
+| R006 | closed 2026-12-22 | `plans/implementation/workorder-review-corrective/006-test-baseline-and-cwd-wrapper.md` | `plans/closure/workorder-review-corrective/006-status.md` | none |
+| R007 | closed 2026-12-22 | `plans/implementation/workorder-review-corrective/007-review-record-and-comment-truthfulness.md` | `plans/closure/workorder-review-corrective/007-status.md` | none |
+
+All seven milestones closed locally on 2026-12-22 at the Workorder 9 Goal 2 commit; no push was performed. Workorder 9 Goals 5–6 push/merge steps conflict with the standing no-push rule and are recorded as local-only.
 
 ## Source verification
 
 2026-12-22 — re-read the Workorder 9 Goal 1 audit results and the current code sites for `App::ensure_session_event_stream`, `CoreFrame::Subscribe`, `parse_changed_lines`, `mark_paste_source`, `apply_workspace_file_mutation`, `editor_buffer_key`, `global_config_path`, `splice_yaml_delta`, `src/acp.rs` session arms, `set_breakpoints`, `DebugDialog::launcher_lines`, `CANDIDATE_GATE_SEQUENCE`, `configured_service`, `make_test_app`, `tui_reconstruction.inc`, `ensure_model_capabilities`, and `command_catalog.rs` models forms at `bbd7fb55b`. No Cargo, build, test, or formatting command was run in this planning session.
+
+2026-12-22 (closure) — re-read the seven closure records `plans/closure/workorder-review-corrective/001-status.md`–`007-status.md` and the Workorder 9 Goal 2 verification results recorded there; updated the roadmap status and §12 table. No push was performed.

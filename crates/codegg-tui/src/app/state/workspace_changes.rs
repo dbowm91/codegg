@@ -351,6 +351,11 @@ mod tests {
         assert!(state.is_changed_directory("a"));
         assert!(state.is_changed_directory("a/b"));
         assert!(state.is_changed_directory("a/b/c"));
+        assert!(
+            state.is_changed_file("a/b/c/file.rs"),
+            "a deletion-only changed file remains marked with no line ranges"
+        );
+        assert!(state.ranges_for("a/b/c/file.rs").is_empty());
         assert!(!state.is_changed_directory("a/b/c/file.rs"));
         assert!(!state.is_changed_directory(""));
     }

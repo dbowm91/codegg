@@ -62,7 +62,7 @@ merged across service instances.
 
 A service identity is shared within a turn, not process-global across unrelated
 runtimes or execution scopes. The daemon creates the configured FullHost
-service in `src/lsp/mod.rs::configured_service`; constrained Linux turns get a
+service in `src/lsp/mod.rs::configured_service_at_root`; constrained Linux turns get a
 separate M004 service whose launcher is bound to that turn's resolved profile
 and canonical workspace. If the required service is absent or its M004 scope
 does not match, both model-facing `lsp` and hidden `lsp_read` are refused.
@@ -71,7 +71,7 @@ shared with its in-process core, not substituted into a daemon turn.
 
 | Runtime / use | Service owner | Turn registry behavior |
 |---|---|---|
-| Socket, stdio, or HTTP daemon; FullHost | Daemon-configured service from `configured_service` | Both adapters receive the same `Arc<LspService>` |
+| Socket, stdio, or HTTP daemon; FullHost | Daemon-configured service from `configured_service_at_root` | Both adapters receive the same `Arc<LspService>` |
 | Linux constrained daemon turn | Daemon-owned `M004LspServiceScope`, one profile/workspace scope per turn | Both adapters receive the matching scoped service; otherwise both are refused before a target starts |
 | Other constrained platform or missing FullHost dependency | No usable attached service | Both adapters are refused; the registry does not create a fallback service |
 | Standalone TUI / in-process core | Local `Lsp::new` owner | The local service is shared with that core; this is not a registry fallback |
@@ -79,9 +79,9 @@ shared with its in-process core, not substituted into a daemon turn.
 
 The audited direct constructor calls are pinned by
 `scripts/check_lsp_service_identity.py` (including its injected-fallback
-self-test): 2 daemon-owned production sites (`configured_service` and M004),
+self-test): 2 daemon-owned production sites (`configured_service_at_root` and M004),
 2 reviewed local-by-design sites (standalone `Lsp::new` and the non-turn
-effect-catalog probe), and 140 test sites. The guard reports any additional
+effect-catalog probe), and 144 test sites. The guard reports any additional
 production call site as unapproved; test-only construction remains allowed.
 
 A **read** is not gated on a session (ADR-0088). `LspReadGet` and
@@ -5224,5 +5224,7 @@ above was checked against `configured_service` and the `LspService` key format
 `"{project_root}:{server_id}"`.
 
 Verified 2026-12-21 for type-definition navigation and workspace diagnostics against `LspReadOperation::TypeDefinition` and `LspDiagnosticsResultDto` in `crates/codegg-protocol/src/lsp.rs`, `LspCapabilitySnapshot::supports_type_definition` and `type_definition_for_warm_client` in `crates/egglsp/src/`, `CoreDaemon::lsp_read_get` and the existing diagnostics pull/stream in `src/core/daemon_lsp.rs`, and the bounded `EditorLspState` projection in `crates/codegg-tui/src/editor_lsp.rs`.
+
+Verified 2026-12-22 for the configured daemon service constructor: `configured_service_at_root` in `src/lsp/mod.rs`, its daemon callers, and `python3 scripts/check_lsp_service_identity.py` (2 daemon, 2 frontend-local-by-design, 144 test construction sites).
 
 Verified 2026-12-22 for session-less workspace diagnostics against `DiagnosticsTarget`, `workspace_diagnostics_target`, `diagnostics_targets`, `publish_diagnostics_once` and `publish_changed_diagnostics` in `src/core/daemon_lsp.rs`, and `projection_events_from_core` in `crates/codegg-core/src/projection_replay/publication.rs`; the regression test is `a_bound_workspace_publishes_without_a_session_unless_a_session_covers_it` in the `diagnostics_readiness_tests` module.

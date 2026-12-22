@@ -6900,9 +6900,54 @@ fn editor_buffer_key(
         };
     }
     if state.vim_mode {
+        if mode == crate::input::InputMode::Normal {
+            if let Some(result) = vim_normal_keymap_key(state, key, visible_lines) {
+                return result;
+            }
+        }
         return super::editor_vim::vim_buffer_key(state, key, visible_lines);
     }
     handle_normal_key(state, key, visible_lines)
+}
+
+/// Resolve configured editor bindings before VIM motions when no VIM gesture is pending.
+fn vim_normal_keymap_key(
+    state: &mut EditorState,
+    key: KeyEvent,
+    visible_lines: usize,
+) -> Option<BufferKey> {
+    if state.vim.visual != super::editor_vim::VimVisual::None
+        || state.vim.pending != super::editor_vim::VimPending::None
+        || state.vim.operator.is_some()
+        || state.vim.operator_count.is_some()
+        || state.vim.count.is_some()
+        || state.vim.register.is_some()
+    {
+        return None;
+    }
+
+    let has_keymap_prefix = state.session.as_ref().is_some_and(|session| {
+        matches!(
+            session.presentation().pending_prefix,
+            EditorPrefix::Keymap(_)
+        )
+    });
+    if has_keymap_prefix {
+        return match resolve_pending_prefix(state, key, visible_lines) {
+            PrefixResolution::Handled(result) => Some(result),
+            PrefixResolution::Swallowed => Some(BufferKey::Consumed),
+            PrefixResolution::Idle | PrefixResolution::Retry => None,
+        };
+    }
+
+    match state.keymap.editor_normal_lookup(None, key) {
+        Some(KeyLookup::Action(action)) => Some(execute_key_action(state, action, visible_lines)),
+        Some(KeyLookup::Pending(path)) => {
+            arm_keymap_prefix(state, path);
+            Some(BufferKey::Consumed)
+        }
+        None => None,
+    }
 }
 
 /// Handle one Normal-mode key against the buffer.

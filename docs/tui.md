@@ -690,8 +690,11 @@ changing the document.
 
 The Helix profile's keys, space menu and configured `editor.toml` bindings are
 unchanged when the profile is Helix, including the default configuration.
-VIM's grammar is a separate dispatch layer; `editor.toml` keymap bindings still
-apply to Helix Normal mode and to the global, composer and panel maps.
+In VIM Normal mode, a configured `editor.toml` editor binding — including a
+multi-key prefix — runs before VIM motions; an armed VIM gesture, operator,
+visual selection or count keeps priority, and a key no binding claims falls
+back to VIM. `editor.toml` keymap bindings also apply to the global, composer
+and panel maps.
 
 ### Parity and deliberate divergences
 
@@ -1821,3 +1824,5 @@ Checked 2026-12-20 the VIM profile and global switch against
 Checked 2026-12-21 for GP004 (ADR-0107) the `/git` and `/panels` Git entry points against `crates/codegg-core/src/command_catalog.rs` (`/git`), `crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenGitPanel`, `crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Git,BuiltinSlashAction::Panels}`, `crates/codegg-tui/src/commands/git_panel.rs::{dispatch_git,toggle_stage}`, `crates/codegg-tui/src/commands/panels.rs::{dispatch_panels,open_panel_box,select_panel}`, `crates/codegg-tui/src/app/state/git_panel.rs::GitPanelOverlay`, `crates/codegg-tui/src/components/dialogs/git.rs::GitDialog::adopt`, and `crates/codegg-tui/src/dialog_map.rs`.
 
 Checked 2026-12-21 for DBG002 the hosted Debug panel, `/debug` forms, launcher and active-session keys, failure handling, editor gutter marks and F9 against `crates/codegg-core/src/command_catalog.rs` (`/debug`), `crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenDebugPanel`, `crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Debug,BuiltinSlashAction::Panels}`, `crates/codegg-tui/src/panels/mod.rs::SidePanelId::Debug`, `crates/codegg-tui/src/dialog_map.rs`, `crates/codegg-tui/src/commands/debug_panel.rs::{dispatch_debug,toggle_editor_breakpoint,issue_operation,apply_loaded}`, `crates/codegg-tui/src/app/state/debug_panel.rs::DebugPanelState`, `crates/codegg-tui/src/components/dialogs/debug.rs::{DebugDialog,adopt,handle_key}`, `crates/codegg-tui/src/app/render.rs::{App::refresh_debug_surfaces,App::render_editor_view}`, `crates/codegg-tui/src/components/editor.rs::EditorWidget`, and `crates/codegg-tui/tests/tui_render/tui_debug_panel.inc`.
+
+Checked 2026-12-22 for R005 VIM Normal configured bindings against `crates/codegg-tui/src/commands/editor.rs::{editor_buffer_key,vim_normal_keymap_key}` and `crates/codegg-tui/src/commands/editor_tests.rs::vim_mode_honors_configured_editor_binding_and_falls_back_to_vim_motion`.

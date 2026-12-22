@@ -4,6 +4,7 @@ import time
 
 seq = 1
 mode = sys.argv[1] if len(sys.argv) > 1 else "normal"
+breakpoint_requests = 0
 
 if mode == "no-read":
     while True:
@@ -29,9 +30,9 @@ def send(value):
     sys.stdout.buffer.write(f"Content-Length: {len(payload)}\r\n\r\n".encode() + payload)
     sys.stdout.buffer.flush()
 
-def response(request, body=None):
+def response(request, body=None, success=True, message=None):
     global seq
-    send({"seq": seq, "type": "response", "request_seq": request["seq"], "command": request["command"], "success": True, "body": body or {}})
+    send({"seq": seq, "type": "response", "request_seq": request["seq"], "command": request["command"], "success": success, "message": message, "body": body or {}})
     seq += 1
 
 while True:
@@ -48,8 +49,21 @@ while True:
             break
         response(request, {})
     elif command == "setBreakpoints":
-        verified = mode != "unverified"
-        response(request, {"breakpoints": [{"verified": verified, "message": None if verified else "not verified", "line": point["line"]} for point in arguments.get("breakpoints", [])]})
+        breakpoint_requests += 1
+        points = arguments.get("breakpoints", [])
+        if mode == "hang-breakpoints":
+            continue
+        reject = (
+            mode == "reject-breakpoints"
+            or (mode == "reject-after-first-breakpoints" and breakpoint_requests > 1)
+            or (mode == "reject-empty-breakpoints" and not points)
+        )
+        if reject:
+            time.sleep(0.1)
+            response(request, success=False, message="fake adapter rejected setBreakpoints")
+        else:
+            verified = mode != "unverified"
+            response(request, {"breakpoints": [{"verified": verified, "message": None if verified else "not verified", "line": point["line"]} for point in points]})
     elif command == "configurationDone":
         response(request, {})
         send({"seq": seq, "type": "event", "event": "stopped", "body": {"reason": "breakpoint", "threadId": 1}})

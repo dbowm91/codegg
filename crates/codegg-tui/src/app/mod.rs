@@ -135,6 +135,7 @@ use ratatui::widgets::{
 };
 use ratatui::Frame;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, RwLock};
@@ -352,6 +353,13 @@ struct WatermarkScanKey {
     active_tab: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionEventCursor {
+    session_id: String,
+    connection_generation: u64,
+    event_seq: u64,
+}
+
 pub struct App {
     pub ui_state: UiState,
     pub session_state: SessionState,
@@ -529,6 +537,8 @@ pub struct App {
         mpsc::Receiver<codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>>,
     >,
     pub core_client: Option<Arc<dyn CoreClient>>,
+    session_event_cursor: Option<SessionEventCursor>,
+    session_event_subscription_epoch: Arc<AtomicU64>,
     pub lsp_request_coordinator: codegg_client::LspRequestCoordinator,
     pub lsp_diagnostics_stream_cancel: Option<tokio_util::sync::CancellationToken>,
     pub config_watcher: Option<codegg::config::ConfigWatcher>,
@@ -1407,6 +1417,8 @@ impl App {
             remote_send_tx: None,
             core_event_rx: None,
             core_client: None,
+            session_event_cursor: None,
+            session_event_subscription_epoch: Arc::new(AtomicU64::new(0)),
             lsp_request_coordinator: codegg_client::LspRequestCoordinator::default(),
             lsp_diagnostics_stream_cancel: None,
             run_store,
@@ -2259,6 +2271,8 @@ impl App {
             remote_send_tx: None,
             core_event_rx: None,
             core_client: None,
+            session_event_cursor: None,
+            session_event_subscription_epoch: Arc::new(AtomicU64::new(0)),
             lsp_request_coordinator: codegg_client::LspRequestCoordinator::default(),
             lsp_diagnostics_stream_cancel: None,
             run_store: None,
@@ -2605,6 +2619,55 @@ impl App {
             .as_ref()
             .and_then(|notifications| notifications.cross_session)
             .unwrap_or(true);
+    }
+
+    pub(crate) fn apply_core_event_envelope(
+        &mut self,
+        envelope: codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+    ) -> bool {
+        let event_seq = envelope.event_seq;
+        let envelope_session_id = envelope.session_id;
+        let connection_generation = self
+            .core_client
+            .as_ref()
+            .map(|client| client.connection_generation());
+        let applied = self.apply_core_event(envelope.payload);
+        if !applied {
+            return false;
+        }
+        let Some(session_id) = self
+            .session_state
+            .session
+            .as_ref()
+            .map(|session| session.id.as_str())
+        else {
+            return true;
+        };
+        if envelope_session_id
+            .as_deref()
+            .is_some_and(|event_session_id| event_session_id != session_id)
+        {
+            return true;
+        }
+        let Some(connection_generation) = connection_generation else {
+            return true;
+        };
+        match self.session_event_cursor.as_mut() {
+            Some(cursor)
+                if cursor.session_id == session_id
+                    && cursor.connection_generation == connection_generation =>
+            {
+                cursor.event_seq = cursor.event_seq.max(event_seq);
+            }
+            _ => {
+                self.session_event_cursor = Some(SessionEventCursor {
+                    session_id: session_id.to_string(),
+                    connection_generation,
+                    event_seq,
+                });
+            }
+        }
+        true
     }
 
     pub fn apply_core_event(&mut self, event: codegg::protocol::core::CoreEvent) -> bool {
@@ -3361,7 +3424,14 @@ impl App {
         self.remote_send_tx = Some(tx);
     }
 
+    fn reset_session_event_stream_state(&mut self) {
+        self.session_event_cursor = None;
+        self.session_event_subscription_epoch
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
     pub fn set_core_client(&mut self, client: Arc<dyn CoreClient>) {
+        self.reset_session_event_stream_state();
         self.core_client = Some(client);
         if self.tui_cmd_channel_ready {
             crate::commands::snippet::start_list(
@@ -3460,13 +3530,21 @@ impl App {
         }
     }
 
-    /// Narrow the daemon's event filter to `session_id` for this connection.
+    /// Ensure this connection has a session filter and resume after its last
+    /// applied event when the same session is subscribed again.
     ///
-    /// The client's handshake subscription is global-only *by design* and so
-    /// never matches session-scoped events. Filters accumulate per connection,
-    /// therefore this adds delivery without disturbing the existing stream.
-    /// Safe to call repeatedly: the daemon simply appends another filter.
+    /// The handshake subscription is global-only, so it does not deliver
+    /// session events. The daemon replaces a repeated session filter, and this
+    /// cursor is discarded when the connection or session view changes.
     pub fn ensure_session_event_stream(&self, session_id: &str) {
+        if self
+            .session_state
+            .session
+            .as_ref()
+            .is_none_or(|session| session.id != session_id)
+        {
+            return;
+        }
         let Some(client) = self.core_client.clone() else {
             return;
         };
@@ -3475,9 +3553,28 @@ impl App {
         if tokio::runtime::Handle::try_current().is_err() {
             return;
         }
+        let connection_generation = client.connection_generation();
+        let from_event_seq = self
+            .session_event_cursor
+            .as_ref()
+            .filter(|cursor| {
+                cursor.session_id == session_id
+                    && cursor.connection_generation == connection_generation
+            })
+            .map(|cursor| cursor.event_seq);
+        let subscription_epoch = Arc::clone(&self.session_event_subscription_epoch);
+        let expected_epoch = subscription_epoch.load(Ordering::Acquire);
         let session_id = session_id.to_string();
         tokio::spawn(async move {
-            if let Err(error) = client.subscribe_session_events(session_id, None).await {
+            if subscription_epoch.load(Ordering::Acquire) != expected_epoch
+                || client.connection_generation() != connection_generation
+            {
+                return;
+            }
+            if let Err(error) = client
+                .subscribe_session_events(session_id, from_event_seq)
+                .await
+            {
                 tracing::warn!(%error, "failed to narrow the event stream to the active session");
             }
         });
@@ -8269,6 +8366,7 @@ impl App {
     /// instead of going dark (`/models` records on the tab, `/sessions` says
     /// there is none yet).
     pub fn begin_draft_session(&mut self) {
+        self.reset_session_event_stream_state();
         self.invalidate_pending_session_submit(false);
         self.change_review_state.reject();
         self.session_state.session = None;
@@ -10267,6 +10365,15 @@ impl App {
         }
         let sess_id = sess.id.clone();
         let session_changed = self.active_session_id() != Some(sess_id.as_str());
+        if self
+            .session_state
+            .session
+            .as_ref()
+            .map(|session| session.id.as_str())
+            != Some(sess_id.as_str())
+        {
+            self.reset_session_event_stream_state();
+        }
         if session_changed {
             if self.session_state.session.is_some() {
                 self.messages_state.messages.clear();
@@ -10962,15 +11069,15 @@ impl App {
         );
     }
 
-    /// Apply the connection catalog a sessionless model dialog asked for.
+    /// Apply the sessionless model dialog's connection and model catalogs.
     ///
-    /// Only the connection identity is wanted here, so the selection and the
-    /// per-connection catalog stay empty: a sessionless load supersedes
-    /// nothing, because the session-scoped load that carries a bound
-    /// selection cannot run until a session exists.
+    /// The model rows are fetched with sessionless provider-catalog reads; no
+    /// session selection or command-based model refresh is needed to populate
+    /// the picker before a session exists.
     pub fn apply_model_dialog_connections(
         &mut self,
         connections: Vec<codegg::protocol::provider::ProviderConnectionSummaryDto>,
+        models: Vec<codegg::protocol::provider::SelectedModelDto>,
         error: Option<String>,
     ) {
         if let Some(error) = error {
@@ -10982,14 +11089,14 @@ impl App {
         }
         self.dialog_state
             .model_dialog
-            .set_connection_context(&connections, None, &[], None);
+            .set_connection_context(&connections, None, &models, None);
         if let Some(dialog) = self
             .focus_manager
             .dialog_mut::<crate::components::dialogs::model::ModelDialog>(
                 crate::components::component::DialogType::Model,
             )
         {
-            dialog.set_connection_context(&connections, None, &[], None);
+            dialog.set_connection_context(&connections, None, &models, None);
         }
     }
 

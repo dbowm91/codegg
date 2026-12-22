@@ -4408,9 +4408,15 @@ select the returned workspace-relative path; completions report trash undo
 availability, permanent deletion and ignore-append targets, while undo/redo
 completions stay silent even when the journaled operation echoes
 `MoveToTrash`. `paste_source` lives only in memory and is cleared on a
-workspace-root change, project reset, or app restart. Duplicate and copy
-completions report through the refreshed selection; a refusal reports the
-daemon's own message and relative path, never an absolute path.
+workspace-root change, project reset, or app restart. A completed trash or
+permanent delete clears a matching source or descendant; a completed rename
+remaps it, including descendants. Undo reverses a rename remap and preserves a
+restored trash source; redo applies the forward rename or clears a trashed
+source again. Refused and stale completions leave it unchanged. Reconciliation
+is textual presentation state only: the daemon still validates every `Shift+P`
+source, and a refusal reports the daemon's own message and relative path, never
+an absolute path. Duplicate and copy completions report through the refreshed
+selection.
 
 **The files panel's space menu publishes its own nested submenus.** The tree
 pane and the docked Files panel share `files_space_entries`,
@@ -8667,9 +8673,12 @@ active profile rather than the profile it was created under.
 **Dispatch ownership.** `editor_buffer_key` sends the buffer to
 `crates/codegg-tui/src/commands/editor_vim.rs::vim_buffer_key` when
 `EditorState.vim_mode` is set and the buffer mode is anything other than
-Insert. The Helix grammar in `handle_normal_key` is untouched when the profile
-is off; while VIM is active the VIM grammar owns those keys and the editor
-route's configured global binding check is skipped in Normal mode. In
+Insert. In VIM Normal, `vim_normal_keymap_key` resolves a configured
+`editor.toml` editor binding — including a multi-key prefix — before VIM
+motions, unless a VIM visual selection, pending gesture, operator or count is
+armed; an unclaimed key falls through to `vim_buffer_key`. The Helix grammar
+in `handle_normal_key` is untouched when the profile is off; the editor
+route's configured global binding check is skipped in VIM Normal. In
 `App::on_key_inner` a VIM editor in Normal or Visual owns ordinary keys ahead
 of the center-tab chords (modified chords still take the ordinary lookup
 first); Insert always hands keys to the existing insert path. Visual selection
@@ -11532,3 +11541,7 @@ and the tests `a_semantic_refresh_never_closes_an_open_lsp_panel`,
 `multi_line_diagnostic_messages_flatten_to_one_spaced_line`,
 `hover_markdown_fences_become_plain_rows` and
 `a_narrow_lsp_panel_uses_the_compact_title_so_escape_stays_visible`.
+
+Checked 2026-12-22 for R002 deletion-only changed-line anchors and file-tree paste-source reconciliation against `crates/egggit/src/diff.rs::parse_changed_lines`, `crates/codegg-tui/src/app/state/file_tree.rs::{FileTreeState::reconcile_paste_source,FileTreeState::begin_pending_history,FileTreeState::finish_pending_mutation_with_history}`, `crates/codegg-tui/src/commands/file_tree.rs::apply_workspace_file_mutation`, `crates/codegg-tui/src/app/state/workspace_changes.rs::WorkspaceChangesState::{is_changed_file,ranges_for}`, and the focused parser, file-tree and workspace-change tests.
+
+Checked 2026-12-22 for R005 VIM Normal configured bindings against `crates/codegg-tui/src/commands/editor.rs::{editor_buffer_key,vim_normal_keymap_key}` and `crates/codegg-tui/src/commands/editor_tests.rs::vim_mode_honors_configured_editor_binding_and_falls_back_to_vim_motion`.

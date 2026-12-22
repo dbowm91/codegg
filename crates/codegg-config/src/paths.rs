@@ -141,7 +141,7 @@ pub fn global_config_path() -> Option<PathBuf> {
         warn_ignored_config_candidates(&selected, &ignored);
         Some(selected)
     } else {
-        Some(config_dir.join("codegg.yaml"))
+        Some(config_dir.join(LAYER_CONFIG_FILE_NAMES[0]))
     }
 }
 
@@ -1235,6 +1235,47 @@ connections:
                 "remaining candidates are reported as ignored"
             );
         }
+    }
+
+    #[test]
+    fn global_config_path_defaults_to_jsonc_and_preserves_existing_yaml() {
+        let _lock = crate::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let sandbox = tempfile::tempdir().expect("temporary config sandbox");
+        let home = sandbox.path().join("home");
+        let config_home = sandbox.path().join("config");
+        std::fs::create_dir_all(&home).expect("isolated home directory");
+        let saved = [
+            ("HOME", std::env::var_os("HOME")),
+            ("XDG_CONFIG_HOME", std::env::var_os("XDG_CONFIG_HOME")),
+            ("APPDATA", std::env::var_os("APPDATA")),
+        ];
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", &config_home);
+        std::env::set_var("APPDATA", &config_home);
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let config_dir = dirs::config_dir()
+                .expect("isolated config directory")
+                .join("codegg");
+            let fresh = config_dir.join("codegg.jsonc");
+            assert_eq!(global_config_path(), Some(fresh.clone()));
+            assert!(!fresh.exists(), "fresh profile has no existing candidate");
+
+            std::fs::create_dir_all(&config_dir).expect("global config directory");
+            let yaml = config_dir.join("codegg.yaml");
+            std::fs::write(&yaml, "version: 1\n").expect("existing YAML config");
+            assert_eq!(global_config_path(), Some(yaml));
+        }));
+
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        outcome.expect("global config selection stays isolated");
     }
 
     #[test]

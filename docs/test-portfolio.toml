@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20243
+ceiling = 20264
 banked_on = "2026-12-22"
-banked_at = "65cc901b9d818a29c616d1ac3aae8cb33dced99c"
-reason = "Workorder 8 LSPC003 regression tests: ambient semantic refresh, workspace diagnostics readiness, and panel rendering"
+banked_at = "f0e063c8ac782d8a1c29889cabb64f5942651f51"
+reason = "Workorder 9 Goal 2 R001-R007 corrective regression tests"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

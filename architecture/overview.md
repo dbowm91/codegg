@@ -730,10 +730,36 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 20243 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,849 · `crates/` 10,309, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 20264 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,860 · `crates/` 10,319, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 309 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 143 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 143 |
 | CI guard scripts | 123 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
+
+### Count reconciliation — Workorder 9 corrective milestones (2026-12-22)
+
+R001–R007 added focused regression tests across the TUI, daemon socket,
+egggit, ACP, debug and config surfaces. Re-measured with
+`python3 scripts/measure_test_portfolio.py` and
+`python3 scripts/measure_overview_counts.py`:
+
+- *Test functions* is **20264** (`tests/` 4,085 · `src/` 5,860 · `crates/`
+  10,319): the previous row read 20,243 with `src/` 5,849 and `crates/`
+  10,309; the 21 new tests moved it to 20,264. Banked in
+  `docs/test-portfolio.toml` with the recorded Goal 2 reason.
+- Every other row was **confirmed unchanged** by measurement, including
+  *Architecture docs* **97**, *Tools in the model-facing default surface*
+  **66**, *Distinct production tool names* **82**, *Tool source files* **86**,
+  *LSP server definitions* **42**, *`codegg-core` modules* **66**,
+  *`AppEvent` variants* **61**, *`CoreRequest` variants* **324**
+  (293 struct + 31 unit), *`CoreResponse` variants* **219** (218 struct +
+  1 unit), *`CoreEvent` variants* **102**, *`ProjectionEvent` variants*
+  **54**, *Authorized operations* **319**, *Identity newtypes* **19**,
+  *Built-in slash commands* **90**, *Built-in agents* **11**, *Bundled themes*
+  **50**, *TUI state modules* **43 (44 `.rs` files)**, *Database tables*
+  **129 tables / 230 indexes**, *Storage layout version* **107**, *Git
+  operation variants* **54**, *Git risk classes* **11**, *Workspace member
+  crates* **18 (+ root)**, *Integration test files* **309**, *Guard scripts
+  (all)* **143** and *CI guard scripts* **123**.
 
 ### Count reconciliation — VIM profile and global switch (2026-12-20)
 

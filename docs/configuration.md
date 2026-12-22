@@ -47,7 +47,7 @@ earlier one:
 |---|---|---|
 | 1 | `$CODEGG_TUI_CONFIG` | An explicit file path, if it exists. Merged first, so it is the **lowest** precedence. |
 | 2 | System | macOS `/Library/Application Support/codegg/`; other Unix `/etc/codegg/`; Windows `%ProgramData%\codegg\`. Probes `codegg.jsonc`, `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`. |
-| 3 | Global | `<config_dir>/codegg/`, probing `codegg.jsonc`, `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`. A new empty target is `codegg.yaml`. |
+| 3 | Global | `<config_dir>/codegg/`, probing `codegg.jsonc`, `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`. A new empty target is `codegg.jsonc`. |
 | 4 | Project | Walked upward from the working directory. At each ancestor, probes `.codegg` then `codegg`, with `codegg.jsonc`, `codegg.json`, `codegg.yaml`, `codegg.yml` in each directory. Merged last, so it is the **highest** precedence. |
 
 So effective precedence, highest first, is: **project → global → system →
@@ -421,3 +421,5 @@ Verified 2026-12-19 the `repos` block against `ReposConfig` and its
 `default_repository_selector` accessors in
 `crates/codegg-config/src/schema.rs`, `codegg.example.jsonc`, and
 `crates/codegg-tui/src/app/state/repos.rs::ReposConfigDefaults`.
+
+Verified 2026-12-22 for the fresh-profile global filename: `global_config_path` in `crates/codegg-config/src/paths.rs` returns the first `LAYER_CONFIG_FILE_NAMES` candidate `codegg.jsonc` when no candidate exists; `crates/codegg-config/src/config_write.rs` persists `vim_mode` and `panel_layout` in that JSONC target and refuses them without modifying an existing YAML target.

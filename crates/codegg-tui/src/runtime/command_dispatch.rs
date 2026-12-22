@@ -1639,8 +1639,12 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
         TuiCommand::ModelDialogConnectionsLoad => {
             crate::commands::session_selection::start_model_dialog_connections(app);
         }
-        TuiCommand::ModelDialogConnectionsLoaded { connections, error } => {
-            app.apply_model_dialog_connections(connections, error);
+        TuiCommand::ModelDialogConnectionsLoaded {
+            connections,
+            models,
+            error,
+        } => {
+            app.apply_model_dialog_connections(connections, models, error);
         }
         TuiCommand::ModelFavoritesLoad => {
             crate::commands::session_selection::start_model_favorites_load(app);

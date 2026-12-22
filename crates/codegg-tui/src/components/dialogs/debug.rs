@@ -447,7 +447,7 @@ impl DebugDialog {
             .add_modifier(Modifier::BOLD);
         let mut lines = Vec::new();
         lines.push(Line::from(Span::styled(
-            "No active session",
+            "Debug launcher",
             Style::default()
                 .fg(theme.foreground)
                 .add_modifier(Modifier::BOLD),
@@ -1002,7 +1002,8 @@ mod tests {
         let mut dialog = DebugDialog::new();
         dialog.adopt(&state_with(Vec::new()));
         let body = body_text(&dialog);
-        assert!(body.contains("No active session"), "{body}");
+        assert!(body.contains("Debug launcher"), "{body}");
+        assert!(!body.contains("No active session"), "{body}");
         assert!(body.contains("No Breakpoints Set"), "{body}");
         assert!(body.contains("New Session"), "{body}");
         assert!(body.contains("Edit debug.json"), "{body}");
@@ -1081,7 +1082,8 @@ mod tests {
         dialog.adopt(&state);
         let body = body_text(&dialog);
         assert!(body.contains("src/lib.rs:12"), "{body}");
-        assert!(body.contains("No active session"), "{body}");
+        assert!(body.contains("Debug launcher"), "{body}");
+        assert!(!body.contains("No active session"), "{body}");
         assert!(!dialog.picker);
         let message = dialog.handle_key(key(KeyCode::Enter));
         assert!(matches!(
@@ -1465,7 +1467,8 @@ mod tests {
         dialog.adopt(&ended);
         assert!(dialog.active_session().is_none());
         let body = body_text(&dialog);
-        assert!(body.contains("No active session"), "{body}");
+        assert!(body.contains("Debug launcher"), "{body}");
+        assert!(!body.contains("No active session"), "{body}");
         assert!(body.contains("debug session terminated"), "{body}");
     }
 

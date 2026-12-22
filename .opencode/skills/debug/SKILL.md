@@ -14,27 +14,20 @@ invariants I1–I6 and the request/result map.
 
 ## Where the code lives
 
-- Protocol: `crates/codegg-protocol/src/debug.rs` (`DebugRequestDto`,
-  `DebugOperationDto::is_control`, `DebugResultDto`, `MAX_DEBUG_*` caps);
-  variants in `CoreRequest::DebugRead` / `DebugControl` and `CoreResponse::Debug`
-  in `crates/codegg-protocol/src/core.rs`.
-- Authority: `operation_descriptor` Debug arms in
-  `crates/codegg-core/src/authorization/policy.rs` and `Capability::DebugRead` /
-  `Capability::DebugControl` in `crates/codegg-core/src/team.rs`.
-- Daemon: `handle_debug_request` in `src/core/daemon_debug.rs`; family
-  `DaemonRequestFamily::Debug` in `src/core/daemon_family.rs`; project
-  attribution in `src/core/daemon.rs` (`resolve_authorization_project`).
-- Session owner: `DebugSessionManager` in `src/debug/manager.rs`; adapter
-  registry and spawn in `src/debug/adapter.rs`; configuration reader
-  `load_project_configurations` in `src/debug/config.rs`; DAP framing
-  `DapClient` in `src/debug/dap.rs`.
-- TUI: `DebugPanelState` in `crates/codegg-tui/src/app/state/debug_panel.rs`,
-  requests/refresh in `crates/codegg-tui/src/commands/debug_panel.rs`,
-  `DebugDialog` in `crates/codegg-tui/src/components/dialogs/debug.rs`,
-  F9 and gutter marks from `EditorPendingEffect::ToggleBreakpoint`.
-- Catalog and panel host: the `debug` descriptor in
-  `crates/codegg-core/src/command_catalog.rs`, `FrontendAction::OpenDebugPanel`
-  in `crates/codegg-core/src/frontend_action.rs`, `SidePanelId::Debug`.
+- Protocol: `crates/codegg-protocol/src/{debug.rs,core.rs}` (`DebugRequestDto`,
+  `DebugOperationDto::is_control`, `DebugResultDto`, `MAX_DEBUG_*`, request/response
+  variants); authority: `crates/codegg-core/src/{authorization/policy.rs,team.rs}`
+  (`operation_descriptor`, `Capability::DebugRead/DebugControl`).
+- Daemon: `src/core/{daemon_debug.rs,daemon_family.rs,daemon.rs}`
+  (`handle_debug_request`, `DaemonRequestFamily::Debug`,
+  `resolve_authorization_project`).
+- Session: `src/debug/{manager.rs,adapter.rs,config.rs,dap.rs}`
+  (`DebugSessionManager`, `spawn_adapter`, `load_project_configurations`, `DapClient`).
+- UI/host: `crates/codegg-tui/src/{app/state/debug_panel.rs,commands/debug_panel.rs,components/dialogs/debug.rs}`
+  (`DebugPanelState`, `DebugDialog`); F9/gutter via
+  `EditorPendingEffect::ToggleBreakpoint`; catalog/host in
+  `crates/codegg-core/src/{command_catalog.rs,frontend_action.rs}`
+  (`debug`, `FrontendAction::OpenDebugPanel`, `SidePanelId::Debug`).
 
 ## Rules that prevent defects
 
@@ -62,6 +55,11 @@ invariants I1–I6 and the request/result map.
   termination notice vanishes. `abandon_session` drops pending operations of an
   ended session, and a late `debug_session_not_found` for a non-active session
   is ignored.
+- **Breakpoint publication is per-source transactional.** `set_breakpoints`
+  snapshots, applies without the cache lock across DAP waits, then commits or
+  restores on failure. A source-scoped lock prevents stale rollback over a
+  newer request.
+- **Launcher copy describes the panel, not app-wide session availability.**
 - **Selected rows use the selection pair.** In `DebugDialog` selected launcher,
   picker and active rows use `selection_text` on `selection`; `accent_text`
   without `bg(primary)` renders dark-on-dark.
@@ -71,33 +69,24 @@ invariants I1–I6 and the request/result map.
 
 ## Add a compiled adapter
 
-Append a `DebugAdapterDef` to `ADAPTERS` in `src/debug/adapter.rs` with a
-stable id, its languages, the executable name and argv. Availability is
-`resolve_configured_command` on `PATH`; the operator installs the binary.
-There is no download and no config-supplied command. Extend
-`docs/debug.md`'s adapter table and the registry test that counts the table.
+Append `DebugAdapterDef` to `ADAPTERS` in `src/debug/adapter.rs` (id,
+languages, executable, argv). `resolve_configured_command` checks `PATH`;
+operators install binaries. No downloads/config commands. Update `docs/debug.md`
+and the registry-count test.
 
 ## Failure modes to expect
 
-- `debug_adapter_unavailable` — executable missing or spawn failed.
-- `debug_operation_mismatch` — read/control half mismatch.
-- `debug_workspace_not_found` — omitted or unknown workspace.
-- `debug_session_not_found` — stopped, terminated or unknown session.
-- A configuration problem is a `DebugProblemDto` beside the valid entries; a
-  malformed file reports one problem and no configurations.
-- A failed request in the panel keeps the last snapshot and shows a bounded
-  notice; a terminated session returns to the launcher with its reason.
+Errors: `debug_adapter_unavailable` (missing/spawn),
+`debug_operation_mismatch` (read/control), `debug_workspace_not_found`
+(workspace), and `debug_session_not_found` (session). Config errors use
+`DebugProblemDto`; malformed files yield one problem and no configurations.
+Panel failures retain the snapshot with a bounded notice; termination returns
+to the launcher with its reason.
 
 ## Live proof
 
-The receipt at `/Users/davidbowman/projects/screenshots/workorder8/receipts/dbg-live/`
-drives the panel with a named fake adapter; its `review.md` records the visual
-check. Verify focused tests with
-`cargo test -p codegg-tui --lib -- debug_panel`,
-`cargo test -p codegg-tui --test tui_render -- debug`,
-`cargo test -p codegg --lib -- debug::`, and
-`cargo test -p codegg --lib -- daemon_debug`.
+The named-fake-adapter visual check is recorded in `/Users/davidbowman/projects/screenshots/workorder8/receipts/dbg-live/review.md`. Focused coverage is in the core debug manager and TUI dialog/render tests.
 
 ## Source verification
 
-**2026-12-22** — verified paths and symbols above against `crates/codegg-protocol/src/debug.rs`, `crates/codegg-core/src/authorization/policy.rs`, `crates/codegg-core/src/team.rs`, `src/core/daemon_debug.rs`, `src/debug/`, and `crates/codegg-tui/src/app/state/debug_panel.rs` at head `65cc901b9` with uncommitted Workorder 8 changes.
+**2026-12-22** — checked `src/debug/manager.rs` (`set_breakpoints`, `breakpoint_apply_lock`, `restore_breakpoints`), `src/core/tests/fake_dap_adapter.py` (`setBreakpoints`), `crates/codegg-tui/src/components/dialogs/debug.rs` (`launcher_lines`), and `architecture/debug.md`.

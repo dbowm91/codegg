@@ -32,7 +32,7 @@ in `src/lib.rs`.
    on Unix, `%ProgramData%/codegg/` on Windows), probing `codegg.jsonc`,
    `codegg.json`, `codegg.yaml`, `codegg.yml`, then `config.json`
 3. Global config (`<config_dir>/codegg/`) with the same candidate order; when no
-   file exists, the editor target defaults to `codegg.yaml`
+   file exists, the editor target defaults to `codegg.jsonc`
 4. Project config, searching upward from the process cwd; at each ancestor it
    tries `.codegg` then `codegg`, and within each directory tries
    `codegg.jsonc`, `codegg.json`, `codegg.yaml`, then `codegg.yml`
@@ -1059,3 +1059,5 @@ was required.
 
 Checked 2026-12-19 `ReposConfig` in `crates/codegg-config/src/schema.rs`
 and the whole-value `repos` catalog row for the three optional new-session keys.
+
+Checked 2026-12-22 the fresh-profile global fallback against `global_config_path` and `LAYER_CONFIG_FILE_NAMES` in `crates/codegg-config/src/paths.rs`, and the JSONC preference write plus existing-YAML refusal in `crates/codegg-config/src/config_write.rs`.

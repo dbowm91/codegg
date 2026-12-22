@@ -320,3 +320,17 @@ Checked 2026-12-19 against commits `73edb1fed`, `47338de24` and `eee7b3c10` for
 `architecture/project_catalog.md`, `architecture/storage-catalog.md`,
 `docs/configuration.md`, `architecture/config.md` and the skills named above; and
 re-ran the focused tests, guards and live receipt listed in `4.
+
+## Record correction — 2026-12-22
+
+Workorder 9 Goal 1 review correction: `allocate_fork_title` and its caller
+`SessionStore::fork_as` reserve archived fork titles. `fork_as` reads
+`title FROM session WHERE project_id = ? AND time_deleted IS NULL` and
+`allocate_fork_title` skips every supplied title, so a title held by an archived
+session stays reserved and a soft-deleted session's title is freed (ADR-0103 D5).
+The earlier statement "archived titles may be reused" in §2's additional
+requirements table is wrong; the existing tests
+`fork_titles_increment_and_skip_archived_but_not_deleted_titles` and
+`concurrent_forks_of_one_parent_allocate_distinct_titles` assert the reserved
+behavior. No production code or test changed; the historical row is kept as
+written.

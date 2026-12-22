@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -77,6 +77,7 @@ struct SessionEntry {
 pub struct DebugSessionManager {
     sessions: Arc<Mutex<HashMap<String, Arc<SessionEntry>>>>,
     breakpoints: Mutex<HashMap<BreakpointKey, Vec<DebugBreakpointDto>>>,
+    breakpoint_apply_locks: Mutex<HashMap<BreakpointKey, Weak<Mutex<()>>>>,
     slots: Arc<Semaphore>,
     #[cfg(test)]
     test_adapter: Option<DebugAdapterDef>,
@@ -97,6 +98,7 @@ impl DebugSessionManager {
         Self {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             breakpoints: Mutex::new(HashMap::new()),
+            breakpoint_apply_locks: Mutex::new(HashMap::new()),
             slots: Arc::new(Semaphore::new(capacity)),
             #[cfg(test)]
             test_adapter: None,
@@ -929,6 +931,18 @@ impl DebugSessionManager {
         }
     }
 
+    async fn breakpoint_apply_lock(&self, key: &BreakpointKey) -> Arc<Mutex<()>> {
+        let mut locks = self.breakpoint_apply_locks.lock().await;
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(key).and_then(|lock| lock.upgrade()) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(key.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Applies selected sessions before retaining the merged cache value; failures restore the prior entry.
     async fn set_breakpoints(
         &self,
         project_id: &str,
@@ -1039,21 +1053,34 @@ impl DebugSessionManager {
                 message: None,
             })
             .collect::<Vec<_>>();
-        if !initial.is_empty() {
+        let apply_lock = self.breakpoint_apply_lock(&key).await;
+        let _apply_guard = apply_lock.lock().await;
+        let previous = {
             let mut breakpoints = self.breakpoints.lock().await;
-            if !breakpoints.contains_key(&key) && breakpoints.len() >= MAX_DEBUG_BREAKPOINT_KEYS {
+            if !initial.is_empty()
+                && !breakpoints.contains_key(&key)
+                && breakpoints.len() >= MAX_DEBUG_BREAKPOINT_KEYS
+            {
                 return error_result(DebugError::new(
                     "debug_breakpoint_limit",
                     "breakpoint source count exceeds the limit",
                 ));
             }
-            breakpoints.insert(key.clone(), initial.clone());
-        }
+            let previous = breakpoints.get(&key).cloned();
+            if !initial.is_empty() {
+                breakpoints.insert(key.clone(), initial.clone());
+            }
+            previous
+        };
         let mut result = None;
         for entry in entries {
             let applied = match self.apply_breakpoints(&entry, &key, &initial).await {
                 Ok(applied) => applied,
-                Err(error) => return error_result(error),
+                Err(error) => {
+                    self.restore_breakpoints(&key, &initial, previous.as_deref())
+                        .await;
+                    return error_result(error);
+                }
             };
             result = Some(match result {
                 Some(previous) => merge_breakpoint_results(previous, applied),
@@ -1069,6 +1096,28 @@ impl DebugSessionManager {
         }
         DebugResultDto::Breakpoints {
             breakpoints: result,
+        }
+    }
+
+    async fn restore_breakpoints(
+        &self,
+        key: &BreakpointKey,
+        provisional: &[DebugBreakpointDto],
+        previous: Option<&[DebugBreakpointDto]>,
+    ) {
+        let mut breakpoints = self.breakpoints.lock().await;
+        let expected = if provisional.is_empty() {
+            previous
+        } else {
+            Some(provisional)
+        };
+        if breakpoints.get(key).map(Vec::as_slice) != expected {
+            return;
+        }
+        if let Some(previous) = previous {
+            breakpoints.insert(key.clone(), previous.to_vec());
+        } else {
+            breakpoints.remove(key);
         }
     }
 
@@ -1570,6 +1619,52 @@ mod tests {
         panic!("debug session monitor did not remove exited session");
     }
 
+    fn breakpoint_request(session_id: Option<&str>, lines: Vec<u32>) -> DebugOperationDto {
+        DebugOperationDto::SetBreakpoints {
+            debug_session_id: session_id.map(str::to_owned),
+            source_path: "main.rs".into(),
+            lines,
+        }
+    }
+
+    async fn launch_fake_session(manager: &DebugSessionManager, root: &Path, mode: &str) -> String {
+        let result = manager
+            .handle_operation(
+                "p",
+                "w",
+                root,
+                DebugOperationDto::SessionLaunch {
+                    configuration: configuration_with_mode(mode),
+                },
+                "owner",
+            )
+            .await;
+        let DebugResultDto::Session { session } = result else {
+            panic!("fake adapter launch failed: {result:?}");
+        };
+        session.id
+    }
+
+    async fn stop_fake_session(manager: &DebugSessionManager, root: &Path, id: &str) {
+        let entry = manager
+            .find_session("p", "w", id)
+            .await
+            .expect("fake session is registered");
+        let stopped = manager
+            .handle_operation(
+                "p",
+                "w",
+                root,
+                DebugOperationDto::SessionStop {
+                    debug_session_id: id.into(),
+                },
+                "owner",
+            )
+            .await;
+        assert!(matches!(stopped, DebugResultDto::Session { .. }));
+        assert!(wait_for_exit(&entry, Duration::from_secs(2)).await);
+    }
+
     #[tokio::test]
     async fn handle_operation_enforces_capacity_and_releases_slot_after_stop() {
         let manager = DebugSessionManager::with_capacity(1).with_test_adapter(fake_adapter());
@@ -1818,6 +1913,265 @@ mod tests {
         ));
         assert!(wait_for_exit(&entry, Duration::from_secs(2)).await);
         assert!(manager.sessions.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rejected_breakpoint_set_removes_new_key_and_normal_retry_publishes() {
+        let manager = DebugSessionManager::new().with_test_adapter(fake_adapter());
+        let temp = tempfile::tempdir().expect("workspace");
+        std::fs::write(temp.path().join("main.rs"), "fn main() {}\n").expect("program");
+        let rejecting = launch_fake_session(&manager, temp.path(), "reject-breakpoints").await;
+        let rejected = manager
+            .handle_operation(
+                "p",
+                "w",
+                temp.path(),
+                breakpoint_request(Some(&rejecting), vec![3]),
+                "owner",
+            )
+            .await;
+        assert!(matches!(
+            rejected,
+            DebugResultDto::Error { code, .. } if code == "debug_dap_error"
+        ));
+        assert!(manager.get_breakpoints("p", "w").await.is_empty());
+        assert!(!manager
+            .breakpoints
+            .lock()
+            .await
+            .contains_key(&BreakpointKey {
+                project_id: "p".into(),
+                workspace_id: "w".into(),
+                source_path: "main.rs".into(),
+            }));
+        stop_fake_session(&manager, temp.path(), &rejecting).await;
+
+        let normal = launch_fake_session(&manager, temp.path(), "normal").await;
+        let retry = manager
+            .handle_operation(
+                "p",
+                "w",
+                temp.path(),
+                breakpoint_request(Some(&normal), vec![3]),
+                "owner",
+            )
+            .await;
+        assert!(matches!(
+            retry,
+            DebugResultDto::Breakpoints { breakpoints }
+                if breakpoints.len() == 1 && breakpoints[0].line == 3 && breakpoints[0].verified
+        ));
+        stop_fake_session(&manager, temp.path(), &normal).await;
+    }
+
+    #[tokio::test]
+    async fn rejected_breakpoint_set_with_two_sessions_restores_pre_request_cache() {
+        let manager = DebugSessionManager::new().with_test_adapter(fake_adapter());
+        let temp = tempfile::tempdir().expect("workspace");
+        std::fs::write(temp.path().join("main.rs"), "fn main() {}\n").expect("program");
+        let normal = launch_fake_session(&manager, temp.path(), "normal").await;
+        let rejecting = launch_fake_session(&manager, temp.path(), "reject-breakpoints").await;
+
+        let result = manager
+            .handle_operation(
+                "p",
+                "w",
+                temp.path(),
+                breakpoint_request(None, vec![7]),
+                "owner",
+            )
+            .await;
+        assert!(matches!(
+            result,
+            DebugResultDto::Error { code, .. } if code == "debug_dap_error"
+        ));
+        assert!(manager.get_breakpoints("p", "w").await.is_empty());
+        assert!(!manager
+            .breakpoints
+            .lock()
+            .await
+            .contains_key(&BreakpointKey {
+                project_id: "p".into(),
+                workspace_id: "w".into(),
+                source_path: "main.rs".into(),
+            }));
+
+        stop_fake_session(&manager, temp.path(), &normal).await;
+        stop_fake_session(&manager, temp.path(), &rejecting).await;
+    }
+
+    #[tokio::test]
+    async fn failed_clear_keeps_cache_and_successful_clear_removes_it() {
+        let manager = DebugSessionManager::new().with_test_adapter(fake_adapter());
+        let temp = tempfile::tempdir().expect("workspace");
+        std::fs::write(temp.path().join("main.rs"), "fn main() {}\n").expect("program");
+        let rejecting_clear =
+            launch_fake_session(&manager, temp.path(), "reject-empty-breakpoints").await;
+        let normal = launch_fake_session(&manager, temp.path(), "normal").await;
+        assert!(matches!(
+            manager
+                .handle_operation(
+                    "p",
+                    "w",
+                    temp.path(),
+                    breakpoint_request(None, vec![5]),
+                    "owner",
+                )
+                .await,
+            DebugResultDto::Breakpoints { .. }
+        ));
+        let before = manager.get_breakpoints("p", "w").await;
+        assert_eq!(before.len(), 1);
+
+        let failed_clear = manager
+            .handle_operation(
+                "p",
+                "w",
+                temp.path(),
+                breakpoint_request(Some(&rejecting_clear), Vec::new()),
+                "owner",
+            )
+            .await;
+        assert!(matches!(
+            failed_clear,
+            DebugResultDto::Error { code, .. } if code == "debug_dap_error"
+        ));
+        assert_eq!(manager.get_breakpoints("p", "w").await, before);
+
+        let cleared = manager
+            .handle_operation(
+                "p",
+                "w",
+                temp.path(),
+                breakpoint_request(Some(&normal), Vec::new()),
+                "owner",
+            )
+            .await;
+        assert!(matches!(
+            cleared,
+            DebugResultDto::Breakpoints { breakpoints } if breakpoints.is_empty()
+        ));
+        assert!(manager.get_breakpoints("p", "w").await.is_empty());
+        stop_fake_session(&manager, temp.path(), &normal).await;
+        stop_fake_session(&manager, temp.path(), &rejecting_clear).await;
+    }
+
+    #[tokio::test]
+    async fn failed_set_restores_prior_cache_and_restart_replays_it() {
+        let manager = DebugSessionManager::new().with_test_adapter(fake_adapter());
+        let temp = tempfile::tempdir().expect("workspace");
+        std::fs::write(temp.path().join("main.rs"), "fn main() {}\n").expect("program");
+        assert!(matches!(
+            manager
+                .handle_operation(
+                    "p",
+                    "w",
+                    temp.path(),
+                    breakpoint_request(None, vec![2]),
+                    "owner",
+                )
+                .await,
+            DebugResultDto::Breakpoints { .. }
+        ));
+        let rejecting =
+            launch_fake_session(&manager, temp.path(), "reject-after-first-breakpoints").await;
+        let before = manager.get_breakpoints("p", "w").await;
+        assert_eq!(
+            before.iter().map(|point| point.line).collect::<Vec<_>>(),
+            vec![2]
+        );
+        let failed = manager
+            .handle_operation(
+                "p",
+                "w",
+                temp.path(),
+                breakpoint_request(Some(&rejecting), vec![4]),
+                "owner",
+            )
+            .await;
+        assert!(matches!(
+            failed,
+            DebugResultDto::Error { code, .. } if code == "debug_dap_error"
+        ));
+        assert_eq!(manager.get_breakpoints("p", "w").await, before);
+        stop_fake_session(&manager, temp.path(), &rejecting).await;
+
+        let relaunched = launch_fake_session(&manager, temp.path(), "normal").await;
+        let replayed = manager.get_breakpoints("p", "w").await;
+        assert_eq!(
+            replayed.iter().map(|point| point.line).collect::<Vec<_>>(),
+            vec![2]
+        );
+        assert!(replayed[0].verified);
+        stop_fake_session(&manager, temp.path(), &relaunched).await;
+    }
+
+    #[tokio::test]
+    async fn timed_out_set_does_not_clobber_a_queued_successful_set() {
+        let manager = Arc::new(DebugSessionManager::new().with_test_adapter(fake_adapter()));
+        let temp = tempfile::tempdir().expect("workspace");
+        std::fs::write(temp.path().join("main.rs"), "fn main() {}\n").expect("program");
+        let hanging = launch_fake_session(&manager, temp.path(), "hang-breakpoints").await;
+        let normal = launch_fake_session(&manager, temp.path(), "normal").await;
+        let request_manager = Arc::clone(&manager);
+        let request_root = temp.path().to_path_buf();
+        let request_session = hanging.clone();
+        let pending = tokio::spawn(async move {
+            request_manager
+                .handle_operation(
+                    "p",
+                    "w",
+                    &request_root,
+                    breakpoint_request(Some(&request_session), vec![2]),
+                    "owner",
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if manager
+                    .get_breakpoints("p", "w")
+                    .await
+                    .iter()
+                    .any(|point| point.line == 2 && !point.verified)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first set reached adapter apply");
+        let newer = manager
+            .handle_operation(
+                "p",
+                "w",
+                temp.path(),
+                breakpoint_request(Some(&normal), vec![3]),
+                "owner",
+            )
+            .await;
+        assert!(matches!(
+            newer,
+            DebugResultDto::Breakpoints { breakpoints }
+                if breakpoints.len() == 1 && breakpoints[0].line == 3 && breakpoints[0].verified
+        ));
+        let timed_out = pending.await.expect("first request task completed");
+        assert!(matches!(
+            timed_out,
+            DebugResultDto::Error { code, .. } if code == "debug_dap_timeout"
+        ));
+        let final_cache = manager.get_breakpoints("p", "w").await;
+        assert_eq!(
+            final_cache
+                .iter()
+                .map(|point| point.line)
+                .collect::<Vec<_>>(),
+            vec![3]
+        );
+        assert!(final_cache[0].verified);
+        stop_fake_session(&manager, temp.path(), &normal).await;
+        wait_until_sessions_empty(&manager).await;
     }
 
     #[tokio::test]

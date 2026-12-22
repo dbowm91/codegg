@@ -603,7 +603,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                             event_seq = envelope.event_seq,
                             "processing core event"
                         );
-                        let mut changed = app.apply_core_event(envelope.payload);
+                        let mut changed = app.apply_core_event_envelope(envelope);
                         // Drain the already-queued envelopes before going
                         // back to `select!`. This branch is last under
                         // `biased`, so applying one envelope per iteration let
@@ -618,7 +618,7 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                         while let Some(rx) = app.core_event_rx.as_mut() {
                             match rx.try_recv() {
                                 Ok(envelope) => {
-                                    changed |= app.apply_core_event(envelope.payload);
+                                    changed |= app.apply_core_event_envelope(envelope);
                                     drained += 1;
                                     if drained >= CORE_EVENT_DRAIN_LIMIT {
                                         break;

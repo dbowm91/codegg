@@ -33,7 +33,9 @@
 use std::path::PathBuf;
 
 use crate::app::state::dialog::{PendingWorkspaceFileDelete, WorkspaceFileDeleteKind};
-use crate::app::state::file_tree::{parent_path, InlineEditKind, PeekStep, PeekUp, TreePanelMode};
+use crate::app::state::file_tree::{
+    parent_path, FileMutationHistoryDirection, InlineEditKind, PeekStep, PeekUp, TreePanelMode,
+};
 use crate::app::App;
 use crate::file_tree::TreeNodeKind;
 use crate::task_lifecycle::TuiTaskKind;
@@ -928,9 +930,17 @@ fn request_workspace_file_request(app: &mut App, request: WorkspaceFileRequest) 
         WorkspaceFileRequest::Mutation(operation) => Some(operation.clone()),
         WorkspaceFileRequest::Undo | WorkspaceFileRequest::Redo => None,
     };
-    let (serial, request_id) = app
-        .file_tree_state
-        .begin_pending_mutation(root.clone(), requested_operation);
+    let (serial, request_id) = match &request {
+        WorkspaceFileRequest::Mutation(_) => app
+            .file_tree_state
+            .begin_pending_mutation(root.clone(), requested_operation),
+        WorkspaceFileRequest::Undo => app
+            .file_tree_state
+            .begin_pending_history(root.clone(), FileMutationHistoryDirection::Undo),
+        WorkspaceFileRequest::Redo => app
+            .file_tree_state
+            .begin_pending_history(root.clone(), FileMutationHistoryDirection::Redo),
+    };
     let session_id = context.session_id.clone();
     let core_request = match request {
         WorkspaceFileRequest::Mutation(operation) => codegg::core::new_request(
@@ -1022,9 +1032,9 @@ pub fn apply_workspace_file_mutation(
     result: Option<WorkspaceFileMutationResultDto>,
     error: Option<String>,
 ) {
-    let Some(requested_operation) =
-        app.file_tree_state
-            .finish_pending_mutation(serial, &request_id, &root)
+    let Some((requested_operation, history_direction)) = app
+        .file_tree_state
+        .finish_pending_mutation_with_history(serial, &request_id, &root)
     else {
         return;
     };
@@ -1038,6 +1048,12 @@ pub fn apply_workspace_file_mutation(
     app.file_tree_state
         .set_mutation_availability(result.undo_available, result.redo_available);
     if result.outcome == WorkspaceFileMutationOutcomeDto::Completed {
+        let reconciliation_operation = result.operation.as_ref().or(requested_operation.as_ref());
+        app.file_tree_state.reconcile_paste_source(
+            reconciliation_operation,
+            result.path.as_deref(),
+            history_direction,
+        );
         if let Some(path) = result.path.as_deref() {
             if !path.is_empty() {
                 app.file_tree_state.set_pending_cursor(path);
@@ -3730,6 +3746,7 @@ mod tests {
         );
         app.file_tree_state.visible = true;
         app.file_tree_state.selected = Some("lib.rs".to_string());
+        app.file_tree_state.mark_paste_source("lib.rs");
 
         client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
             outcome: WorkspaceFileMutationOutcomeDto::Completed,
@@ -3762,12 +3779,19 @@ mod tests {
         assert!(app.file_tree_state.undo_available);
         assert!(!app.file_tree_state.redo_available);
         assert_eq!(app.file_tree_state.selected.as_deref(), Some("lib.rs2"));
+        assert_eq!(app.file_tree_state.paste_source.as_deref(), Some("lib.rs2"));
 
-        client.set_answer(ScriptedAnswer::Result(completed_result(
-            Some("lib.rs"),
-            false,
-            true,
-        )));
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::Rename {
+                from: "lib.rs".to_string(),
+                to: "lib.rs2".to_string(),
+            }),
+            path: Some("lib.rs".to_string()),
+            message: None,
+            undo_available: false,
+            redo_available: true,
+        }));
         undo_file_change(&mut app);
         drain_mutation_completion(&mut app, &mut rx).await;
         client.set_listing(FakeListingClient::ready_listing(
@@ -3778,12 +3802,19 @@ mod tests {
         assert!(!app.file_tree_state.undo_available);
         assert!(app.file_tree_state.redo_available);
         assert_eq!(app.file_tree_state.selected.as_deref(), Some("lib.rs"));
+        assert_eq!(app.file_tree_state.paste_source.as_deref(), Some("lib.rs"));
 
-        client.set_answer(ScriptedAnswer::Result(completed_result(
-            Some("lib.rs2"),
-            true,
-            false,
-        )));
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::Rename {
+                from: "lib.rs".to_string(),
+                to: "lib.rs2".to_string(),
+            }),
+            path: Some("lib.rs2".to_string()),
+            message: None,
+            undo_available: true,
+            redo_available: false,
+        }));
         redo_file_change(&mut app);
         drain_mutation_completion(&mut app, &mut rx).await;
         client.set_listing(FakeListingClient::ready_listing(
@@ -3794,6 +3825,35 @@ mod tests {
         assert!(app.file_tree_state.undo_available);
         assert!(!app.file_tree_state.redo_available);
         assert_eq!(app.file_tree_state.selected.as_deref(), Some("lib.rs2"));
+        assert_eq!(app.file_tree_state.paste_source.as_deref(), Some("lib.rs2"));
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::Copy {
+                from: "lib.rs2".to_string(),
+                into_directory: String::new(),
+            }),
+            path: Some("lib.rs2 copy".to_string()),
+            message: None,
+            undo_available: true,
+            redo_available: false,
+        }));
+        app.file_tree_state.selected = None;
+        paste_into_selected(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        client.set_listing(FakeListingClient::ready_listing(
+            "workspace-test",
+            &["lib.rs2", "lib.rs2 copy"],
+        ));
+        drain_completion(&mut app, &mut rx).await;
+        assert_eq!(
+            client.mutations().last(),
+            Some(&WorkspaceFileOperationDto::Copy {
+                from: "lib.rs2".to_string(),
+                into_directory: String::new(),
+            }),
+            "paste after rename uses the remapped source"
+        );
 
         let requests = client.recorded();
         assert!(
@@ -4438,6 +4498,7 @@ mod tests {
         app.file_tree_state.visible = true;
         set_focus(&mut app, true);
         app.file_tree_state.selected = Some("top.rs".to_string());
+        app.file_tree_state.mark_paste_source("top.rs");
 
         // Opening the confirmation sends nothing until the dialog is answered.
         assert!(handle_panel_key(&mut app, key(KeyCode::Delete)));
@@ -4529,6 +4590,10 @@ mod tests {
             }]
         );
         assert!(
+            app.file_tree_state.paste_source.is_none(),
+            "completed trash clears the marked source"
+        );
+        assert!(
             app.file_tree_state.undo_available,
             "the daemon's undo availability is mirrored"
         );
@@ -4594,6 +4659,7 @@ mod tests {
             vec![node("top.rs", 1, TreeNodeKind::File, None)],
         );
         app.file_tree_state.visible = true;
+        app.file_tree_state.mark_paste_source("top.rs");
 
         // An undo completion echoes the journaled MoveToTrash operation.
         client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
@@ -4614,6 +4680,11 @@ mod tests {
             "undo itself stays silent even when the journaled operation was a trash move"
         );
         assert!(app.file_tree_state.redo_available);
+        assert_eq!(
+            app.file_tree_state.paste_source.as_deref(),
+            Some("top.rs"),
+            "undo leaves the restored source available"
+        );
         client.set_listing(FakeListingClient::ready_listing(
             "workspace-test",
             &["top.rs"],
@@ -4647,6 +4718,85 @@ mod tests {
             client.list_prefixes().len(),
             1,
             "a refusal leaves the listing in place"
+        );
+        assert_eq!(
+            app.file_tree_state.paste_source.as_deref(),
+            Some("top.rs"),
+            "a refused redo keeps the marker"
+        );
+
+        client.set_answer(ScriptedAnswer::Result(WorkspaceFileMutationResultDto {
+            outcome: WorkspaceFileMutationOutcomeDto::Completed,
+            operation: Some(WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "top.rs".to_string(),
+            }),
+            path: Some("top.rs".to_string()),
+            message: None,
+            undo_available: true,
+            redo_available: false,
+        }));
+        redo_file_change(&mut app);
+        drain_mutation_completion(&mut app, &mut rx).await;
+        assert!(
+            app.file_tree_state.paste_source.is_none(),
+            "redo removes it again"
+        );
+    }
+
+    #[test]
+    fn superseded_delete_completion_cannot_reconcile_the_current_paste_source() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let mut app = app_with_root(root.path());
+        apply_listing_to_tree(
+            &mut app,
+            root.path(),
+            vec![node("src", 1, TreeNodeKind::Directory, None)],
+        );
+        app.file_tree_state.mark_paste_source("src/file.rs");
+
+        let (stale_serial, stale_request_id) = app.file_tree_state.begin_pending_mutation(
+            root.path().to_path_buf(),
+            Some(WorkspaceFileOperationDto::MoveToTrash {
+                relative_path: "src".to_string(),
+            }),
+        );
+        let (newer_serial, newer_request_id) = app.file_tree_state.begin_pending_mutation(
+            root.path().to_path_buf(),
+            Some(WorkspaceFileOperationDto::Copy {
+                from: "src/file.rs".to_string(),
+                into_directory: String::new(),
+            }),
+        );
+        assert!(newer_serial > stale_serial);
+
+        apply_workspace_file_mutation(
+            &mut app,
+            stale_request_id,
+            stale_serial,
+            root.path().to_path_buf(),
+            Some(WorkspaceFileMutationResultDto {
+                outcome: WorkspaceFileMutationOutcomeDto::Completed,
+                operation: Some(WorkspaceFileOperationDto::MoveToTrash {
+                    relative_path: "src".to_string(),
+                }),
+                path: Some("src".to_string()),
+                message: None,
+                undo_available: true,
+                redo_available: false,
+            }),
+            None,
+        );
+        assert_eq!(
+            app.file_tree_state.paste_source.as_deref(),
+            Some("src/file.rs")
+        );
+        assert_eq!(
+            app.file_tree_state
+                .pending_mutation
+                .as_ref()
+                .map(|pending| pending.request_id.as_str()),
+            Some(newer_request_id.as_str()),
+            "the newer request remains fenced after the stale completion"
         );
     }
 

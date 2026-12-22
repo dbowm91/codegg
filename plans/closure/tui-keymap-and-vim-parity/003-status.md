@@ -260,3 +260,15 @@ roadmap and registry, and the live receipt package at
 `logs/focused-tests.txt`, `logs/full-lib-tests.txt`, `logs/static-guards.txt`,
 `logs/verify-quick-preclosure.txt`, `logs/verify-quick.txt`). Re-ran focused tests,
 19 static guards and `scripts/verify.sh quick` as recorded in §4. No push.
+
+## Record correction — 2026-12-22
+
+Workorder 9 Goal 1 review correction: the K003 receipt holds nine stock Helix
+text captures, not eight. The receipt `stock/` directory contains
+`helix-ctrl-b.txt`, `helix-ctrl-f.txt`, `helix-increment-selection-a.txt`,
+`helix-increment-selection-x.txt`, `helix-increment-single.txt`,
+`helix-insert-home-end.txt`, `helix-insert-pagedown.txt`,
+`helix-normal-end.txt`, and `helix-normal-home.txt` (plus `versions.txt` and
+`vim-probes.txt`). The 28 text/PNG captures and 48-row stock Vim probe are
+unchanged. The earlier count of eight in §1 and §4 is off by one; the historical
+text is kept as written.

@@ -241,10 +241,9 @@ pub async fn diff_text(root: &Path, mode: DiffMode) -> Result<GitReadFact<String
 /// Derive bounded changed line ranges for tracked files against `HEAD`.
 ///
 /// One unified diff spawn is parsed section by section. Added lines are
-/// recorded at their new-file line numbers; a deletion-only hunk records the
-/// single clamped `new_start` line so a pure deletion still highlights where
-/// it happened. Deleted and binary files carry no ranges. Ranges are merged
-/// when adjacent or overlapping and capped per file and across the response.
+/// recorded at their new-file line numbers; deletion-only hunks add no
+/// range, non-deleted files stay in the summary, and deleted or binary files
+/// carry none. Ranges merge when adjacent and are capped per file and overall.
 /// Repository-root discovery stays outside this helper: the trusted runner
 /// pins the worktree to the supplied root, so callers pass the repository root
 /// itself (resolved from the daemon's durable workspace binding).
@@ -277,20 +276,12 @@ fn parse_changed_lines(
         deleted: bool,
         ranges: Vec<LineRange>,
         hunk_new_line: u32,
-        hunk_new_start: u32,
         hunk_added: bool,
         hunk_removed: bool,
         in_hunk: bool,
     }
     impl Section {
         fn finish_hunk(&mut self) {
-            if self.in_hunk && self.hunk_removed && !self.hunk_added {
-                let line = self.hunk_new_start.max(1);
-                self.ranges.push(LineRange {
-                    start: line,
-                    end: line,
-                });
-            }
             self.in_hunk = false;
             self.hunk_added = false;
             self.hunk_removed = false;
@@ -381,7 +372,6 @@ fn parse_changed_lines(
         if line.starts_with("@@ ") {
             section.finish_hunk();
             if let Some((_os, _oc, ns, _nc)) = parse_hunk_header(line) {
-                section.hunk_new_start = ns;
                 section.hunk_new_line = ns;
             }
             section.in_hunk = true;
@@ -941,7 +931,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_line_parser_clamps_deletion_only_hunks() {
+    fn changed_line_parser_keeps_deletion_only_files_without_ranges() {
         let diff = concat!(
             "diff --git a/a.txt b/a.txt\n",
             "--- a/a.txt\n",
@@ -955,12 +945,28 @@ mod tests {
             "-last\n",
         );
         let summary = parse_changed_lines(diff, 10, 256, 4096);
+        assert_eq!(summary.total_files, 1);
         let file = &summary.files[0];
-        assert_eq!(
-            file.ranges,
-            ranges_of(&[(1, 1), (3, 3), (7, 7)]),
-            "a deletion-only hunk anchors at its clamped new start"
+        assert_eq!(file.path, "a.txt");
+        assert!(file.ranges.is_empty());
+        assert_eq!(file.total_ranges, 0);
+        assert!(!file.truncated);
+    }
+
+    #[test]
+    fn deleting_the_last_line_does_not_mark_the_preceding_line() {
+        let diff = concat!(
+            "diff --git a/last.txt b/last.txt\n",
+            "--- a/last.txt\n",
+            "+++ b/last.txt\n",
+            "@@ -2,1 +1,0 @@\n",
+            "-last line\n",
         );
+        let summary = parse_changed_lines(diff, 10, 256, 4096);
+        assert_eq!(summary.total_files, 1);
+        assert_eq!(summary.files[0].path, "last.txt");
+        assert!(summary.files[0].ranges.is_empty());
+        assert_eq!(summary.files[0].total_ranges, 0);
     }
 
     #[test]
@@ -1116,11 +1122,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("{path} is listed"))
         };
         assert_eq!(find("a.txt").ranges, ranges_of(&[(2, 2)]));
-        assert_eq!(
-            find("del.txt").ranges,
-            ranges_of(&[(1, 1)]),
-            "a deletion-only hunk anchors at its clamped new-file start"
+        assert!(
+            find("del.txt").ranges.is_empty(),
+            "deleting the final line does not attribute a change to the preceding line"
         );
+        assert_eq!(find("del.txt").total_ranges, 0);
+        assert!(!find("del.txt").truncated);
         assert_eq!(
             find("renamed.txt").ranges,
             ranges_of(&[(5, 5)]),

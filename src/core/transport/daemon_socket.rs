@@ -893,15 +893,12 @@ async fn handle_client(
                                     include_global: false,
                                 }
                             };
-                            // Append to the connection's filter set. The wire
-                            // format currently only advertises one filter per
-                            // Subscribe frame, but the connection state holds
-                            // a `Vec` so future wire extensions (e.g. a
-                            // session_id list) can add to it without changing
-                            // the forwarder logic.
+                            // Keep one filter per session on this connection.
+                            // Repeat subscriptions replace it; global-only
+                            // filters are deduplicated exactly.
                             {
                                 let mut guard = filters.write().await;
-                                guard.push(new_filter.clone());
+                                replace_subscription_filter(&mut guard, new_filter.clone());
                             }
                             if let Some(ref sid) = new_filter.session_id {
                                 daemon.clients.attach_session(&client_id, sid);
@@ -1371,6 +1368,22 @@ async fn report_event_stream_gap(
             "event_stream_gap",
         ) => result,
     };
+}
+
+fn replace_subscription_filter(filters: &mut Vec<EventFilter>, new_filter: EventFilter) {
+    if let Some(session_id) = new_filter.session_id.as_deref() {
+        filters.retain(|filter| filter.session_id.as_deref() != Some(session_id));
+        filters.push(new_filter);
+        return;
+    }
+
+    if !filters.iter().any(|filter| {
+        filter.session_id.is_none()
+            && filter.client_id == new_filter.client_id
+            && filter.include_global == new_filter.include_global
+    }) {
+        filters.push(new_filter);
+    }
 }
 
 #[allow(dead_code)]
@@ -2459,6 +2472,225 @@ mod tests {
         let global_events = log.replay_from(0, &global_filter).await;
         assert_eq!(global_events.len(), 1);
         assert!(global_events[0].session_id.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn repeated_session_subscribe_replaces_filter_and_replays_after_cursor() {
+        let log = crate::core::event_log::EventLog::new(8);
+        for title in ["first", "second"] {
+            log.publish(
+                Some("session-a".into()),
+                None,
+                CoreEvent::SessionUpdated {
+                    session_id: "session-a".into(),
+                    title: Some(title.into()),
+                    summary: None,
+                },
+            )
+            .await;
+        }
+
+        let session_filter = EventFilter {
+            session_id: Some("session-a".into()),
+            client_id: None,
+            include_global: true,
+        };
+        let mut filters = vec![EventFilter::default()];
+        replace_subscription_filter(&mut filters, session_filter.clone());
+        replace_subscription_filter(&mut filters, session_filter.clone());
+        replace_subscription_filter(&mut filters, EventFilter::default());
+
+        assert_eq!(
+            filters
+                .iter()
+                .filter(|filter| filter.session_id.as_deref() == Some("session-a"))
+                .count(),
+            1,
+            "a repeated session Subscribe must leave one matching filter"
+        );
+        assert_eq!(
+            filters
+                .iter()
+                .filter(|filter| filter.session_id.is_none())
+                .count(),
+            1,
+            "repeated global Subscribe keeps the existing global-only filter"
+        );
+
+        let first_replay = log.replay_from(0, &session_filter).await;
+        assert_eq!(
+            first_replay.len(),
+            2,
+            "None retains replay-from-zero behavior"
+        );
+        let cursor = first_replay[0].event_seq;
+        let resumed = log.replay_from(cursor, &session_filter).await;
+        assert_eq!(resumed.len(), 1);
+        assert!(
+            resumed.iter().all(|event| event.event_seq > cursor),
+            "repeat Subscribe must replay strictly after the applied cursor"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repeated_session_subscribe_frames_resume_after_cursor() {
+        use crate::core::daemon::CoreDaemon;
+        use crate::protocol::frames::{ClientCapabilities, ClientHello, ClientKind};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        async fn write_client_frame(
+            reader: &mut BufReader<tokio::net::UnixStream>,
+            frame: &CoreFrame,
+        ) {
+            let json = serde_json::to_string(frame).expect("serialize client frame");
+            let stream = reader.get_mut();
+            stream
+                .write_all(json.as_bytes())
+                .await
+                .expect("write client frame");
+            stream
+                .write_all(b"\n")
+                .await
+                .expect("write frame delimiter");
+            stream.flush().await.expect("flush client frame");
+        }
+
+        async fn read_client_frame(reader: &mut BufReader<tokio::net::UnixStream>) -> CoreFrame {
+            let mut line = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                reader.read_line(&mut line),
+            )
+            .await
+            .expect("daemon frame should arrive")
+            .expect("read daemon frame");
+            serde_json::from_str(line.trim()).expect("decode daemon frame")
+        }
+
+        let daemon = Arc::new(CoreDaemon::new(None, None, None));
+        let first_seq = daemon
+            .event_log
+            .publish(
+                Some("session-a".into()),
+                None,
+                CoreEvent::SessionUpdated {
+                    session_id: "session-a".into(),
+                    title: Some("first".into()),
+                    summary: None,
+                },
+            )
+            .await;
+        let second_seq = daemon
+            .event_log
+            .publish(
+                Some("session-a".into()),
+                None,
+                CoreEvent::SessionUpdated {
+                    session_id: "session-a".into(),
+                    title: Some("second".into()),
+                    summary: None,
+                },
+            )
+            .await;
+
+        let (server_stream, client_stream) = tokio::net::UnixStream::pair().expect("socket pair");
+        let shutdown = CancellationToken::new();
+        let connection = tokio::spawn(handle_client(
+            daemon.clone(),
+            Box::new(server_stream) as BoxCoreSocketIo,
+            shutdown.clone(),
+            ProjectionLifecycleSeam::default(),
+            None,
+        ));
+        let mut reader = BufReader::new(client_stream);
+        write_client_frame(
+            &mut reader,
+            &CoreFrame::ClientHello(ClientHello {
+                client_name: "r001-test".into(),
+                client_kind: ClientKind::Tui,
+                protocol_version: crate::protocol::core::PROTOCOL_VERSION,
+                capabilities: ClientCapabilities {
+                    visual_notifications: false,
+                    desktop_notifications: false,
+                    audio: false,
+                    tts: false,
+                    multi_session_view: false,
+                    plugin_ui_dialog: false,
+                    plugin_ui_toast: false,
+                    plugin_ui_panel: false,
+                    plugin_ui_status_item: false,
+                    plugin_ui_table: false,
+                    plugin_ui_markdown: false,
+                    plugin_ui_code: false,
+                    plugin_ui_progress: false,
+                    workspace_registration: false,
+                    project_catalog: false,
+                    session_projection: false,
+                },
+            }),
+        )
+        .await;
+        let client_id = match read_client_frame(&mut reader).await {
+            CoreFrame::ServerHello(hello) => hello.client_id,
+            other => panic!("expected ServerHello, got {other:?}"),
+        };
+
+        write_client_frame(
+            &mut reader,
+            &CoreFrame::Subscribe {
+                client_id: client_id.clone(),
+                session_id: Some("session-a".into()),
+                from_event_seq: None,
+            },
+        )
+        .await;
+        for expected_seq in [first_seq, second_seq] {
+            match read_client_frame(&mut reader).await {
+                CoreFrame::Event(event) => assert_eq!(event.event_seq, expected_seq),
+                other => panic!("expected replay event {expected_seq}, got {other:?}"),
+            }
+        }
+
+        write_client_frame(
+            &mut reader,
+            &CoreFrame::Subscribe {
+                client_id,
+                session_id: Some("session-a".into()),
+                from_event_seq: Some(second_seq),
+            },
+        )
+        .await;
+        // Frames run in order, so Pong proves the second Subscribe finished.
+        write_client_frame(&mut reader, &CoreFrame::Ping).await;
+        assert!(
+            matches!(read_client_frame(&mut reader).await, CoreFrame::Pong),
+            "a resumed subscription must not replay events at or before its cursor"
+        );
+
+        let third_seq = daemon
+            .event_log
+            .publish(
+                Some("session-a".into()),
+                None,
+                CoreEvent::SessionUpdated {
+                    session_id: "session-a".into(),
+                    title: Some("third".into()),
+                    summary: None,
+                },
+            )
+            .await;
+        match read_client_frame(&mut reader).await {
+            CoreFrame::Event(event) => assert_eq!(event.event_seq, third_seq),
+            other => panic!("expected the next live event, got {other:?}"),
+        }
+
+        drop(reader);
+        shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(2), connection)
+            .await
+            .expect("socket connection should stop")
+            .expect("socket task should join")
+            .expect("socket handler should succeed");
     }
 
     #[tokio::test(flavor = "current_thread")]

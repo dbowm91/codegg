@@ -69,16 +69,21 @@ array is accepted; no client MCP server is launched.
 
 | Method | Behavior |
 |--------|----------|
-| `session/new` | Requires absolute, existing `cwd`; registers workspace and project, then creates a native session and subscribes to its projection. Returns the default mode and may emit available commands from the daemon catalog. |
-| `session/load` | Loads a native session, subscribes, replays its snapshot, and emits available commands when the catalog is available. |
-| `session/resume` | Loads and subscribes without snapshot replay; emits available commands when available. |
+| `session/new` | Requires absolute, existing `cwd`; registers workspace and project, then creates a native session and projection subscription bound to this connection. New bindings are refused at the per-connection session limit. Returns the default mode and may emit available commands from the daemon catalog. |
+| `session/load` | Loads a native session and binds it to this connection, replays its snapshot, and emits available commands when the catalog is available. A new binding is refused at the per-connection limit. |
+| `session/resume` | Loads and binds without snapshot replay; emits available commands when available. A new binding is refused at the per-connection limit. |
 | `session/list` | Returns only sessions opened or loaded on this connection, ordered by creation and bounded by the per-connection limit. Each entry includes known `cwd` and `title`. |
 | `session/set_mode` | Accepts only the advertised `default` mode for a session bound to this connection; emits `current_mode_update`. Other modes or unbound sessions are rejected. |
-| `session/prompt` | Submits a turn. Supports `text` and display-only `resource_link` prompt blocks; all other block types are named in a `-32602` error. Only one active prompt is supported per connection. |
-| `session/cancel` | Denies pending permission requests, then requests native turn cancellation; a notification receives no response frame. |
-| `session/close` | Denies pending permission requests, requests cancellation, removes the projection subscription, and suppresses later updates. It does not delete the native session. |
+| `session/prompt` | Requires a session bound to this connection; an unbound id is rejected with `-32602` before daemon attachment or turn submission. Supports `text` and display-only `resource_link` prompt blocks; all other block types are named in a `-32602` error. Only one active prompt is supported per connection. |
+| `session/cancel` | Requires a session bound to this connection, denies its pending permission requests, then requests native turn cancellation; a notification receives no response frame. |
+| `session/close` | Requires a session bound to this connection, denies pending permission requests, requests cancellation, unsubscribes its current projection, and suppresses later updates. It does not delete the native session. |
 | `shutdown`, `exit` | Shutdown returns null then exits; exit has no response. |
 | `$/cancel_request` | Idempotently denies the matching pending permission and requests cancellation for that prompt. |
+
+Session bindings are connection-local. `session/load` and `session/resume` may bind an
+existing native session below the per-connection cap; rebinding an id is allowed
+and unsubscribes its previous projection only after the replacement subscription
+succeeds. Other per-session control methods require a binding in this connection.
 
 Unknown notifications produce no response frame. Unknown requests return
 `-32601` with their request id.
@@ -315,3 +320,7 @@ point, and harness seam. Rechecked the `run`, `permission_request_frame`,
 `acp_session_list`, `handle_event`, and terminal mapping behavior against
 the implementation. Current validation and outstanding environment blockers
 are recorded in the ACP v1 parity corrective closure records.
+
+**2026-12-22** — rechecked the session dispatch arms and `MAX_ACP_SESSIONS` in
+`src/acp.rs`, plus the `cli_protocols` ACP fixture and harness gate; updated the
+connection-binding, cap, and projection-unsubscribe contract above.

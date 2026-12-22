@@ -101,9 +101,7 @@ fn rendered_app(snapshot: &SessionProjectionSnapshot) -> (tempfile::TempDir, App
 
 /// The canonical state the TUI reconstructs from the snapshot it holds.
 ///
-/// Every value is read from the TUI's own state: the summary and the work
-/// selector from the projection client, the background sections from the
-/// sidebar the TUI rendered.
+/// Every value is read from the TUI's own state or its held snapshot.
 fn tui_canonical_state(app: &App) -> CanonicalState {
     let summary = app
         .projection_client
@@ -143,8 +141,7 @@ fn tui_canonical_state(app: &App) -> CanonicalState {
             .filter(|row| row.kind == SessionWorkKind::Child && row.child_instance_id.is_none())
             .map(named)
             .collect(),
-        agent_runs: app
-            .sidebar
+        agent_runs: held
             .agent_runs
             .iter()
             .map(|run| IdentifiedState {
@@ -170,8 +167,7 @@ fn tui_canonical_state(app: &App) -> CanonicalState {
                 state: job.state.clone(),
             })
             .collect(),
-        run_groups: app
-            .sidebar
+        run_groups: held
             .run_groups
             .iter()
             .map(|group| IdentifiedState {

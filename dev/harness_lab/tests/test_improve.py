@@ -2255,9 +2255,10 @@ class CompileCorrectionMechanicsTests(unittest.TestCase):
         self.assertEqual(verbs, ["fmt", "build", "test"])
         self.assertEqual(CANDIDATE_GATE_SEQUENCE[1][:2], ("cargo", "build"))
         self.assertEqual(CANDIDATE_GATE_SEQUENCE[2],
-                         ("cargo", "test", "-p", "codegg", "--test", "ide_protocols",
-                          "--", "acp_stdio", "--test-threads=1"))
-        self.assertTrue((REPO_ROOT / "tests" / "ide_protocols" / "acp_stdio.inc").is_file())
+                         ("cargo", "test", "-p", "codegg-cli", "--test", "cli_protocols",
+                          "--", "acp"))
+        self.assertTrue((REPO_ROOT / "crates" / "codegg-cli" / "tests" /
+                         "cli_protocols" / "acp_stdio.inc").is_file())
 
     def _worktree(self, root: Path) -> Path:
         worktree = root / "candidate"

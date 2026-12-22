@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +30,9 @@ use tokio::time::Instant;
 const ACP_PROTOCOL_VERSION: u64 = 1;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
 const MAX_ACP_SESSIONS: usize = 256;
+const ACP_SESSION_ID_REQUIRED: (i64, &str) = (-32602, "sessionId is required");
+const ACP_SESSION_NOT_BOUND: (i64, &str) = (-32602, "session is not bound to this ACP connection");
+const ACP_SESSION_LIMIT_REACHED: (i64, &str) = (-32602, "ACP connection session limit reached");
 const PERMISSION_RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 const PERMISSION_FALLBACK_CHOICE: &str = "deny";
 
@@ -148,8 +152,6 @@ struct SessionBinding {
     cursor: Option<crate::protocol::projection::replay::ProjectionCursor>,
     root: Option<PathBuf>,
     title: Option<String>,
-    project_id: Option<String>,
-    workspace_id: Option<String>,
     opened_order: usize,
 }
 
@@ -243,7 +245,7 @@ pub async fn run(
                         }
                         if sessions.len() >= MAX_ACP_SESSIONS {
                             if let Some(id) = request.id.clone() {
-                                write_error(&stdout, id, -32602, "ACP connection session limit reached").await?;
+                                write_error(&stdout, id, ACP_SESSION_LIMIT_REACHED.0, ACP_SESSION_LIMIT_REACHED.1).await?;
                             }
                             continue;
                         }
@@ -305,8 +307,7 @@ pub async fn run(
                                 next_session_order = next_session_order.saturating_add(1);
                                 sessions.insert(id.clone(), SessionBinding {
                                     subscription_id: subscription.1, cursor: subscription.0, root: Some(cwd),
-                                    title: session_title, project_id: Some(project_id.clone()),
-                                    workspace_id: Some(workspace_id.clone()), opened_order,
+                                    title: session_title, opened_order,
                                 });
                                 let mut result = json!({"sessionId": id.clone(), "modes": acp_mode_state()});
                                 if let (Some(requested), Some(snapshot)) = (policy, policy_snapshot.as_ref()) {
@@ -329,11 +330,25 @@ pub async fn run(
                         }
                     }
                     "session/load" | "session/resume" if initialized => {
+                        let sid = match session_id(&request.params) {
+                            Ok(sid) => sid,
+                            Err((code, message)) => {
+                                if let Some(id) = request.id.clone() {
+                                    write_error(&stdout, id, code, message).await?;
+                                }
+                                continue;
+                            }
+                        };
+                        if let Some((code, message)) = session_limit_error(&sid, &sessions) {
+                            if let Some(id) = request.id.clone() {
+                                write_error(&stdout, id, code, message).await?;
+                            }
+                            continue;
+                        }
                         let client = match ensure_client(&mut client, &mut events, policy, &mut policy_applied, &mut policy_lease, &mut policy_snapshot).await {
                             Ok(client) => client,
                             Err(error) => { write_error(&stdout, request.id.unwrap_or(Value::Null), -32001, &error.to_string()).await?; continue; }
                         };
-                        let sid = session_id(&request.params)?;
                         let response = client.request(new_request(uuid::Uuid::new_v4().to_string(), CoreRequest::SessionLoad { session_id: sid.clone() })).await?;
                         match response {
                             CoreResponse::Session { session } => {
@@ -347,10 +362,23 @@ pub async fn run(
                                     .or_else(|| session.workspace_id.clone());
                                 let opened_order = next_session_order;
                                 next_session_order = next_session_order.saturating_add(1);
-                                sessions.insert(sid.clone(), SessionBinding {
+                                let binding = SessionBinding {
                                     subscription_id: subscription.1, cursor: subscription.0, root, title,
-                                    project_id: project_id.clone(), workspace_id: workspace_id.clone(), opened_order,
-                                });
+                                    opened_order,
+                                };
+                                update_session_binding(
+                                    &mut sessions,
+                                    &sid,
+                                    Ok(Some(binding)),
+                                    |unsubscribe| async {
+                                        if let Err(error) = client.request(new_request(
+                                            uuid::Uuid::new_v4().to_string(),
+                                            unsubscribe,
+                                        )).await {
+                                            tracing::debug!(%error, "projection unsubscribe failed during session rebind");
+                                        }
+                                    },
+                                ).await?;
                                 if request.method == "session/load" {
                                     replay_snapshot(&stdout, request.id.clone().unwrap_or(Value::Null), &sid, subscription.2).await?;
                                 } else {
@@ -378,8 +406,8 @@ pub async fn run(
                             if let Some(id) = request.id { write_error(&stdout, id, -32602, "modeId is required").await?; }
                             continue;
                         };
-                        if !sessions.contains_key(sid) {
-                            if let Some(id) = request.id { write_error(&stdout, id, -32602, "session is not bound to this ACP connection").await?; }
+                        if let Some((code, message)) = session_binding_error(sid, &sessions) {
+                            if let Some(id) = request.id { write_error(&stdout, id, code, message).await?; }
                             continue;
                         }
                         if mode_id != "default" {
@@ -392,12 +420,26 @@ pub async fn run(
                         }
                     }
                     "session/prompt" if initialized => {
+                        let sid = match session_id(&request.params) {
+                            Ok(sid) => sid,
+                            Err((code, message)) => {
+                                if let Some(id) = request.id.clone() {
+                                    write_error(&stdout, id, code, message).await?;
+                                }
+                                continue;
+                            }
+                        };
+                        if let Some((code, message)) = session_binding_error(&sid, &sessions) {
+                            if let Some(id) = request.id.clone() {
+                                write_error(&stdout, id, code, message).await?;
+                            }
+                            continue;
+                        }
                         let client = match ensure_client(&mut client, &mut events, policy, &mut policy_applied, &mut policy_lease, &mut policy_snapshot).await {
                             Ok(client) => client,
                             Err(error) => { write_error(&stdout, request.id.unwrap_or(Value::Null), -32001, &error.to_string()).await?; continue; }
                         };
                         if active.is_some() { write_error(&stdout, request.id.unwrap_or(Value::Null), -32000, "only one active ACP prompt is supported per connection").await?; continue; }
-                        let sid = session_id(&request.params)?;
                         let text = match prompt_text(&request.params) {
                             Ok(text) => text,
                             Err(error) => {
@@ -487,7 +529,17 @@ pub async fn run(
                         }
                     }
                     "session/cancel" => {
-                        let sid = session_id(&request.params)?;
+                        let sid = match session_id(&request.params) {
+                            Ok(sid) => sid,
+                            Err((code, message)) => {
+                                if let Some(id) = request.id.clone() { write_error(&stdout, id, code, message).await?; }
+                                continue;
+                            }
+                        };
+                        if let Some((code, message)) = session_binding_error(&sid, &sessions) {
+                            if let Some(id) = request.id.clone() { write_error(&stdout, id, code, message).await?; }
+                            continue;
+                        }
                         deny_pending_permissions(client.as_ref(), &mut pending_permissions, Some(&sid), None).await;
                         if let Some(prompt) = active.as_mut().filter(|p| p.session_id == sid) {
                             prompt.cancel(false);
@@ -498,27 +550,37 @@ pub async fn run(
                         }
                     }
                     "session/close" => {
-                        let sid = session_id(&request.params)?;
+                        let sid = match session_id(&request.params) {
+                            Ok(sid) => sid,
+                            Err((code, message)) => {
+                                if let Some(id) = request.id.clone() { write_error(&stdout, id, code, message).await?; }
+                                continue;
+                            }
+                        };
+                        if let Some((code, message)) = session_binding_error(&sid, &sessions) {
+                            if let Some(id) = request.id.clone() { write_error(&stdout, id, code, message).await?; }
+                            continue;
+                        }
                         deny_pending_permissions(client.as_ref(), &mut pending_permissions, Some(&sid), None).await;
                         if let Some(prompt) = active.as_mut().filter(|p| p.session_id == sid) {
                             prompt.cancel(true);
                             cancel_if_ready(client.as_ref(), prompt).await;
                         }
-                        if let Some(binding) = sessions.remove(&sid) {
-                            if let (Some(client), Some(sub)) =
-                                (client.as_ref(), binding.subscription_id)
-                            {
-                                let request = new_request(
-                                    uuid::Uuid::new_v4().to_string(),
-                                    CoreRequest::ProjectionUnsubscribe {
-                                        subscription_id: sub,
-                                    },
-                                );
-                                if let Err(error) = client.request(request).await {
-                                    tracing::debug!(%error, "projection unsubscribe failed during session close");
+                        update_session_binding(
+                            &mut sessions,
+                            &sid,
+                            Ok(None),
+                            |unsubscribe| async {
+                                if let Some(client) = client.as_ref() {
+                                    if let Err(error) = client.request(new_request(
+                                        uuid::Uuid::new_v4().to_string(),
+                                        unsubscribe,
+                                    )).await {
+                                        tracing::debug!(%error, "projection unsubscribe failed during session close");
+                                    }
                                 }
-                            }
-                        }
+                            },
+                        ).await?;
                         if let Some(id) = request.id {
                             write_result(&stdout, id, json!({})).await?;
                         }
@@ -1250,12 +1312,50 @@ fn absolute_cwd(params: &Value) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
-fn session_id(params: &Value) -> Result<String, crate::error::AppError> {
+fn session_id(params: &Value) -> Result<String, (i64, &'static str)> {
     params
         .get("sessionId")
         .and_then(Value::as_str)
+        .filter(|session_id| !session_id.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| crate::error::AppError::Other(anyhow::anyhow!("sessionId is required")))
+        .ok_or(ACP_SESSION_ID_REQUIRED)
+}
+
+fn session_binding_error(
+    session_id: &str,
+    sessions: &HashMap<String, SessionBinding>,
+) -> Option<(i64, &'static str)> {
+    (!sessions.contains_key(session_id)).then_some(ACP_SESSION_NOT_BOUND)
+}
+
+fn session_limit_error(
+    session_id: &str,
+    sessions: &HashMap<String, SessionBinding>,
+) -> Option<(i64, &'static str)> {
+    (!sessions.contains_key(session_id) && sessions.len() >= MAX_ACP_SESSIONS)
+        .then_some(ACP_SESSION_LIMIT_REACHED)
+}
+
+async fn update_session_binding<F, Fut>(
+    sessions: &mut HashMap<String, SessionBinding>,
+    session_id: &str,
+    replacement: Result<Option<SessionBinding>, crate::error::AppError>,
+    mut unsubscribe: F,
+) -> Result<(), crate::error::AppError>
+where
+    F: FnMut(CoreRequest) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let replacement = replacement?;
+    if let Some(previous) = sessions.remove(session_id) {
+        if let Some(subscription_id) = previous.subscription_id {
+            unsubscribe(CoreRequest::ProjectionUnsubscribe { subscription_id }).await;
+        }
+    }
+    if let Some(binding) = replacement {
+        sessions.insert(session_id.to_owned(), binding);
+    }
+    Ok(())
 }
 
 fn prompt_text(params: &Value) -> Result<String, crate::error::AppError> {
@@ -2519,6 +2619,148 @@ async fn write_frame(
 mod tests {
     use super::*;
 
+    fn test_session_binding(
+        subscription_id: Option<crate::protocol::projection::replay::ProjectionSubscriptionId>,
+        opened_order: usize,
+    ) -> SessionBinding {
+        SessionBinding {
+            subscription_id,
+            cursor: None,
+            root: None,
+            title: None,
+            opened_order,
+        }
+    }
+
+    #[test]
+    fn prompt_rejects_a_session_bound_only_on_another_connection() {
+        let other_connection =
+            HashMap::from([("session-other".to_owned(), test_session_binding(None, 0))]);
+        let connection = HashMap::new();
+
+        assert!(other_connection.contains_key("session-other"));
+        assert_eq!(
+            session_binding_error("session-other", &connection),
+            Some(ACP_SESSION_NOT_BOUND)
+        );
+        assert!(connection.is_empty());
+        assert_eq!(
+            session_id(&json!({"sessionId":""})),
+            Err(ACP_SESSION_ID_REQUIRED)
+        );
+    }
+
+    #[test]
+    fn load_and_resume_cap_refuses_new_ids_but_allows_rebinding() {
+        let sessions: HashMap<_, _> = (0..MAX_ACP_SESSIONS)
+            .map(|index| {
+                let session_id = format!("session-{index}");
+                (session_id, test_session_binding(None, index))
+            })
+            .collect();
+
+        assert_eq!(
+            session_limit_error("new-session", &sessions),
+            Some(ACP_SESSION_LIMIT_REACHED)
+        );
+        assert_eq!(session_limit_error("session-0", &sessions), None);
+        assert_eq!(sessions.len(), MAX_ACP_SESSIONS);
+    }
+
+    #[tokio::test]
+    async fn rebind_and_close_unsubscribe_the_previous_and_current_subscriptions() {
+        let old_subscription =
+            crate::protocol::projection::replay::ProjectionSubscriptionId::new("old-subscription");
+        let new_subscription =
+            crate::protocol::projection::replay::ProjectionSubscriptionId::new("new-subscription");
+        let mut sessions = HashMap::from([(
+            "session-1".to_owned(),
+            test_session_binding(Some(old_subscription.clone()), 0),
+        )]);
+        let unsubscribed = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let observed = Arc::clone(&unsubscribed);
+
+        update_session_binding(
+            &mut sessions,
+            "session-1",
+            Ok(Some(test_session_binding(
+                Some(new_subscription.clone()),
+                1,
+            ))),
+            move |request| {
+                let observed = Arc::clone(&observed);
+                async move {
+                    match request {
+                        CoreRequest::ProjectionUnsubscribe { subscription_id } => {
+                            observed.lock().await.push(subscription_id);
+                        }
+                        other => panic!("unexpected request: {other:?}"),
+                    }
+                }
+            },
+        )
+        .await
+        .expect("replace session binding");
+
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            sessions["session-1"].subscription_id,
+            Some(new_subscription.clone())
+        );
+        assert_eq!(
+            unsubscribed.lock().await.as_slice(),
+            &[old_subscription.clone()]
+        );
+
+        let observed = Arc::clone(&unsubscribed);
+        update_session_binding(&mut sessions, "session-1", Ok(None), move |request| {
+            let observed = Arc::clone(&observed);
+            async move {
+                match request {
+                    CoreRequest::ProjectionUnsubscribe { subscription_id } => {
+                        observed.lock().await.push(subscription_id);
+                    }
+                    other => panic!("unexpected request: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("close session binding");
+
+        assert!(sessions.is_empty());
+        assert_eq!(
+            unsubscribed.lock().await.as_slice(),
+            &[old_subscription, new_subscription]
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_binding_replacement_keeps_the_previous_subscription() {
+        let old_subscription =
+            crate::protocol::projection::replay::ProjectionSubscriptionId::new("old-subscription");
+        let mut sessions = HashMap::from([(
+            "session-1".to_owned(),
+            test_session_binding(Some(old_subscription.clone()), 0),
+        )]);
+
+        let result = update_session_binding(
+            &mut sessions,
+            "session-1",
+            Err(crate::error::AppError::Other(anyhow::anyhow!(
+                "subscription failed"
+            ))),
+            |_| async {},
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            sessions["session-1"].subscription_id,
+            Some(old_subscription)
+        );
+    }
+
     #[test]
     fn task_action_telemetry_is_typed_and_does_not_expose_arguments() {
         assert_eq!(
@@ -3365,8 +3607,6 @@ mod tests {
                     cursor: None,
                     root: Some(PathBuf::from(format!("/workspace/{id}"))),
                     title: Some(title.to_owned()),
-                    project_id: None,
-                    workspace_id: None,
                     opened_order: order,
                 },
             );
