@@ -811,6 +811,9 @@ pub struct App {
     /// layer turns into a daemon request.
     pub git_panel_state: crate::app::state::git_panel::GitPanelState,
 
+    /// Daemon-owned debugger projections and generation-fenced requests.
+    pub debug_panel_state: crate::app::state::debug_panel::DebugPanelState,
+
     /// Diff viewer request fences and the editable split's baseline.
     pub diff_view_state: crate::app::state::diff_view::DiffViewState,
 }
@@ -1524,6 +1527,7 @@ impl App {
             },
             ssh_state: crate::app::state::ssh::SshState::default(),
             git_panel_state: crate::app::state::git_panel::GitPanelState::default(),
+            debug_panel_state: crate::app::state::debug_panel::DebugPanelState::default(),
             diff_view_state: crate::app::state::diff_view::DiffViewState::default(),
         };
         crate::commands::appearance::seed_session_panel_sections(
@@ -2331,6 +2335,7 @@ impl App {
             repos_state: crate::app::state::repos::ReposState::default(),
             ssh_state: crate::app::state::ssh::SshState::default(),
             git_panel_state: crate::app::state::git_panel::GitPanelState::default(),
+            debug_panel_state: crate::app::state::debug_panel::DebugPanelState::default(),
             diff_view_state: crate::app::state::diff_view::DiffViewState::default(),
         }
     }
@@ -4675,6 +4680,7 @@ impl App {
         self.repos_state.reset();
         self.ssh_state.reset();
         self.git_panel_state.reset();
+        self.debug_panel_state.reset();
         self.diff_view_state = crate::app::state::diff_view::DiffViewState::default();
         self.panel_host
             .clear_hosted_panel(crate::panels::SidePanelId::Diff);
@@ -6012,6 +6018,7 @@ impl App {
             A::BeginDraftSession => crate::commands::sessions::dispatch_new(self),
             A::OpenReviewDialog => self.open_dialog(Dialog::Review),
             A::OpenGitPanel => crate::commands::git_panel::dispatch_git(self, argument),
+            A::OpenDebugPanel => crate::commands::debug_panel::dispatch_debug(self, argument),
             // The bare `/advisor` form opens the model box in advisor-target mode.
             A::OpenAdvisorPicker => {
                 self.dialog_state
@@ -6114,6 +6121,10 @@ impl App {
             B::Panels => panels::dispatch_panels(self),
             B::Git => self.dispatch_frontend_action(
                 codegg_core::frontend_action::FrontendAction::OpenGitPanel,
+                argument,
+            ),
+            B::Debug => self.dispatch_frontend_action(
+                codegg_core::frontend_action::FrontendAction::OpenDebugPanel,
                 argument,
             ),
             B::Chat => {

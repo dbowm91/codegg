@@ -72,6 +72,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 | `/files` | Browse project files |
 | `/repos` | Browse pinned sessions and repositories; rename, pin, archive, delete, fork and start sessions; add or remove repositories |
 | `/git` | Open the Git panel: working-tree changes, history, diff, stage/unstage, commit preview and push options |
+| `/debug` | Open the Debug panel, or run one of its forms: `launch`, `attach`, `sessions`, `continue`, `pause`, `next`, `step-in`, `step-out`, `stop`, `breakpoints`, `threads`, `stack`, `variables`, `watch`, `console`, `adapters`, `configs` |
 | `/ssh` | List SSH hosts with status icons; filter, force connect, add or delete hosts |
 | `/vim` | Switch the editor to the VIM keymap profile; saves the global `vim_mode` setting |
 | `/helix`, `/hx` | Switch the editor to the Helix keymap profile; saves the global `vim_mode` setting |
@@ -84,7 +85,7 @@ Type `/` to open the command palette. Press `?` or `Space` for in-app help and t
 
 `/retry` retries the last failed turn instead of re-sending a prompt from the transcript. It refuses while a turn is running, starts a new turn from the daemon's recorded prompt using the session's current model selection (or the model the failed turn recorded when the session has no durable selection), and clears the stopped/failed badge when the retry is admitted. It does not restart subagents: failed child notices are delivered on the next turn boundary, including a retry or follow-up.
 
-Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/git changes|history|diff|stage|unstage|commit|push`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
+Several command families expose their operations as completion forms under one parent: `/memory list|forget|consolidate|search|remember`, `/chat actions|history|sync|read|send`, `/terminal attach|resume|show|focus|list|send`, `/shell list|show|expand|kill|rerun`, `/git changes|history|diff|stage|unstage|commit|push`, `/debug launch|attach|sessions|continue|pause|next|step-in|step-out|stop|breakpoints|threads|stack|variables|watch|console|adapters|configs`, `/plugin disable|doctor|enable|info|install|remove`, `/research open|runs|show`, `/skill promote|proposal|proposals`, and `/habit dismiss`. The `/lsp` family groups `cache status|clear`, `context diagnostics`, `repair local|test|cross`, and `review file` while retaining its single-segment forms. The parent spellings `/plugins`, `/skills`, and `/habits` are now `/plugin`, `/skill`, and `/habit`.
 
 Keybindings depend on the focused surface and mode. These common bindings are available:
 
@@ -194,7 +195,7 @@ Text entered while a turn is running is retained for a later turn. Use `/queue` 
 
 Use `Shift+Arrow` or `Shift+H/J/K/L` in Normal mode to move between the composer and docked panels. The direction depends on panel placement. `Shift+Q` leaves a focused panel and returns to the composer. `Ctrl+B` closes the panel the keyboard is in, and the same key re-opens it with **the panel that was there** — the edge keeps its occupant. The edge keeps its panel across close and reopen. Placement and the arranged layout are saved when you dock, move or cycle a panel, so the next start lands where you left off; the default is the right column.
 
-Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Repos, Git, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
+Use `Shift+S` (or `/panels`) to choose which panel is shown. The list holds the **full-interface panels** — Session, Chat, Terminal, Workspace, Files, Repos, Git, Debug, Sessions, Help, Agents, Tasks, Logs, Context, Review, Models, MCP, Plugins, Keys, Themes, Team and Control. Views of those are folded under them instead of taking their own rows: Goal, Plan and Memory belong to Session; Tree to Files; Cost, Usage and Stats to Context; Doctor to Logs; Shells to Terminal; Diff and Security to Review; Task View and Research to Tasks; Present to Team. Press `A` in the manager to list the folded views too (each row names its parent), or type a name into the filter — `diff`, `memory` — to reach one directly. Folding is a listing decision only: every folded panel still docks, still takes focus, and still opens from its `/` command and saved hotkey.
 
 A command-opened box can be moved into its matching panel with `Shift+H/J/K/L`; placement moves the same view rather than opening a second one. `/toast` opens Notifications as a box, and placing it in Logs keeps Notifications selected. On `/projects`, `/chat` opens Chat for the selected project as a box; placing it in Chat docks that same view.
 
@@ -328,6 +329,18 @@ The Repositories panel is also a full-interface panel in `/panels`; `Shift+H/J/K
 `/git` opens the Git box; `/git changes` and `/git history` open it on that view, `/git diff [path]` opens the working-tree diff or the aggregate changes browser, `/git stage <path>` and `/git unstage <path>` stage or unstage that path in the Changes view, and `/git commit` and `/git push` open the commit preview and push-options boxes. A missing path or an invalid form leaves the panel open with its usage notice.
 
 The Git panel is also listed in `/panels` as **Git**; selecting it docks the box into the side column without a modal overlay, and `Shift+H/J/K+L` moves it like any other panel. All Git reads and mutations remain daemon-owned: the panel asks the daemon for changes, history, diffs, staging, commits and pushes, and never runs `git` itself.
+
+## Debug panel
+
+`/debug` opens the hosted **Debug** panel (title `DEBUG`, config key `debug`); `/panels` also lists it as **Debug**, and selecting it docks the same surface. The TUI never spawns an adapter or derives debuggee state: every value is a daemon answer, read through `DebugRead` and changed through `DebugControl`.
+
+**Before a session** the panel lists stored breakpoints (`path:line`, with unverified entries marked) or `No Breakpoints Set`, existing debug sessions, and the session launcher: **New Session** opens the configuration picker populated from the daemon's launch and attach configurations (`label · launch|attach · adapter`), **Edit debug.json** opens `.codegg/debug.json` through the project-document path, **Debugger Docs** points at `docs/debug.md`, and **Debugger Extensions** lists the daemon's adapters and whether each is available. In the picker, `j`/`k` select, `Enter` launches the selected configuration, `Esc` or `q` returns to the launcher, and `r` refreshes.
+
+**With an active session** the panel shows the session label, state and stop reason; the controls line (`c` continue, `p` pause, `n` next, `i` step-in, `o` step-out, `s` stop); `Threads`; `Call Stack` for the selected thread; `Variables` for the selected frame's scopes; `Watches` (add with `w`, remove the highlighted watch with `d`); and `Console` (input with `:`, output tail plus scroll). `Tab`/`BackTab` cycle sections, `j`/`k` move within the focused section, `Enter` selects a thread or frame, `r` refreshes, `q` closes the box, and `Esc` cancels an open prompt or backs out of the picker; otherwise it closes the box from Normal mode. The console shows the newest eight rows and a bounded earlier-line count; within the Console section `k` scrolls toward earlier lines and `j` back toward newer ones.
+
+**Failures and termination.** A failed read or control keeps the last daemon snapshot and shows a bounded notice naming the error code; it does not clear the active session. When the daemon terminates the session the panel returns to the launcher and states the reason.
+
+**Editor gutter and F9.** The editor draws breakpoints from the daemon-populated panel state: `●` beside lines in the stored breakpoint list, `▶` beside the stopped execution line when its source path matches the open document, with the execution row highlighted. The execution marker wins when both apply. In Normal mode `F9` toggles a daemon breakpoint on the cursor line: when the breakpoint cache is stale it first loads the daemon's breakpoints, then sends the updated line set; non-project documents are refused with an editor notice. In Insert mode `F9` keeps the syntax-highlight refresh.
 
 ## SSH hosts
 
@@ -1041,14 +1054,12 @@ The language-server jumps are bound, through the space and `g` menus:
 | `space k` | hover at the cursor |
 | `space s` | this document's symbols |
 | `space S` | workspace symbols, searched for the word at the cursor |
-| `space d` | open the diagnostics panel |
+| `space d` | open active-file diagnostics |
+| `space D` | open bounded workspace diagnostics from the existing project pull/stream |
 | `space h`, `gr` | references |
 | `gd` | go to definition |
+| `gy` | go to type definition |
 | `gi` | go to implementation |
-
-`gy` (go to type definition) says why it cannot run rather than doing
-nothing: no language server implements it here, so the editor tells you that
-instead of leaving the key dead.
 
 ### The space menu
 
@@ -1097,6 +1108,8 @@ it reads as an input rather than as part of the file.
 | `space ?` | open the editor's own command palette: a centred box with a filter bar |
 | `space r` | open the rename prompt (the `:` line, pre-filled) and preview the rename |
 | `space a` | ask what code actions the server would offer at the cursor, and pick one |
+| `gy` | jump to the type definition of the symbol under the cursor |
+| `space D` | open the bounded workspace diagnostics view |
 | `space y` | copy every selection |
 | `space Y` | copy **only** the main selection |
 | `space p` | paste from the clipboard after the selection, or after the character under the cursor |
@@ -1106,13 +1119,12 @@ it reads as an input rather than as part of the file.
 | `space c` | toggle comments over the covered lines, in the buffer's own syntax |
 | `space C` | the same, forcing the block pair |
 
-These four say why they cannot run rather than doing nothing:
+These three say why they cannot run rather than doing nothing:
 
 | Key | Why |
 |---|---|
 | `space F` | this build has one project root, and `space f` opens it |
 | `space b` | one document is open at a time, so there is no list to choose from |
-| `space D` | no server capability backs a separate project-diagnostics request; `space d` opens the panel that exists |
 | `space '` | the pickers are not fuzzy, so there is no query to recall |
 
 ### The editor command palette
@@ -1336,7 +1348,9 @@ deferred with that reason on the record.
 - The whole gesture is **one undo step**, however many lines it covers.
 
 The function keys do the same jobs and keep working: F2 diagnostics, F3 hover,
-F4 definition, F5 references, F6 document symbols, F7 workspace symbols.
+F4 definition, F5 references, F6 document symbols, F7 workspace symbols, F8
+completion, and F9 toggles a daemon breakpoint on the cursor line in Normal mode
+(refreshing syntax highlighting in Insert mode).
 
 ### Match mode and text objects
 
@@ -1606,7 +1620,9 @@ Checked 2026-12-18 the command-output and prompt-affordance notification wording
 `tui_main_buffer.inc::a_pending_shell_ask_arms_the_composer_badge_placeholder_and_hint` and
 `dialog_frame::the_armed_empty_cleanup_renders_its_count_and_confirming_key`.
 
-Checked 2026-12-17 the project-vocabulary copy updates: the `/files` description, the `space F` and `space D` unavailable-leaf rows, and the `[D` / `]D` diagnostics row against `crates/codegg-tui/src/command.rs::built_in_commands`, `crates/codegg-core/src/command_catalog.rs`, `crates/codegg-tui/src/editor.rs` (space-leaf refusal hints and key hints), and `crates/codegg-tui/src/commands/editor.rs` (`/open` usage and project-relative path diagnostics).
+Checked 2026-12-17 the project-vocabulary copy updates: the `/files` description, the `space F` unavailable-leaf row, and the `[D` / `]D` diagnostics row against `crates/codegg-tui/src/command.rs::built_in_commands`, `crates/codegg-core/src/command_catalog.rs`, `crates/codegg-tui/src/editor.rs` (space-leaf refusal hints and key hints), and `crates/codegg-tui/src/commands/editor.rs` (`/open` usage and project-relative path diagnostics).
+
+Checked 2026-12-21 `gy` and `space D` against `crates/codegg-tui/src/editor.rs::SPACE_LEAVES`, `crates/codegg-protocol/src/lsp.rs::LspReadOperation::TypeDefinition`, `crates/egglsp/src/operations/navigation.rs::type_definition_for_warm_client`, `crates/codegg-tui/src/commands/editor.rs::EditorPendingEffect::OpenWorkspaceDiagnostics`, and `crates/codegg-tui/src/editor_lsp.rs::EditorLspState`.
 
 Checked 2026-12-16 for mid-turn `/approval` and pending-approval behavior against `crates/codegg-tui/src/app/mod.rs` (`show_permission_dialog`, `dismiss_pending_permissions_for_live_policy`, `promote_next_permission`), `crates/codegg-tui/src/commands/policy.rs` (`apply_policy_updated`, `compact_policy_line`), `crates/codegg-tui/src/app/input.rs` (`TuiMsg::SubmitPermission`), and `src/permission/approval.rs` (`ApprovalRouter::request_human_approval`).
 
@@ -1803,3 +1819,5 @@ Checked 2026-12-20 the VIM profile and global switch against
 `crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Vim,BuiltinSlashAction::Helix}`.
 
 Checked 2026-12-21 for GP004 (ADR-0107) the `/git` and `/panels` Git entry points against `crates/codegg-core/src/command_catalog.rs` (`/git`), `crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenGitPanel`, `crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Git,BuiltinSlashAction::Panels}`, `crates/codegg-tui/src/commands/git_panel.rs::{dispatch_git,toggle_stage}`, `crates/codegg-tui/src/commands/panels.rs::{dispatch_panels,open_panel_box,select_panel}`, `crates/codegg-tui/src/app/state/git_panel.rs::GitPanelOverlay`, `crates/codegg-tui/src/components/dialogs/git.rs::GitDialog::adopt`, and `crates/codegg-tui/src/dialog_map.rs`.
+
+Checked 2026-12-21 for DBG002 the hosted Debug panel, `/debug` forms, launcher and active-session keys, failure handling, editor gutter marks and F9 against `crates/codegg-core/src/command_catalog.rs` (`/debug`), `crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenDebugPanel`, `crates/codegg-tui/src/command.rs::{BuiltinSlashAction::Debug,BuiltinSlashAction::Panels}`, `crates/codegg-tui/src/panels/mod.rs::SidePanelId::Debug`, `crates/codegg-tui/src/dialog_map.rs`, `crates/codegg-tui/src/commands/debug_panel.rs::{dispatch_debug,toggle_editor_breakpoint,issue_operation,apply_loaded}`, `crates/codegg-tui/src/app/state/debug_panel.rs::DebugPanelState`, `crates/codegg-tui/src/components/dialogs/debug.rs::{DebugDialog,adopt,handle_key}`, `crates/codegg-tui/src/app/render.rs::{App::refresh_debug_surfaces,App::render_editor_view}`, `crates/codegg-tui/src/components/editor.rs::EditorWidget`, and `crates/codegg-tui/tests/tui_render/tui_debug_panel.inc`.

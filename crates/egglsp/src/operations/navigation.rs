@@ -389,6 +389,42 @@ impl LspOperations {
         Ok(normalize_goto_response(gdr))
     }
 
+    /// Read-only `textDocument/typeDefinition` against an already-warm client.
+    /// Capability-gated against the server that will answer the request.
+    pub async fn type_definition_for_warm_client(
+        &self,
+        key: &str,
+        file_path: &Path,
+        line: u32,
+        column: u32,
+    ) -> Result<Vec<LocationLink>, LspError> {
+        self.require_capability_for_key(key, LspSemanticOperation::TypeDefinition)
+            .await?;
+        let uri = url_to_uri(&Url::from_file_path(file_path).map_err(|_| {
+            LspError::LaunchFailed(format!("invalid file path: {}", file_path.display()))
+        })?)?;
+        let params = serde_json::to_value(GotoDefinitionParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position {
+                    line,
+                    character: column,
+                },
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })?;
+        let response = self
+            .service
+            .send_request(key, "textDocument/typeDefinition", params)
+            .await?;
+        if response.is_null() {
+            return Ok(Vec::new());
+        }
+        let response: GotoDefinitionResponse = serde_json::from_value(response)?;
+        Ok(normalize_goto_response(response))
+    }
+
     /// Read-only `textDocument/documentHighlight`. Capability-gated.
     /// Returns the raw `DocumentHighlight` entries (preserving the
     /// optional `kind` of Text / Read / Write).

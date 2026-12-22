@@ -318,8 +318,9 @@ impl LspPreviewCandidateDto {
 
 /// The read operations ADR-0012 exposes.
 ///
-/// `TypeDefinition` is intentionally absent: egglsp does not implement it, so
-/// offering it here would be a promise the daemon cannot keep.
+/// Navigation operations are point reads and remain warm-only through the
+/// daemon. Type-definition navigation has its own capability check and wire
+/// method rather than reusing definition support.
 ///
 /// The **raw** `CodeAction` is absent for a stronger reason — its answers are
 /// edits, and this family is read-only by construction (see
@@ -332,6 +333,7 @@ impl LspPreviewCandidateDto {
 pub enum LspReadOperation {
     Hover,
     Definition,
+    TypeDefinition,
     Declaration,
     Implementation,
     References,
@@ -368,6 +370,7 @@ impl LspReadOperation {
             self,
             Self::Hover
                 | Self::Definition
+                | Self::TypeDefinition
                 | Self::Declaration
                 | Self::Implementation
                 | Self::References
@@ -408,6 +411,7 @@ impl LspReadOperation {
         match self {
             Self::Hover => "hoverProvider",
             Self::Definition => "definitionProvider",
+            Self::TypeDefinition => "typeDefinitionProvider",
             Self::Declaration => "declarationProvider",
             Self::Implementation => "implementationProvider",
             Self::References => "referencesProvider",
@@ -1677,6 +1681,7 @@ mod tests {
         for operation in [
             LspReadOperation::Hover,
             LspReadOperation::Definition,
+            LspReadOperation::TypeDefinition,
             LspReadOperation::References,
             LspReadOperation::DocumentSymbols,
             LspReadOperation::SemanticTokens,
@@ -2060,6 +2065,7 @@ mod tests {
         for operation in [
             LspReadOperation::Implementation,
             LspReadOperation::Declaration,
+            LspReadOperation::TypeDefinition,
             LspReadOperation::DocumentHighlight,
             LspReadOperation::SelectionRange,
             LspReadOperation::SignatureHelp,
@@ -2148,6 +2154,7 @@ mod tests {
         let all = [
             LspReadOperation::Hover,
             LspReadOperation::Definition,
+            LspReadOperation::TypeDefinition,
             LspReadOperation::Declaration,
             LspReadOperation::Implementation,
             LspReadOperation::References,

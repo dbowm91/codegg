@@ -57,6 +57,7 @@ pub struct CoreDaemon {
     /// The preview candidates the daemon minted, and the runs it
     /// started. Both are daemon-owned, so a client reads the daemon's state.
     pub lsp_previews: Arc<super::lsp_preview_store::LspPreviewStore>,
+    pub debug: Arc<crate::debug::DebugSessionManager>,
     pub security_reviews: Arc<super::security_review_store::SecurityReviewStore>,
     pub sessions: Arc<crate::core::session_runtime::SessionRuntimeRegistry>,
     pub clients: Arc<super::client_registry::ClientRegistry>,
@@ -1875,6 +1876,9 @@ impl CoreDaemon {
             // operations above do.
             CoreRequest::LspDiagnosticsSubscribe { request } => Some(request.project_id.as_str()),
             CoreRequest::LspDiagnosticsGet { request } => Some(request.project_id.as_str()),
+            CoreRequest::DebugRead { request } | CoreRequest::DebugControl { request } => {
+                Some(request.project_id.as_str())
+            }
             CoreRequest::AssetRefresh { request } => Some(request.scope.project_id.as_str()),
             CoreRequest::AssetRefreshStatus { scope } => Some(scope.project_id.as_str()),
             CoreRequest::GoalSet { project_id, .. }
@@ -5329,6 +5333,9 @@ impl CoreDaemon {
             // `Goals` above and is not reachable here.
             super::daemon_family::DaemonRequestFamily::Lsp => {
                 Box::pin(self.handle_lsp_request(payload, trusted_client_id)).await
+            }
+            super::daemon_family::DaemonRequestFamily::Debug => {
+                Box::pin(self.handle_debug_request(payload, trusted_client_id)).await
             }
             // The scratch census is measurement only. It reads the
             // daemon's own disposable cache and mutates nothing.

@@ -8,8 +8,8 @@ The `lsp` module provides Language Server Protocol support for IDE-like features
 
 - LSP server lifecycle management (download, launch, initialize)
 - Diagnostics collection via publishDiagnostics notifications
-- Code operations (goto definition, find references, hover, document symbols, workspace symbols, diagnostics)
-- Read-only navigation operations (declaration, implementation, document highlights) — capability-gated, execute directly, return normalized `Vec<LocationLink>` / `Vec<DocumentHighlight>`
+- Code operations (goto definition and type definition, find references, hover, document symbols, workspace symbols, diagnostics)
+- Read-only navigation operations (type definition, declaration, implementation, document highlights) — capability-gated, execute directly, return normalized `Vec<LocationLink>` / `Vec<DocumentHighlight>`
 - Read-only typing help (signature help) — bounded via `SignatureHelpSummary` with parameter offsets resolved against signature labels and per-item documentation truncated to 2000 chars
 - Bounded completion (`completion`) — capability-gated, returns `CompletionCandidate` DTOs with raw edit payloads stripped, capped via `max_candidates` (default 200)
 - Bounded semantic tokens (`semanticTokens`) — capability-gated, decodes the delta-encoded stream against the server's legend and returns `DecodedSemanticToken` DTOs (capped via `max_tokens`, default 1000)
@@ -1447,12 +1447,22 @@ Three decisions inside the driver are load-bearing:
   with a workspace root to start a language server. A frontend-triggered poll
   would put that decision on whichever client happened to be open, and
   `NotReady` would then be indistinguishable from “this client never asked.”
-- **It enumerates `SessionRuntimeRegistry`, not the session table.** The
-  registry holds sessions this daemon has actually resolved, so a session from
-  a previous run — with a root that may since have been deleted — is not
-  walked every 750 ms forever.
+- **It enumerates live sessions and bound local workspaces.**
+  `SessionRuntimeRegistry` holds sessions this daemon has actually resolved,
+  so a session from a previous run — with a root that may since have been
+  deleted — is not walked every 750 ms forever. `diagnostics_targets` also
+  walks bound local workspace records with a warm client
+  (`existing_client_keys_for_root`), so an editor open before the first turn
+  still receives diagnostics: `workspace_diagnostics_target` skips a root a
+  live session already covers and requires a resolved `project_id`, and the
+  resulting target carries `session_id: None`.
 - **It holds a `Weak`**, so the task ends when the daemon does instead of
   keeping it alive.
+
+A target with no session publishes envelopes whose `session` is `None` and
+whose `LspDiagnosticsUpdated.session_id` is empty; the projection routes the
+update by `project_id` onto the project stream, so a session-less editor
+receives the same file diagnostics a session-bound one does.
 
 The publisher is scoped to one workspace root. It used to walk *every* client
 in the process, so with two projects open each project's tracker recorded the
@@ -1550,7 +1560,7 @@ child handles; its bounded stderr, explicit environment, cancellation, and
 cleanup obligations are documented and guarded in
 `architecture/process-tool-execution-ownership.md`.
 
-### language.rs - Language Detection
+### language.rs - Built-in language compatibility lookup
 
 ```rust
 pub fn detect_language(path: &str) -> Option<&'static str>
@@ -1558,11 +1568,20 @@ pub fn extension_to_language_id(ext: &str) -> Option<&'static str>
 pub fn language_id_to_server_id(lang_id: &str) -> Option<&'static str>
 ```
 
-Supports ~80 extensions including Rust, Python, JavaScript/TypeScript, Go, Java, C/C++, C#, Ruby,
-Kotlin, Scala, Dart, Swift, Haskell, Lua, PHP, Perl/Raku, and more. Extension matching and the
-explicit extension-less `SPECIAL_FILENAMES` mapping for Dockerfile/Makefile are ASCII case-insensitive;
-detected language IDs still route through `egglsp::server::find_server_for_language` for server
-authority.
+These functions remain compatibility lookups over the compiled language baseline.
+Configured services use the immutable `LanguageCatalog` built by
+`configured_service_at_root` from the compiled baseline, user-level
+`<config_dir>/codegg/languages.toml`, and nearest project
+`.codegg/languages.toml`. The catalog is the runtime authority for file-type
+detection, per-language root markers, and language-to-server bindings. A layer
+that specifies `file-types` replaces the earlier list. The selected server's
+file-type/language-ID rules are copied into its owned `LspLaunchSpec` and then
+used by the client for `didOpen`, so restarts retain configured wire IDs.
+
+The compiled baseline keeps ASCII case-insensitive extension matching and
+special-filename precedence (for example, `Makefile` over a misleading
+extension). `codegg doctor lsp` reports the effective catalog, matched file
+type, provenance, and loader problems; it does not start a server.
 
 #### M005 resolution-cost measurements (local)
 
@@ -5182,6 +5201,15 @@ record is `plans/closure/desktop-frontend-ide-foundation/014-status.md` §10.2.
 
 ## Source verification
 
+Verified 2026-12-21 for the language catalog against `LanguageCatalog` and
+`resolve_launch_spec` in `crates/egglsp/src/catalog.rs` and
+`crates/egglsp/src/service.rs`, `detect_language_id` in
+`crates/egglsp/src/client.rs`, `find_project_root_with_catalog` in
+`crates/egglsp/src/root.rs`, `configured_service_at_root` in
+`src/lsp/mod.rs`, and the catalog output in
+`crates/codegg-cli/src/commands/doctor.rs`. Confirmed the compiled + global +
+project layers, owned wire-ID rules, root lookup, and read-only doctor reporting.
+
 Verified 2026-12-11 against `aec9e7132` plus this change: `LspReadRequestDto`
 and `LspPreviewReadDto` in `crates/codegg-protocol/src/lsp.rs`,
 `lsp_read_root`, `lsp_preview_scope`, `lsp_preview_read` and
@@ -5194,3 +5222,7 @@ command row in `src/core/daemon_commands.rs`, and `apply_preview` with
 `validate_request_shape` in `src/lsp/mutation.rs`. The service identity table
 above was checked against `configured_service` and the `LspService` key format
 `"{project_root}:{server_id}"`.
+
+Verified 2026-12-21 for type-definition navigation and workspace diagnostics against `LspReadOperation::TypeDefinition` and `LspDiagnosticsResultDto` in `crates/codegg-protocol/src/lsp.rs`, `LspCapabilitySnapshot::supports_type_definition` and `type_definition_for_warm_client` in `crates/egglsp/src/`, `CoreDaemon::lsp_read_get` and the existing diagnostics pull/stream in `src/core/daemon_lsp.rs`, and the bounded `EditorLspState` projection in `crates/codegg-tui/src/editor_lsp.rs`.
+
+Verified 2026-12-22 for session-less workspace diagnostics against `DiagnosticsTarget`, `workspace_diagnostics_target`, `diagnostics_targets`, `publish_diagnostics_once` and `publish_changed_diagnostics` in `src/core/daemon_lsp.rs`, and `projection_events_from_core` in `crates/codegg-core/src/projection_replay/publication.rs`; the regression test is `a_bound_workspace_publishes_without_a_session_unless_a_session_covers_it` in the `diagnostics_readiness_tests` module.

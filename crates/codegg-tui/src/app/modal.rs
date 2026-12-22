@@ -394,6 +394,26 @@ impl App {
         crate::commands::git_panel::refresh(self);
     }
 
+    /// Open the Debug panel (`/debug`).
+    ///
+    /// Mounting the box starts one generation-fenced snapshot read so the
+    /// first frame is not empty before the tick; the box adopts the
+    /// app-owned state each frame.
+    pub fn open_debug_dialog(&mut self) {
+        use crate::components::dialogs::debug::DebugDialog;
+        if self
+            .focus_manager
+            .has_dialog(crate::components::component::DialogType::Debug)
+        {
+            self.ui_state.dialog = Dialog::Debug;
+            crate::commands::debug_panel::refresh(self);
+            return;
+        }
+        let dialog = DebugDialog::new();
+        self.push_dialog(Dialog::Debug, Box::new(dialog));
+        crate::commands::debug_panel::refresh(self);
+    }
+
     pub fn open_file_picker(&mut self) {
         use crate::components::dialogs::files::FilesDialog;
         let active_root = self.active_workspace_root();
@@ -548,6 +568,9 @@ impl App {
             }
             Dialog::Git => {
                 self.open_git_dialog();
+            }
+            Dialog::Debug => {
+                self.open_debug_dialog();
             }
             Dialog::Agents => {
                 // An empty roster on purpose: `open_agents_box` loads it before

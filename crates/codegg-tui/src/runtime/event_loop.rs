@@ -107,6 +107,10 @@ pub(crate) fn animation_interval(app: &app::App) -> Option<Duration> {
         // paints it is open (debounce remaining, otherwise once a second). No
         // second timer is created for it.
         Some(interval)
+    } else if let Some(interval) = crate::commands::debug_panel::tick_interval(app) {
+        // The Debug panel refreshes its bounded snapshot on the existing tick
+        // while a surface that paints it is open. No second timer is created.
+        Some(interval)
     } else if crate::commands::exit_control::exit_armed(app).is_some() {
         // An armed exit confirmation is a **promise about time**: the row
         // above the input says "press ctrl+c again to exit", and it has to
@@ -555,6 +559,9 @@ pub async fn run_event_loop(app: &mut app::App) -> Result<(), codegg::error::App
                     needs_render = true;
                 }
                 if crate::commands::git_panel::service_refresh(app, std::time::Instant::now()) {
+                    needs_render = true;
+                }
+                if crate::commands::debug_panel::service_refresh(app, std::time::Instant::now()) {
                     needs_render = true;
                 }
                 if app.streaming_active

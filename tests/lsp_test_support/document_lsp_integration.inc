@@ -32,7 +32,6 @@ fn config(scenario: &Path, transcript: &Path) -> LspConfig {
         "rust-analyzer".into(),
         LspRule::Active {
             command: vec![fake_server().display().to_string()],
-            extensions: Some(vec!["rs".into()]),
             disabled: None,
             env: Some(env),
             initialization: None,

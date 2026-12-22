@@ -1548,7 +1548,6 @@ while True:
                         "-u".to_owned(),
                         server_script.to_string_lossy().into_owned(),
                     ],
-                    extensions: Some(vec!["rs".to_owned()]),
                     disabled: None,
                     env: Some(env),
                     initialization: None,

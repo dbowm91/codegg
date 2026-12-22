@@ -982,11 +982,13 @@ pub const UNINSTRUMENTED_OPERATIONS: &[&str] = &[
     "lsp_server_status_get",
     "lsp_cache_status_get",
     "lsp_workflow_execute",
-    // The completion read is the same shape — `via_session`
-    // + `file.read`, inert candidates, no mutation — so it shares the reads'
-    // classification rather than inventing per-keystroke audit events.
+    // Completion is the same read shape — `via_session` + `file.read`, inert
+    // candidates, no mutation — so it shares the reads' classification.
     "lsp_completion_get",
     "lsp_control",
+    // Session-scoped debug read/control; denial audited by `authorize_request`.
+    "debug_read",
+    "debug_control",
     "managed_worktree_get",
     "managed_worktree_list",
     // A read-only operator view of a remote node's host. It

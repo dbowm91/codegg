@@ -27,6 +27,7 @@
 //!   rely on bounded decoding.
 
 pub mod core;
+pub mod debug;
 pub mod document;
 pub mod dto;
 pub mod frames;

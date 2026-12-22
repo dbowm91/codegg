@@ -3,10 +3,20 @@ use std::path::{Path, PathBuf};
 use tracing::info;
 
 pub fn find_project_root(start: &Path) -> Option<PathBuf> {
+    find_project_root_with_catalog(start, crate::catalog::LanguageCatalog::built_in())
+}
+
+pub fn find_project_root_with_catalog(
+    start: &Path,
+    catalog: &crate::catalog::LanguageCatalog,
+) -> Option<PathBuf> {
     let canonical = start
         .canonicalize()
         .ok()
         .unwrap_or_else(|| start.to_path_buf());
+    let language = catalog
+        .detect(canonical.to_str().unwrap_or(""))
+        .map(|detected| detected.language);
 
     // A file is never a root: the key is `{root}:{server_id}`, and a
     // read resolves its root from the workspace.
@@ -21,7 +31,10 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     let mut current = directory.clone();
 
     loop {
-        if is_project_root(&current) {
+        if is_project_root_for_language(
+            &current,
+            language.map(|language| language.roots.as_slice()),
+        ) {
             info!(path = ?current, "found project root");
             return Some(current.clone());
         }
@@ -38,7 +51,6 @@ pub fn find_project_root(start: &Path) -> Option<PathBuf> {
     info!(path = ?directory, "using directory as project root");
     Some(directory)
 }
-
 const ROOT_MARKERS: &[&str] = &[
     ".git",
     "Cargo.toml",
@@ -104,15 +116,32 @@ fn is_project_root(dir: &Path) -> bool {
     ROOT_MARKERS.iter().any(|m| dir.join(m).exists())
 }
 
+fn is_project_root_for_language(dir: &Path, roots: Option<&[String]>) -> bool {
+    roots.is_some_and(|roots| roots.iter().any(|marker| dir.join(marker).exists()))
+        || is_project_root(dir)
+}
+
 /// Report root detection for `input_path`; starts no server.
 pub fn diagnose_root(input_path: &Path, allowed_root: Option<&Path>) -> RootDiagnosisResult {
+    diagnose_root_with_catalog(
+        input_path,
+        allowed_root,
+        crate::catalog::LanguageCatalog::built_in(),
+    )
+}
+
+pub fn diagnose_root_with_catalog(
+    input_path: &Path,
+    allowed_root: Option<&Path>,
+    catalog: &crate::catalog::LanguageCatalog,
+) -> RootDiagnosisResult {
     let canonical = input_path
         .canonicalize()
         .unwrap_or_else(|_| input_path.to_path_buf());
-
     let input_str = canonical.display().to_string();
-
-    let detected_language = crate::language::detect_language(canonical.to_str().unwrap_or(""));
+    let detected = catalog.detect(canonical.to_str().unwrap_or(""));
+    let detected_language = detected.map(|detected| detected.language.name.as_str());
+    let language_roots = detected.map(|detected| detected.language.roots.as_slice());
 
     let mut root_markers_found = Vec::new();
     let mut current = canonical
@@ -122,9 +151,16 @@ pub fn diagnose_root(input_path: &Path, allowed_root: Option<&Path>) -> RootDiag
     let mut selected_root = None;
 
     loop {
-        if is_project_root(&current) {
-            let markers = collect_root_markers(&current);
-            root_markers_found.extend(markers);
+        if is_project_root_for_language(&current, language_roots) {
+            if let Some(roots) = language_roots {
+                root_markers_found.extend(
+                    roots
+                        .iter()
+                        .filter(|marker| current.join(marker).exists())
+                        .cloned(),
+                );
+            }
+            root_markers_found.extend(collect_root_markers(&current));
             selected_root = Some(current);
             break;
         }
@@ -133,8 +169,11 @@ pub fn diagnose_root(input_path: &Path, allowed_root: Option<&Path>) -> RootDiag
         }
     }
 
-    let server_profile = detected_language.and_then(profile_for_language);
-
+    let server_profile = detected_language.and_then(|name| {
+        catalog
+            .server_for_language(name)
+            .map(|server| server.name.as_str())
+    });
     let inside_allowed_root = match allowed_root {
         Some(root) => canonical.starts_with(root),
         None => true,
@@ -157,22 +196,21 @@ pub fn diagnose_root(input_path: &Path, allowed_root: Option<&Path>) -> RootDiag
         issues.push(format!(
             "File is outside allowed root: {}",
             allowed_root
-                .map(|r| r.display().to_string())
+                .map(|root| root.display().to_string())
                 .unwrap_or_default()
         ));
     }
 
     RootDiagnosisResult {
         input_path: input_str,
-        detected_language: detected_language.map(|s| s.to_string()),
+        detected_language: detected_language.map(str::to_string),
         root_markers_found,
-        selected_root: selected_root.map(|p| p.display().to_string()),
-        server_profile: server_profile.map(|s| s.to_string()),
+        selected_root: selected_root.map(|path| path.display().to_string()),
+        server_profile: server_profile.map(str::to_string),
         inside_allowed_root,
         issues,
     }
 }
-
 #[derive(Debug, Clone)]
 pub struct RootDiagnosisResult {
     pub input_path: String,
@@ -191,11 +229,6 @@ fn collect_root_markers(dir: &Path) -> Vec<String> {
         .filter(|m| dir.join(m).exists())
         .map(|m| m.to_string())
         .collect()
-}
-
-/// Map a detected language to an LSP server profile ID.
-fn profile_for_language(lang: &str) -> Option<&'static str> {
-    crate::language::language_id_to_server_id(lang)
 }
 
 #[cfg(test)]
@@ -389,6 +422,44 @@ mod tests {
         // which then walks up looking for markers; this either
         // succeeds or reports a clean diagnostic.
         let _ = diagnose_root(&rel_file, None);
+    }
+
+    #[test]
+    fn catalog_language_roots_drive_root_selection_and_diagnosis() {
+        let tmp = marker_free_tempdir();
+        let project_root = tmp.path().join("workspace");
+        let nested = project_root.join("src");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(project_root.join("CUSTOM_ROOT"), "").unwrap();
+        let file = nested.join("main.cstm");
+        fs::write(&file, "").unwrap();
+
+        let catalog = crate::catalog::LanguageCatalog::from_declarations(
+            [crate::catalog::CatalogLanguageDeclaration {
+                name: "custom".into(),
+                language_id: Some("custom-wire-id".into()),
+                file_types: Some(vec![crate::catalog::CatalogFileTypeInput::Extension(
+                    "cstm".into(),
+                )]),
+                roots: Some(vec!["CUSTOM_ROOT".into()]),
+                ..Default::default()
+            }],
+            [],
+            Vec::new(),
+        );
+
+        let root = find_project_root_with_catalog(&file, &catalog).expect("custom root marker");
+        assert_eq!(root, project_root.canonicalize().unwrap());
+        let report = diagnose_root_with_catalog(&file, None, &catalog);
+        assert_eq!(report.detected_language.as_deref(), Some("custom"));
+        assert_eq!(
+            report.selected_root.as_deref(),
+            Some(root.to_str().unwrap())
+        );
+        assert!(report
+            .root_markers_found
+            .iter()
+            .any(|marker| marker == "CUSTOM_ROOT"));
     }
 
     #[test]

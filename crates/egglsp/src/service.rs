@@ -18,7 +18,6 @@ use super::document_sync::OpenDocumentRegistry;
 use super::download;
 use super::error::{LspError, SharedInitError};
 use super::health::{transition as transition_health, LspOperationalState};
-use super::language::{detect_language, language_id_to_server_id};
 use super::launch::{DirectLspProcessLauncher, LspLaunchSpec, LspProcessLauncher};
 use super::restart::{
     acquire_restart_ownership, restart_client_coordinator, LspClientDescriptor,
@@ -26,7 +25,8 @@ use super::restart::{
 };
 use super::root;
 use super::runtime::LspProcessRuntime;
-use super::server::{self, LspServerDef};
+#[cfg(test)]
+use super::server::LspServerDef;
 use super::supervisor::LspProcessExitEvent;
 
 type ClientMap = Arc<RwLock<HashMap<String, Arc<LspClient>>>>;
@@ -950,6 +950,7 @@ pub struct LspService {
     /// to lost wakeups at the `Shutdown → Stopped` transition.
     lifecycle_tx: watch::Sender<LifecycleState>,
     config: LspConfig,
+    catalog: Arc<super::catalog::LanguageCatalog>,
     /// Service-scoped child owner used for initial LSP launches and restarts.
     /// A constrained service must receive its daemon-owned launcher here;
     /// it cannot switch launch authority per request.
@@ -1099,6 +1100,7 @@ impl LspService {
             lifecycle: Arc::new(RwLock::new(INITIAL_LIFECYCLE_STATE)),
             lifecycle_tx,
             config,
+            catalog: Arc::new(super::catalog::LanguageCatalog::built_in().clone()),
             process_launcher: Arc::new(DirectLspProcessLauncher),
             live_process_budget: None,
             #[cfg(test)]
@@ -1171,6 +1173,20 @@ impl LspService {
         process_launcher: Arc<dyn LspProcessLauncher>,
         live_process_budget: Option<Arc<super::launch::LspLiveProcessBudget>>,
     ) -> Arc<Self> {
+        Self::new_arc_with_catalog_and_process_authority(
+            config,
+            process_launcher,
+            live_process_budget,
+            Arc::new(super::catalog::LanguageCatalog::built_in().clone()),
+        )
+    }
+
+    pub fn new_arc_with_catalog_and_process_authority(
+        config: LspConfig,
+        process_launcher: Arc<dyn LspProcessLauncher>,
+        live_process_budget: Option<Arc<super::launch::LspLiveProcessBudget>>,
+        catalog: Arc<super::catalog::LanguageCatalog>,
+    ) -> Arc<Self> {
         let (lifecycle_tx, _rx) = watch::channel(INITIAL_LIFECYCLE_STATE);
         let (exit_tx, exit_rx) = tokio::sync::mpsc::channel(64);
         let exit_rx = Arc::new(Mutex::new(Some(exit_rx)));
@@ -1192,6 +1208,7 @@ impl LspService {
             lifecycle: Arc::new(RwLock::new(INITIAL_LIFECYCLE_STATE)),
             lifecycle_tx,
             config,
+            catalog,
             process_launcher,
             live_process_budget,
             #[cfg(test)]
@@ -1206,6 +1223,10 @@ impl LspService {
             managed_document_locks: Arc::new(Mutex::new(HashMap::new())),
             restart_owner_counter: AtomicU64::new(1),
         })
+    }
+
+    pub fn language_catalog(&self) -> &Arc<super::catalog::LanguageCatalog> {
+        &self.catalog
     }
 
     pub fn live_process_budget(&self) -> Option<Arc<super::launch::LspLiveProcessBudget>> {
@@ -1292,6 +1313,7 @@ impl LspService {
             lifecycle: Arc::new(RwLock::new(INITIAL_LIFECYCLE_STATE)),
             lifecycle_tx: watch::channel(INITIAL_LIFECYCLE_STATE).0,
             config,
+            catalog: Arc::new(super::catalog::LanguageCatalog::built_in().clone()),
             process_launcher: Arc::new(DirectLspProcessLauncher),
             live_process_budget: None,
             test_init_fn: Some(std::sync::Arc::new(Box::new(factory))),
@@ -1333,6 +1355,7 @@ impl LspService {
             lifecycle: Arc::new(RwLock::new(INITIAL_LIFECYCLE_STATE)),
             lifecycle_tx: watch::channel(INITIAL_LIFECYCLE_STATE).0,
             config,
+            catalog: Arc::new(super::catalog::LanguageCatalog::built_in().clone()),
             process_launcher: Arc::new(DirectLspProcessLauncher),
             live_process_budget: None,
             test_init_fn: Some(std::sync::Arc::new(Box::new(factory))),
@@ -1383,9 +1406,10 @@ impl LspService {
         file_path: &Path,
         readiness_override: Option<LspReadinessPolicy>,
     ) -> Result<(String, PathBuf), LspError> {
-        let project_root = root::find_project_root(file_path).ok_or_else(|| {
-            LspError::LaunchFailed("could not determine project root".to_string())
-        })?;
+        let project_root = root::find_project_root_with_catalog(file_path, &self.catalog)
+            .ok_or_else(|| {
+                LspError::LaunchFailed("could not determine project root".to_string())
+            })?;
         self.get_or_create_client_at_root(&project_root, file_path, readiness_override)
             .await
     }
@@ -1410,24 +1434,27 @@ impl LspService {
             }
         }
 
-        let lang = detect_language(file_path.to_str().unwrap_or("")).ok_or_else(|| {
-            LspError::UnsupportedLanguage(format!("unknown language for {}", file_path.display()))
-        })?;
-
-        let server_id = language_id_to_server_id(lang).ok_or_else(|| {
-            LspError::UnsupportedLanguage(format!("no LSP server for language '{}'", lang))
-        })?;
-
-        if self.is_disabled(server_id) {
-            return Err(LspError::ServerNotFound(format!(
-                "server '{}' disabled by config",
-                server_id
-            )));
-        }
-
-        let server = server::find_server(server_id).ok_or_else(|| {
-            LspError::ServerNotFound(format!("server definition not found for '{}'", server_id))
-        })?;
+        let detected = self
+            .catalog
+            .detect(file_path.to_str().unwrap_or(""))
+            .ok_or_else(|| {
+                LspError::UnsupportedLanguage(format!(
+                    "unknown language for {}",
+                    file_path.display()
+                ))
+            })?;
+        let language_name = detected.language.name.as_str();
+        let server = self
+            .catalog
+            .enabled_server_for_language(language_name, |server_id| self.is_disabled(server_id))
+            .cloned()
+            .ok_or_else(|| {
+                LspError::UnsupportedLanguage(format!(
+                    "no LSP server for language '{}'",
+                    language_name
+                ))
+            })?;
+        let server_id = server.name.clone();
 
         let project_root = project_root.to_path_buf();
 
@@ -1525,7 +1552,7 @@ impl LspService {
                     attempt_id,
                     start_rx,
                     completion_tx,
-                    server,
+                    server.clone(),
                     project_root_clone,
                     config,
                     clients.clone(),
@@ -2831,10 +2858,15 @@ impl LspService {
         &self,
         file_path: &Path,
     ) -> Option<LspOperationalState> {
-        let lang = detect_language(file_path.to_str().unwrap_or(""))?;
-        let server_id = language_id_to_server_id(lang)?;
-        let project_root = super::root::find_project_root(file_path)?;
-        let key = format!("{}:{}", project_root.display(), server_id);
+        let language = self
+            .catalog
+            .detect(file_path.to_str().unwrap_or(""))?
+            .language;
+        let server = self
+            .catalog
+            .enabled_server_for_language(&language.name, |server_id| self.is_disabled(server_id))?;
+        let project_root = super::root::find_project_root_with_catalog(file_path, &self.catalog)?;
+        let key = format!("{}:{}", project_root.display(), server.name);
         self.operational_state_for_key(&key).await
     }
 
@@ -4497,21 +4529,37 @@ async fn resolve_configured_command_with_path(
 }
 
 async fn resolve_launch_spec(
-    server: &'static LspServerDef,
+    server: &super::catalog::CatalogServer,
     config: &LspConfig,
 ) -> Result<LspLaunchSpec, LspError> {
+    let declared_command = server.builtin_definition().is_none()
+        || server
+            .sources
+            .get("command")
+            .is_some_and(|source| source.layer != "compiled");
+    let catalog_args = server.args.clone().unwrap_or_default();
+    let catalog_env = server
+        .environment
+        .as_ref()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let (command, args, env) = match config {
         LspConfig::Rules(rules) => {
             if let Some(LspRule::Active {
                 command: command_parts,
                 env,
                 ..
-            }) = rules.get(server.id)
+            }) = rules.get(&server.name)
             {
                 if command_parts.is_empty() {
                     return Err(LspError::LaunchFailed(format!(
                         "server '{}' configuration command is empty",
-                        server.id
+                        server.name
                     )));
                 }
                 let command = resolve_configured_command(&command_parts[0]).await?;
@@ -4521,39 +4569,111 @@ async fn resolve_launch_spec(
                     .map(|entries| {
                         entries
                             .iter()
-                            .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect::<Vec<_>>()
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect()
                     })
                     .unwrap_or_default();
                 (command, args, env)
+            } else if declared_command {
+                let command = server.command.as_deref().ok_or_else(|| {
+                    LspError::LaunchFailed(format!(
+                        "language server '{}' has no command",
+                        server.name
+                    ))
+                })?;
+                (
+                    resolve_configured_command(command).await?,
+                    catalog_args,
+                    catalog_env,
+                )
             } else {
-                let command = download::ensure_server_binary(server).await?;
-                let args = server.args.iter().map(|s| s.to_string()).collect();
-                (command, args, Vec::new())
+                let definition = server
+                    .builtin_definition()
+                    .expect("built-in server checked above");
+                (
+                    download::ensure_server_binary(definition).await?,
+                    catalog_args,
+                    catalog_env,
+                )
             }
         }
+        _ if declared_command => {
+            let command = server.command.as_deref().ok_or_else(|| {
+                LspError::LaunchFailed(format!("language server '{}' has no command", server.name))
+            })?;
+            (
+                resolve_configured_command(command).await?,
+                catalog_args,
+                catalog_env,
+            )
+        }
         _ => {
-            let command = download::ensure_server_binary(server).await?;
-            let args = server.args.iter().map(|s| s.to_string()).collect();
-            (command, args, Vec::new())
+            let definition = server
+                .builtin_definition()
+                .expect("built-in server checked above");
+            (
+                download::ensure_server_binary(definition).await?,
+                catalog_args,
+                catalog_env,
+            )
         }
     };
 
-    Ok(LspLaunchSpec::new(
-        server.id,
+    let mut launch = LspLaunchSpec::new(
+        server.name.clone(),
         command,
         args,
         env,
-        server.languages.iter().map(|s| s.to_string()).collect(),
-        server.extensions.iter().map(|s| s.to_string()).collect(),
-    ))
+        server.languages.clone(),
+        server.extensions.clone(),
+    );
+    launch.language_id_rules = server
+        .language_id_rules
+        .iter()
+        .map(
+            |(file_type, language_id)| super::launch::LspLanguageIdRule {
+                file_type: file_type.clone(),
+                language_id: language_id.clone(),
+            },
+        )
+        .collect();
+    Ok(launch)
 }
-
 #[cfg(test)]
 mod configured_command_tests {
-    use super::resolve_configured_command_with_path;
+    use super::{resolve_configured_command_with_path, resolve_launch_spec};
+    use crate::catalog::{
+        CatalogFileTypeInput, CatalogLanguageDeclaration, CatalogServerDeclaration, LanguageCatalog,
+    };
     use crate::error::LspError;
     use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn declared_wire_language_id_is_owned_by_the_launch_spec() {
+        let catalog = LanguageCatalog::from_declarations(
+            [CatalogLanguageDeclaration {
+                name: "custom".into(),
+                language_id: Some("custom-wire-id".into()),
+                file_types: Some(vec![CatalogFileTypeInput::Extension("cstm".into())]),
+                language_servers: Some(vec!["custom-server".into()]),
+                ..CatalogLanguageDeclaration::default()
+            }],
+            [CatalogServerDeclaration {
+                name: "custom-server".into(),
+                command: Some("/bin/echo".into()),
+                ..CatalogServerDeclaration::default()
+            }],
+            Vec::new(),
+        );
+        let server = catalog.server_for_language("custom").expect("bound server");
+        let launch = resolve_launch_spec(server, &super::LspConfig::default())
+            .await
+            .expect("launch spec");
+
+        assert_eq!(launch.id, "custom-server");
+        assert_eq!(launch.language_id_rules.len(), 1);
+        assert_eq!(launch.language_id_rules[0].language_id, "custom-wire-id");
+    }
 
     #[tokio::test]
     async fn a_configured_path_is_used_as_written() {
@@ -4728,7 +4848,7 @@ async fn run_init_task_wrapper(
     attempt_id: u64,
     start_rx: tokio::sync::oneshot::Receiver<()>,
     completion_tx: InitTaskExitTx,
-    server: &'static LspServerDef,
+    server: super::catalog::CatalogServer,
     root: PathBuf,
     config: LspConfig,
     clients: ClientMap,
@@ -4875,7 +4995,7 @@ fn apply_readiness_override(
 #[allow(clippy::too_many_arguments)]
 async fn run_initialization_attempt(
     attempt_id: u64,
-    server: &'static LspServerDef,
+    server: super::catalog::CatalogServer,
     root: PathBuf,
     config: LspConfig,
     clients: ClientMap,
@@ -4894,40 +5014,27 @@ async fn run_initialization_attempt(
     #[cfg(test)] test_init_fn: Option<std::sync::Arc<TestInitFn>>,
 ) {
     let init_opts: Option<serde_json::Value> = match &config {
-        LspConfig::Rules(rules) => {
-            if let Some(LspRule::Active { initialization, .. }) = rules.get(server.id) {
-                initialization
-                    .clone()
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            }
-        }
-        _ => None,
+        LspConfig::Rules(rules) => match rules.get(&server.name) {
+            Some(LspRule::Active {
+                initialization: Some(initialization),
+                ..
+            }) => serde_json::to_value(initialization).ok(),
+            _ => server.config.clone(),
+        },
+        _ => server.config.clone(),
     };
 
     let configuration: serde_json::Value = match &config {
-        LspConfig::Rules(rules) => {
-            if let Some(LspRule::Active {
-                workspace_configuration,
+        LspConfig::Rules(rules) => match rules.get(&server.name) {
+            Some(LspRule::Active {
+                workspace_configuration: Some(configuration),
                 ..
-            }) = rules.get(server.id)
-            {
-                workspace_configuration
-                    .clone()
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .ok()
-                    .flatten()
-                    .or(init_opts.clone())
-                    .unwrap_or(serde_json::Value::Null)
-            } else {
-                init_opts.clone().unwrap_or(serde_json::Value::Null)
-            }
-        }
+            }) => serde_json::to_value(configuration)
+                .ok()
+                .or(init_opts.clone())
+                .unwrap_or(serde_json::Value::Null),
+            _ => init_opts.clone().unwrap_or(serde_json::Value::Null),
+        },
         _ => init_opts.clone().unwrap_or(serde_json::Value::Null),
     };
 
@@ -4974,9 +5081,15 @@ async fn run_initialization_attempt(
             // behavior. Truly cancellation-insensitive
             // factories (e.g. a tight CPU loop) are exercised
             // via forced abort in the dedicated tests.
+            let Some(definition) = server.builtin_definition() else {
+                return Err(LspError::LaunchFailed(format!(
+                    "test initialization factory does not support declared server '{}'",
+                    server.name
+                )));
+            };
             return tokio::select! {
                 biased;
-                res = init_fn(server, &root) => res.map(|c| (c, None)),
+                res = init_fn(definition, &root) => res.map(|c| (c, None)),
                 _ = cancellation.cancelled() => {
                     Err(LspError::InitializationCancelled("shutting down".into()))
                 }
@@ -4984,7 +5097,7 @@ async fn run_initialization_attempt(
         }
 
         let launch = tokio::select! {
-            result = resolve_launch_spec(server, &config) => match result {
+            result = resolve_launch_spec(&server, &config) => match result {
                 Ok(launch) => launch,
                 Err(err) => {
                     return Err(err);
@@ -5000,7 +5113,7 @@ async fn run_initialization_attempt(
         // to seed a new client without re-detecting language
         // or project root.
         let user_restart_config: Option<LspRestartPolicyConfig> = match &config {
-            LspConfig::Rules(rules) => match rules.get(server.id) {
+            LspConfig::Rules(rules) => match rules.get(&server.name) {
                 Some(LspRule::Active { restart: Some(r), .. }) => Some(r.clone()),
                 _ => None,
             },
@@ -5010,7 +5123,7 @@ async fn run_initialization_attempt(
             // Resolve the base policy from the profile (or default
             // when no profile is registered) so the user override
             // can be validated against it.
-            let profile = super::compatibility::profile_for_server(server.id);
+            let profile = super::compatibility::profile_for_server(server.name.as_str());
             let base_policy = profile
                 .as_ref()
                 .map(|p| p.restart_policy.clone())
@@ -5019,7 +5132,7 @@ async fn run_initialization_attempt(
                 Ok(p) => p,
                 Err(e) => {
                     warn!(
-                        server = server.id,
+                        server = server.name.as_str(),
                         error = %e,
                         "invalid user restart policy override; falling back to profile default"
                     );
@@ -5031,7 +5144,7 @@ async fn run_initialization_attempt(
                 .unwrap_or(LspReadinessPolicy::InitializedIsReady);
             LspClientDescriptor::from_resolved(
                 key.clone(),
-                server.id,
+                server.name.as_str(),
                 root.clone(),
                 launch.clone(),
                 Some(root.clone()),
@@ -5043,7 +5156,7 @@ async fn run_initialization_attempt(
         } else {
             LspClientDescriptor::from_profile(
                 key.clone(),
-                server.id,
+                server.name.as_str(),
                 root.clone(),
                 launch.clone(),
                 Some(root.clone()),
@@ -5085,18 +5198,18 @@ async fn run_initialization_attempt(
         {
             let caps_snapshot = client.capabilities.lock().await.clone();
             if let Some(ref caps) = caps_snapshot {
-                let profile = super::compatibility::profile_for_server(server.id);
+                let profile = super::compatibility::profile_for_server(server.name.as_str());
                 let override_caps = profile
                     .as_ref()
                     .map(|p| p.observed_capabilities.clone())
                     .unwrap_or_default();
                 // Use the first language from the server definition as the
                 // language_id hint for the snapshot.
-                let lang = server.languages.first().copied();
+                let lang = server.languages.first().map(String::as_str);
                 let normalized =
                     crate::capability::LspCapabilitySnapshot::from_capabilities_with_override(
                         caps,
-                        Some(server.id),
+                        Some(server.name.as_str()),
                         lang,
                         &override_caps,
                     );
@@ -5111,7 +5224,7 @@ async fn run_initialization_attempt(
             }
         };
 
-        info!(server = server.id, root = %root.display(), key = %key, attempt_id, "LSP client initialized");
+        info!(server = server.name.as_str(), root = %root.display(), key = %key, attempt_id, "LSP client initialized");
 
         // Readiness wait: gate the transition to `Ready` (or
         // `Degraded`) on the configured `LspReadinessPolicy`. The
@@ -5128,7 +5241,7 @@ async fn run_initialization_attempt(
         match &readiness_decision {
             ReadinessDecision::Ready { elapsed } => {
                 info!(
-                    server = server.id,
+                    server = server.name.as_str(),
                     root = %root.display(),
                     key = %key,
                     elapsed_ms = elapsed.as_millis() as u64,
@@ -5137,7 +5250,7 @@ async fn run_initialization_attempt(
             }
             ReadinessDecision::Degraded { reason, elapsed } => {
                 warn!(
-                    server = server.id,
+                    server = server.name.as_str(),
                     root = %root.display(),
                     key = %key,
                     elapsed_ms = elapsed.as_millis() as u64,
@@ -5175,7 +5288,7 @@ async fn run_initialization_attempt(
                 None => {
                     let descriptor = LspClientDescriptor::from_profile(
                         key.clone(),
-                        server.id,
+                        server.name.as_str(),
                         root.clone(),
                         super::launch::LspLaunchSpec::default_for_test(),
                         Some(root.clone()),
@@ -5237,7 +5350,7 @@ async fn run_initialization_attempt(
                     let monitor_client = client.clone();
                     let monitor_key = key.clone();
                     let monitor_exit_tx = exit_tx.clone();
-                    let monitor_server_id = server.id.to_string();
+                    let monitor_server_id = server.name.as_str().to_string();
                     let monitor_root = root.clone();
                     let monitor_runtime_map = runtime_map.clone();
                     tokio::spawn(async move {

@@ -1287,6 +1287,50 @@ impl App {
             TuiMsg::GitPanelClose => {
                 crate::commands::git_panel::close_panel(self);
             }
+            TuiMsg::DebugPanelRefresh => {
+                crate::commands::debug_panel::refresh(self);
+            }
+            TuiMsg::DebugPanelLaunch { kind, label } => {
+                crate::commands::debug_panel::launch(self, kind, label);
+            }
+            TuiMsg::DebugPanelSelectSession(id) => {
+                crate::commands::debug_panel::select_session(self, id);
+            }
+            TuiMsg::DebugPanelSelectThread(id) => {
+                crate::commands::debug_panel::select_thread(self, id);
+            }
+            TuiMsg::DebugPanelSelectFrame(id) => {
+                crate::commands::debug_panel::select_frame(self, id);
+            }
+            TuiMsg::DebugPanelControl(action) => {
+                crate::commands::debug_panel::control(self, action);
+            }
+            TuiMsg::DebugPanelStop => {
+                crate::commands::debug_panel::stop(self);
+            }
+            TuiMsg::DebugPanelAddWatch(expression) => {
+                crate::commands::debug_panel::add_watch(self, expression);
+            }
+            TuiMsg::DebugPanelRemoveWatch(index) => {
+                crate::commands::debug_panel::remove_watch(self, index);
+            }
+            TuiMsg::DebugPanelConsoleInput(command) => {
+                crate::commands::debug_panel::console_input(self, command);
+            }
+            TuiMsg::DebugPanelEditConfig => {
+                crate::commands::editor::open_editor_in(
+                    self,
+                    ".codegg/debug.json",
+                    codegg::protocol::document::DocumentScope::Workspace,
+                );
+            }
+            TuiMsg::DebugPanelDocs => {
+                self.debug_panel_state
+                    .set_notice("Debugger docs: docs/debug.md".into());
+            }
+            TuiMsg::DebugPanelClose => {
+                crate::commands::debug_panel::close_panel(self);
+            }
             TuiMsg::Snippet(intent) => {
                 crate::commands::snippet::handle_intent(self, intent);
             }

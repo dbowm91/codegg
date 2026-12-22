@@ -423,7 +423,9 @@
   // rust-analyzer, gopls, pyright, typescript-language-server, clangd, ...
   // Each active rule requires `command` as an ARRAY of strings; the executable
   // and its flags both belong in that array, and there is no `args` field.
-  // Run `codegg doctor lsp` to see which servers are active in your setup.
+  // File types and language IDs belong in the separate languages.toml file,
+  // not on an LSP rule; formatter extension settings remain above.
+  // Run `codegg doctor lsp` to inspect the effective language catalog too.
   "lsp": {
     "rust-analyzer": {
       "command": ["rust-analyzer"]

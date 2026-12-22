@@ -48,6 +48,8 @@ pub enum FrontendAction {
     OpenPanelManager,
     /// Open the Git panel box, or one of its command forms.
     OpenGitPanel,
+    /// Open the Debug panel box, or one of its command forms.
+    OpenDebugPanel,
     FocusChat,
     OpenSessionDialog,
     ShowAdvisory,
@@ -137,6 +139,7 @@ impl FrontendAction {
             Self::ToggleTts => "toggle_tts",
             Self::OpenPanelManager => "open_panel_manager",
             Self::OpenGitPanel => "open_git_panel",
+            Self::OpenDebugPanel => "open_debug_panel",
             Self::FocusChat => "focus_chat",
             Self::OpenSessionDialog => "open_session_dialog",
             Self::ShowAdvisory => "show_advisory",
@@ -206,6 +209,7 @@ impl FrontendAction {
         FrontendAction::ToggleTts,
         FrontendAction::OpenPanelManager,
         FrontendAction::OpenGitPanel,
+        FrontendAction::OpenDebugPanel,
         FrontendAction::FocusChat,
         FrontendAction::OpenSessionDialog,
         FrontendAction::ShowAdvisory,
@@ -374,6 +378,34 @@ static THE_FRONTEND_ACTION_SET: &[FrontendActionDeclaration] = &[
             ("git", "unstage"),
             ("git", "commit"),
             ("git", "push"),
+        ],
+    },
+    // `/debug` opens or focuses the hosted Debug panel and asks its
+    // existing workflow to act. The frontend writes no debuggee state itself:
+    // every read and control goes to the daemon as a debug request, so the
+    // action stays non-mutating like `/git`.
+    FrontendActionDeclaration {
+        action: FrontendAction::OpenDebugPanel,
+        disposition: FrontendActionDisposition::NonMutating,
+        forms: &[
+            ("debug", ""),
+            ("debug", "launch"),
+            ("debug", "attach"),
+            ("debug", "sessions"),
+            ("debug", "continue"),
+            ("debug", "pause"),
+            ("debug", "next"),
+            ("debug", "step-in"),
+            ("debug", "step-out"),
+            ("debug", "stop"),
+            ("debug", "breakpoints"),
+            ("debug", "threads"),
+            ("debug", "stack"),
+            ("debug", "variables"),
+            ("debug", "watch"),
+            ("debug", "console"),
+            ("debug", "adapters"),
+            ("debug", "configs"),
         ],
     },
     FrontendActionDeclaration {
@@ -760,6 +792,8 @@ mod tests {
             ("research", "show", FrontendAction::ShowResearchSection),
             ("skill", "", FrontendAction::ShowSkills),
             ("test", "history", FrontendAction::ShowTestHistory),
+            ("debug", "", FrontendAction::OpenDebugPanel),
+            ("debug", "step-in", FrontendAction::OpenDebugPanel),
         ];
         for (command_id, form, action) in expected {
             assert_eq!(action_for_form(command_id, form), Some(action));

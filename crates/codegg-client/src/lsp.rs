@@ -726,6 +726,7 @@ pub fn operation_label(operation: LspReadOperation) -> &'static str {
     match operation {
         LspReadOperation::Hover => "hover",
         LspReadOperation::Definition => "definition",
+        LspReadOperation::TypeDefinition => "type definition",
         LspReadOperation::Declaration => "declaration",
         LspReadOperation::Implementation => "implementation",
         LspReadOperation::References => "references",

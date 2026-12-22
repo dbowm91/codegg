@@ -6,6 +6,7 @@ pub(super) mod change_review;
 pub(super) mod chat;
 pub(super) mod compaction;
 pub(super) mod control;
+pub(super) mod debug_panel;
 pub(super) mod diagnostics;
 pub(super) mod diff;
 pub(super) mod diff_viewer;

@@ -193,7 +193,6 @@ fn make_service_config(scenario_path: &Path, transcript_path: &Path) -> LspConfi
         "rust-analyzer".to_string(),
         LspRule::Active {
             command: vec![FakeLspHarness::fake_server_path()],
-            extensions: Some(vec!["rs".to_string()]),
             disabled: None,
             env: Some(env),
             initialization: None,

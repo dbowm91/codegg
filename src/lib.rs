@@ -36,6 +36,7 @@ pub mod command_planner;
 pub mod command_routing;
 pub mod context;
 pub mod core;
+pub mod debug;
 pub mod decision;
 #[cfg(feature = "decision-runtime-sdm")]
 pub mod decision_sdm;

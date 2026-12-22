@@ -189,6 +189,27 @@ pub fn find_project_editor_config_from(start: &Path) -> Option<PathBuf> {
     None
 }
 
+#[doc = "Returns the user-level `languages.toml` location without requiring a file to exist."]
+pub fn global_languages_config_path() -> Option<PathBuf> {
+    let config_dir = dirs::config_dir()?;
+    Some(config_dir.join("codegg").join("languages.toml"))
+}
+
+#[doc = "Finds the nearest project `languages.toml` so nested workspaces inherit language declarations."]
+pub fn find_project_languages_config_from(start: &Path) -> Option<PathBuf> {
+    let mut current = start.to_path_buf();
+    loop {
+        let config_path = current.join(".codegg").join("languages.toml");
+        if config_path.exists() {
+            return Some(config_path);
+        }
+        if !current.pop() {
+            break;
+        }
+    }
+    None
+}
+
 pub fn system_config_path() -> Option<PathBuf> {
     let config_dir = if cfg!(target_os = "macos") {
         PathBuf::from("/Library/Application Support/codegg")

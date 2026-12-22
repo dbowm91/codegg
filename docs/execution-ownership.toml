@@ -428,3 +428,8 @@ reason = "Local administrative remote probe/trust commands launch the system Ope
 path = "src/browser/provision.rs"
 owner = "standalone_compat"
 reason = "User-invoked browser installer: `codegg browser install` downloads the pinned Chrome for Testing archive with `curl` and extracts it with `ditto` into the managed browser root after verifying the pinned SHA-256. A bounded, user-initiated installation step outside the daemon singleton guarantee; it never spawns per-turn and the model cannot reach it."
+
+[[site]]
+path = "src/debug/adapter.rs"
+owner = "interactive"
+reason = "Daemon-owned interactive debug sessions launch one compiled-registry DAP adapter per session via argv-only stdio; workspace configuration cannot select an executable, and the manager bounds sessions and reaps children."

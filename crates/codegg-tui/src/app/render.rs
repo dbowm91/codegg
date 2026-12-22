@@ -778,6 +778,7 @@ impl App {
         self.refresh_repos_surfaces();
         self.refresh_ssh_surfaces();
         self.refresh_git_surfaces();
+        self.refresh_debug_surfaces();
         // One rect per *occupied* edge, named rather than positional: the
         // transcript reads `regions.main` whatever the panels do, so adding a
         // second column cannot renumber the thing underneath it.
@@ -1741,11 +1742,22 @@ impl App {
         } else {
             self.workspace_changes_state.ranges_for(&path)
         };
+        let breakpoint_lines = self.debug_panel_state.breakpoint_lines(&path);
+        let execution_line = self
+            .debug_panel_state
+            .active_session()
+            .filter(|session| {
+                session.state == codegg::protocol::debug::DebugSessionStateDto::Stopped
+                    && session.source_path.as_deref() == Some(path.as_str())
+            })
+            .and_then(|session| session.line);
         if let Some(session) = self.editor_state.session.as_mut() {
             crate::components::editor::EditorWidget {
                 path: &path,
                 profile,
                 changed_lines,
+                breakpoints: &breakpoint_lines,
+                execution_line,
                 status: status.label(),
                 status_caveat: status.is_caveat(),
                 notice: notice.as_deref(),
@@ -1864,6 +1876,21 @@ impl App {
     /// every mounted Git surface once per frame. The display projection is
     /// derived here, once per frame, and adopted by both the docked column and
     /// the modal box.
+    fn refresh_debug_surfaces(&mut self) {
+        use crate::components::component::DialogType;
+        use crate::components::dialogs::debug::DebugDialog;
+
+        let state = &self.debug_panel_state;
+        self.focus_manager
+            .with_dialog_mut::<DebugDialog, ()>(DialogType::Debug, |dialog| {
+                dialog.adopt(state);
+            });
+        self.panel_host
+            .with_hosted_mut::<DebugDialog, ()>(SidePanelId::Debug, |dialog| {
+                dialog.adopt(state);
+            });
+    }
+
     fn refresh_git_surfaces(&mut self) {
         use crate::components::component::DialogType;
         use crate::components::dialogs::git::GitDialog;

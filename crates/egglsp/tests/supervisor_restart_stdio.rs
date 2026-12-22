@@ -3,7 +3,6 @@
 //! **Resource class: process-heavy** — each test spawns a fake LSP server
 //! subprocess via stdio. Must run serially (`--test-threads=1`).
 //! Do not broaden coverage here if a mock/in-process test can cover the behavior.
-//!
 //! ## Restart design notes
 //!
 //! Process start counts are derived from the start-counter file
@@ -259,7 +258,6 @@ fn make_service_config(
         "rust-analyzer".to_string(),
         LspRule::Active {
             command: vec![FakeLspHarness::fake_server_path()],
-            extensions: Some(vec!["rs".to_string()]),
             disabled: None,
             env: Some(env),
             initialization: None,

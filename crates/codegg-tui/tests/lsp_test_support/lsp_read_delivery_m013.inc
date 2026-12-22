@@ -154,7 +154,6 @@ fn rule_for(root: &Path, id: &str, extension: &str, steps: Vec<Value>) -> LspRul
     ]);
     LspRule::Active {
         command: vec![fake_server().display().to_string()],
-        extensions: Some(vec![extension.into()]),
         disabled: None,
         env: Some(env),
         initialization: None,

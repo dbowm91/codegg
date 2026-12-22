@@ -185,6 +185,7 @@ impl ProjectRole {
                 Capability::SessionObserve,
                 Capability::FileRead,
                 Capability::GitRead,
+                Capability::DebugRead,
             ]),
             Self::Contributor => CapabilitySet::from_caps([
                 Capability::ProjectRead,
@@ -201,6 +202,8 @@ impl ProjectRole {
                 Capability::JobSubmit,
                 Capability::GitWrite,
                 Capability::WorktreeCreate,
+                Capability::DebugRead,
+                Capability::DebugControl,
             ]),
             Self::Maintainer => CapabilitySet::from_caps([
                 Capability::ProjectRead,
@@ -224,6 +227,8 @@ impl ProjectRole {
                 Capability::AuditRead,
                 Capability::LspControl,
                 Capability::PluginManage,
+                Capability::DebugRead,
+                Capability::DebugControl,
             ]),
             Self::Owner => CapabilitySet::from_caps(Capability::ALL),
         }
@@ -292,11 +297,15 @@ pub enum Capability {
     /// not thereby allowed to install code.
     #[serde(rename = "plugin.manage")]
     PluginManage,
+    #[serde(rename = "debug.read")]
+    DebugRead,
+    #[serde(rename = "debug.control")]
+    DebugControl,
 }
 
 impl Capability {
     /// Every capability in canonical order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::ProjectRead,
         Self::ProjectObserve,
         Self::ProjectChat,
@@ -320,6 +329,8 @@ impl Capability {
         Self::NodeTarget,
         Self::LspControl,
         Self::PluginManage,
+        Self::DebugRead,
+        Self::DebugControl,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -347,6 +358,8 @@ impl Capability {
             Self::NodeTarget => "node.target",
             Self::LspControl => "lsp.control",
             Self::PluginManage => "plugin.manage",
+            Self::DebugRead => "debug.read",
+            Self::DebugControl => "debug.control",
         }
     }
 
@@ -376,6 +389,8 @@ impl Capability {
             "node.target" => Self::NodeTarget,
             "lsp.control" => Self::LspControl,
             "plugin.manage" => Self::PluginManage,
+            "debug.read" => Self::DebugRead,
+            "debug.control" => Self::DebugControl,
             _ => return Err(TeamError::UnknownCapability(value.to_owned())),
         })
     }
@@ -1126,11 +1141,32 @@ mod tests {
     }
 
     #[test]
+    fn debug_capabilities_are_separate_and_role_scoped() {
+        assert_eq!(
+            Capability::parse("debug.read").unwrap(),
+            Capability::DebugRead
+        );
+        assert_eq!(
+            Capability::parse("debug.control").unwrap(),
+            Capability::DebugControl
+        );
+        assert_eq!(Capability::DebugRead.as_str(), "debug.read");
+        assert_eq!(Capability::DebugControl.as_str(), "debug.control");
+
+        let viewer = ProjectRole::Viewer.capabilities();
+        assert!(viewer.has(Capability::DebugRead));
+        assert!(!viewer.has(Capability::DebugControl));
+        let contributor = ProjectRole::Contributor.capabilities();
+        assert!(contributor.has(Capability::DebugRead));
+        assert!(contributor.has(Capability::DebugControl));
+    }
+
+    #[test]
     fn membership_role_capability_matrix_is_deterministic_and_monotonic() {
         let matrix = role_capability_matrix();
         assert_eq!(matrix.len(), 4);
         let sizes: Vec<usize> = matrix.iter().map(|(_, set)| set.len()).collect();
-        assert_eq!(sizes, vec![6, 14, 21, 23]);
+        assert_eq!(sizes, vec![7, 16, 23, 25]);
         for window in matrix.windows(2) {
             let (_, lower) = &window[0];
             let (_, upper) = &window[1];
@@ -1141,11 +1177,15 @@ mod tests {
         // Spot-check the documented mapping.
         let viewer = ProjectRole::Viewer.capabilities();
         assert!(viewer.has(Capability::FileRead));
+        assert!(viewer.has(Capability::DebugRead));
+        assert!(!viewer.has(Capability::DebugControl));
         assert!(!viewer.has(Capability::FileModify));
         assert!(!viewer.has(Capability::SessionCreate));
         let contributor = ProjectRole::Contributor.capabilities();
         assert!(contributor.has(Capability::FileModify));
         assert!(contributor.has(Capability::GitWrite));
+        assert!(contributor.has(Capability::DebugRead));
+        assert!(contributor.has(Capability::DebugControl));
         assert!(!contributor.has(Capability::ProjectConfigure));
         assert!(!contributor.has(Capability::MemberManage));
         assert!(!contributor.has(Capability::LspControl));

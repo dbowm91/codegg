@@ -54,6 +54,7 @@ pub enum DaemonRequestFamily {
     /// Read authority only: `LspPreviewApply` stays in `Goals` so the
     /// ADR-0008 write path keeps its existing owner and is not disturbed.
     Lsp,
+    Debug,
     /// Measurement only: the scratch census reads the daemon's own
     /// disposable cache and mutates nothing.
     Scratch,
@@ -99,6 +100,7 @@ impl DaemonRequestFamily {
             CoreRequest::ProjectInitDraftGet { .. } | CoreRequest::ProjectInitPublish { .. } => {
                 Self::ProjectInitialization
             }
+            CoreRequest::DebugRead { .. } | CoreRequest::DebugControl { .. } => Self::Debug,
             // LSP reads. The write-side `LspPreviewApply` deliberately
             // stays routed to `Goals` above; splitting read from write authority
             // keeps ADR-0008's mutation path independently readable.
@@ -478,6 +480,7 @@ impl DaemonRequestFamily {
                 "src/core/daemon_project_init.rs::handle_project_init_request"
             }
             Self::Lsp => "src/core/daemon_lsp.rs::handle_lsp_request",
+            Self::Debug => "src/core/daemon_debug.rs::handle_debug_request",
             Self::Scratch => "src/core/daemon_scratch.rs::handle_scratch_request",
             Self::Git => "src/core/daemon_git.rs::handle_git_family_request",
             Self::Skills => "src/core/daemon_reads.rs::handle_skill_catalogue_request",
@@ -495,6 +498,28 @@ mod tests {
     #[test]
     fn request_family_routes_each_coherent_family() {
         let cases: Vec<(CoreRequest, DaemonRequestFamily)> = vec![
+            (
+                CoreRequest::DebugRead {
+                    request: codegg_protocol::debug::DebugRequestDto {
+                        project_id: "p".into(),
+                        workspace_id: Some("w".into()),
+                        operation: codegg_protocol::debug::DebugOperationDto::AdapterList,
+                    },
+                },
+                DaemonRequestFamily::Debug,
+            ),
+            (
+                CoreRequest::DebugControl {
+                    request: codegg_protocol::debug::DebugRequestDto {
+                        project_id: "p".into(),
+                        workspace_id: Some("w".into()),
+                        operation: codegg_protocol::debug::DebugOperationDto::SessionStop {
+                            debug_session_id: "s".into(),
+                        },
+                    },
+                },
+                DaemonRequestFamily::Debug,
+            ),
             (
                 CoreRequest::ProjectInitDraftGet {
                     project_id: "p".into(),

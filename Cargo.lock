@@ -1065,6 +1065,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "globset",
  "hex",
  "json5",
  "notify",
@@ -2009,6 +2010,7 @@ dependencies = [
  "flate2",
  "futures-executor",
  "futures-util",
+ "globset",
  "libc",
  "lsp-types",
  "serde",

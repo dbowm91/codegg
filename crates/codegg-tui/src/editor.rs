@@ -683,16 +683,11 @@ pub const GOTO_LEAVES: &[PrefixLeaf] = &[
         glyph: 'r',
         action: PrefixAction::Effect(EditorPendingEffect::Read(LspReadOperation::References)),
     },
-    // `gy` — type definition. Bound to an explanation rather than left
-    // unbound, because `egg lsp` does not implement `textDocument/
-    // typeDefinition` and offering the operation in the protocol would be a
-    // promise the daemon cannot keep. An unbound `gy` would be
-    // indistinguishable from a key that never arrived; this one says why.
+    // `gy` — the type-definition read. It uses the same warm-only location
+    // path as `gd`; the server capability is checked independently.
     PrefixLeaf {
         glyph: 'y',
-        action: PrefixAction::Effect(EditorPendingEffect::Unavailable(
-            "go to type definition: no language server implements it in this build",
-        )),
+        action: PrefixAction::Effect(EditorPendingEffect::Read(LspReadOperation::TypeDefinition)),
     },
 ];
 
@@ -839,15 +834,11 @@ pub const SPACE_LEAVES: &[PrefixLeaf] = &[
         glyph: 'j',
         action: PrefixAction::Effect(EditorPendingEffect::OpenJumplist),
     },
-    // `space D` — workspace diagnostics. The daemon publishes per-project
-    // diagnostics, but no server capability backs a separate "workspace
-    // diagnostics" request, so this would be a second name for the panel
-    // `space d` already opens.
+    // `space D` opens the bounded project-wide view of the existing
+    // diagnostics pull/stream. `space d` remains the active-file panel.
     PrefixLeaf {
         glyph: 'D',
-        action: PrefixAction::Effect(EditorPendingEffect::Unavailable(
-            "project diagnostics: no server capability backs a separate request; `space d` opens the panel",
-        )),
+        action: PrefixAction::Effect(EditorPendingEffect::OpenWorkspaceDiagnostics),
     },
     // `space c` / `space C` — comment toggles. The token comes from the
     // buffer's own grammar, through the same `syntax_for` the highlighter
@@ -893,7 +884,7 @@ pub const SPACE_LEAF_LABELS: &[(char, &str)] = &[
     ('F', "open a file picker at another directory"),
     ('b', "open the buffer picker"),
     ('j', "open the jumplist picker"),
-    ('D', "open the project diagnostic picker"),
+    ('D', "open workspace diagnostics"),
     ('c', "toggle a line comment"),
     ('C', "toggle a block comment"),
     ('\'', "open the last picker"),

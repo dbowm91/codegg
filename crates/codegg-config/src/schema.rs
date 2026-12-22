@@ -2763,7 +2763,6 @@ pub enum LspRule {
     },
     Active {
         command: Vec<String>,
-        extensions: Option<Vec<String>>,
         disabled: Option<bool>,
         env: Option<HashMap<String, String>>,
         initialization: Option<HashMap<String, serde_json::Value>>,

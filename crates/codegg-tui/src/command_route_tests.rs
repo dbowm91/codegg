@@ -1308,7 +1308,7 @@ fn a_frontend_effect_is_dispatched_from_the_declared_action() {
     }
     // Pinned so a lost route cannot hide: a form whose kind flips to
     // `DaemonEffect` leaves the loop early, and a dropped form is never seen.
-    assert_eq!(checked, 83, "83 forms are frontend effects");
+    assert_eq!(checked, 101, "101 forms are frontend effects");
 }
 
 /// Every `/git` form resolves to the one declared Git panel action.
@@ -1323,6 +1323,39 @@ fn the_git_forms_route_to_the_git_panel_action() {
                 action: codegg_core::frontend_action::FrontendAction::OpenGitPanel
             },
             "/git {form} must route to the Git panel action"
+        );
+    }
+}
+
+/// Every `/debug` form resolves to the one declared Debug panel action.
+#[test]
+fn the_debug_forms_route_to_the_debug_panel_action() {
+    for form in [
+        "",
+        "launch",
+        "attach",
+        "sessions",
+        "continue",
+        "pause",
+        "next",
+        "step-in",
+        "step-out",
+        "stop",
+        "breakpoints",
+        "threads",
+        "stack",
+        "variables",
+        "watch",
+        "console",
+        "adapters",
+        "configs",
+    ] {
+        assert_eq!(
+            route_for("debug", form),
+            CommandRoute::FrontendEffect {
+                action: codegg_core::frontend_action::FrontendAction::OpenDebugPanel
+            },
+            "/debug {form} must route to the Debug panel action"
         );
     }
 }

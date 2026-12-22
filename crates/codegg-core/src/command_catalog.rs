@@ -302,8 +302,8 @@ impl std::error::Error for CatalogBoundError {}
 /// The one catalog. Every command the daemon knows about.
 static THE_CATALOG: CommandCatalog = CommandCatalog {
     // Version 22 adds `/snippet` and its `SnippetTitles` argument source;
-    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`; v27 adds `/ssh`; v28 adds `/vim` and `/helix`; v29 adds `/git`.
-    version: 29,
+    // v23 adds `import`/`export`; v24 also adds `/test history`; v25 adds `/retry`; v26 adds `/repos`; v27 adds `/ssh`; v28 adds `/vim` and `/helix`; v29 adds `/git`; v30 adds `/debug`.
+    version: 30,
     commands: &[
         CommandDescriptor {
             command_id: "project_init",
@@ -2614,6 +2614,134 @@ static THE_CATALOG: CommandCatalog = CommandCatalog {
             ],
         },
         CommandDescriptor {
+            command_id: "debug",
+            name: "/debug",
+            aliases: &[],
+            description: "Open the Debug panel, or run one of its forms: launch, attach, sessions, continue, pause, next, step-in, step-out, stop, breakpoints, threads, stack, variables, watch, console, adapters, configs",
+            category: CommandCategory::System,
+            domain: CommandDomain::Diagnostics,
+            kind: CommandKind::FrontendEffect,
+            capability: None,
+            forms: &[
+                CommandForm {
+                    form: "",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "launch | attach | sessions | continue | pause | next | step-in | step-out | stop | breakpoints | threads | stack | variables | watch | console | adapters | configs",
+                    argument_required: false,
+                    summary: "Open the Debug panel",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "launch",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "[label]",
+                    summary: "Launch a debug configuration",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "attach",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "[label]",
+                    summary: "Attach to a debug target",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "sessions",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "List debug sessions",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "continue",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Continue the active debug session",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "pause",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Pause the active debug session",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "next",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Step over in the active debug session",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "step-in",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Step into the active debug session",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "step-out",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Step out of the active debug session",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "stop",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Stop the active debug session",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "breakpoints",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "[file] [line]",
+                    summary: "List stored breakpoints or toggle one",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "threads",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "List threads for the active debug session",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "stack",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Show the call stack for the selected thread",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "variables",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "Show scopes and variables for the selected frame",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "watch",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "<expr>",
+                    argument_required: true,
+                    summary: "Evaluate a watch expression",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "console",
+                    kind: CommandKind::FrontendEffect,
+                    argument_hint: "[command]",
+                    summary: "Show console output or send a console command",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "adapters",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "List debug adapters",
+                    ..CommandForm::DEFAULT
+                },
+                CommandForm {
+                    form: "configs",
+                    kind: CommandKind::FrontendEffect,
+                    summary: "List debug configurations",
+                    ..CommandForm::DEFAULT
+                },
+            ],
+        },
+        CommandDescriptor {
             command_id: "chat",
             name: "/chat",
             aliases: &[],
@@ -3290,8 +3418,54 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_version_includes_retry_repos_and_ssh() {
-        assert_eq!(catalog_version(), 29);
+    fn the_catalog_version_includes_retry_repos_ssh_git_and_debug() {
+        assert_eq!(catalog_version(), 30);
+    }
+
+    #[test]
+    fn debug_forms_are_frontend_effects_over_the_expected_paths() {
+        let debug = find_by_command_id("debug").expect("/debug is catalogued");
+        assert_eq!(debug.name, "/debug");
+        assert_eq!(debug.kind, CommandKind::FrontendEffect);
+        assert_eq!(debug.capability, None);
+        let forms: std::collections::BTreeSet<_> =
+            debug.forms.iter().map(|form| form.form).collect();
+        let expected: std::collections::BTreeSet<_> = [
+            "",
+            "launch",
+            "attach",
+            "sessions",
+            "continue",
+            "pause",
+            "next",
+            "step-in",
+            "step-out",
+            "stop",
+            "breakpoints",
+            "threads",
+            "stack",
+            "variables",
+            "watch",
+            "console",
+            "adapters",
+            "configs",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(forms, expected);
+        for form in debug.forms {
+            assert_eq!(form.kind, CommandKind::FrontendEffect);
+            if form.form == "watch" {
+                assert!(form.argument_required);
+                assert_eq!(form.argument_hint, "<expr>");
+            } else {
+                assert!(
+                    !form.argument_required,
+                    "/debug {} takes no required argument",
+                    form.form
+                );
+            }
+        }
     }
 
     #[test]

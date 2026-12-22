@@ -32,7 +32,7 @@ point the other three at it.
 
 | Scope | Files |
 |---|---|
-| User guides (linked from the README) | `install.md`, `cli.md`, `configuration.md`, `providers.md`, `daemon.md`, `tui.md`, `agents-skills.md`, `tools.md` |
+| User guides (linked from the README) | `install.md`, `cli.md`, `configuration.md`, `providers.md`, `daemon.md`, `tui.md`, `agents-skills.md`, `tools.md`, `debug.md` |
 | Integration notes | `LSP.md`, `MCP.md`, `PLUGINS.md`, `browser.md`, `themes.md`, `playwright.md`, `repository-init.md` |
 | Reference | `security-semantics.md`, `TROUBLESHOOTING.md`, `execution-ownership.md` (+ `.toml` manifest), `dependency-maintenance.md`, `windows-acl-leases.md` |
 | Guard manifests (machine-read; never hand-edit) | `test-ownership.toml`, `test-assertion-quality.toml`, `test-duplication.toml`, `security-test-filters.toml`, `writer-disposition.toml`, `toast-disposition.toml`, `refusal-disposition.toml`, `comment-budget.toml`, `legibility-baseline.toml` |
@@ -49,8 +49,7 @@ tool. Canonical location is `.opencode/skills/`; `.skills` and `.agents/skills` 
 symlinks to it. Load the skill for the module you are changing; each names its
 authoritative `architecture/` doc in its intro and `## See Also`.
 
-A skill earns its place by being **loadable when it is needed** and
-**verifiable against source**:
+A skill must be loadable when needed and verifiable against source:
 
 - Cite a **path and a symbol**, not a line number. A line number moves and the
   guide does not, and no metadata guard can see the drift.
@@ -58,11 +57,11 @@ A skill earns its place by being **loadable when it is needed** and
   linked `architecture/` doc already owns — link it.
 - Every `cargo test` example uses the family/member form
   (`cargo test --test <family> -- <member>`).
-- End with **one** dated `## Source verification` line; the history is in git.
+- End with **one** dated `## Source verification` line; history is in git.
 - A skill is added with its module and removed only with its subject.
   `scripts/check_first_party_skills.py` enforces the frontmatter, the names, the
-  relative links, the index row and the citation roots. It is in `quick` but not
-  in CI, so run it yourself.
+  relative links, the index row and the citation roots. It is in `quick`, not
+  CI; run it yourself.
 
 | Skill | Read with it | Skill | Read with it |
 |---|---|---|---|
@@ -78,7 +77,7 @@ A skill earns its place by being **loadable when it is needed** and
 | `jobs` | `architecture/jobs.md` | `security-hardening` | `architecture/security.md`, `permission.md`, `approval_reviewer.md` |
 | `mcp-plugin` | `architecture/mcp.md`, `plugin.md` | `lsp-ide` | `architecture/lsp.md`, `tui.md`, `client.md` |
 | `permission` | `architecture/permission.md`, `approval_reviewer.md` | `tui` | `architecture/tui.md` |
-| | | `toast` | `architecture/tui.md` |
+| `debug` | `architecture/debug.md` | `toast` | `architecture/tui.md` |
 | | | `upgrade` | `architecture/upgrade.md` |
 | | | `util` | `architecture/util.md` |
 | | | `architecture-review` | `architecture/overview.md` |

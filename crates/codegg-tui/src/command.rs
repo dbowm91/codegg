@@ -160,6 +160,8 @@ pub enum BuiltinSlashAction {
     Panels,
     /// Open the Git panel, or one of its command forms.
     Git,
+    /// Open the Debug panel, or one of its command forms.
+    Debug,
     Chat,
     Sessions,
     Share,
@@ -455,7 +457,7 @@ fn classify_domain(name: &str, category: CommandCategory) -> CommandDomain {
     {
         return CommandDomain::Execution;
     }
-    if name.starts_with("lsp-") || ["doctor", "diagnostics", "status"].contains(&first) {
+    if name.starts_with("lsp-") || ["doctor", "diagnostics", "status", "debug"].contains(&first) {
         return CommandDomain::Diagnostics;
     }
     match category {
@@ -736,6 +738,10 @@ impl CommandRegistry {
             Command::new("/git", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Git))
                 .with_description(
                     "Open the Git panel, or run one of its forms: changes, history, diff, stage, unstage, commit, push",
+                ),
+            Command::new("/debug", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Debug))
+                .with_description(
+                    "Open the Debug panel, or run one of its forms: launch, attach, sessions, continue, pause, next, step-in, step-out, stop, breakpoints, threads, stack, variables, watch, console, adapters, configs",
                 ),
             Command::new("/chat", CommandCategory::System, CommandAction::Builtin(BuiltinSlashAction::Chat))
                 .with_description("Show project chat for the active project (/chat)"),
@@ -1051,8 +1057,8 @@ mod tests {
         // `/tool-contracts`) and added the two parents `/edit` and `/tool`:
         // 89 - 10 + 2 = 81. Later added here: `/statusline` 82, `/snippet` 83, `/retry` 84,
         // `/repos` 85, `/ssh` 86, `/vim` 87, `/helix` 88,
-        // `/git` 89.
-        assert_eq!(CommandRegistry::built_in_commands().len(), 89);
+        // `/git` 89, `/debug` 90.
+        assert_eq!(CommandRegistry::built_in_commands().len(), 90);
     }
 
     /// `/Statusline` is the footer's element picker, and the two halves of
@@ -1358,6 +1364,7 @@ mod tests {
             B::StopObserving,
             B::Panels,
             B::Git,
+            B::Debug,
             B::Chat,
             B::Sessions,
             B::Share,

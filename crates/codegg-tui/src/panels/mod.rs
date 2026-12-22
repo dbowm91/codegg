@@ -521,6 +521,8 @@ pub enum SidePanelId {
     Repos,
     /// `/git` — working-tree changes and history panel.
     Git,
+    /// `/debug` — daemon-owned debug sessions and inspection.
+    Debug,
 }
 
 impl SidePanelId {
@@ -573,6 +575,7 @@ impl SidePanelId {
         SidePanelId::Files,
         SidePanelId::Repos,
         SidePanelId::Git,
+        SidePanelId::Debug,
     ];
 
     /// Short label shown in the title bar and the manager.
@@ -613,6 +616,7 @@ impl SidePanelId {
             SidePanelId::Review => "Review",
             SidePanelId::Repos => "Repos",
             SidePanelId::Git => "Git",
+            SidePanelId::Debug => "Debug",
         }
     }
 
@@ -659,6 +663,7 @@ impl SidePanelId {
             SidePanelId::Review => "REVIEW",
             SidePanelId::Repos => "REPOS",
             SidePanelId::Git => "GIT",
+            SidePanelId::Debug => "DEBUG",
         }
     }
 
@@ -710,6 +715,7 @@ impl SidePanelId {
             SidePanelId::Review => "review",
             SidePanelId::Repos => "repos",
             SidePanelId::Git => "git",
+            SidePanelId::Debug => "debug",
         }
     }
 
@@ -752,7 +758,8 @@ impl SidePanelId {
             | Self::Control
             | Self::Workspace
             | Self::Repos
-            | Self::Git => PanelClass::Full,
+            | Self::Git
+            | Self::Debug => PanelClass::Full,
             _ => PanelClass::Detail,
         }
     }
@@ -853,6 +860,7 @@ impl SidePanelId {
             SidePanelId::Review => "changed files",
             SidePanelId::Repos => "pinned · sessions",
             SidePanelId::Git => "changes · commit",
+            SidePanelId::Debug => "sessions · breakpoints",
         }
     }
 }

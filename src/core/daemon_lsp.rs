@@ -1407,6 +1407,23 @@ impl CoreDaemon {
                     Err(err) => return Self::read_operation_error(operation, &err),
                 }
             }
+            LspReadOperation::TypeDefinition => {
+                match operations
+                    .type_definition_for_warm_client(key, target, line, column)
+                    .await
+                {
+                    Ok(links) => {
+                        let (locations, truncated) = cap_locations(
+                            links.iter().map(|link| location_link_to_dto(link, root)),
+                        );
+                        LspReadPayloadDto::Locations {
+                            locations,
+                            truncated,
+                        }
+                    }
+                    Err(err) => return Self::read_operation_error(operation, &err),
+                }
+            }
             LspReadOperation::References => {
                 match operations
                     .find_references_for_warm_client(key, target, line, column)
@@ -2301,7 +2318,7 @@ pub const DIAGNOSTICS_POLL_INTERVAL: std::time::Duration = std::time::Duration::
 pub async fn publish_changed_diagnostics(
     daemon: &CoreDaemon,
     project_id: &str,
-    session_id: &str,
+    session_id: Option<&str>,
     root: &Path,
 ) -> usize {
     use crate::core::lsp_diagnostics_store::DiagnosticsChange;
@@ -2359,10 +2376,10 @@ pub async fn publish_changed_diagnostics(
             daemon
                 .event_log
                 .publish(
-                    Some(session_id.to_string()),
+                    session_id.map(str::to_string),
                     None,
                     CoreEvent::LspDiagnosticsUpdated {
-                        session_id: session_id.to_string(),
+                        session_id: session_id.unwrap_or_default().to_string(),
                         project_id: project_id.to_string(),
                         file: recorded,
                     },
@@ -2440,11 +2457,28 @@ fn map_diagnostics(
 // Driver
 // ---------------------------------------------------------------------------
 
-/// One session the daemon may publish diagnostics for.
+/// One workspace root the daemon may publish diagnostics for.
 struct DiagnosticsTarget {
     project_id: String,
-    session_id: String,
+    session_id: Option<String>,
     root: PathBuf,
+}
+
+/// The target a bound local workspace adds; `None` when covered or unbound.
+fn workspace_diagnostics_target(
+    covered_roots: &[PathBuf],
+    project_id: Option<String>,
+    root: &Path,
+) -> Option<DiagnosticsTarget> {
+    if covered_roots.iter().any(|covered| covered == root) {
+        return None;
+    }
+    let project_id = project_id?;
+    Some(DiagnosticsTarget {
+        project_id,
+        session_id: None,
+        root: root.to_path_buf(),
+    })
 }
 
 impl CoreDaemon {
@@ -2486,16 +2520,20 @@ impl CoreDaemon {
             return;
         };
         for target in self.diagnostics_targets(&service).await {
-            publish_changed_diagnostics(self, &target.project_id, &target.session_id, &target.root)
-                .await;
+            publish_changed_diagnostics(
+                self,
+                &target.project_id,
+                target.session_id.as_deref(),
+                &target.root,
+            )
+            .await;
         }
     }
 
-    /// Live sessions whose workspace already has at least one warm client.
-    ///
-    /// The warm check is what keeps this cheap and honest: a session with no
-    /// warm client has nothing to publish, and asking for its diagnostics
-    /// would walk a client list that cannot contain it.
+    /// Live sessions and bound local workspaces whose root already has a warm
+    /// client. The warm check keeps this cheap: with no warm client there is
+    /// nothing to publish. The workspace pass covers an editor with no chat
+    /// session, where the language server is still workspace-bound.
     async fn diagnostics_targets(&self, service: &Arc<LspService>) -> Vec<DiagnosticsTarget> {
         let mut targets = Vec::new();
         for session_id in self.sessions.list_sessions() {
@@ -2517,9 +2555,31 @@ impl CoreDaemon {
             }
             targets.push(DiagnosticsTarget {
                 project_id: runtime.project_id.clone(),
-                session_id: runtime.session_id.clone(),
+                session_id: Some(runtime.session_id.clone()),
                 root: runtime.workspace_root.clone(),
             });
+        }
+        let covered: Vec<PathBuf> = targets.iter().map(|target| target.root.clone()).collect();
+        let Ok(records) = self.workspaces.list(false).await else {
+            return targets;
+        };
+        for record in records {
+            if !record.target.is_local() {
+                continue;
+            }
+            if service
+                .existing_client_keys_for_root(&record.canonical_root)
+                .await
+                .is_empty()
+            {
+                continue;
+            }
+            let project_id = self.workspace_project_id(record.id.as_str()).await;
+            if let Some(target) =
+                workspace_diagnostics_target(&covered, project_id, &record.canonical_root)
+            {
+                targets.push(target);
+            }
         }
         targets
     }
@@ -2731,6 +2791,23 @@ mod diagnostics_readiness_tests {
             codegg_protocol::lsp::LspDiagnosticsStatus::Ready
         );
         assert!(result.files.is_empty());
+    }
+
+    #[test]
+    fn a_bound_workspace_publishes_without_a_session_unless_a_session_covers_it() {
+        let root = PathBuf::from("/tmp/workspace");
+        let covered = vec![root.clone()];
+
+        assert!(workspace_diagnostics_target(&covered, Some("project-1".into()), &root).is_none());
+        assert!(
+            workspace_diagnostics_target(&[], None, &root).is_none(),
+            "an unbound workspace has no project to attribute the event to"
+        );
+        let target = workspace_diagnostics_target(&[], Some("project-1".into()), &root)
+            .expect("an uncovered bound workspace is a target");
+        assert_eq!(target.project_id, "project-1");
+        assert_eq!(target.session_id, None);
+        assert_eq!(target.root, root);
     }
 }
 

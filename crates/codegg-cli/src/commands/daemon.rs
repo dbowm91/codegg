@@ -427,10 +427,11 @@ pub(crate) async fn run_daemon(endpoint: Option<String>, force_take_lock: bool) 
         )
         .with_search_runtime(daemon_search_runtime)
         .with_lsp_service(
-            codegg::lsp::configured_service(&config).unwrap_or_else(|error| {
-                eprintln!("Invalid LSP process admission configuration: {error}");
-                std::process::exit(1);
-            }),
+            codegg::lsp::configured_service_at_root(&config, Path::new(&project_dir))
+                .unwrap_or_else(|error| {
+                    eprintln!("Invalid LSP process admission configuration: {error}");
+                    std::process::exit(1);
+                }),
         )
         .with_memory_auto_consolidate(
             config
@@ -615,11 +616,15 @@ pub(crate) async fn run_core_stdio() -> Result<(), AppError> {
         memory_store,
     )
     .with_search_runtime(daemon_search_runtime)
-    .with_lsp_service(codegg::lsp::configured_service(&config).map_err(|error| {
-        AppError::Other(anyhow::anyhow!(
-            "invalid LSP process admission configuration: {error}"
-        ))
-    })?);
+    .with_lsp_service(
+        codegg::lsp::configured_service_at_root(&config, Path::new(&project_dir)).map_err(
+            |error| {
+                AppError::Other(anyhow::anyhow!(
+                    "invalid LSP process admission configuration: {error}"
+                ))
+            },
+        )?,
+    );
     let core = codegg::core::InprocCoreClient::with_deps(deps, config);
     core.initialize_recovery().await?;
 
@@ -740,11 +745,15 @@ pub(crate) async fn cmd_server(
             memory_store,
         )
         .with_search_runtime(daemon_search_runtime)
-        .with_lsp_service(codegg::lsp::configured_service(&config).map_err(|error| {
-            AppError::Other(anyhow::anyhow!(
-                "invalid LSP process admission configuration: {error}"
-            ))
-        })?)
+        .with_lsp_service(
+            codegg::lsp::configured_service_at_root(&config, Path::new(&project_dir)).map_err(
+                |error| {
+                    AppError::Other(anyhow::anyhow!(
+                        "invalid LSP process admission configuration: {error}"
+                    ))
+                },
+            )?,
+        )
         .with_memory_auto_consolidate(
             config
                 .experimental

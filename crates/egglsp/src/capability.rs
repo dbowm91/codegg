@@ -77,6 +77,12 @@ impl EnumCapability for lsp_types::ImplementationProviderCapability {
     }
 }
 
+impl EnumCapability for lsp_types::TypeDefinitionProviderCapability {
+    fn is_enabled(&self) -> bool {
+        !matches!(self, Self::Simple(false))
+    }
+}
+
 impl EnumCapability for lsp_types::HoverProviderCapability {
     fn is_enabled(&self) -> bool {
         !matches!(self, Self::Simple(false))
@@ -130,6 +136,9 @@ pub struct LspCapabilitySnapshot {
     pub supports_document_symbols: bool,
     pub supports_workspace_symbols: bool,
     pub supports_definition: bool,
+    /// Added after serialized capability snapshots already existed.
+    #[serde(default)]
+    pub supports_type_definition: bool,
     pub supports_declaration: bool,
     pub supports_implementation: bool,
     pub supports_references: bool,
@@ -205,6 +214,7 @@ pub enum LspSemanticOperation {
     DocumentSymbols,
     WorkspaceSymbols,
     Definition,
+    TypeDefinition,
     Declaration,
     Implementation,
     References,
@@ -235,6 +245,7 @@ impl LspSemanticOperation {
             Self::DocumentSymbols => "documentSymbol",
             Self::WorkspaceSymbols => "workspaceSymbol",
             Self::Definition => "definition",
+            Self::TypeDefinition => "typeDefinition",
             Self::Declaration => "declaration",
             Self::Implementation => "implementation",
             Self::References => "references",
@@ -436,6 +447,10 @@ impl LspCapabilitySnapshot {
                 &caps.workspace_symbol_provider,
             ),
             supports_definition: one_of_bool_or_options_supported(&caps.definition_provider),
+            supports_type_definition: caps
+                .type_definition_provider
+                .as_ref()
+                .is_some_and(enum_simple_supported),
             supports_declaration,
             supports_implementation,
             supports_references: one_of_bool_or_options_supported(&caps.references_provider),
@@ -483,6 +498,7 @@ impl LspCapabilitySnapshot {
             LspSemanticOperation::DocumentSymbols => self.supports_document_symbols,
             LspSemanticOperation::WorkspaceSymbols => self.supports_workspace_symbols,
             LspSemanticOperation::Definition => self.supports_definition,
+            LspSemanticOperation::TypeDefinition => self.supports_type_definition,
             LspSemanticOperation::Declaration => self.supports_declaration,
             LspSemanticOperation::Implementation => self.supports_implementation,
             LspSemanticOperation::References => self.supports_references,
@@ -659,6 +675,7 @@ mod tests {
             supports_document_symbols: true,
             supports_workspace_symbols: true,
             supports_definition: true,
+            supports_type_definition: false,
             supports_declaration: false,
             supports_implementation: false,
             supports_references: true,
@@ -694,6 +711,7 @@ mod tests {
             supports_document_symbols: true,
             supports_workspace_symbols: false,
             supports_definition: true,
+            supports_type_definition: false,
             supports_declaration: false,
             supports_implementation: false,
             supports_references: true,
@@ -1115,6 +1133,7 @@ mod tests {
             LspSemanticOperation::DocumentSymbols,
             LspSemanticOperation::WorkspaceSymbols,
             LspSemanticOperation::Definition,
+            LspSemanticOperation::TypeDefinition,
             LspSemanticOperation::Declaration,
             LspSemanticOperation::Implementation,
             LspSemanticOperation::References,
@@ -1205,6 +1224,8 @@ mod tests {
         caps.document_range_formatting_provider = Some(lsp_types::OneOf::Left(true));
         caps.references_provider = Some(lsp_types::OneOf::Left(true));
         caps.definition_provider = Some(lsp_types::OneOf::Left(true));
+        caps.type_definition_provider =
+            Some(lsp_types::TypeDefinitionProviderCapability::Simple(true));
         caps.document_symbol_provider = Some(lsp_types::OneOf::Left(true));
         caps.workspace_symbol_provider = Some(lsp_types::OneOf::Left(true));
         caps.inlay_hint_provider = Some(lsp_types::OneOf::Left(true));
@@ -1456,6 +1477,27 @@ mod tests {
             snap.decide(LspSemanticOperation::SecurityContext),
             CapabilityDecision::Supported
         );
+    }
+
+    #[test]
+    fn type_definition_capability_is_independent_from_definition() {
+        let mut caps = ServerCapabilities::default();
+        caps.definition_provider = Some(lsp_types::OneOf::Left(true));
+        let snap = LspCapabilitySnapshot::from_capabilities(&caps, Some("s"), Some("rust"));
+        assert!(snap.supports(LspSemanticOperation::Definition));
+        assert!(!snap.supports(LspSemanticOperation::TypeDefinition));
+        assert_eq!(
+            snap.unavailable(LspSemanticOperation::TypeDefinition)
+                .expect("type definition is independently unavailable")
+                .operation,
+            "typeDefinition"
+        );
+
+        caps.type_definition_provider =
+            Some(lsp_types::TypeDefinitionProviderCapability::Simple(true));
+        let snap = LspCapabilitySnapshot::from_capabilities(&caps, Some("s"), Some("rust"));
+        assert!(snap.supports(LspSemanticOperation::Definition));
+        assert!(snap.supports(LspSemanticOperation::TypeDefinition));
     }
 
     #[test]

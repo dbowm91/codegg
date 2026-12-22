@@ -425,6 +425,7 @@ impl Panels {
             chat,
             terminal,
             vim_mode: false,
+            keymap: None,
             chat_project: None,
             area: inner,
             focused,

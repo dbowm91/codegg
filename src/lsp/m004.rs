@@ -241,7 +241,6 @@ while True:
             "rust-analyzer".into(),
             LspRule::Active {
                 command: vec![python().display().to_string(), script.display().to_string()],
-                extensions: Some(vec!["rs".into()]),
                 disabled: None,
                 env: Some(env),
                 initialization: None,

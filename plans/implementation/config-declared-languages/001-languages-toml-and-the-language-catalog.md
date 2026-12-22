@@ -1,6 +1,6 @@
 # Config-Declared Languages Milestone 001 — `languages.toml` and the language catalog
 
-Status: ready for handoff
+Status: implemented
 
 Repository baseline: `58a98df44`
 
@@ -18,9 +18,8 @@ Long-term requirements:
 Applicable ADRs:
 
 - `plans/adrs/ADR-0090-helix-compatible-language-configuration-contract.md` —
-  **proposed**, and this milestone's hard dependency. Nothing here may be
-  implemented before it is accepted, because every rule below is one of its
-  rules.
+  **accepted 2026-12-11** (Option A), and this milestone's hard dependency.
+  Every rule below is one of its rules.
 - `plans/adrs/ADR-0056-daemon-lsp-command-and-runtime-control-surface.md`,
   `plans/adrs/ADR-0012-native-lsp-read-surface-delivery-and-authorization.md`
   and the ADR-0088 family for project-scoped LSP reads — unchanged. This
@@ -211,6 +210,14 @@ The catalog is built once in `configured_service` before the service
 accepts work, and is immutable afterwards. Detection and lookup take it by
 reference. Nothing is added to the service's mutable state.
 
+The project layer uses the project directory each existing caller already
+resolves: `run_daemon`'s `project_dir` (from `daemon.project_scope` or the
+launch cwd), the standalone TUI's `project_dir`, `run_core_stdio`'s and
+`cmd_server`'s cwd, and the doctor's cwd. `configured_service` takes that
+project root as a parameter and builds base + global + project layers once;
+no per-workspace catalog or service is added, and no caller constructs a
+second service.
+
 ### Frontend or operator surface
 
 `codegg doctor lsp` must construct a real service rather than a stub.
@@ -314,8 +321,10 @@ the seam they already use.
 Required changes:
 
 - `src/lsp/mod.rs`: convert the parsed declarations into
-  `egglsp`'s catalog types, load the layers, and pass the catalog into
-  `LspService::new_arc_with_process_authority`.
+  `egglsp`'s catalog types, load the layers for the caller's project root,
+  and pass the catalog into `LspService::new_arc_with_process_authority`.
+  Every production caller passes the `project_dir` it already computes; the
+  doctor path passes its cwd.
 - Keep `config_lsp_to_egglsp`'s loud-failure behaviour: a conversion
   mismatch logs rather than silently defaults, because a silent default is "LSP
   does not work" with no cause.

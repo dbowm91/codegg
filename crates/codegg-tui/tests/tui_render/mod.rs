@@ -109,6 +109,9 @@ pub mod tui_file_tree_cost;
 #[path = "tui_chat_cost.inc"]
 pub mod tui_chat_cost;
 
+#[path = "tui_debug_panel.inc"]
+pub mod tui_debug_panel;
+
 #[path = "tui_transcript_cost.inc"]
 pub mod tui_transcript_cost;
 

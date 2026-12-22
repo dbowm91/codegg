@@ -83,6 +83,23 @@ each `.codegg` or `codegg` directory:
 Because the walk goes upward, a config at the repository root applies to every
 subdirectory beneath it.
 
+## Language declarations
+
+Language definitions use a separate Helix-format file, not the JSON/JSONC/YAML
+config above. CodeGG loads the compiled catalog first, then the user-level
+`<config_dir>/codegg/languages.toml`, then the nearest project
+`.codegg/languages.toml`. A declaration may set `name`, `language-id`,
+`file-types`, `roots`, and `language-servers`; a specified `file-types`
+list replaces the earlier list for that language. The project layer may change
+language metadata and bindings, but server process fields such as `command`,
+`args`, `environment`, and `config` are refused and reported there. Put
+custom server launch settings in the user-level file.
+
+The service snapshots its catalog when it is constructed; there is no hot
+reload. `codegg doctor lsp` reports effective languages, file-type matches,
+value sources, and loader problems. See [LSP configuration](LSP.md) and the
+[commented example](languages.toml.example).
+
 ## File-declared connections
 
 A top-level `connections` map declares provider connections. Each entry requires
@@ -346,6 +363,13 @@ network policy, and resource limits, see `architecture/jobs.md` and
 `architecture/config.md`.
 
 ## Source verification
+
+Verified 2026-12-21 for the separate language-catalog files and layer behavior
+against `load_languages_config`, `parse_languages_config`,
+`global_languages_config_path`, and `find_project_languages_config_from` in
+`crates/codegg-config/src/languages.rs` and
+`crates/codegg-config/src/paths.rs`, plus `configured_service_at_root` in
+`src/lsp/mod.rs` and the shipped `docs/languages.toml.example`.
 
 Verified 2026-12-16 for the optional `execution` and `subagent` sections against
 `ExecutionConfig`, `SubagentConfig`, and their validation in

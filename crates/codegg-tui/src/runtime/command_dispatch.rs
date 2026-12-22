@@ -3884,6 +3884,16 @@ pub(crate) async fn dispatch_tui_command(app: &mut App, cmd: TuiCommand) {
                 app, request_id, response, error,
             );
         }
+        TuiCommand::DebugLoaded {
+            request_id,
+            generation,
+            result,
+            error,
+        } => {
+            super::super::commands::debug_panel::apply_loaded(
+                app, request_id, generation, result, error,
+            );
+        }
     }
 }
 

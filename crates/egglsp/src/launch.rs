@@ -25,6 +25,12 @@ use crate::error::LspError;
 /// The production runtime resolves static registry entries or config
 /// overrides into this owned representation before spawning.
 #[derive(Debug, Clone)]
+pub struct LspLanguageIdRule {
+    pub file_type: crate::catalog::CatalogFileType,
+    pub language_id: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct LspLaunchSpec {
     pub id: String,
     pub command: PathBuf,
@@ -32,6 +38,7 @@ pub struct LspLaunchSpec {
     pub env: Vec<(String, String)>,
     pub languages: Vec<String>,
     pub extensions: Vec<String>,
+    pub language_id_rules: Vec<LspLanguageIdRule>,
 }
 
 impl LspLaunchSpec {
@@ -50,7 +57,13 @@ impl LspLaunchSpec {
             env,
             languages,
             extensions,
+            language_id_rules: Vec::new(),
         }
+    }
+
+    pub fn with_language_id_rules(mut self, rules: Vec<LspLanguageIdRule>) -> Self {
+        self.language_id_rules = rules;
+        self
     }
 
     /// Default for test fixtures. Empty command; downstream code
@@ -66,6 +79,7 @@ impl LspLaunchSpec {
             env: Vec::new(),
             languages: Vec::new(),
             extensions: Vec::new(),
+            language_id_rules: Vec::new(),
         }
     }
 }

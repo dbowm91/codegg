@@ -4,6 +4,7 @@ pub mod command;
 pub mod confirm;
 pub mod connect;
 pub mod connection_selection;
+pub mod debug;
 pub mod device_secret;
 pub mod diff;
 pub mod files;

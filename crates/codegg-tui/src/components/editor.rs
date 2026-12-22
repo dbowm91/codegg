@@ -167,6 +167,12 @@ pub struct EditorWidget<'a> {
     /// Inclusive 1-based changed-line ranges from the daemon projection.
     /// Only the numeric gutter cell of covered lines is recoloured.
     pub changed_lines: &'a [codegg_protocol::git::GitLineRangeDto],
+    /// 1-based line numbers that hold a daemon-reported breakpoint in this
+    /// file, as stored by the Debug panel's bounded breakpoint cache.
+    pub breakpoints: &'a [u32],
+    /// 1-based stopped execution line when the daemon reports this file as
+    /// the active stopped source path.
+    pub execution_line: Option<u32>,
     /// Controller state label.
     pub status: &'a str,
     /// Whether `status` is a safety caveat (`EditorStatus::is_caveat`).
@@ -1092,26 +1098,48 @@ impl EditorWidget<'_> {
             } else {
                 None
             };
-            let marker = match marker {
-                Some(1) => "!",
-                Some(2) => "▲",
-                Some(_) => "·",
-                None => " ",
+            let line_number = line_index + 1;
+            let debug_line = u32::try_from(line_number).ok();
+            let is_execution = debug_line.is_some_and(|line| self.execution_line == Some(line));
+            let has_breakpoint = debug_line.is_some_and(|line| self.breakpoints.contains(&line));
+            let (marker, marker_color) = if is_execution {
+                ("▶", Some(theme.warning))
+            } else if has_breakpoint {
+                ("●", Some(theme.error))
+            } else {
+                (
+                    match marker {
+                        Some(1) => "!",
+                        Some(2) => "▲",
+                        Some(_) => "·",
+                        None => " ",
+                    },
+                    None,
+                )
             };
             let gutter_base = if is_current {
                 current_gutter
             } else {
                 gutter_style
             };
-            let line_number = line_index + 1;
             let changed_line = self.changed_lines.iter().any(|range| {
                 let start = range.start.max(1) as usize;
                 let end = range.end as usize;
                 line_number >= start && line_number <= end
             });
-            let mut spans = if changed_line {
+            let number_style = if changed_line {
+                gutter_base.fg(theme.changed)
+            } else {
+                gutter_base
+            };
+            let mut spans = if let Some(color) = marker_color {
                 vec![
-                    Span::styled(number, gutter_base.fg(theme.changed)),
+                    Span::styled(number, number_style),
+                    Span::styled(marker, gutter_base.fg(color)),
+                ]
+            } else if changed_line {
+                vec![
+                    Span::styled(number, number_style),
                     Span::styled(marker, gutter_base),
                 ]
             } else {
@@ -1119,6 +1147,8 @@ impl EditorWidget<'_> {
             };
             let text_style = if is_current {
                 current_style
+            } else if is_execution {
+                Style::default().bg(theme.selection)
             } else {
                 Style::default()
             };
@@ -1613,6 +1643,14 @@ impl EditorWidget<'_> {
         );
     }
 
+    fn lsp_panel_title(full: &'static str, compact: &'static str, width: u16) -> &'static str {
+        if full.chars().count() <= width.saturating_sub(2) as usize {
+            full
+        } else {
+            compact
+        }
+    }
+
     fn render_lsp_panel(&self, frame: &mut Frame, area: Rect) {
         use crate::editor_lsp::{DiagnosticsViewStatus, EditorLspPanel};
         let Some(panel) = self.lsp.panel else { return };
@@ -1633,7 +1671,7 @@ impl EditorWidget<'_> {
         // code-action list scrolls its window to the selected action, so
         // `Enter` can never offer to apply a change the reader cannot see.
         // Every other payload keeps the panel's standing behaviour.
-        let (title, mut lines, scroll) = match panel {
+        let (title, compact, mut lines, scroll) = match panel {
             EditorLspPanel::Diagnostics => {
                 let status = match self.lsp.diagnostics_status {
                     DiagnosticsViewStatus::Idle => "not requested".to_string(),
@@ -1674,8 +1712,69 @@ impl EditorWidget<'_> {
                 }
                 (
                     " Diagnostics · Enter jump · r refresh · Esc close ",
+                    " Diagnostics · Enter jump · r · Esc ",
                     lines,
                     self.lsp.selected_index,
+                )
+            }
+            EditorLspPanel::WorkspaceDiagnostics => {
+                let status = match self.lsp.diagnostics_status {
+                    DiagnosticsViewStatus::Idle => "not requested",
+                    DiagnosticsViewStatus::Loading => "refreshing",
+                    DiagnosticsViewStatus::Ready => "current",
+                    DiagnosticsViewStatus::NotReady => "language server not ready",
+                    DiagnosticsViewStatus::Unavailable => "unavailable",
+                };
+                let stale = if self.lsp.diagnostics_stale {
+                    " · showing stale results"
+                } else {
+                    ""
+                };
+                let mut lines = vec![Line::from(Span::styled(
+                    format!("{status}{stale}"),
+                    Style::default().fg(theme.warning),
+                ))];
+                let count = self.lsp.workspace_diagnostics.len();
+                let start = self
+                    .lsp
+                    .selected_index
+                    .saturating_sub(7)
+                    .min(count.saturating_sub(8));
+                lines.extend(
+                    self.lsp
+                        .workspace_diagnostics
+                        .iter()
+                        .skip(start)
+                        .take(8)
+                        .enumerate()
+                        .map(|(offset, item)| {
+                            let index = start + offset;
+                            Line::from(format!(
+                                "{}{}:{}:{} [{}] {}",
+                                if index == self.lsp.selected_index {
+                                    " >"
+                                } else {
+                                    "  "
+                                },
+                                crate::editor_lsp::truncate_chars(&item.path, 56),
+                                item.diagnostic.range.start_line + 1,
+                                item.diagnostic.range.start_column + 1,
+                                severity_label(item.diagnostic.severity),
+                                crate::editor_lsp::truncate_chars(&item.diagnostic.message, 72)
+                            ))
+                        }),
+                );
+                if count == 0 && self.lsp.diagnostics_status == DiagnosticsViewStatus::Ready {
+                    lines.push(Line::from("No workspace diagnostics"));
+                }
+                if self.lsp.workspace_diagnostics_truncated {
+                    lines.push(Line::from("Workspace list capped at 128 diagnostics"));
+                }
+                (
+                    " Workspace diagnostics · j/k scroll · r refresh · Esc close ",
+                    " Workspace diagnostics · j/k · r · Esc ",
+                    lines,
+                    start,
                 )
             }
             EditorLspPanel::ReadResult => {
@@ -1684,6 +1783,7 @@ impl EditorWidget<'_> {
                 // kinds differ: a location opens a file, a code action opens
                 // a change review.
                 let mut title = " LSP result · Enter opens safe target · Esc close ";
+                let mut compact = " LSP result · Enter · Esc ";
                 // The standing scroll for the read-result panel; the
                 // code-action payload overrides it with its own window's
                 // offset.
@@ -1698,6 +1798,7 @@ impl EditorWidget<'_> {
                     use codegg_protocol::lsp::{LspReadPayloadDto, LspReadStatus};
                     if matches!(result.payload, Some(LspReadPayloadDto::CodeActions { .. })) {
                         title = " LSP code actions · Enter reviews · Esc close ";
+                        compact = " LSP code actions · Enter · Esc ";
                     }
                     if result.status == LspReadStatus::NotReady {
                         lines.push(Line::from("Language server not ready"));
@@ -1726,9 +1827,11 @@ impl EditorWidget<'_> {
                         )));
                     }
                     match result.payload.as_ref() {
-                        Some(LspReadPayloadDto::Hover { text, .. }) => {
-                            lines.push(Line::from(crate::editor_lsp::truncate_chars(text, 240)))
-                        }
+                        Some(LspReadPayloadDto::Hover { text, .. }) => lines.extend(
+                            crate::editor_lsp::hover_lines(text)
+                                .into_iter()
+                                .map(Line::from),
+                        ),
                         Some(LspReadPayloadDto::Locations { locations, .. }) => lines.extend(
                             locations.iter().take(8).enumerate().map(|(index, loc)| {
                                 Line::from(format!(
@@ -1958,9 +2061,10 @@ impl EditorWidget<'_> {
                 if lines.is_empty() {
                     lines.push(Line::from("No results"));
                 }
-                (title, lines, scroll)
+                (title, compact, lines, scroll)
             }
         };
+        let title = Self::lsp_panel_title(title, compact, width);
         let block = Block::default()
             .title(title)
             .borders(Borders::ALL)
@@ -3295,6 +3399,10 @@ mod tests {
         jumplist: crate::document_session::Jumplist,
         /// Daemon-reported changed line ranges for the rendered path.
         changed_lines: &'a [codegg_protocol::git::GitLineRangeDto],
+        /// 1-based daemon-reported breakpoint lines for the rendered path.
+        breakpoints: &'a [u32],
+        /// 1-based stopped execution line for the rendered path.
+        execution_line: Option<u32>,
     }
 
     fn defaults<'a>() -> Options<'a> {
@@ -3324,6 +3432,8 @@ mod tests {
             lsp: crate::editor_lsp::EditorLspState::default(),
             jumplist: crate::document_session::Jumplist::default(),
             changed_lines: &[],
+            breakpoints: &[],
+            execution_line: None,
         }
     }
 
@@ -3379,6 +3489,8 @@ mod tests {
             .draw(|frame| {
                 EditorWidget {
                     changed_lines: options.changed_lines,
+                    breakpoints: options.breakpoints,
+                    execution_line: options.execution_line,
                     path: "src/lib.rs",
                     profile: "",
                     status: options.status,
@@ -3465,6 +3577,8 @@ mod tests {
             .draw(|frame| {
                 EditorWidget {
                     changed_lines: &[],
+                    breakpoints: &[],
+                    execution_line: None,
                     path: "src/lib.rs",
                     profile: "",
                     status: "synced",
@@ -3588,6 +3702,8 @@ mod tests {
             .draw(|frame| {
                 EditorWidget {
                     changed_lines: options.changed_lines,
+                    breakpoints: options.breakpoints,
+                    execution_line: options.execution_line,
                     path: "src/lib.rs",
                     profile: "",
                     status: options.status,
@@ -4953,6 +5069,8 @@ mod tests {
             .draw(|frame| {
                 EditorWidget {
                     changed_lines: &[],
+                    breakpoints: &[],
+                    execution_line: None,
                     path: "src/lib.rs",
                     profile: "",
                     status: options.status,
@@ -5110,6 +5228,8 @@ mod tests {
             lsp: crate::editor_lsp::EditorLspState::default(),
             jumplist: crate::document_session::Jumplist::default(),
             changed_lines: &[],
+            breakpoints: &[],
+            execution_line: None,
         };
         let mut highlight = crate::editor_highlight::EditorHighlight::default();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -5117,6 +5237,8 @@ mod tests {
             .draw(|frame| {
                 EditorWidget {
                     changed_lines: &[],
+                    breakpoints: &[],
+                    execution_line: None,
                     path: "src/lib.rs",
                     profile: "",
                     status: options.status,
@@ -5449,6 +5571,8 @@ mod tests {
         };
         let mut widget = EditorWidget {
             changed_lines: &[],
+            breakpoints: &[],
+            execution_line: None,
             path: "src/lib.rs",
             profile: "",
             status: "synced",
@@ -5589,6 +5713,8 @@ mod tests {
         };
         let mut widget = EditorWidget {
             changed_lines: &[],
+            breakpoints: &[],
+            execution_line: None,
             path: "src/lib.rs",
             profile: "",
             status: "synced",
@@ -5660,6 +5786,51 @@ mod tests {
             offset = end;
         }
         Style::default()
+    }
+
+    #[test]
+    fn workspace_diagnostics_panel_renders_project_paths_and_messages() {
+        let mut item = diagnostic("src/other.rs", 2, 4, 2, 8, 1);
+        item.message = "workspace finding".into();
+        let lsp = crate::editor_lsp::EditorLspState {
+            panel: Some(crate::editor_lsp::EditorLspPanel::WorkspaceDiagnostics),
+            diagnostics_status: crate::editor_lsp::DiagnosticsViewStatus::Ready,
+            workspace_diagnostics: vec![crate::editor_lsp::WorkspaceEditorDiagnostic {
+                path: "src/other.rs".into(),
+                diagnostic: item,
+            }],
+            ..crate::editor_lsp::EditorLspState::default()
+        };
+        let rows = render_with_lsp("hello", 100, 24, 0, defaults(), lsp, Theme::default());
+        let rendered = rows.join("\n");
+
+        assert!(rendered.contains("Workspace diagnostics"), "{rendered}");
+        assert!(rendered.contains("src/other.rs"), "{rendered}");
+        assert!(rendered.contains("workspace finding"), "{rendered}");
+    }
+
+    #[test]
+    fn a_narrow_lsp_panel_uses_the_compact_title_so_escape_stays_visible() {
+        let mut item = diagnostic("src/lib.rs", 2, 4, 2, 8, 1);
+        item.message = "workspace finding".into();
+        let state = || crate::editor_lsp::EditorLspState {
+            panel: Some(crate::editor_lsp::EditorLspPanel::Diagnostics),
+            diagnostics_status: crate::editor_lsp::DiagnosticsViewStatus::Ready,
+            diagnostics: vec![item.clone()],
+            ..crate::editor_lsp::EditorLspState::default()
+        };
+        let narrow =
+            render_with_lsp("hello", 46, 24, 0, defaults(), state(), Theme::default()).join("\n");
+        assert!(
+            narrow.contains(" Diagnostics · Enter jump · r · Esc "),
+            "{narrow}"
+        );
+        let wide =
+            render_with_lsp("hello", 120, 24, 0, defaults(), state(), Theme::default()).join("\n");
+        assert!(
+            wide.contains(" Diagnostics · Enter jump · r refresh · Esc close "),
+            "{wide}"
+        );
     }
 
     #[test]
@@ -5863,6 +6034,8 @@ mod tests {
         let mut highlight = crate::editor_highlight::EditorHighlight::default();
         let widget = EditorWidget {
             changed_lines: &[],
+            breakpoints: &[],
+            execution_line: None,
             path: "src/lib.rs",
             profile: "",
             status: "synced",
@@ -6917,6 +7090,80 @@ mod tests {
             first[(x, y)].modifier,
             clean[(x, y)].modifier,
             "the current-line gutter weight stays"
+        );
+    }
+
+    #[test]
+    fn gutter_marks_breakpoints_and_the_stopped_execution_line() {
+        let text = "alpha
+beta
+gamma
+delta";
+        let theme = Theme::default();
+        let breakpoints = [2u32];
+        let buffer = render_buffer(
+            text,
+            36,
+            10,
+            0,
+            Options {
+                breakpoints: &breakpoints,
+                execution_line: Some(3),
+                ..defaults()
+            },
+        );
+        let rows = lines_of(&buffer);
+        let row_y = |needle: &str| {
+            rows.iter()
+                .position(|row| row.contains(needle))
+                .unwrap_or_else(|| panic!("missing row {needle:?}: {rows:?}")) as u16
+        };
+        let cell_for = |y: u16, symbol: &str| {
+            (0..buffer.area.width)
+                .find(|x| buffer[(*x, y)].symbol() == symbol)
+                .map(|x| (x, y))
+        };
+        let alpha_y = row_y("alpha");
+        let beta_y = row_y("beta");
+        let gamma_y = row_y("gamma");
+        let delta_y = row_y("delta");
+
+        let breakpoint = cell_for(beta_y, "●").expect("beta carries the breakpoint mark");
+        assert_eq!(
+            buffer[breakpoint].fg, theme.error,
+            "the breakpoint mark uses the error token"
+        );
+        let execution = cell_for(gamma_y, "▶").expect("gamma carries the execution mark");
+        assert_eq!(
+            buffer[execution].fg, theme.warning,
+            "the execution mark uses the warning token"
+        );
+        for (y, label) in [(alpha_y, "alpha"), (delta_y, "delta")] {
+            assert!(
+                cell_for(y, "●").is_none() && cell_for(y, "▶").is_none(),
+                "{label} carries no debug mark"
+            );
+        }
+        let gamma_text_x = (0..buffer.area.width)
+            .find(|x| buffer[(*x, gamma_y)].symbol() == "g")
+            .expect("gamma's text starts on its row");
+        assert_eq!(
+            buffer[(gamma_text_x, gamma_y)].bg,
+            theme.selection,
+            "the stopped execution line is highlighted across the row"
+        );
+        assert_ne!(
+            buffer[(gamma_text_x, alpha_y)].bg,
+            theme.selection,
+            "a non-execution line is not highlighted"
+        );
+
+        let plain = render_buffer(text, 36, 10, 0, defaults());
+        assert!(
+            lines_of(&plain)
+                .iter()
+                .all(|row| !row.contains('●') && !row.contains('▶')),
+            "a path absent from the daemon breakpoint list carries no mark"
         );
     }
 }

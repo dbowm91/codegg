@@ -21,17 +21,18 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 const ACP_PROTOCOL_VERSION: u64 = 1;
 const MAX_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_ACP_SESSIONS: usize = 256;
+const PERMISSION_RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
+const PERMISSION_FALLBACK_CHOICE: &str = "deny";
 
 /// The JSON-RPC error code for a native turn failure.
-///
-/// Distinct from the `-32011` permission-pending code: `-32010` means the
-/// native turn itself failed, `-32011` means the headless turn reached a
-/// permission request nobody answered.
 const ACP_TURN_FAILED_CODE: i64 = -32010;
 
 /// The namespaced session-update kind that reports a hole in the event stream.
@@ -65,6 +66,26 @@ struct RpcRequest {
     params: Value,
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct RpcResponse {
+    #[serde(default)]
+    jsonrpc: Option<String>,
+    #[serde(default)]
+    id: Option<Value>,
+    #[serde(default)]
+    result: Option<Value>,
+    #[serde(default)]
+    error: Option<Value>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingPermission {
+    native_id: String,
+    session_id: String,
+    prompt_request_id: Value,
+    deadline: Instant,
+}
+
 #[derive(Debug, Clone)]
 struct ActivePrompt {
     request_id: Value,
@@ -73,6 +94,7 @@ struct ActivePrompt {
     projection_event_floor: u64,
     projection_subscription_id:
         Option<crate::protocol::projection::replay::ProjectionSubscriptionId>,
+    root: Option<PathBuf>,
     turn_id: Option<String>,
     cancel_requested: bool,
     close_requested: bool,
@@ -125,6 +147,10 @@ struct SessionBinding {
     subscription_id: Option<crate::protocol::projection::replay::ProjectionSubscriptionId>,
     cursor: Option<crate::protocol::projection::replay::ProjectionCursor>,
     root: Option<PathBuf>,
+    title: Option<String>,
+    project_id: Option<String>,
+    workspace_id: Option<String>,
+    opened_order: usize,
 }
 
 pub async fn run(
@@ -139,7 +165,10 @@ pub async fn run(
     let mut lines = stdin.lines();
     let stdout = Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
     let mut sessions = HashMap::<String, SessionBinding>::new();
+    let mut next_session_order = 0usize;
     let mut active: Option<ActivePrompt> = None;
+    let mut pending_permissions = HashMap::<String, PendingPermission>::new();
+    let mut permission_timer = tokio::time::interval(Duration::from_millis(250));
     let mut initialized = false;
 
     loop {
@@ -153,6 +182,35 @@ pub async fn run(
                 let request = match serde_json::from_str::<RpcRequest>(&line) {
                     Ok(request) => request,
                     Err(error) => {
+                        if let Ok(response) = serde_json::from_str::<RpcResponse>(&line) {
+                            if response.jsonrpc.as_deref() != Some("2.0") {
+                                continue;
+                            }
+                            let Some(response_id) = response.id.as_ref().and_then(Value::as_str) else {
+                                continue;
+                            };
+                            if let Some(pending) = pending_permissions.remove(response_id) {
+                                let (choice, cancel_turn) = permission_response_decision(
+                                    response.result.as_ref(),
+                                    response.error.is_some(),
+                                );
+                                let answered = if let Some(client) = client.as_ref() {
+                                    respond_permission(client, &pending.native_id, choice).await
+                                } else {
+                                    false
+                                };
+                                if cancel_turn || !answered {
+                                    if let Some(prompt) = active.as_mut().filter(|prompt| {
+                                        prompt.session_id == pending.session_id
+                                            && prompt.request_id == pending.prompt_request_id
+                                    }) {
+                                        prompt.cancel(false);
+                                        cancel_if_ready(client.as_ref(), prompt).await;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         write_error(&stdout, Value::Null, -32700, &format!("invalid JSON: {error}")).await?;
                         continue;
                     }
@@ -171,15 +229,24 @@ pub async fn run(
                             write_result(&stdout, request.id.unwrap_or(Value::Null), json!({
                                 "protocolVersion": ACP_PROTOCOL_VERSION,
                                 "agentInfo": {"name": "codegg", "title": "CodeGG", "version": env!("CARGO_PKG_VERSION")},
-                                "agentCapabilities": {
-                                    "loadSession": true,
-                                    "promptCapabilities": {"text": true, "image": false, "audio": false, "embeddedContext": false}
-                                },
+                                "agentCapabilities": acp_agent_capabilities(),
                                 "authMethods": []
                             })).await?;
                         }
                     }
                     "session/new" if initialized => {
+                        if mcp_servers_unsupported(&request.params) {
+                            if let Some(id) = request.id.clone() {
+                                write_error(&stdout, id, -32602, "client-supplied MCP servers are not supported").await?;
+                            }
+                            continue;
+                        }
+                        if sessions.len() >= MAX_ACP_SESSIONS {
+                            if let Some(id) = request.id.clone() {
+                                write_error(&stdout, id, -32602, "ACP connection session limit reached").await?;
+                            }
+                            continue;
+                        }
                         let client = match ensure_client(&mut client, &mut events, policy, &mut policy_applied, &mut policy_lease, &mut policy_snapshot).await {
                             Ok(client) => client,
                             Err(error) => { write_error(&stdout, request.id.unwrap_or(Value::Null), -32001, &error.to_string()).await?; continue; }
@@ -225,16 +292,23 @@ pub async fn run(
                             }
                         };
                         let response = client.request(new_request(uuid::Uuid::new_v4().to_string(), CoreRequest::SessionCreate {
-                            directory: cwd.to_string_lossy().into_owned(), title, project_id: Some(project_id), workspace_id: Some(workspace_id),
+                            directory: cwd.to_string_lossy().into_owned(), title, project_id: Some(project_id.clone()), workspace_id: Some(workspace_id.clone()),
                             origin: crate::protocol::core::SessionOrigin::Explicit,
                         })).await?;
                         match response {
                             CoreResponse::Session { session } => {
                                 let id = session.id.clone();
+                                let session_title = (!session.title.trim().is_empty()).then(|| session.title.clone());
                                 client.subscribe_session_events(id.clone(), None).await?;
-                        let subscription = subscribe(&client, &id, None).await?;
-                                sessions.insert(id.clone(), SessionBinding { subscription_id: subscription.1, cursor: subscription.0, root: Some(cwd) });
-                                let mut result = json!({"sessionId": id, "modes": {"currentModeId": "default", "availableModes": [{"id":"default", "name":"CodeGG", "description":"CodeGG standard agent"}]}});
+                                let subscription = subscribe(&client, &id, None).await?;
+                                let opened_order = next_session_order;
+                                next_session_order = next_session_order.saturating_add(1);
+                                sessions.insert(id.clone(), SessionBinding {
+                                    subscription_id: subscription.1, cursor: subscription.0, root: Some(cwd),
+                                    title: session_title, project_id: Some(project_id.clone()),
+                                    workspace_id: Some(workspace_id.clone()), opened_order,
+                                });
+                                let mut result = json!({"sessionId": id.clone(), "modes": acp_mode_state()});
                                 if let (Some(requested), Some(snapshot)) = (policy, policy_snapshot.as_ref()) {
                                     result["codeggPolicy"] = json!({
                                         "requested": {
@@ -249,6 +323,7 @@ pub async fn run(
                                     });
                                 }
                                 write_result(&stdout, request.id.unwrap_or(Value::Null), result).await?;
+                                emit_available_commands(&client, &stdout, &id, &project_id, &workspace_id).await?;
                             }
                             other => write_core_error(&stdout, request.id.unwrap_or(Value::Null), other).await?,
                         }
@@ -260,16 +335,61 @@ pub async fn run(
                         };
                         let sid = session_id(&request.params)?;
                         let response = client.request(new_request(uuid::Uuid::new_v4().to_string(), CoreRequest::SessionLoad { session_id: sid.clone() })).await?;
-                        if matches!(response, CoreResponse::Session { .. }) {
-                            client.subscribe_session_events(sid.clone(), None).await?;
-                            let subscription = subscribe(&client, &sid, None).await?;
-                            sessions.insert(sid.clone(), SessionBinding { subscription_id: subscription.1, cursor: subscription.0, root: None });
-                            if request.method == "session/load" {
-                                replay_snapshot(&stdout, request.id.clone().unwrap_or(Value::Null), &sid, subscription.2).await?;
-                            } else {
-                                write_result(&stdout, request.id.unwrap_or(Value::Null), json!({"sessionId": sid})).await?;
+                        match response {
+                            CoreResponse::Session { session } => {
+                                client.subscribe_session_events(sid.clone(), None).await?;
+                                let subscription = subscribe(&client, &sid, None).await?;
+                                let root = PathBuf::from(&session.directory).canonicalize().ok().filter(|path| path.is_dir());
+                                let title = (!session.title.trim().is_empty()).then(|| session.title.clone());
+                                let project_id = session.binding.as_ref().map(|binding| binding.project_id.clone())
+                                    .or_else(|| (!session.project_id.is_empty()).then(|| session.project_id.clone()));
+                                let workspace_id = session.binding.as_ref().map(|binding| binding.workspace_id.clone())
+                                    .or_else(|| session.workspace_id.clone());
+                                let opened_order = next_session_order;
+                                next_session_order = next_session_order.saturating_add(1);
+                                sessions.insert(sid.clone(), SessionBinding {
+                                    subscription_id: subscription.1, cursor: subscription.0, root, title,
+                                    project_id: project_id.clone(), workspace_id: workspace_id.clone(), opened_order,
+                                });
+                                if request.method == "session/load" {
+                                    replay_snapshot(&stdout, request.id.clone().unwrap_or(Value::Null), &sid, subscription.2).await?;
+                                } else {
+                                    write_result(&stdout, request.id.clone().unwrap_or(Value::Null), json!({"sessionId": sid, "modes": acp_mode_state()})).await?;
+                                }
+                                if let (Some(project_id), Some(workspace_id)) = (project_id, workspace_id) {
+                                    emit_available_commands(&client, &stdout, &sid, &project_id, &workspace_id).await?;
+                                }
                             }
-                        } else { write_core_error(&stdout, request.id.unwrap_or(Value::Null), response).await?; }
+                            other => write_core_error(&stdout, request.id.unwrap_or(Value::Null), other).await?,
+                        }
+                    }
+                    "session/list" if initialized => {
+                        let entries = acp_session_list(&sessions);
+                        if let Some(id) = request.id {
+                            write_result(&stdout, id, json!({"sessions": entries})).await?;
+                        }
+                    }
+                    "session/set_mode" if initialized => {
+                        let Some(sid) = request.params.get("sessionId").and_then(Value::as_str) else {
+                            if let Some(id) = request.id { write_error(&stdout, id, -32602, "sessionId is required").await?; }
+                            continue;
+                        };
+                        let Some(mode_id) = request.params.get("modeId").and_then(Value::as_str) else {
+                            if let Some(id) = request.id { write_error(&stdout, id, -32602, "modeId is required").await?; }
+                            continue;
+                        };
+                        if !sessions.contains_key(sid) {
+                            if let Some(id) = request.id { write_error(&stdout, id, -32602, "session is not bound to this ACP connection").await?; }
+                            continue;
+                        }
+                        if mode_id != "default" {
+                            if let Some(id) = request.id { write_error(&stdout, id, -32602, "unknown ACP session mode").await?; }
+                            continue;
+                        }
+                        update(&stdout, sid, json!({"sessionUpdate":"current_mode_update", "currentModeId":"default"})).await?;
+                        if let Some(id) = request.id {
+                            write_result(&stdout, id, json!({})).await?;
+                        }
                     }
                     "session/prompt" if initialized => {
                         let client = match ensure_client(&mut client, &mut events, policy, &mut policy_applied, &mut policy_lease, &mut policy_snapshot).await {
@@ -278,7 +398,13 @@ pub async fn run(
                         };
                         if active.is_some() { write_error(&stdout, request.id.unwrap_or(Value::Null), -32000, "only one active ACP prompt is supported per connection").await?; continue; }
                         let sid = session_id(&request.params)?;
-                        let text = prompt_text(&request.params)?;
+                        let text = match prompt_text(&request.params) {
+                            Ok(text) => text,
+                            Err(error) => {
+                                write_error(&stdout, request.id.unwrap_or(Value::Null), -32602, &error.to_string()).await?;
+                                continue;
+                            }
+                        };
                         let (agents, selectable_agents, default_agent) =
                             native_agents(&sid, sessions.get(&sid).and_then(|b| b.root.as_deref()))?;
                         let requested_model = request.params.get("model").and_then(Value::as_str);
@@ -294,6 +420,7 @@ pub async fn run(
                             .unwrap_or(0);
                         let projection_subscription_id = sessions.get(&sid)
                             .and_then(|binding| binding.subscription_id.clone());
+                        let session_root = sessions.get(&sid).and_then(|binding| binding.root.clone());
                         let current_agent_idx = match resolve_acp_agent_index(
                             &agents,
                             &selectable_agents,
@@ -321,6 +448,7 @@ pub async fn run(
                                 submission_event_floor,
                                 projection_event_floor,
                                 projection_subscription_id,
+                                root: session_root.clone(),
                                 turn_id: None,
                                 cancel_requested: false,
                                 close_requested: false,
@@ -337,6 +465,7 @@ pub async fn run(
                                     submission_event_floor,
                                     projection_event_floor,
                                     projection_subscription_id,
+                                    root: session_root,
                                     turn_id: Some(receipt.turn_id),
                                     cancel_requested: false,
                                     close_requested: false,
@@ -359,14 +488,18 @@ pub async fn run(
                     }
                     "session/cancel" => {
                         let sid = session_id(&request.params)?;
+                        deny_pending_permissions(client.as_ref(), &mut pending_permissions, Some(&sid), None).await;
                         if let Some(prompt) = active.as_mut().filter(|p| p.session_id == sid) {
                             prompt.cancel(false);
                             cancel_if_ready(client.as_ref(), prompt).await;
                         }
-                        write_result(&stdout, request.id.unwrap_or(Value::Null), json!({})).await?;
+                        if let Some(id) = request.id {
+                            write_result(&stdout, id, json!({})).await?;
+                        }
                     }
                     "session/close" => {
                         let sid = session_id(&request.params)?;
+                        deny_pending_permissions(client.as_ref(), &mut pending_permissions, Some(&sid), None).await;
                         if let Some(prompt) = active.as_mut().filter(|p| p.session_id == sid) {
                             prompt.cancel(true);
                             cancel_if_ready(client.as_ref(), prompt).await;
@@ -386,18 +519,54 @@ pub async fn run(
                                 }
                             }
                         }
-                        write_result(&stdout, request.id.unwrap_or(Value::Null), json!({})).await?;
+                        if let Some(id) = request.id {
+                            write_result(&stdout, id, json!({})).await?;
+                        }
                     }
                     "shutdown" => { write_result(&stdout, request.id.unwrap_or(Value::Null), Value::Null).await?; break; }
                     "exit" => break,
                     "$/cancel_request" => {
                         let cancelled_id = request.params.get("id").cloned();
+                        deny_pending_permissions(
+                            client.as_ref(),
+                            &mut pending_permissions,
+                            None,
+                            cancelled_id.as_ref(),
+                        )
+                        .await;
                         if let Some(prompt) = active.as_mut().filter(|p| cancelled_id.as_ref() == Some(&p.request_id)) {
                             prompt.cancel(false);
                             cancel_if_ready(client.as_ref(), prompt).await;
                         }
                     }
-                    _ => write_error(&stdout, request.id.unwrap_or(Value::Null), -32601, "method not supported by CodeGG ACP v1").await?,
+                    _ => {
+                        if let Some(id) = request.id {
+                            write_error(&stdout, id, -32601, "method not supported by CodeGG ACP v1").await?;
+                        }
+                    }
+                }
+            }
+            _ = permission_timer.tick() => {
+                let now = Instant::now();
+                let expired = expired_permission_request_ids(&pending_permissions, now);
+                for id in expired {
+                    if let Some(permission) = pending_permissions.remove(&id) {
+                        if let Some(client) = client.as_ref() {
+                            let _ = respond_permission(
+                                client,
+                                &permission.native_id,
+                                PERMISSION_FALLBACK_CHOICE,
+                            )
+                            .await;
+                        }
+                        if let Some(prompt) = active.as_mut().filter(|prompt| {
+                            prompt.session_id == permission.session_id
+                                && prompt.request_id == permission.prompt_request_id
+                        }) {
+                            prompt.cancel(false);
+                            cancel_if_ready(client.as_ref(), prompt).await;
+                        }
+                    }
                 }
             }
             event = events.recv() => {
@@ -434,21 +603,91 @@ pub async fn run(
                         cancel_if_ready(client.as_ref(), prompt).await;
                     }
                 }
-                if active.as_ref().is_some_and(|prompt| event_is_permission_pending(&event, prompt)) {
-                    let mut prompt = active.take().expect("permission event matched active prompt");
-                    prompt.cancel(false);
-                    cancel_if_ready(client.as_ref(), &mut prompt).await;
-                    write_error_with_data(
+                let permission = if active.as_ref().is_some_and(|prompt| {
+                    event_is_permission_pending(&event, prompt)
+                }) {
+                    match &event.payload {
+                        CoreEvent::PermissionPending { id, session_id, tool, path, .. } => {
+                            Some((id.clone(), session_id.clone(), tool.clone(), path.clone()))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some((native_id, session_id, tool, path)) = permission {
+                    let prompt_request_id = active.as_ref().map(|prompt| prompt.request_id.clone());
+                    if active.as_ref().is_some_and(|prompt| prompt.cancel_requested) {
+                        if let Some(client) = client.as_ref() {
+                            let _ = respond_permission(client, &native_id, PERMISSION_FALLBACK_CHOICE).await;
+                        }
+                        continue;
+                    }
+                    if prompt_request_id.as_ref().is_some_and(|prompt_id| {
+                        prompt_has_pending_permission(&pending_permissions, prompt_id)
+                    }) {
+                        if let Some(client) = client.as_ref() {
+                            let _ = respond_permission(client, &native_id, "deny").await;
+                        }
+                        deny_pending_permissions(
+                            client.as_ref(),
+                            &mut pending_permissions,
+                            Some(&session_id),
+                            prompt_request_id.as_ref(),
+                        )
+                        .await;
+                        if let Some(prompt) = active.as_mut() {
+                            prompt.cancel(false);
+                            cancel_if_ready(client.as_ref(), prompt).await;
+                        }
+                        continue;
+                    }
+                    let request_id = match send_permission_request(
                         &stdout,
-                        prompt.request_id,
-                        -32011,
-                        "headless ACP turn reached an unanswered permission request",
-                        json!({"kind":"permission_pending", "sessionId":prompt.session_id, "turnId":prompt.turn_id}),
-                    ).await?;
-                    continue;
+                        &session_id,
+                        &native_id,
+                        &tool,
+                        path.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok(request_id) => request_id,
+                        Err(error) => {
+                            if let Some(client) = client.as_ref() {
+                                let _ = respond_permission(
+                                    client,
+                                    &native_id,
+                                    PERMISSION_FALLBACK_CHOICE,
+                                )
+                                .await;
+                            }
+                            if let Some(prompt) = active
+                                .as_mut()
+                                .filter(|prompt| prompt.session_id == session_id)
+                            {
+                                prompt.cancel(false);
+                                cancel_if_ready(client.as_ref(), prompt).await;
+                            }
+                            return Err(error);
+                        }
+                    };
+                    if let Some(prompt_request_id) = prompt_request_id {
+                        pending_permissions.insert(request_id, PendingPermission {
+                            native_id,
+                            session_id,
+                            prompt_request_id,
+                            deadline: Instant::now() + PERMISSION_RESPONSE_TIMEOUT,
+                        });
+                    }
                 }
                 if let Some(prompt) = active.as_ref() {
                     if event_is_terminal(&event, prompt) {
+                        deny_pending_permissions(
+                            client.as_ref(),
+                            &mut pending_permissions,
+                            Some(&prompt.session_id),
+                            Some(&prompt.request_id),
+                        ).await;
                         let prompt = active.take().unwrap();
                         match terminal_stop_reason(&event) {
                             Some(completed_reason) => {
@@ -482,6 +721,7 @@ pub async fn run(
             }
         }
     }
+    deny_pending_permissions(client.as_ref(), &mut pending_permissions, None, None).await;
     if let Some(prompt) = active.as_mut() {
         prompt.cancel(true);
         cancel_if_ready(client.as_ref(), prompt).await;
@@ -529,6 +769,310 @@ async fn cancel_if_ready(client: Option<&Arc<SocketCoreClient>>, prompt: &mut Ac
             },
         ))
         .await;
+}
+
+fn permission_response_choice(result: &Value) -> Option<&'static str> {
+    let outcome = result.get("outcome")?;
+    if outcome.get("outcome")?.as_str()? != "selected" {
+        return None;
+    }
+    match outcome.get("optionId")?.as_str()? {
+        "allow_once" => Some("allow"),
+        "allow_always" => Some("always_allow"),
+        "reject_once" => Some("deny"),
+        "reject_always" => Some("always_deny"),
+        _ => None,
+    }
+}
+
+fn permission_response_decision(result: Option<&Value>, is_error: bool) -> (&'static str, bool) {
+    if is_error {
+        return (PERMISSION_FALLBACK_CHOICE, true);
+    }
+    result
+        .and_then(permission_response_choice)
+        .map(|choice| (choice, false))
+        .unwrap_or((PERMISSION_FALLBACK_CHOICE, true))
+}
+
+fn prompt_has_pending_permission(
+    pending: &HashMap<String, PendingPermission>,
+    prompt_request_id: &Value,
+) -> bool {
+    pending
+        .values()
+        .any(|permission| &permission.prompt_request_id == prompt_request_id)
+}
+
+fn expired_permission_request_ids(
+    pending: &HashMap<String, PendingPermission>,
+    now: Instant,
+) -> Vec<String> {
+    pending
+        .iter()
+        .filter(|(_, permission)| permission.deadline <= now)
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+async fn respond_permission(client: &Arc<SocketCoreClient>, native_id: &str, choice: &str) -> bool {
+    matches!(
+        client
+            .request(new_request(
+                uuid::Uuid::new_v4().to_string(),
+                CoreRequest::PermissionRespond {
+                    id: native_id.to_owned(),
+                    choice: choice.to_owned(),
+                },
+            ))
+            .await,
+        Ok(CoreResponse::Ack)
+    )
+}
+
+async fn deny_pending_permissions(
+    client: Option<&Arc<SocketCoreClient>>,
+    pending: &mut HashMap<String, PendingPermission>,
+    session_id: Option<&str>,
+    prompt_request_id: Option<&Value>,
+) {
+    let ids = pending
+        .iter()
+        .filter(|(_, permission)| {
+            session_id.is_none_or(|sid| permission.session_id == sid)
+                && prompt_request_id.is_none_or(|id| &permission.prompt_request_id == id)
+        })
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    for id in ids {
+        if let Some(permission) = pending.remove(&id) {
+            if let Some(client) = client {
+                let _ =
+                    respond_permission(client, &permission.native_id, PERMISSION_FALLBACK_CHOICE)
+                        .await;
+            }
+        }
+    }
+}
+
+async fn send_permission_request(
+    stdout: &Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
+    session_id: &str,
+    native_id: &str,
+    tool: &str,
+    path: Option<&str>,
+) -> Result<String, crate::error::AppError> {
+    let request_id = format!("acp-permission-{}", uuid::Uuid::new_v4());
+    let frame = permission_request_frame(&request_id, session_id, native_id, tool, path);
+    write_frame(stdout, frame).await?;
+    Ok(request_id)
+}
+
+fn permission_request_frame(
+    request_id: &str,
+    session_id: &str,
+    native_id: &str,
+    tool: &str,
+    path: Option<&str>,
+) -> Value {
+    let tool_name = bounded_acp_text(tool, 128);
+    let mut tool_call = json!({
+        "toolCallId": native_id,
+        "title": format!("Permission request for {tool_name}"),
+        "name": tool_name,
+        "kind": acp_tool_kind(tool),
+        "status": "pending"
+    });
+    if let Some(path) = path.filter(|path| !path.is_empty() && path.len() <= 4096) {
+        let path = bounded_acp_text(path, 4096);
+        tool_call["locations"] = json!([{ "path": path }]);
+        tool_call["rawInput"] = json!({"path": path});
+    }
+    json!({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": session_id,
+            "toolCall": tool_call,
+            "options": [
+                {"optionId":"allow_once", "name":"Allow once", "kind":"allow_once"},
+                {"optionId":"allow_always", "name":"Allow always", "kind":"allow_always"},
+                {"optionId":"reject_once", "name":"Reject once", "kind":"reject_once"},
+                {"optionId":"reject_always", "name":"Reject always", "kind":"reject_always"}
+            ]
+        }
+    })
+}
+
+fn bounded_acp_text(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_owned();
+    }
+    let mut end = 0;
+    for (index, character) in value.char_indices() {
+        let next = index + character.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    value[..end].to_owned()
+}
+
+fn acp_tool_kind(tool: &str) -> &'static str {
+    let tool = tool.to_ascii_lowercase();
+    if tool.contains("read") || tool == "glob" || tool == "list" {
+        "read"
+    } else if tool.contains("delete") || tool.contains("remove") {
+        "delete"
+    } else if tool.contains("move") || tool.contains("rename") {
+        "move"
+    } else if tool.contains("search") || tool == "grep" {
+        "search"
+    } else if tool.contains("edit") || tool.contains("write") || tool.contains("patch") {
+        "edit"
+    } else if tool.contains("bash") || tool.contains("shell") || tool.contains("test") {
+        "execute"
+    } else if tool.contains("fetch") || tool.contains("web") {
+        "fetch"
+    } else if tool.contains("plan") || tool.contains("think") {
+        "think"
+    } else {
+        "other"
+    }
+}
+
+fn acp_agent_capabilities() -> Value {
+    json!({
+        "loadSession": true,
+        "sessionCapabilities": {"close": {}, "list": {}, "resume": {}},
+        "promptCapabilities": {"image": false, "audio": false, "embeddedContext": false}
+    })
+}
+
+fn mcp_servers_unsupported(params: &Value) -> bool {
+    params
+        .get("mcpServers")
+        .is_some_and(|servers| !servers.as_array().is_some_and(Vec::is_empty))
+}
+
+fn acp_session_list(sessions: &HashMap<String, SessionBinding>) -> Vec<Value> {
+    let mut ordered: Vec<_> = sessions.iter().collect();
+    ordered.sort_by_key(|(_, binding)| binding.opened_order);
+    ordered
+        .into_iter()
+        .map(|(session_id, binding)| {
+            let mut entry = json!({"sessionId": session_id});
+            if let Some(cwd) = binding.root.as_ref() {
+                entry["cwd"] = json!(cwd.to_string_lossy());
+            }
+            if let Some(title) = binding.title.as_deref() {
+                entry["title"] = json!(title);
+            }
+            entry
+        })
+        .collect()
+}
+
+fn acp_mode_state() -> Value {
+    json!({
+        "currentModeId": "default",
+        "availableModes": [{"id":"default", "name":"Default"}]
+    })
+}
+
+async fn emit_available_commands(
+    client: &Arc<SocketCoreClient>,
+    stdout: &Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
+    session_id: &str,
+    project_id: &str,
+    workspace_id: &str,
+) -> Result<(), crate::error::AppError> {
+    let response = client
+        .request(new_request(
+            uuid::Uuid::new_v4().to_string(),
+            CoreRequest::CommandCatalog {
+                scope: crate::protocol::core::CommandCatalogScopeDto {
+                    project_id: project_id.to_owned(),
+                    workspace_id: workspace_id.to_owned(),
+                    session_id: Some(session_id.to_owned()),
+                },
+            },
+        ))
+        .await;
+    let Ok(CoreResponse::CommandCatalog { catalog }) = response else {
+        return Ok(());
+    };
+    let commands = catalog
+        .commands
+        .into_iter()
+        .map(|command| {
+            let name = command.name.strip_prefix('/').unwrap_or(&command.name);
+            let mut value = json!({"name": name, "description": command.description});
+            if let Some(form) = command
+                .forms
+                .iter()
+                .find(|form| form.form.is_empty())
+                .or_else(|| command.forms.first())
+                .filter(|form| !form.argument_hint.trim().is_empty())
+            {
+                value["input"] = json!({"hint": form.argument_hint});
+            }
+            value
+        })
+        .collect::<Vec<_>>();
+    update(
+        stdout,
+        session_id,
+        json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": commands
+        }),
+    )
+    .await
+}
+
+fn acp_plan_entries(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .take(128)
+        .filter_map(|item| {
+            let content = item
+                .get("content")
+                .or_else(|| item.get("description"))
+                .or_else(|| item.get("title"))
+                .and_then(Value::as_str)?;
+            if content.is_empty() {
+                return None;
+            }
+            let status = match item
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending")
+            {
+                "done" | "complete" | "completed" => "completed",
+                "in_progress" | "doing" => "in_progress",
+                _ => "pending",
+            };
+            let priority = match item
+                .get("priority")
+                .and_then(Value::as_str)
+                .unwrap_or("medium")
+            {
+                "high" | "low" => item
+                    .get("priority")
+                    .and_then(Value::as_str)
+                    .unwrap_or("medium"),
+                _ => "medium",
+            };
+            Some(json!({
+                "content": bounded_acp_text(content, 1024),
+                "priority": priority,
+                "status": status
+            }))
+        })
+        .collect()
 }
 
 async fn ensure_client(
@@ -721,20 +1265,57 @@ fn prompt_text(params: &Value) -> Result<String, crate::error::AppError> {
         .ok_or_else(|| crate::error::AppError::Other(anyhow::anyhow!("prompt must be an array")))?;
     let mut out = String::new();
     for block in prompt {
-        if block.get("type").and_then(Value::as_str) != Some("text") {
-            return Err(crate::error::AppError::Other(anyhow::anyhow!(
-                "only text prompt blocks are supported"
-            )));
-        }
-        let text = block.get("text").and_then(Value::as_str).ok_or_else(|| {
-            crate::error::AppError::Other(anyhow::anyhow!("text block is missing text"))
-        })?;
-        if out.len() + text.len() > MAX_FRAME_BYTES {
+        let block_type = block
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let text = match block_type {
+            "text" => block
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    crate::error::AppError::Other(anyhow::anyhow!("text block is missing text"))
+                })?
+                .to_owned(),
+            "resource_link" => {
+                let uri = block.get("uri").and_then(Value::as_str).ok_or_else(|| {
+                    crate::error::AppError::Other(anyhow::anyhow!(
+                        "resource_link block is missing uri"
+                    ))
+                })?;
+                let name = block.get("name").and_then(Value::as_str).ok_or_else(|| {
+                    crate::error::AppError::Other(anyhow::anyhow!(
+                        "resource_link block is missing name"
+                    ))
+                })?;
+                let mut reference = format!(
+                    "[Resource link: {}; uri: {}",
+                    bounded_acp_text(name, 2048),
+                    bounded_acp_text(uri, 4096)
+                );
+                if let Some(description) = block.get("description").and_then(Value::as_str) {
+                    reference.push_str("; description: ");
+                    reference.push_str(&bounded_acp_text(description, 4096));
+                }
+                if let Some(mime_type) = block.get("mimeType").and_then(Value::as_str) {
+                    reference.push_str("; mimeType: ");
+                    reference.push_str(&bounded_acp_text(mime_type, 256));
+                }
+                reference.push(']');
+                reference
+            }
+            unsupported => {
+                return Err(crate::error::AppError::Other(anyhow::anyhow!(
+                    "unsupported prompt block type: {unsupported}"
+                )));
+            }
+        };
+        if out.len().saturating_add(text.len()) > MAX_FRAME_BYTES {
             return Err(crate::error::AppError::Other(anyhow::anyhow!(
                 "prompt exceeds the 1 MiB limit"
             )));
         }
-        out.push_str(text);
+        out.push_str(&text);
     }
     Ok(out)
 }
@@ -915,6 +1496,150 @@ async fn report_event_gap(
     Ok(())
 }
 
+fn projection_argument_value(
+    arguments: &crate::protocol::projection::dto::ToolArgumentProjection,
+) -> Option<Value> {
+    match arguments {
+        crate::protocol::projection::dto::ToolArgumentProjection::Inline { arguments } => {
+            Some(serde_json::from_str(arguments).unwrap_or_else(|_| json!(arguments)))
+        }
+        crate::protocol::projection::dto::ToolArgumentProjection::Summary { summary } => {
+            Some(json!(summary))
+        }
+        crate::protocol::projection::dto::ToolArgumentProjection::TruncatedArguments { .. }
+        | crate::protocol::projection::dto::ToolArgumentProjection::Handle { .. } => None,
+    }
+}
+
+fn projection_output_text(
+    output: &crate::protocol::projection::dto::ToolOutputProjection,
+) -> Option<&str> {
+    match output {
+        crate::protocol::projection::dto::ToolOutputProjection::Inline { output } => Some(output),
+        crate::protocol::projection::dto::ToolOutputProjection::Summary { summary } => {
+            Some(summary)
+        }
+        crate::protocol::projection::dto::ToolOutputProjection::TruncatedOutput {
+            preview, ..
+        } => Some(preview),
+        crate::protocol::projection::dto::ToolOutputProjection::Pending
+        | crate::protocol::projection::dto::ToolOutputProjection::Handle { .. } => None,
+    }
+}
+
+fn tool_location(root: Option<&Path>, arguments: &Value) -> Option<String> {
+    let raw = arguments
+        .as_object()?
+        .get("path")
+        .or_else(|| arguments.get("file_path"))
+        .or_else(|| arguments.get("filePath"))?
+        .as_str()?;
+    if raw.is_empty() || raw.len() > 4096 {
+        return None;
+    }
+    let root = root?;
+    let supplied = Path::new(raw);
+    if supplied
+        .components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    let resolved = if supplied.is_absolute() {
+        supplied.to_path_buf()
+    } else {
+        root.join(supplied)
+    };
+    resolved
+        .starts_with(root)
+        .then(|| resolved.to_string_lossy().into_owned())
+}
+
+fn acp_usage_update(
+    input_tokens: Option<usize>,
+    output_tokens: Option<usize>,
+    context_limit: Option<usize>,
+) -> Option<Value> {
+    let (Some(input), Some(output), Some(size)) = (input_tokens, output_tokens, context_limit)
+    else {
+        return None;
+    };
+    Some(json!({
+        "sessionUpdate": "usage_update",
+        "used": input.saturating_add(output),
+        "size": size
+    }))
+}
+
+async fn emit_projection_tool_start(
+    stdout: &Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
+    prompt: &mut ActivePrompt,
+    tool: &crate::protocol::projection::dto::ToolProjection,
+) -> Result<(), crate::error::AppError> {
+    if tool.visibility != crate::protocol::projection::dto::VisibilityClass::Public
+        || prompt.safe_tool_metadata.contains_key(&tool.tool_id)
+    {
+        return Ok(());
+    }
+    let title = bounded_acp_text(&tool.tool_name, 256);
+    prompt.safe_tool_metadata.insert(
+        tool.tool_id.clone(),
+        SafeToolMetadata {
+            title: tool.tool_name.clone(),
+            action: None,
+            task_agent: None,
+        },
+    );
+    let arguments = projection_argument_value(&tool.arguments);
+    update(stdout, &prompt.session_id, {
+        let mut value = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": tool.tool_id,
+            "title": title,
+            "name": tool.tool_name,
+            "kind": acp_tool_kind(&tool.tool_name),
+            "status": "in_progress"
+        });
+        if let Some(arguments) = arguments.as_ref() {
+            value["rawInput"] = arguments.clone();
+            if let Some(path) = tool_location(prompt.root.as_deref(), arguments) {
+                value["locations"] = json!([{ "path": path }]);
+            }
+        }
+        value
+    })
+    .await
+}
+
+async fn emit_projection_tool_finish(
+    stdout: &Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
+    prompt: &mut ActivePrompt,
+    tool_id: &str,
+    status: &str,
+    output: Option<&str>,
+) -> Result<(), crate::error::AppError> {
+    if prompt.safe_tool_metadata.remove(tool_id).is_none() || prompt.close_requested {
+        return Ok(());
+    }
+    let output = output.map(|text| bounded_acp_text(text, 16 * 1024));
+    update(stdout, &prompt.session_id, {
+        let mut value = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": tool_id,
+            "status": status
+        });
+        if let Some(output) = output {
+            value["rawOutput"] = json!(output);
+            value["content"] = json!([{
+                "type": "content",
+                "content": {"type": "text", "text": output}
+            }]);
+        }
+        value
+    })
+    .await
+}
+
 async fn handle_event(
     stdout: &Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
     prompt: &mut ActivePrompt,
@@ -939,8 +1664,82 @@ async fn handle_event(
             return Ok(true);
         }
         match &envelope.payload {
-            ProjectionEvent::MessageAppended { message } if message.visibility == crate::protocol::projection::dto::VisibilityClass::Public => update(stdout, &prompt.session_id, json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":message.text}})).await?,
-            ProjectionEvent::ToolStarted { .. } | ProjectionEvent::ToolCompleted { .. } => {}
+            ProjectionEvent::MessageAppended { message }
+                if message.visibility
+                    == crate::protocol::projection::dto::VisibilityClass::Public =>
+            {
+                let session_update = match &message.role {
+                    crate::protocol::projection::dto::MessageRole::User => {
+                        Some("user_message_chunk")
+                    }
+                    crate::protocol::projection::dto::MessageRole::Assistant => {
+                        Some("agent_message_chunk")
+                    }
+                    crate::protocol::projection::dto::MessageRole::Tool
+                    | crate::protocol::projection::dto::MessageRole::System
+                    | crate::protocol::projection::dto::MessageRole::Reasoning => None,
+                };
+                if let Some(session_update) = session_update {
+                    update(stdout, &prompt.session_id, json!({
+                        "sessionUpdate": session_update,
+                        "content": {"type": "text", "text": bounded_acp_text(&message.text, 16 * 1024)}
+                    })).await?;
+                }
+            }
+            ProjectionEvent::ToolStarted { tool } => {
+                emit_projection_tool_start(stdout, prompt, tool).await?;
+            }
+            ProjectionEvent::ToolCompleted {
+                tool_id,
+                output,
+                success,
+                ..
+            } => {
+                emit_projection_tool_finish(
+                    stdout,
+                    prompt,
+                    tool_id,
+                    acp_tool_terminal_status(*success),
+                    projection_output_text(output),
+                )
+                .await?;
+            }
+            ProjectionEvent::ToolFailed { tool_id, error, .. } => {
+                emit_projection_tool_finish(stdout, prompt, tool_id, "failed", Some(error)).await?;
+            }
+            ProjectionEvent::WorkPlanUpdated { plan, .. } => {
+                let items = plan
+                    .items
+                    .iter()
+                    .map(|item| {
+                        json!({
+                            "content": item.description,
+                            "status": item.status,
+                            "priority": "medium"
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                update(
+                    stdout,
+                    &prompt.session_id,
+                    json!({
+                        "sessionUpdate": "plan",
+                        "entries": acp_plan_entries(&items)
+                    }),
+                )
+                .await?;
+            }
+            ProjectionEvent::TurnCompleted {
+                input_tokens,
+                output_tokens,
+                context_limit,
+                ..
+            } => {
+                if let Some(usage) = acp_usage_update(*input_tokens, *output_tokens, *context_limit)
+                {
+                    update(stdout, &prompt.session_id, usage).await?;
+                }
+            }
             _ => {}
         }
     } else {
@@ -949,6 +1748,17 @@ async fn handle_event(
                 if !prompt.bind_turn(turn_id) {
                     return Ok(false);
                 }
+            }
+            CoreEvent::TodoListUpdated { items, .. } => {
+                update(
+                    stdout,
+                    &prompt.session_id,
+                    json!({
+                        "sessionUpdate": "plan",
+                        "entries": acp_plan_entries(items)
+                    }),
+                )
+                .await?;
             }
             CoreEvent::ToolStarted {
                 turn_id,
@@ -964,27 +1774,19 @@ async fn handle_event(
                     return Ok(false);
                 }
                 if !prompt.close_requested {
+                    if let Some(existing) = prompt.safe_tool_metadata.get_mut(tool_id) {
+                        existing.action = safe_native_action(tool_name, arguments);
+                        existing.task_agent =
+                            if tool_name == "task" && existing.action.as_deref() == Some("spawn") {
+                                safe_task_spawn_agent(arguments)
+                            } else {
+                                None
+                            };
+                        return Ok(true);
+                    }
                     let placement_observation =
                         safe_task_placement_observation(tool_name, arguments);
-                    let safe_action = if tool_name == "job" {
-                        serde_json::from_str::<serde_json::Value>(arguments)
-                            .ok()
-                            .and_then(|value| {
-                                value
-                                    .get("action")
-                                    .and_then(|action| action.as_str())
-                                    .map(str::to_owned)
-                            })
-                            .filter(|action| {
-                                matches!(action.as_str(), "status" | "wait" | "output" | "cancel")
-                            })
-                    } else if tool_name == "task" {
-                        safe_task_action(arguments)
-                    } else if tool_name == "test" {
-                        Some("submit".to_owned())
-                    } else {
-                        None
-                    };
+                    let safe_action = safe_native_action(tool_name, arguments);
                     let task_agent =
                         if tool_name == "task" && safe_action.as_deref() == Some("spawn") {
                             safe_task_spawn_agent(arguments)
@@ -1004,6 +1806,7 @@ async fn handle_event(
                             "sessionUpdate":"tool_call",
                             "toolCallId":tool_id,
                             "title":tool_name,
+                            "kind":acp_tool_kind(tool_name),
                             "status":"in_progress",
                             "codeggArgumentsSha256":sha256_text(arguments),
                             "codeggAction":safe_action,
@@ -1052,15 +1855,17 @@ async fn handle_event(
                     return Ok(false);
                 }
                 let safe_tool = prompt.safe_tool_metadata.remove(tool_id);
-                if !prompt.close_requested {
+                if !prompt.close_requested && safe_tool.is_some() {
                     let placement_accepted =
                         output.contains("Placement rationale:") && output.contains("Run: ");
                     update(stdout, &prompt.session_id, {
+                        let output_preview = bounded_acp_text(output, 16 * 1024);
                         let mut update = json!({
                         "sessionUpdate":"tool_call_update",
                         "toolCallId":tool_id,
                         "status":acp_tool_terminal_status(*success),
-                        "rawOutput":output,
+                        "rawOutput":output_preview,
+                        "content":[{"type":"content", "content":{"type":"text", "text":output_preview}}],
                         });
                         if let Some(error_class) = safe_test_submit_error_class(
                             safe_tool.as_ref().map(|tool| tool.title.as_str()),
@@ -1100,6 +1905,23 @@ async fn handle_event(
         }
     }
     Ok(true)
+}
+
+fn safe_native_action(tool_name: &str, arguments: &str) -> Option<String> {
+    match tool_name {
+        "job" => serde_json::from_str::<Value>(arguments)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .filter(|action| matches!(action.as_str(), "status" | "wait" | "output" | "cancel")),
+        "task" => safe_task_action(arguments),
+        "test" => Some("submit".to_owned()),
+        _ => None,
+    }
 }
 
 fn safe_task_action(arguments: &str) -> Option<String> {
@@ -1964,6 +2786,7 @@ mod tests {
             projection_subscription_id: Some(
                 crate::protocol::projection::replay::ProjectionSubscriptionId("sub-1".into()),
             ),
+            root: None,
             turn_id: None,
             cancel_requested: false,
             close_requested: false,
@@ -2453,6 +3276,130 @@ mod tests {
     }
 
     #[test]
+    fn permission_request_and_response_mapping_are_fail_closed() {
+        let request = permission_request_frame(
+            "acp-permission-1",
+            "session-1",
+            "permission-1",
+            "bash",
+            Some("src/main.rs"),
+        );
+        assert_eq!(request["method"], "session/request_permission");
+        assert_eq!(request["params"]["sessionId"], "session-1");
+        assert_eq!(request["params"]["toolCall"]["toolCallId"], "permission-1");
+        assert_eq!(request["params"]["toolCall"]["kind"], "execute");
+        assert_eq!(
+            request["params"]["toolCall"]["locations"][0]["path"],
+            "src/main.rs"
+        );
+        assert_eq!(request["params"]["options"].as_array().unwrap().len(), 4);
+
+        for (option, choice) in [
+            ("allow_once", "allow"),
+            ("allow_always", "always_allow"),
+            ("reject_once", "deny"),
+            ("reject_always", "always_deny"),
+        ] {
+            let result = json!({"outcome":{"outcome":"selected", "optionId":option}});
+            assert_eq!(
+                permission_response_decision(Some(&result), false),
+                (choice, false)
+            );
+        }
+        let cancelled = json!({"outcome":{"outcome":"cancelled"}});
+        assert_eq!(
+            permission_response_decision(Some(&cancelled), false),
+            ("deny", true)
+        );
+        assert_eq!(permission_response_decision(None, true), ("deny", true));
+        let invalid = json!({"outcome":{"outcome":"selected", "optionId":"unknown"}});
+        assert_eq!(
+            permission_response_decision(Some(&invalid), false),
+            ("deny", true)
+        );
+    }
+
+    #[test]
+    fn a_prompt_has_only_one_pending_permission_and_timeout_is_bounded() {
+        let now = Instant::now();
+        let mut pending = HashMap::new();
+        pending.insert(
+            "rpc-1".into(),
+            PendingPermission {
+                native_id: "native-1".into(),
+                session_id: "session-1".into(),
+                prompt_request_id: json!(1),
+                deadline: now - Duration::from_secs(1),
+            },
+        );
+        pending.insert(
+            "rpc-2".into(),
+            PendingPermission {
+                native_id: "native-2".into(),
+                session_id: "session-1".into(),
+                prompt_request_id: json!(2),
+                deadline: now + Duration::from_secs(1),
+            },
+        );
+        assert!(prompt_has_pending_permission(&pending, &json!(1)));
+        assert!(!prompt_has_pending_permission(&pending, &json!(3)));
+        assert_eq!(expired_permission_request_ids(&pending, now), vec!["rpc-1"]);
+        assert_eq!(PERMISSION_FALLBACK_CHOICE, "deny");
+    }
+
+    #[test]
+    fn session_capabilities_and_bound_session_list_match_supported_methods() {
+        let capabilities = acp_agent_capabilities();
+        assert_eq!(capabilities["loadSession"], true);
+        assert_eq!(capabilities["sessionCapabilities"]["list"], json!({}));
+        assert_eq!(capabilities["sessionCapabilities"]["close"], json!({}));
+        assert_eq!(capabilities["sessionCapabilities"]["resume"], json!({}));
+        assert_eq!(capabilities["promptCapabilities"]["image"], false);
+
+        let mut sessions = HashMap::new();
+        for (id, order, title) in [("session-2", 2, "Second"), ("session-1", 1, "First")] {
+            sessions.insert(
+                id.to_owned(),
+                SessionBinding {
+                    subscription_id: None,
+                    cursor: None,
+                    root: Some(PathBuf::from(format!("/workspace/{id}"))),
+                    title: Some(title.to_owned()),
+                    project_id: None,
+                    workspace_id: None,
+                    opened_order: order,
+                },
+            );
+        }
+        let entries = acp_session_list(&sessions);
+        assert_eq!(entries[0]["sessionId"], "session-1");
+        assert_eq!(entries[0]["cwd"], "/workspace/session-1");
+        assert_eq!(entries[0]["title"], "First");
+        assert_eq!(entries.len(), 2);
+    }
+
+    #[test]
+    fn mode_mcp_plan_and_usage_mappings_are_truthful_and_bounded() {
+        assert_eq!(acp_mode_state()["availableModes"][0]["id"], "default");
+        assert!(!mcp_servers_unsupported(&json!({"mcpServers":[]})));
+        assert!(mcp_servers_unsupported(
+            &json!({"mcpServers":[{"name":"x"}]})
+        ));
+        assert!(mcp_servers_unsupported(&json!({"mcpServers":{}})));
+        assert_eq!(
+            acp_plan_entries(&[json!({"content":"ship", "status":"done", "priority":"high"})]),
+            vec![json!({"content":"ship", "status":"completed", "priority":"high"})]
+        );
+        assert_eq!(
+            acp_usage_update(Some(3), Some(4), Some(10)),
+            Some(json!({
+                "sessionUpdate":"usage_update", "used":7, "size":10
+            }))
+        );
+        assert_eq!(acp_usage_update(Some(3), None, Some(10)), None);
+    }
+
+    #[test]
     fn tool_failure_projection_remains_failed_in_acp() {
         assert_eq!(acp_tool_terminal_status(true), "completed");
         assert_eq!(acp_tool_terminal_status(false), "failed");
@@ -2483,10 +3430,27 @@ mod helper_tests {
     }
 
     #[test]
-    fn accepts_text_prompt_and_rejects_non_text() {
+    fn accepts_text_prompt_and_rejects_named_unsupported_blocks() {
         let text = prompt_text(&json!({"prompt":[{"type":"text","text":"hello"}]})).unwrap();
         assert_eq!(text, "hello");
-        assert!(prompt_text(&json!({"prompt":[{"type":"image","data":"x"}]})).is_err());
+        let error = prompt_text(&json!({"prompt":[{"type":"image","data":"x"}]}))
+            .expect_err("image blocks remain unsupported");
+        assert!(error.to_string().contains("image"));
+    }
+
+    #[test]
+    fn resource_links_become_bounded_prompt_text_without_fetching() {
+        let text = prompt_text(&json!({"prompt":[
+            {"type":"text","text":"inspect "},
+            {"type":"resource_link","uri":"file:///outside/private.txt","name":"private.txt",
+             "description":"reference only", "mimeType":"text/plain"}
+        ]}))
+        .unwrap();
+        assert!(
+            text.contains("inspect [Resource link: private.txt; uri: file:///outside/private.txt")
+        );
+        assert!(text.contains("description: reference only; mimeType: text/plain"));
+        assert!(text.len() < 16 * 1024);
     }
 
     #[test]

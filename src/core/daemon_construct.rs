@@ -1023,6 +1023,7 @@ impl CoreDaemon {
                 super::lsp_diagnostics_store::LspDiagnosticsStore::new(),
             )),
             lsp_previews: Arc::new(super::lsp_preview_store::LspPreviewStore::default()),
+            debug: Arc::new(crate::debug::DebugSessionManager::new()),
             security_reviews: Arc::new(super::security_review_store::SecurityReviewStore::default()),
             sessions: Arc::new(crate::core::session_runtime::SessionRuntimeRegistry::new()),
             queue_schedule_changed: Arc::new(tokio::sync::Notify::new()),

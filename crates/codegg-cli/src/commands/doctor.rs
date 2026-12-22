@@ -298,6 +298,58 @@ pub(crate) fn list_lsp_diagnostics(config: &Config) {
     } else {
         println!("model tool: hidden (lsp not in registry definitions)");
     }
+    match std::env::current_dir().and_then(|root| {
+        codegg::lsp::configured_service_at_root(config, &root)
+            .map_err(|error| std::io::Error::other(error.to_string()))
+    }) {
+        Ok(service) => {
+            let catalog = service.language_catalog();
+            println!(
+                "language catalog: {} languages, {} servers",
+                catalog.languages().len(),
+                catalog.servers().len()
+            );
+            for language in catalog.languages() {
+                let file_types = language
+                    .file_types
+                    .iter()
+                    .map(|file_type| {
+                        let kind = match file_type.kind {
+                            codegg::lsp::catalog::CatalogFileTypeKind::Extension => "extension",
+                            codegg::lsp::catalog::CatalogFileTypeKind::Glob => "glob",
+                        };
+                        format!("{kind}:{}", file_type.value)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let server = catalog
+                    .server_for_language(&language.name)
+                    .map(|server| server.name.as_str())
+                    .unwrap_or("(none)");
+                println!(
+                    "  language {} (language-id={}): file-types=[{}], server={}",
+                    language.name, language.language_id, file_types, server
+                );
+                for (key, source) in &language.sources {
+                    println!("    {key}: {} ({})", source.layer, source.path.display());
+                }
+                if let Some(server) = catalog.server_for_language(&language.name) {
+                    for (key, source) in &server.sources {
+                        println!(
+                            "    server {} {key}: {} ({})",
+                            server.name,
+                            source.layer,
+                            source.path.display()
+                        );
+                    }
+                }
+            }
+            for problem in catalog.problems() {
+                println!("  language catalog: {problem}");
+            }
+        }
+        Err(error) => println!("language catalog unavailable: {error}"),
+    }
 }
 
 pub(crate) fn print_deterministic_tools_report(config: &Config) {

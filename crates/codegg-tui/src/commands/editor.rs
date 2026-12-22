@@ -1495,28 +1495,34 @@ fn start_editor_lsp_read(
     let Some(client) = app.core_client.clone() else {
         app.editor_state.lsp.read_loading = false;
         app.editor_state.lsp.read_error = Some("daemon unavailable".to_string());
-        app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+        if read_opens_panel(operation) {
+            app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+        }
         return;
     };
     let (line, column) = if operation.is_point() {
         let Some(session) = app.editor_state.session.as_ref() else {
-            fail_lsp_read(app, "document attachment unavailable");
+            fail_lsp_read(app, operation, "document attachment unavailable");
             return;
         };
         let Some(snapshot) = session.try_snapshot() else {
-            fail_lsp_read(app, "document snapshot unavailable");
+            fail_lsp_read(app, operation, "document snapshot unavailable");
             return;
         };
         let cursor = session.presentation().cursor_byte;
         let line = crate::editor::cursor_line(&snapshot, cursor);
         let Some(start) = crate::editor::line_start(&snapshot, line) else {
-            fail_lsp_read(app, "cursor position is invalid");
+            fail_lsp_read(app, operation, "cursor position is invalid");
             return;
         };
         let prefix = match snapshot.read_bytes(start, cursor.min(snapshot.len_bytes())) {
             Ok(prefix) => prefix,
             Err(_) => {
-                fail_lsp_read(app, "cursor position is not a valid text boundary");
+                fail_lsp_read(
+                    app,
+                    operation,
+                    "cursor position is not a valid text boundary",
+                );
                 return;
             }
         };
@@ -1549,7 +1555,9 @@ fn start_editor_lsp_read(
     if let Err(error) = request.validate() {
         app.editor_state.lsp.read_loading = false;
         app.editor_state.lsp.read_error = Some(format!("invalid LSP query: {error:?}"));
-        app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+        if read_opens_panel(operation) {
+            app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+        }
         return;
     }
     let Some(attachment) = app
@@ -1558,7 +1566,7 @@ fn start_editor_lsp_read(
         .as_ref()
         .and_then(|session| session.attachment_info())
     else {
-        fail_lsp_read(app, "document attachment unavailable");
+        fail_lsp_read(app, operation, "document attachment unavailable");
         return;
     };
     let document_generation = app
@@ -1594,7 +1602,7 @@ fn start_editor_lsp_read(
         codegg_client::LspRequestStart::Started(ticket) => ticket,
         codegg_client::LspRequestStart::AlreadyInFlight => return,
         codegg_client::LspRequestStart::AtCapacity => {
-            fail_lsp_read(app, "LSP request queue is full");
+            fail_lsp_read(app, operation, "LSP request queue is full");
             return;
         }
     };
@@ -1662,14 +1670,24 @@ fn start_editor_lsp_read(
                 .finish(&ticket, &coordinator_scope, document_generation);
         app.editor_state.lsp.read_loading = false;
         app.editor_state.lsp.read_error = Some("TUI command channel unavailable".to_string());
-        app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+        if read_opens_panel(operation) {
+            app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+        }
     }
 }
 
-fn fail_lsp_read(app: &mut App, message: &str) {
+/// Whether a read's outcome belongs in the result panel. An explicit read's
+/// answer opens it; an ambient semantic highlight never does.
+fn read_opens_panel(operation: LspReadOperation) -> bool {
+    operation != LspReadOperation::SemanticTokens
+}
+
+fn fail_lsp_read(app: &mut App, operation: LspReadOperation, message: &str) {
     app.editor_state.lsp.read_loading = false;
     app.editor_state.lsp.read_error = Some(message.to_string());
-    app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+    if read_opens_panel(operation) {
+        app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
+    }
 }
 
 pub(crate) fn apply_editor_lsp_read(
@@ -1690,14 +1708,14 @@ pub(crate) fn apply_editor_lsp_read(
         Some(_) => (None, Some("unexpected LSP response operation".to_string())),
         None => (None, error),
     };
-    if !app
-        .editor_state
-        .lsp
-        .apply_read(request_id, &scope, result, error)
-    {
-        return;
-    }
     if operation == LspReadOperation::SemanticTokens {
+        if !app
+            .editor_state
+            .lsp
+            .apply_semantic_read(request_id, &scope, result, error)
+        {
+            return;
+        }
         // A `Ready` with zero tokens is a valid empty highlight; `NotReady`,
         // errors, and wrong-operation payloads carry no semantic truth and
         // clear the presentation instead of masquerading as empty.
@@ -1742,8 +1760,16 @@ pub(crate) fn apply_editor_lsp_read(
                 app.editor_state.lsp.clear_semantic();
             }
         }
-        app.editor_state.lsp.panel = None;
+        return;
     }
+    if !app
+        .editor_state
+        .lsp
+        .apply_read(request_id, &scope, result, error)
+    {
+        return;
+    }
+    app.editor_state.lsp.panel = Some(crate::editor_lsp::EditorLspPanel::ReadResult);
     // A preview that carries a candidate opens the review.
     //
     // The review is the step in front of the apply, and the apply is what
@@ -1973,16 +1999,19 @@ fn validate_semantic_tokens(
 ///
 /// Two properties matter and are enforced here rather than at the call sites:
 ///
-/// - It never opens the LSP result panel. Highlighting is ambient — it should
-///   arrive without stealing the surface the user is reading — so a failure
-///   leaves the document unhighlighted rather than throwing a modal over it.
-///   The explicit `F8` retry is the escape hatch for a server that was still
-///   booting and answered `NotReady`.
-/// - It shares `begin_read` with hover/definition, so a read already in flight
-///   makes this a no-op rather than a second concurrent round trip. That is
-///   acceptable: the next explicit request, or the next open, will pick it up.
+/// - It never opens or closes a panel. Highlighting is ambient — it arrives
+///   without stealing the surface the user is reading — so a failure leaves
+///   the document unhighlighted rather than throwing a modal over it, and a
+///   refresh never takes a result or diagnostics panel away from the reader.
+/// - It shares `begin_read` with hover/definition, so a refresh waits while
+///   a panel is open or a read is in flight instead of starting a second
+///   read over the one the reader is looking at. The next edit, scroll, or
+///   open asks again once the surface is free.
 pub(crate) fn request_editor_semantic_tokens(app: &mut App) {
     if current_lsp_scope(app).is_none() {
+        return;
+    }
+    if app.editor_state.lsp.panel.is_some() || app.editor_state.lsp.read_loading {
         return;
     }
     let argument = match semantic_token_viewport_range(app) {
@@ -1990,12 +2019,6 @@ pub(crate) fn request_editor_semantic_tokens(app: &mut App) {
         None => EditorLspReadArgument::None,
     };
     start_editor_lsp_read(app, LspReadOperation::SemanticTokens, argument);
-    // Clear the panel unconditionally, including on the two failure paths that
-    // set it. Highlighting is ambient: a server that is not up yet should
-    // leave the document unhighlighted, not throw a read-result box over the
-    // file the user opened. `F8` is the retry, and the previous highlight is
-    // still what is on screen until a validated response replaces it.
-    app.editor_state.lsp.panel = None;
 }
 
 /// Lines one semantic-token read asks for, counted from the viewport top.
@@ -4564,16 +4587,24 @@ fn dispatch_editor_key(app: &mut App, key: KeyEvent) -> bool {
             );
             return true;
         }
-        // F9 refreshes syntax highlighting. It is an explicit retry for a
-        // server that answered `NotReady` while booting, which is why the
-        // automatic request on open is not the only way in.
+        // F9 toggles a daemon-stored breakpoint on the cursor line in Normal
+        // mode. In Insert mode it keeps its original meaning: refresh syntax
+        // highlighting, an explicit retry for a server that answered
+        // `NotReady` while booting.
         //
         // F9, not F8: F8 is the completion trigger, and a highlight refresh
         // silently stealing it would make `:complete`-less invocation open a
         // popup instead. F2-F8 are already diagnostics/hover/def/refs/symbols/
         // workspace-symbols/completion, so F9 is the next free key.
         KeyCode::F(9) => {
-            request_editor_semantic_tokens(app);
+            if app.ui_state.input_mode == crate::input::InputMode::Normal {
+                app.editor_state.pending_effect = Some(EditorPendingEffect::ToggleBreakpoint);
+                if let Some(effect) = app.editor_state.pending_effect.take() {
+                    run_editor_pending_effect(app, effect);
+                }
+            } else {
+                request_editor_semantic_tokens(app);
+            }
             return true;
         }
         _ => {}
@@ -4885,6 +4916,12 @@ fn run_editor_pending_effect(app: &mut App, effect: EditorPendingEffect) {
             refresh_editor_diagnostics(app);
             app.editor_state.lsp.open_diagnostics_panel();
         }
+        EditorPendingEffect::OpenWorkspaceDiagnostics => {
+            refresh_editor_diagnostics(app);
+            app.editor_state.lsp.panel =
+                Some(crate::editor_lsp::EditorLspPanel::WorkspaceDiagnostics);
+            app.editor_state.lsp.selected_index = 0;
+        }
         EditorPendingEffect::DiagnosticStep(direction) => {
             step_editor_diagnostic(app, direction);
         }
@@ -4899,6 +4936,9 @@ fn run_editor_pending_effect(app: &mut App, effect: EditorPendingEffect) {
         EditorPendingEffect::OpenJumplist => open_editor_jumplist_picker(app),
         EditorPendingEffect::RenamePrompt => open_editor_rename_prompt(app),
         EditorPendingEffect::RunCommand(command) => run_editor_command(app, command, None),
+        EditorPendingEffect::ToggleBreakpoint => {
+            crate::commands::debug_panel::toggle_editor_breakpoint(app);
+        }
     }
 }
 
@@ -5396,10 +5436,12 @@ fn handle_lsp_panel_key(app: &mut App, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Esc => app.editor_state.lsp.close_panel(),
         KeyCode::Char('j') | KeyCode::Down if normal_mode => {
-            let count = if panel == EditorLspPanel::Diagnostics {
-                app.editor_state.lsp.diagnostics.len()
-            } else {
-                lsp_result_count(&app.editor_state.lsp)
+            let count = match panel {
+                EditorLspPanel::Diagnostics => app.editor_state.lsp.diagnostics.len(),
+                EditorLspPanel::WorkspaceDiagnostics => {
+                    app.editor_state.lsp.workspace_diagnostics.len()
+                }
+                EditorLspPanel::ReadResult => lsp_result_count(&app.editor_state.lsp),
             };
             app.editor_state.lsp.selected_index = app
                 .editor_state
@@ -5412,11 +5454,45 @@ fn handle_lsp_panel_key(app: &mut App, key: KeyEvent) -> bool {
             app.editor_state.lsp.selected_index =
                 app.editor_state.lsp.selected_index.saturating_sub(1)
         }
-        KeyCode::Char('r') if normal_mode && panel == EditorLspPanel::Diagnostics => {
+        KeyCode::Char('r')
+            if normal_mode
+                && matches!(
+                    panel,
+                    EditorLspPanel::Diagnostics | EditorLspPanel::WorkspaceDiagnostics
+                ) =>
+        {
             refresh_editor_diagnostics(app)
         }
         KeyCode::Enter if normal_mode && panel == EditorLspPanel::Diagnostics => {
             jump_to_selected_diagnostic(&mut app.editor_state)
+        }
+        KeyCode::Enter if normal_mode && panel == EditorLspPanel::WorkspaceDiagnostics => {
+            let selected = app
+                .editor_state
+                .lsp
+                .workspace_diagnostics
+                .get(app.editor_state.lsp.selected_index)
+                .cloned();
+            let active_path = current_lsp_scope(&app).map(|scope| scope.path);
+            if let Some(selected) = selected {
+                if active_path.as_deref() == Some(selected.path.as_str()) {
+                    if let Some(active_index) = app
+                        .editor_state
+                        .lsp
+                        .diagnostics
+                        .iter()
+                        .position(|diagnostic| diagnostic == &selected.diagnostic)
+                    {
+                        app.editor_state.lsp.selected_index = active_index;
+                        jump_to_selected_diagnostic(&mut app.editor_state);
+                    }
+                } else {
+                    app.editor_state.set_notice(EditorNotice::Note(
+                        "Workspace diagnostics are read-only; open the listed file to jump to it"
+                            .to_string(),
+                    ));
+                }
+            }
         }
         KeyCode::Enter if normal_mode && panel == EditorLspPanel::ReadResult => {
             open_selected_lsp_target(app)

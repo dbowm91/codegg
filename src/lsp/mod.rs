@@ -17,6 +17,9 @@ use std::sync::Arc;
 pub mod client {
     pub use egglsp::client::*;
 }
+pub mod catalog {
+    pub use egglsp::catalog::*;
+}
 pub mod config {
     pub use egglsp::config::*;
 }
@@ -94,8 +97,89 @@ pub fn config_lsp_to_egglsp(c: crate::config::schema::LspConfig) -> egglsp::LspC
     }
 }
 
+fn language_catalog(project_root: Option<&Path>) -> egglsp::catalog::LanguageCatalog {
+    use crate::config::languages::{load_languages_config, LanguageFileType};
+    use egglsp::catalog::{
+        CatalogFileTypeInput, CatalogLanguageDeclaration, CatalogServerDeclaration,
+        CatalogValueSource, LanguageCatalog,
+    };
+
+    let loaded = load_languages_config(project_root);
+    let languages = loaded
+        .languages
+        .into_iter()
+        .map(|language| CatalogLanguageDeclaration {
+            name: language.name,
+            language_id: language.language_id,
+            file_types: language.file_types.map(|file_types| {
+                file_types
+                    .into_iter()
+                    .map(|file_type| match file_type {
+                        LanguageFileType::Extension(extension) => {
+                            CatalogFileTypeInput::Extension(extension)
+                        }
+                        LanguageFileType::Glob(glob) => CatalogFileTypeInput::Glob(glob),
+                    })
+                    .collect()
+            }),
+            roots: language.roots,
+            comment_tokens: language.comment_tokens,
+            block_comment_tokens: language.block_comment_tokens,
+            language_servers: language
+                .language_servers
+                .map(|servers| servers.into_iter().map(|server| server.name).collect()),
+            sources: language
+                .sources
+                .into_iter()
+                .map(|(key, source)| {
+                    (
+                        key,
+                        CatalogValueSource {
+                            layer: source.layer.as_str().to_string(),
+                            path: source.path,
+                        },
+                    )
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    let servers = loaded
+        .language_servers
+        .into_iter()
+        .map(|server| CatalogServerDeclaration {
+            name: server.name,
+            command: server.command,
+            args: server.args,
+            environment: server.environment,
+            config: server.config,
+            sources: server
+                .sources
+                .into_iter()
+                .map(|(key, source)| {
+                    (
+                        key,
+                        CatalogValueSource {
+                            layer: source.layer.as_str().to_string(),
+                            path: source.path,
+                        },
+                    )
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    LanguageCatalog::from_declarations(languages, servers, loaded.problems)
+}
+
 pub fn configured_service(
     config: &crate::config::schema::Config,
+) -> Result<Arc<LspService>, egglsp::error::LspError> {
+    let project_root = std::env::current_dir().unwrap_or_default();
+    configured_service_at_root(config, &project_root)
+}
+
+pub fn configured_service_at_root(
+    config: &crate::config::schema::Config,
+    project_root: &Path,
 ) -> Result<Arc<LspService>, egglsp::error::LspError> {
     let lsp = config_lsp_to_egglsp(config.lsp.clone().unwrap_or_default());
     let admission = config.lsp_process_admission.as_ref();
@@ -119,11 +203,13 @@ pub fn configured_service(
             admission.max_admitted_starts,
         )?);
     }
-    Ok(LspService::new_arc_with_process_authority(
-        lsp, launcher, budget,
+    Ok(LspService::new_arc_with_catalog_and_process_authority(
+        lsp,
+        launcher,
+        budget,
+        Arc::new(language_catalog(Some(project_root))),
     ))
 }
-
 pub struct Lsp {
     pub service: Arc<LspService>,
     pub operations: Arc<LspOperations>,
@@ -187,7 +273,7 @@ impl Lsp {
 
 #[cfg(test)]
 mod tests {
-    use super::{config_lsp_to_egglsp, configured_service};
+    use super::{config_lsp_to_egglsp, configured_service, configured_service_at_root};
 
     #[test]
     fn lsp_config_conversion_round_trips_default() {
@@ -215,5 +301,48 @@ mod tests {
             max_live_servers: None,
         });
         assert!(configured_service(&bounded).is_err());
+    }
+
+    #[test]
+    fn configured_service_loads_the_project_language_catalog_at_its_root() {
+        let temp = tempfile::tempdir().expect("project tempdir");
+        let project_root = temp.path();
+        let config_dir = project_root.join(".codegg");
+        std::fs::create_dir_all(&config_dir).expect("language config directory");
+        std::fs::write(project_root.join("CUSTOM_ROOT"), "").expect("language root marker");
+        std::fs::write(
+            config_dir.join("languages.toml"),
+            r#"[[language]]
+name = "codegg-m001-custom-language"
+language-id = "custom-wire-id"
+file-types = ["m001custom"]
+roots = ["CUSTOM_ROOT"]
+language-servers = ["rust-analyzer"]
+"#,
+        )
+        .expect("project language config");
+        let source = project_root.join("src/example.m001custom");
+        std::fs::create_dir_all(source.parent().unwrap()).expect("source directory");
+        std::fs::write(&source, "").expect("source file");
+
+        let service =
+            configured_service_at_root(&crate::config::schema::Config::default(), project_root)
+                .expect("configured service");
+        let catalog = service.language_catalog();
+        let path = source.to_string_lossy();
+        let detected = catalog
+            .detect(path.as_ref())
+            .expect("custom language detection");
+        assert_eq!(detected.language.language_id, "custom-wire-id");
+        assert_eq!(
+            catalog
+                .server_for_language(&detected.language.name)
+                .unwrap()
+                .name,
+            "rust-analyzer"
+        );
+        let selected_root = egglsp::root::find_project_root_with_catalog(&source, catalog)
+            .expect("catalog root marker");
+        assert_eq!(selected_root, project_root.canonicalize().unwrap());
     }
 }

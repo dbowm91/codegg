@@ -120,7 +120,6 @@ fn service_for(root: &Path, scenario_value: &Value) -> (Arc<LspService>, PathBuf
         "rust-analyzer".into(),
         LspRule::Active {
             command: vec![fake_server().display().to_string()],
-            extensions: Some(vec!["rs".into()]),
             disabled: None,
             env: Some(env),
             initialization: None,

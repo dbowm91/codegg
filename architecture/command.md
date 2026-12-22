@@ -29,10 +29,10 @@ definitions and is not a second catalog. An intermediate node with children but 
 declared form is a navigation group, not a form and not an executable command.
 
 At level zero, `top_level()` has exactly one candidate per catalog command: a bare
-`/` lists the **89 command names**, alphabetically, never a form or an intermediate
+`/` lists the **90 command names**, alphabetically, never a form or an intermediate
 group. A trailing space after a parent resolves to that parent's first form level.
-Measured with `top_level().len()` (89), cross-checked against the 89 names in
-`the_catalog().commands` and `catalog_ids: 89` from
+Measured with `top_level().len()` (90), cross-checked against the 90 names in
+`the_catalog().commands` and `catalog_ids: 90` from
 `scripts/command_surface_census.py --json`. The semantic hierarchy is command → form;
 a form path may have multiple segments, and navigation groups are prefixes within
 that path rather than additional command identities.
@@ -105,7 +105,7 @@ each entry.
   (`serves_form()`, `:638`), and the audit as a canonical `Run`.
 - `src/command/` — Core `Command` struct, file loading, template processing
 - `crates/codegg-tui/src/command.rs` — TUI `CommandRegistry`: a **cache** of the daemon's
-  catalog with 89 built-in rows, plus the TUI's own local dynamic sources
+  catalog with 90 built-in rows, plus the TUI's own local dynamic sources
 - `crates/codegg-config/src/schema.rs` — `CommandConfig` for config-file
   commands (re-exported as `crate::config::schema`)
 
@@ -113,7 +113,7 @@ each entry.
 
 ### Command Loading (priority order)
 
-1. **Built-in commands**: 89 rows cached from the daemon's catalog (highest
+1. **Built-in commands**: 90 rows cached from the daemon's catalog (highest
    priority)
 2. **Config commands**: From the `commands` section of the config file
    (`codegg.jsonc` / `codegg.json` / `config.json`)3. **Project commands**: From `command/` or `commands/` directories under the
@@ -302,7 +302,7 @@ pub enum CommandAction {
 ```
 
 `BuiltinSlashAction` is an exhaustive enum with one variant per
-built-in executable operation (82 variants, `crates/codegg-tui/src/command.rs:112`).
+built-in executable operation (83 variants, `crates/codegg-tui/src/command.rs:112`).
 Adding a new built-in command requires touching this one typed
 registry/action authority;
 the compiler (exhaustive match in `dispatch_builtin_command`) and the
@@ -391,12 +391,12 @@ cwd. Dynamic commands cannot change daemon authorization or execution scope.
 They are also **outside** the daemon's catalog: a dynamic source is a
 separate trust class, and the desktop does not expose it.
 
-### Built-in Commands (89 total)
+### Built-in Commands (90 total)
 
-The **89** is the length of the TUI's cached built-in rows, one row per
-catalog identity. The daemon's catalog is the definition and carries **89**
-command identities over **172** argument forms — **89** daemon-effect forms
-and **83** frontend-effect forms — served by **82** `BuiltinSlashAction`
+The **90** is the length of the TUI's cached built-in rows, one row per
+catalog identity. The daemon's catalog is the definition and carries **90**
+command identities over **190** argument forms — **89** daemon-effect forms
+and **101** frontend-effect forms — served by **83** `BuiltinSlashAction`
 variants. The census guards the catalog, composer rows and effect routes.
 It was **90** until M002 of `command-surface-projects-and-worktree-corrective`
 folded `/models-refresh` into `/models refresh` — a fold removes an identity
@@ -411,7 +411,8 @@ catalog version **25**. The repos-panel line then added `/repos`, taking it to
 **85** at catalog version **26**. The remote-hosts line then added `/ssh`,
 taking it to **86** at catalog version **27**. The VIM-profile line then added
 `/vim` and `/helix`, taking it to **88** at catalog version **28**. The Git-panel
-line then added `/git`, taking it to **89** at catalog version **29**.
+line then added `/git`, taking it to **89** at catalog version **29**. The
+debugger line then added `/debug`, taking it to **90** at catalog version **30**.
 The two rows the reconciliation restores are `/advisor`, a daemon effect on
 the shared advisor resolver, and `/toast`, a frontend effect that reads the
 retained notification history.
@@ -442,6 +443,7 @@ Representative built-ins:
 | `/chat` | | Show project chat; forms: `actions`, `history`, `sync`, `read`, `send` |
 | `/panels` | `/panel`, `/panel-manager` | Side-panel manager: choose which panel the side column holds and bind its `Ctrl+1..Ctrl+0` hotkey. Same box as `⇧S`, but typed — so it also works mid-prompt, where `⇧S` is the letter `S` |
 | `/git` | | Git panel: bare opens the box; forms `changes`, `history`, `diff [path]`, `stage <path>`, `unstage <path>`, `commit`, and `push` drive the hosted panel's existing workflow |
+| `/debug` | | Debug panel: bare opens the box; forms `launch [label]`, `attach [label]`, `sessions`, `continue`, `pause`, `next`, `step-in`, `step-out`, `stop`, `breakpoints [file] [line]`, `threads`, `stack`, `variables`, `watch <expr>`, `console [command]`, `adapters`, and `configs` drive the hosted panel's daemon-owned debug sessions |
 | `/connect` | | Add/configure a provider connection (catalog selection + credential form; Eggpool is one optional upstream) |
 | `/connections` | `/connection`, `/select-connection` | Inspect/manage/select existing durable connections |
 | `/exit` | `quit`, `q` | Exit the app |
@@ -615,7 +617,7 @@ supports: `description`, `agent`, `model`, `template`, `runtime`,
   handler that action dispatches** — a declared action nothing dispatches is
   the same defect wearing the other hat, which is why a reclassified form is
   wired to its handler rather than merely declared.
-- **Built-in count is 89**: Guarded by
+- **Built-in count is 90**: Guarded by
   `built_in_command_count_matches_release_docs` and
   `command_docs_count_matches_registry` in `crates/codegg-tui/src/command.rs`. The
   docs test parses this file and fails on drift, so update the test
@@ -649,7 +651,7 @@ cargo test -p codegg -- every_builtin_entry_has_coherent_action
 ```
 
 The `built_in_command_count_matches_release_docs` test ensures the
-89 count stays in sync with this documentation. The two
+90 count stays in sync with this documentation. The two
 `command_docs_*` tests parse **this file** and fail on drift, so a count
 bump means updating this document and the registry pin together. The
 `command_docs_*` pair also guards the `BuiltinSlashAction` variant count

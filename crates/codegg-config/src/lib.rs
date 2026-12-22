@@ -5,6 +5,7 @@ pub mod document;
 pub mod editor;
 pub mod encryption;
 pub mod error;
+pub mod languages;
 pub mod paths;
 pub mod provenance;
 pub mod schema;
@@ -19,6 +20,12 @@ pub use editor::{
     LoadedEditorConfig, MenuConfig, ScopedKeyBinding,
 };
 pub use error::{AppError, ConfigError};
+pub use languages::{
+    find_project_languages_config_from, global_languages_config_path, load_languages_config,
+    parse_languages_config, LanguageDeclaration, LanguageFileType, LanguageServerBinding,
+    LanguageServerDeclaration, LanguageValueSource, LanguagesConfigLayer, LoadedLanguagesConfig,
+    ACCEPTED_UNUSED_LANGUAGE_KEYS,
+};
 pub use paths::{
     find_project_config, find_project_config_from, global_config_path, interpolate_env_vars,
     load_config, load_config_document, merge_configs, parse_config, parse_config_document,

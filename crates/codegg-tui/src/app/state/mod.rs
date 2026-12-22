@@ -3,6 +3,7 @@ pub mod async_request;
 pub mod center_tabs;
 pub mod change_review;
 pub mod chat;
+pub mod debug_panel;
 pub mod diagnostics;
 pub mod dialog;
 pub mod diff_view;

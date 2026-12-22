@@ -2211,6 +2211,14 @@ pub enum TuiCommand {
         response: Option<codegg::protocol::core::CoreResponse>,
         error: Option<String>,
     },
+    /// `/debug`: debug read/control completion (request- and
+    /// generation-fenced by the panel state).
+    DebugLoaded {
+        request_id: u64,
+        generation: u64,
+        result: Option<codegg::protocol::debug::DebugResultDto>,
+        error: Option<String>,
+    },
 }
 
 /// Send a command on the bounded TUI effect channel.

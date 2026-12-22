@@ -7,7 +7,6 @@ use std::time::Duration;
 use crate::compatibility::{LspRestartMode, LspRestartPolicy};
 
 /// Restart mode as serialized in the config layer.
-///
 /// Maps to [`crate::compatibility::LspRestartMode`].
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -168,7 +167,6 @@ pub enum LspRule {
     },
     Active {
         command: Vec<String>,
-        extensions: Option<Vec<String>>,
         disabled: Option<bool>,
         env: Option<HashMap<String, String>>,
         initialization: Option<HashMap<String, serde_json::Value>>,
@@ -238,7 +236,6 @@ mod tests {
         );
         let rule = LspRule::Active {
             command: vec!["pyright-langserver".into(), "--stdio".into()],
-            extensions: Some(vec!["py".into()]),
             disabled: None,
             env: None,
             initialization: None,

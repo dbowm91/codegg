@@ -2341,7 +2341,15 @@ def run_tool_trial(binary: Path, profile: str, timeout: float = 45.0, deny_bash:
         target = (workspace / expected_file).resolve(strict=False)
         if not target.is_relative_to(workspace.resolve()):
             raise HarnessError("fixture verifier path escapes its private workspace")
-        for relative, value in (initial_files or {}).items():
+        fixture_files = dict(initial_files or {})
+        fixture_files.setdefault(
+            ".codegg/agents/build.toml",
+            "[agent]\nname = \"build\"\nrole = \"executor\"\n"
+            "capability = \"full\"\ndescription = \"Default session agent\"\n"
+            "mode = \"Primary\"\nselectable = true\nsubagent = false\ndefault = true\n\n"
+            "[agent.permissions]\ntask = \"allow\"\n",
+        )
+        for relative, value in fixture_files.items():
             path = (workspace / relative).resolve(strict=False)
             if not path.is_relative_to(workspace.resolve()) or not isinstance(value, str) or len(value.encode()) > 65536:
                 raise HarnessError("fixture initial file path or content is invalid")
@@ -2361,6 +2369,10 @@ def run_tool_trial(binary: Path, profile: str, timeout: float = 45.0, deny_bash:
                 elif source.is_file():
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copyfile(source, destination)
+        build_agent_fixture = workspace / ".codegg" / "agents" / "build.toml"
+        build_agent_fixture.parent.mkdir(parents=True, exist_ok=True)
+        build_agent_fixture.write_text(
+            fixture_files[".codegg/agents/build.toml"], encoding="utf-8")
         if tool_sequence is None:
             tool_name = "bash" if deny_bash else "write"
             arguments = {"command": f"printf {shlex.quote(content)} > {shlex.quote(str(target))}"} if deny_bash else {"path": expected_file, "content": content}

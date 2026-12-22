@@ -1236,6 +1236,16 @@ pub fn operation_descriptor(request: &codegg_protocol::core::CoreRequest) -> Ope
                 Some(Capability::FileRead),
             )
         }
+        R::DebugRead { .. } => OperationDescriptor::new(
+            "debug_read",
+            ScopeKind::DirectProject,
+            Some(Capability::DebugRead),
+        ),
+        R::DebugControl { .. } => OperationDescriptor::new(
+            "debug_control",
+            ScopeKind::DirectProject,
+            Some(Capability::DebugControl),
+        ),
         R::LspControl { .. } => OperationDescriptor::new(
             "lsp_control",
             ScopeKind::ViaSession,
@@ -2530,6 +2540,22 @@ pub fn representative_requests() -> Vec<codegg_protocol::core::CoreRequest> {
                 server_id: None,
             },
         },
+        R::DebugRead {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: String::new(),
+                workspace_id: None,
+                operation: codegg_protocol::debug::DebugOperationDto::AdapterList,
+            },
+        },
+        R::DebugControl {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: String::new(),
+                workspace_id: None,
+                operation: codegg_protocol::debug::DebugOperationDto::SessionStop {
+                    debug_session_id: String::new(),
+                },
+            },
+        },
         R::LspControl {
             request: codegg_protocol::lsp::LspControlRequestDto {
                 project_id: None,
@@ -3433,6 +3459,33 @@ mod tests {
                 .has(Capability::CommandExecute),
             "a Contributor may run commands and still may not manage plugins"
         );
+    }
+
+    #[test]
+    fn debug_read_and_control_have_separate_direct_project_capabilities() {
+        let read = operation_descriptor(&CoreRequest::DebugRead {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: "project-1".to_owned(),
+                workspace_id: Some("workspace-1".to_owned()),
+                operation: codegg_protocol::debug::DebugOperationDto::AdapterList,
+            },
+        });
+        assert_eq!(read.operation, "debug_read");
+        assert_eq!(read.scope_kind, ScopeKind::DirectProject);
+        assert_eq!(read.capability_name(), "debug.read");
+
+        let control = operation_descriptor(&CoreRequest::DebugControl {
+            request: codegg_protocol::debug::DebugRequestDto {
+                project_id: "project-1".to_owned(),
+                workspace_id: Some("workspace-1".to_owned()),
+                operation: codegg_protocol::debug::DebugOperationDto::SessionStop {
+                    debug_session_id: "debug-session-1".to_owned(),
+                },
+            },
+        });
+        assert_eq!(control.operation, "debug_control");
+        assert_eq!(control.scope_kind, ScopeKind::DirectProject);
+        assert_eq!(control.capability_name(), "debug.control");
     }
 
     #[test]

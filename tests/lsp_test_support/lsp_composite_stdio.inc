@@ -321,8 +321,6 @@ edition = "2021"
     }
 }
 
-// ── Config helpers ───────────────────────────────────────────────────
-
 fn make_service_config(scenario_path: &Path, transcript_path: &Path) -> LspConfig {
     let mut env = HashMap::new();
     env.insert(
@@ -339,7 +337,6 @@ fn make_service_config(scenario_path: &Path, transcript_path: &Path) -> LspConfi
         "rust-analyzer".to_string(),
         LspRule::Active {
             command: vec![fake_server_binary_path().to_str().unwrap().to_string()],
-            extensions: Some(vec!["rs".to_string()]),
             disabled: None,
             env: Some(env),
             initialization: None,

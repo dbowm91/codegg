@@ -226,11 +226,15 @@ pub(crate) async fn launch_tui(cli: &Cli) -> Result<(), AppError> {
     // Create the shared LSP service early so it can be passed to both the
     // TUI (for security review) and the daemon (for agent prompt context).
     let lsp_service: Option<Arc<codegg::lsp::service::LspService>> = if !is_socket_mode {
-        Some(codegg::lsp::configured_service(&config).map_err(|error| {
-            AppError::Other(anyhow::anyhow!(
-                "invalid LSP process admission configuration: {error}"
-            ))
-        })?)
+        Some(
+            codegg::lsp::configured_service_at_root(&config, Path::new(&project_dir)).map_err(
+                |error| {
+                    AppError::Other(anyhow::anyhow!(
+                        "invalid LSP process admission configuration: {error}"
+                    ))
+                },
+            )?,
+        )
     } else {
         None
     };

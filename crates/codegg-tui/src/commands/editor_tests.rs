@@ -1285,9 +1285,8 @@ async fn an_unbound_goto_second_key_still_swallows_and_resolves_normally() {
         "and the swallowed key did not also resolve against the keymap"
     );
 
-    // `gd`/`gy`/`gr`/`gi` are the LSP leaves own. Until then they
-    // are unbound, and an unbound leaf must not look like a working key.
-    for glyph in ['d', 'y', 'r', 'i'] {
+    // `gp` has no goto leaf, so it remains swallowed without movement.
+    for glyph in ['p'] {
         let (mut state, _daemon) = opened_writer("alpha\nbeta\n").await;
         normal(&mut state, KeyCode::Char('g'));
         assert_eq!(
@@ -6239,11 +6238,8 @@ async fn an_unbound_bracket_leaf_still_reaches_the_composer() {
 /// binding is actually reachable instead of silently deferring it.
 #[tokio::test]
 async fn the_deferred_diagnostic_and_change_quartets_are_asserted_unbound() {
-    // `]D`/`[D` are workspace diagnostics and `]G`/`[G` are change
-    // navigation in Helix. Both slices are still deferred: no server
-    // capability backs a separate workspace-diagnostics request, and change
-    // navigation has no reachable data source at all. `g` remains unbound
-    // for the same reason.
+    // `]D`/`[D` and `]G`/`[G` stay unbound: no cross-file diagnostic-step
+    // route or change data source exists; the workspace panel is `space D`.
     //
     // `d` is not in this list: `]d`/`[d` are claimed for diagnostic
     // stepping and owned here; the rest of this test still guards the three
@@ -6485,6 +6481,7 @@ async fn every_helix_lsp_leaf_asks_for_its_own_operation() {
         ),
         ('h', EditorPendingEffect::Read(LspReadOperation::References)),
         ('d', EditorPendingEffect::OpenDiagnostics),
+        ('D', EditorPendingEffect::OpenWorkspaceDiagnostics),
     ] {
         let (mut state, _daemon) = opened_writer("hello").await;
         assert_eq!(
@@ -6501,6 +6498,10 @@ async fn every_helix_lsp_leaf_asks_for_its_own_operation() {
 
     for (glyph, expected) in [
         ('d', EditorPendingEffect::Read(LspReadOperation::Definition)),
+        (
+            'y',
+            EditorPendingEffect::Read(LspReadOperation::TypeDefinition),
+        ),
         (
             'i',
             EditorPendingEffect::Read(LspReadOperation::Implementation),
@@ -6623,52 +6624,70 @@ async fn insert_mode_never_parks_an_lsp_effect() {
     }
 }
 
-#[tokio::test]
-async fn an_unavailable_leaf_says_why_instead_of_doing_nothing() {
-    let (state, _daemon) = opened_writer("hello").await;
-    let mut app = app_on_the_editor_route(state).await;
-    arm_on_app(&mut app, EditorPrefix::Goto);
-    handle_editor_key(&mut app, key(KeyCode::Char('y')));
-    assert_eq!(
-        app.editor_state
-            .session
-            .as_ref()
-            .unwrap()
-            .presentation()
-            .pending_prefix,
-        EditorPrefix::Idle,
-        "`gy` must resolve its prefix"
-    );
-    assert_eq!(
-        parked(&app.editor_state),
-        None,
-        "`gy` is consumed, not left armed"
-    );
-    let notice = app
-        .editor_state
-        .notice
-        .as_ref()
-        .expect("an unbound leaf must leave a reason behind");
-    assert!(
-        notice.message().contains("type definition"),
-        "the notice must name what is missing, got {:?}",
-        notice.message()
-    );
+struct RecordingDocumentOpenClient {
+    opened: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+#[async_trait::async_trait]
+impl codegg::core::CoreClient for RecordingDocumentOpenClient {
+    async fn request(
+        &self,
+        envelope: codegg::protocol::core::RequestEnvelope<codegg::protocol::core::CoreRequest>,
+    ) -> Result<codegg::protocol::core::CoreResponse, codegg::error::AppError> {
+        if let CoreRequest::DocumentOpen {
+            project_id,
+            workspace_id,
+            relative_path,
+            scope,
+        } = envelope.payload
+        {
+            let _ = self.opened.send(relative_path.clone());
+            return Ok(CoreResponse::DocumentSnapshot {
+                snapshot: codegg_protocol::document::DocumentSnapshotDto {
+                    document_id: "type-definition-target".into(),
+                    project_id,
+                    workspace_id,
+                    relative_path,
+                    revision: 1,
+                    text: "struct Target;\n".into(),
+                    dirty: false,
+                    conflicted: false,
+                    writer: true,
+                    disk_base_digest: "digest".into(),
+                    scope,
+                },
+                writer_lease: Some("lease-target".into()),
+                lsp_degraded: false,
+                lsp_sync: codegg_protocol::core::DocumentLspSync::Synced,
+            });
+        }
+        Ok(CoreResponse::Error {
+            code: "stub".into(),
+            message: "stub".into(),
+        })
+    }
+
+    fn subscribe(
+        &self,
+    ) -> tokio::sync::mpsc::Receiver<
+        codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+    > {
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        rx
+    }
 }
 
 #[tokio::test]
-async fn a_leaf_resolves_through_the_app_route_not_only_the_buffer_route() {
-    // Every other leaf test drives `editor_buffer_key` directly. That
-    // skips the App route, which decides Normal-mode key bindings, the
-    // F-key intercept, and the LSP panel — so a leaf table that resolved
-    // perfectly in a unit test could still be dead for a user. The first
-    // W4 drafts of these tests passed against `editor_buffer_key` and
-    // failed here, which is exactly the gap this one closes.
+async fn gy_opens_the_returned_type_definition_location_through_document_open() {
     let (state, _daemon) = opened_writer("hello").await;
-    let mut app = app_on_the_editor_route(state).await;
+    let (mut app, mut reads) = app_with_a_lsp_scope(state).await;
 
     arm_on_app(&mut app, EditorPrefix::Goto);
-    handle_editor_key(&mut app, key(KeyCode::Char('y')));
+    assert!(handle_editor_key(&mut app, key(KeyCode::Char('y'))));
+    let request = next_read(&mut reads).await;
+
+    assert_eq!(request.operation, LspReadOperation::TypeDefinition);
+    assert_eq!(request.validate(), Ok(()));
     assert_eq!(
         app.editor_state
             .session
@@ -6677,15 +6696,64 @@ async fn a_leaf_resolves_through_the_app_route_not_only_the_buffer_route() {
             .presentation()
             .pending_prefix,
         EditorPrefix::Idle,
-        "`gy` must resolve its prefix through the App route"
+        "the App route consumes the complete `gy` chord"
     );
-    assert!(
-        app.editor_state
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.message().contains("type definition")),
-        "`gy` must reach its leaf and report why it cannot run"
+
+    let scope = current_lsp_scope(&app).expect("the project scope resolved");
+    let request_id = app.editor_state.lsp.read_request_id;
+    let (opened_tx, mut opened_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.core_client = Some(std::sync::Arc::new(RecordingDocumentOpenClient {
+        opened: opened_tx,
+    }));
+    let (command_tx, mut command_rx) = tokio::sync::mpsc::channel(8);
+    app.tui_cmd_tx = Some(command_tx);
+    let target = "src/types.rs";
+    apply_editor_lsp_read(
+        &mut app,
+        request_id,
+        scope,
+        LspReadOperation::TypeDefinition,
+        Some(codegg::protocol::lsp::LspReadResultDto::ready(
+            LspReadOperation::TypeDefinition,
+            codegg::protocol::lsp::LspReadPayloadDto::Locations {
+                locations: vec![LspRangeDto {
+                    path: "display-only/type.rs".to_string(),
+                    workspace_relative_path: Some(target.to_string()),
+                    start_line: 2,
+                    start_column: 3,
+                    end_line: 2,
+                    end_column: 8,
+                }],
+                truncated: false,
+            },
+        )),
+        None,
     );
+
+    assert!(handle_editor_key(&mut app, key(KeyCode::Enter)));
+    let opened = tokio::time::timeout(std::time::Duration::from_secs(5), opened_rx.recv())
+        .await
+        .expect("the selected location reaches DocumentOpen")
+        .expect("the open request channel stays live");
+    assert_eq!(
+        opened, target,
+        "only the daemon-validated locator is opened"
+    );
+    assert_eq!(app.editor_state.path.as_deref(), Some(target));
+    let _completion = tokio::time::timeout(std::time::Duration::from_secs(5), command_rx.recv())
+        .await
+        .expect("the successful DocumentOpen settles the editor task")
+        .expect("the command channel stays live");
+    let attached = app
+        .editor_state
+        .session
+        .as_ref()
+        .expect("the target editor session is installed")
+        .controller()
+        .try_snapshot()
+        .expect("the returned location is attached")
+        .0;
+    assert_eq!(attached.to_string(), "struct Target;\n");
 }
 
 #[tokio::test]
@@ -8402,7 +8470,7 @@ async fn space_y_on_an_empty_selection_says_nothing_to_yank() {
     );
 }
 
-/// The four leaves with no substrate each state their reason.
+/// The three leaves with no substrate each state their reason.
 ///
 /// The expected strings are the **whole** reason, not a fragment, so the
 /// test and `docs/tui.md` cannot drift apart: the docs carry the same
@@ -8423,10 +8491,6 @@ async fn every_substrate_less_space_leaf_states_its_reason() {
         (
             'b',
             "buffer list: one document is attached at a time, so there is no list to choose from",
-        ),
-        (
-            'D',
-            "project diagnostics: no server capability backs a separate request; `space d` opens the panel",
         ),
         (
             '\'',
@@ -9102,6 +9166,115 @@ async fn app_with_a_lsp_scope(
     let (reads_tx, reads_rx) = tokio::sync::mpsc::unbounded_channel();
     app.core_client = Some(std::sync::Arc::new(RecordingLspClient { reads: reads_tx }));
     (app, reads_rx)
+}
+
+struct RecordingDiagnosticsClient {
+    requests: tokio::sync::mpsc::UnboundedSender<CoreRequest>,
+}
+
+#[async_trait::async_trait]
+impl codegg::core::CoreClient for RecordingDiagnosticsClient {
+    async fn request(
+        &self,
+        envelope: codegg::protocol::core::RequestEnvelope<CoreRequest>,
+    ) -> Result<CoreResponse, codegg::error::AppError> {
+        let _ = self.requests.send(envelope.payload);
+        Ok(CoreResponse::Error {
+            code: "stub".into(),
+            message: "stub".into(),
+        })
+    }
+
+    fn subscribe(
+        &self,
+    ) -> tokio::sync::mpsc::Receiver<
+        codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+    > {
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        rx
+    }
+}
+
+async fn app_with_diagnostics_scope(
+    state: EditorState,
+) -> (App, tokio::sync::mpsc::UnboundedReceiver<CoreRequest>) {
+    let mut app = app_on_the_editor_route(state).await;
+    app.project_tabs.set_active_identities(
+        Some("project-1".to_string()),
+        Some("workspace-1".to_string()),
+        Some("session-1".to_string()),
+    );
+    let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::channel(8);
+    app.tui_cmd_tx = Some(cmd_tx);
+    let (requests_tx, requests_rx) = tokio::sync::mpsc::unbounded_channel();
+    app.core_client = Some(std::sync::Arc::new(RecordingDiagnosticsClient {
+        requests: requests_tx,
+    }));
+    (app, requests_rx)
+}
+
+#[tokio::test]
+async fn space_capital_d_uses_the_existing_project_diagnostics_subscription() {
+    let (state, _daemon) = opened_writer("hello").await;
+    let (mut app, mut requests) = app_with_diagnostics_scope(state).await;
+    arm_on_app(&mut app, EditorPrefix::Space);
+
+    assert!(handle_editor_key(&mut app, key(KeyCode::Char('D'))));
+    assert_eq!(
+        app.editor_state.lsp.panel,
+        Some(crate::editor_lsp::EditorLspPanel::WorkspaceDiagnostics)
+    );
+    let request = requests
+        .recv()
+        .await
+        .expect("workspace diagnostics starts a request");
+    match request {
+        CoreRequest::LspDiagnosticsSubscribe { request } => {
+            assert_eq!(request.project_id, "project-1");
+        }
+        other => {
+            panic!("workspace diagnostics must use the existing project stream, got {other:?}")
+        }
+    }
+}
+
+/// Closing the workspace diagnostics panel keeps the editor route and `:goto`.
+#[tokio::test]
+async fn closing_the_workspace_diagnostics_panel_keeps_the_editor_route() {
+    let text = (1..=30).map(|n| format!("line {n}\n")).collect::<String>();
+    let (state, _daemon) = opened_writer(&text).await;
+    let (mut app, _requests) = app_with_diagnostics_scope(state).await;
+    arm_on_app(&mut app, EditorPrefix::Space);
+    assert!(handle_editor_key(&mut app, key(KeyCode::Char('D'))));
+    assert_eq!(
+        app.editor_state.lsp.panel,
+        Some(crate::editor_lsp::EditorLspPanel::WorkspaceDiagnostics)
+    );
+    assert!(handle_editor_key(&mut app, key(KeyCode::Esc)));
+    assert_eq!(app.editor_state.lsp.panel, None);
+    assert!(
+        matches!(app.ui_state.routes.current(), crate::route::Route::Editor),
+        "closing the panel must keep the editor route"
+    );
+    assert!(handle_editor_key(&mut app, key(KeyCode::Char(':'))));
+    assert!(
+        app.editor_state
+            .session
+            .as_ref()
+            .is_some_and(|session| session.presentation().command_active),
+        "the command line opens after the panel closes"
+    );
+    for ch in "goto 22".chars() {
+        handle_editor_key(&mut app, key(KeyCode::Char(ch)));
+    }
+    handle_editor_key(&mut app, key(KeyCode::Enter));
+    let session = app.editor_state.session.as_ref().expect("open");
+    let snapshot = session.try_snapshot().expect("snapshot");
+    let line = crate::editor::cursor_line(&snapshot, session.presentation().cursor_byte);
+    assert_eq!(
+        line, 21,
+        "the goto command moved to line 22 (zero-based 21)"
+    );
 }
 
 #[tokio::test]
@@ -9784,6 +9957,91 @@ async fn a_selected_code_action_opens_the_review_on_its_own_candidate() {
             .map(|candidate| candidate.preview_id.clone()),
         Some("editor-preview-7".to_string()),
         "the review must hold the selected action's own candidate"
+    );
+}
+
+/// The semantic-token refresh is ambient: it never closes an open LSP panel.
+#[tokio::test]
+async fn a_semantic_refresh_never_closes_an_open_lsp_panel() {
+    use codegg_protocol::lsp::LspCodeActionDto;
+    let (state, _daemon) = opened_writer("pub fn counts() -> HashMap<u32, u32> {\n").await;
+    let (mut app, mut reads) = app_with_a_lsp_scope(state).await;
+
+    arm_on_app(&mut app, EditorPrefix::Space);
+    handle_editor_key(&mut app, key(KeyCode::Char('a')));
+    let _request = next_read(&mut reads).await;
+    let scope = current_lsp_scope(&app).expect("the scope resolved");
+    let request_id = app.editor_state.lsp.read_request_id;
+    apply_editor_lsp_read(
+        &mut app,
+        request_id,
+        scope.clone(),
+        LspReadOperation::CodeActionPreview,
+        Some(LspReadResultDto {
+            operation: LspReadOperation::CodeActionPreview,
+            status: LspReadStatus::Ready,
+            payload: Some(codegg::protocol::lsp::LspReadPayloadDto::CodeActions {
+                actions: vec![LspCodeActionDto {
+                    title: "Import `std::collections::HashMap`".to_string(),
+                    kind: Some("quickfix".to_string()),
+                    preferred: true,
+                    disabled_reason: None,
+                    has_edit: true,
+                    has_command: false,
+                    candidate: None,
+                    unavailable: None,
+                }],
+                truncated: false,
+            }),
+        }),
+        None,
+    );
+    assert_eq!(
+        app.editor_state.lsp.panel,
+        Some(crate::editor_lsp::EditorLspPanel::ReadResult),
+        "the code-action popup is open"
+    );
+    let held = app.editor_state.lsp.read_result.clone();
+
+    // A refresh due while the panel is open waits instead of closing it.
+    request_editor_semantic_tokens(&mut app);
+    assert_no_read(&mut reads).await;
+    assert_eq!(
+        app.editor_state.lsp.panel,
+        Some(crate::editor_lsp::EditorLspPanel::ReadResult),
+        "an ambient refresh must not close the popup the reader is reading"
+    );
+    assert_eq!(
+        app.editor_state.lsp.read_result, held,
+        "and must not drop the answer the popup is showing"
+    );
+
+    // Tokens arriving after a panel opens leave that panel open.
+    app.editor_state.lsp.close_panel();
+    request_editor_semantic_tokens(&mut app);
+    let request = next_read(&mut reads).await;
+    assert_eq!(request.operation, LspReadOperation::SemanticTokens);
+    let request_id = app.editor_state.lsp.read_request_id;
+    app.editor_state.lsp.open_diagnostics_panel();
+    apply_editor_lsp_read(
+        &mut app,
+        request_id,
+        scope,
+        LspReadOperation::SemanticTokens,
+        Some(LspReadResultDto {
+            operation: LspReadOperation::SemanticTokens,
+            status: LspReadStatus::Ready,
+            payload: Some(codegg::protocol::lsp::LspReadPayloadDto::SemanticTokens {
+                tokens: Vec::new(),
+                truncated: false,
+            }),
+        }),
+        None,
+    );
+    assert_eq!(
+        app.editor_state.lsp.panel,
+        Some(crate::editor_lsp::EditorLspPanel::Diagnostics),
+        "tokens arriving must not close a panel the reader opened"
     );
 }
 
@@ -13580,4 +13838,228 @@ async fn commit_sends_the_commit_document_text_not_a_pending_candidate() {
     );
     assert_eq!(request.project_id, "project-1");
     assert_eq!(request.workspace_id, "workspace-1");
+}
+
+// ── DBG002: F9 breakpoint toggle ──────────────────────────────────────────
+
+/// A core client that records debug requests and rejects unexpected ones.
+struct RecordingDebugClient {
+    requests: AsyncMutex<Vec<CoreRequest>>,
+}
+
+impl RecordingDebugClient {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            requests: AsyncMutex::new(Vec::new()),
+        })
+    }
+
+    async fn requests(&self) -> Vec<CoreRequest> {
+        self.requests.lock().await.clone()
+    }
+}
+
+#[async_trait]
+impl CoreClient for RecordingDebugClient {
+    async fn request(
+        &self,
+        envelope: RequestEnvelope<CoreRequest>,
+    ) -> Result<CoreResponse, codegg::error::AppError> {
+        use codegg::protocol::debug::{DebugBreakpointDto, DebugOperationDto, DebugResultDto};
+        let payload = envelope.payload;
+        let result = match &payload {
+            CoreRequest::DebugRead { request } => match &request.operation {
+                DebugOperationDto::BreakpointsGet => DebugResultDto::Breakpoints {
+                    breakpoints: Vec::new(),
+                },
+                other => DebugResultDto::Error {
+                    code: "stub".into(),
+                    message: format!("unexpected debug read {other:?}"),
+                },
+            },
+            CoreRequest::DebugControl { request } => match &request.operation {
+                DebugOperationDto::SetBreakpoints {
+                    source_path, lines, ..
+                } => DebugResultDto::Breakpoints {
+                    breakpoints: lines
+                        .iter()
+                        .map(|line| DebugBreakpointDto {
+                            source_path: source_path.clone(),
+                            line: *line,
+                            verified: true,
+                            message: None,
+                        })
+                        .collect(),
+                },
+                other => DebugResultDto::Error {
+                    code: "stub".into(),
+                    message: format!("unexpected debug control {other:?}"),
+                },
+            },
+            _ => return Ok(CoreResponse::Ack),
+        };
+        self.requests.lock().await.push(payload);
+        Ok(CoreResponse::Debug { result })
+    }
+
+    fn subscribe(
+        &self,
+    ) -> tokio::sync::mpsc::Receiver<
+        codegg::protocol::core::EventEnvelope<codegg::protocol::core::CoreEvent>,
+    > {
+        let (_tx, rx) = tokio::sync::mpsc::channel(1);
+        rx
+    }
+}
+
+async fn next_debug_loaded(app: &mut App) -> TuiCommand {
+    next_matching_command(app, "the debug completion", |command| {
+        matches!(command, TuiCommand::DebugLoaded { .. })
+    })
+    .await
+}
+
+async fn apply_next_debug_loaded(app: &mut App) {
+    let command = next_debug_loaded(app).await;
+    let TuiCommand::DebugLoaded {
+        request_id,
+        generation,
+        result,
+        error,
+    } = command
+    else {
+        unreachable!("the predicate selected a debug completion")
+    };
+    crate::commands::debug_panel::apply_loaded(app, request_id, generation, result, error);
+}
+
+fn editor_app_with_debug(
+    root: &std::path::Path,
+    state: EditorState,
+    fake: &Arc<RecordingDebugClient>,
+) -> App {
+    let mut app = app_with_a_bound_project(root);
+    app.ui_state.routes.navigate_to(crate::route::Route::Editor);
+    app.ui_state.input_mode = InputMode::Normal;
+    app.editor_state = state;
+    app.set_core_client(fake.clone());
+    app.ensure_tui_cmd_channel();
+    app
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn f9_toggles_breakpoints_on_the_cursor_line_through_the_daemon() {
+    use codegg::protocol::debug::DebugOperationDto;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_path_buf();
+    let daemon = FakeDaemon::new("alpha\nbeta\ngamma", true);
+    let state = open_state_at(&daemon, true, "src/lib.rs").await;
+    let fake = RecordingDebugClient::new();
+    let mut app = editor_app_with_debug(&root, state, &fake);
+
+    // First F9: the cache is unloaded, so the editor reads the file's stored
+    // breakpoints before issuing the toggle.
+    assert!(handle_editor_key(&mut app, key(KeyCode::F(9))));
+    apply_next_debug_loaded(&mut app).await;
+    apply_next_debug_loaded(&mut app).await;
+    let requests = fake.requests().await;
+    assert_eq!(requests.len(), 2, "read then set: {requests:?}");
+    match &requests[0] {
+        CoreRequest::DebugRead { request } => {
+            assert_eq!(request.project_id, "project-1");
+            assert_eq!(request.workspace_id.as_deref(), Some("workspace-1"));
+            assert_eq!(request.operation, DebugOperationDto::BreakpointsGet);
+        }
+        other => panic!("expected a BreakpointsGet read, got {other:?}"),
+    }
+    match &requests[1] {
+        CoreRequest::DebugControl { request } => {
+            assert!(request.operation.is_control());
+            assert_eq!(request.project_id, "project-1");
+            assert_eq!(request.workspace_id.as_deref(), Some("workspace-1"));
+            assert_eq!(
+                request.operation,
+                DebugOperationDto::SetBreakpoints {
+                    debug_session_id: None,
+                    source_path: "src/lib.rs".into(),
+                    lines: vec![1],
+                }
+            );
+        }
+        other => panic!("expected a SetBreakpoints control, got {other:?}"),
+    }
+    assert_eq!(
+        app.debug_panel_state.breakpoint_lines("src/lib.rs"),
+        vec![1],
+        "the completion populates the daemon breakpoint cache"
+    );
+
+    // With the cache loaded, F9 sends the control directly for line 2.
+    assert!(handle_editor_key(&mut app, key(KeyCode::Char('j'))));
+    assert!(handle_editor_key(&mut app, key(KeyCode::F(9))));
+    apply_next_debug_loaded(&mut app).await;
+    let requests = fake.requests().await;
+    assert_eq!(requests.len(), 3, "no second cache read: {requests:?}");
+    match &requests[2] {
+        CoreRequest::DebugControl { request } => assert_eq!(
+            request.operation,
+            DebugOperationDto::SetBreakpoints {
+                debug_session_id: None,
+                source_path: "src/lib.rs".into(),
+                lines: vec![1, 2],
+            }
+        ),
+        other => panic!("expected a SetBreakpoints control, got {other:?}"),
+    }
+
+    // Back on line 1, F9 toggles it off and preserves line 2.
+    assert!(handle_editor_key(&mut app, key(KeyCode::Char('k'))));
+    assert!(handle_editor_key(&mut app, key(KeyCode::F(9))));
+    apply_next_debug_loaded(&mut app).await;
+    let requests = fake.requests().await;
+    assert_eq!(requests.len(), 4);
+    match &requests[3] {
+        CoreRequest::DebugControl { request } => assert_eq!(
+            request.operation,
+            DebugOperationDto::SetBreakpoints {
+                debug_session_id: None,
+                source_path: "src/lib.rs".into(),
+                lines: vec![2],
+            }
+        ),
+        other => panic!("expected a SetBreakpoints control, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn f9_refuses_a_non_workspace_document_with_an_editor_notice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().to_path_buf();
+    let daemon = FakeDaemon::new("message", true);
+    let state = open_scoped_state(
+        &daemon,
+        true,
+        codegg::protocol::git::COMMIT_MESSAGE_VIRTUAL_PATH,
+        DocumentScope::CommitMessage,
+    )
+    .await;
+    let fake = RecordingDebugClient::new();
+    let mut app = editor_app_with_debug(&root, state, &fake);
+
+    assert!(handle_editor_key(&mut app, key(KeyCode::F(9))));
+
+    assert!(
+        fake.requests().await.is_empty(),
+        "a non-workspace document never reaches the daemon breakpoint routes"
+    );
+    let notice = app.editor_state.notice.as_ref().expect("editor notice");
+    assert!(
+        notice.message().contains("project documents"),
+        "the refusal says which scope breakpoints apply to: {}",
+        notice.message()
+    );
+    assert!(
+        app.debug_panel_state.notice().is_none(),
+        "the refusal stays on the editor notice"
+    );
 }

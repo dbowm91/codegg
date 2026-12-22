@@ -2278,6 +2278,9 @@ pub enum CoreResponse {
     LspControlResult {
         result: crate::lsp::LspControlResultDto,
     },
+    Debug {
+        result: crate::debug::DebugResultDto,
+    },
     /// The outcome of one mutating plugin form.
     PluginManageResult {
         result: crate::plugin_catalogue::PluginManageResultDto,
@@ -4227,6 +4230,12 @@ pub enum CoreRequest {
     },
     LspControl {
         request: crate::lsp::LspControlRequestDto,
+    },
+    DebugRead {
+        request: crate::debug::DebugRequestDto,
+    },
+    DebugControl {
+        request: crate::debug::DebugRequestDto,
     },
     /// The four mutating plugin forms.
     ///

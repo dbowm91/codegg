@@ -724,6 +724,10 @@ pub(crate) fn open_panel_box(app: &mut App, id: SidePanelId) -> PanelFill {
             app.open_dialog(Dialog::Git);
             PanelFill::Filled
         }
+        P::Debug => {
+            app.open_dialog(Dialog::Debug);
+            PanelFill::Filled
+        }
     }
 }
 
@@ -790,6 +794,9 @@ pub(crate) fn focus_panel(app: &mut App) -> bool {
         if app.panel_host.active() == crate::panels::SidePanelId::Git {
             crate::commands::git_panel::on_panel_focused(app);
         }
+        if app.panel_host.active() == crate::panels::SidePanelId::Debug {
+            crate::commands::debug_panel::on_panel_focused(app);
+        }
     }
     sync_workspace_focus(app);
     focused
@@ -828,6 +835,9 @@ pub(crate) fn focus_panel_at(app: &mut App, placement: PanelPlacement) {
         }
         if app.panel_host.active() == crate::panels::SidePanelId::Git {
             crate::commands::git_panel::on_panel_focused(app);
+        }
+        if app.panel_host.active() == crate::panels::SidePanelId::Debug {
+            crate::commands::debug_panel::on_panel_focused(app);
         }
     }
     sync_workspace_focus(app);
@@ -1633,6 +1643,41 @@ mod tests {
             app.panel_host.hosted_panel_has_content(SidePanelId::Git),
             Some(true),
             "selecting Git must leave the panel holding the Git box"
+        );
+        assert_eq!(
+            app.ui_state.dialog,
+            crate::app::Dialog::None,
+            "the selected panel must not stay covered by a modal"
+        );
+    }
+
+    #[test]
+    fn debug_is_listed_and_selection_materializes_and_docks_its_panel() {
+        let mut app = App::new_for_testing("/tmp".to_string());
+        assert!(SidePanelId::ALL.contains(&SidePanelId::Debug));
+        assert_eq!(SidePanelId::Debug.label(), "Debug");
+        assert_eq!(SidePanelId::Debug.title(), "DEBUG");
+        assert_eq!(SidePanelId::Debug.config_key(), "debug");
+        assert!(
+            crate::components::dialogs::panel_list::PanelListState::new(SidePanelId::Debug)
+                .matches(SidePanelId::Debug),
+            "the manager list must match Debug by name"
+        );
+        assert_eq!(
+            crate::components::component::DialogType::Debug.dock_target(),
+            Some(SidePanelId::Debug),
+            "the Debug box docks into the Debug panel"
+        );
+
+        assert_eq!(
+            select_panel(&mut app, SidePanelId::Debug),
+            SelectOutcome::Selected
+        );
+        assert_eq!(app.panel_host.active(), SidePanelId::Debug);
+        assert_eq!(
+            app.panel_host.hosted_panel_has_content(SidePanelId::Debug),
+            Some(true),
+            "selecting Debug must leave the panel holding the Debug box"
         );
         assert_eq!(
             app.ui_state.dialog,

@@ -1155,7 +1155,7 @@ path = "crates/codegg-tui/src/editor.rs"
 symbol = "<module>"
 text = "workspace diagnostics: no server capability backs a separate request; `space d` opens the panel"
 disposition = "removed"
-reason = "Rewritten to project/checkout vocabulary; new copy: \"project diagnostics: no server capability backs a separate request; `space d` opens the panel\"."
+reason = "Retired when `space D` became the bounded workspace diagnostics view; `space d` remains active-file diagnostics."
 
 [[literal]]
 path = "crates/codegg-tui/src/editor.rs"
@@ -1283,3 +1283,94 @@ symbol = "refresh_at"
 text = "workspace_changes"
 disposition = "technical"
 reason = "Registered background-task name for the daemon workspace change read; an internal task identifier, not display copy."
+
+[[literal]]
+path = "crates/codegg-tui/src/editor.rs"
+symbol = "<module>"
+text = "open workspace diagnostics"
+disposition = "technical"
+reason = "Editor space-leaf label for the bounded project diagnostics view backed by the existing project stream."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/editor.rs"
+symbol = "handle_lsp_panel_key"
+text = "Workspace diagnostics are read-only; open the listed file to jump to it"
+disposition = "technical"
+reason = "Notice for a workspace diagnostic outside the active file; the read-only panel does not open raw LSP paths."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/editor.rs"
+symbol = "render_lsp_panel"
+text = "No workspace diagnostics"
+disposition = "technical"
+reason = "Ready-empty state for the bounded workspace diagnostics projection from the project stream."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/editor.rs"
+symbol = "render_lsp_panel"
+text = "Workspace diagnostics · j/k scroll · r refresh · Esc close"
+disposition = "technical"
+reason = "Title and keys for the read-only workspace diagnostics projection backed by the existing project stream."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/editor.rs"
+symbol = "render_lsp_panel"
+text = "Workspace diagnostics · j/k · r · Esc"
+disposition = "technical"
+reason = "Compact title and keys for the read-only workspace diagnostics projection when the popup is narrow."
+
+[[literal]]
+path = "crates/codegg-tui/src/components/editor.rs"
+symbol = "render_lsp_panel"
+text = "Workspace list capped at 128 diagnostics"
+disposition = "technical"
+reason = "Explicit cap for the bounded workspace diagnostics presentation."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/debug_panel.rs"
+symbol = "refresh"
+text = "Debug panel needs an active project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Debug panel needs an active project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/debug_panel.rs"
+symbol = "launch"
+text = "Debug panel needs an active project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Debug panel needs an active project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/debug_panel.rs"
+symbol = "issue_operation"
+text = "Debug panel needs an active project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Debug panel needs an active project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/debug_panel.rs"
+symbol = "set_breakpoint"
+text = "Debug panel needs an active project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Debug panel needs an active project and checkout\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/debug_panel.rs"
+symbol = "toggle_editor_breakpoint"
+text = "Breakpoints apply to workspace documents"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Breakpoints apply to project documents\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/debug_panel.rs"
+symbol = "toggle_editor_breakpoint"
+text = "Open a workspace document to set a breakpoint"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Open a project document to set a breakpoint\"."
+
+[[literal]]
+path = "crates/codegg-tui/src/commands/debug_panel.rs"
+symbol = "toggle_editor_breakpoint"
+text = "Debug breakpoint needs an active project and workspace"
+disposition = "removed"
+reason = "Rewritten to project/checkout vocabulary; new copy: \"Debug breakpoint needs an active project and checkout\"."

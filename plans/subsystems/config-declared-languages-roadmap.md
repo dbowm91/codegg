@@ -1,9 +1,9 @@
 # Config-Declared Languages Roadmap
 
-Status: **ready** — ADR-0090 was accepted on 2026-12-11 (Option A), and M001 is
-ready for handoff. M002 and M003 were **drafted** on 2026-12-11 at the owner's
-request and both remain `proposed`: each is blocked on M001, and ADR-0090
-authorizes M001 only, so drafting is not authorization.
+Status: **closed** — ADR-0090 was accepted on 2026-12-11 (Option A); M001
+was implemented and closed 2026-12-21
+(`plans/closure/config-declared-languages/001-status.md`). M002 and M003 remain
+`proposed`; drafting is not authorization.
 
 Repository baseline reviewed: `58a98df44`.
 
@@ -20,7 +20,7 @@ Long-term references:
 Related ADRs:
 
 - `plans/adrs/ADR-0090-helix-compatible-language-configuration-contract.md` —
-  **proposed**, and the gate for every milestone here.
+  **accepted 2026-12-11** (Option A), and the gate for every milestone here.
 - `plans/adrs/ADR-0084-config-declared-provider-connections.md` — **accepted**
   2026-12-09. The sibling precedent: a declaration moves out of a database and
   into a file, keeping in the database only what is not configuration.

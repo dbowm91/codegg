@@ -1,5 +1,4 @@
 //! Real-server smoke tests for Tier 1 LSP compatibility.
-//!
 //! **Resource class: real-lsp** — launches actual language server
 //! subprocesses. Must run serially (`--test-threads=1`). Opt-in via
 //! `lsp-real-server-tests` feature. Not part of routine PR validation.
@@ -7069,7 +7068,6 @@ async fn pyright_three_worktree_resource_matrix() {
         "pyright".to_string(),
         egglsp::LspRule::Active {
             command,
-            extensions: Some(vec!["py".to_string()]),
             disabled: None,
             env: None,
             initialization: None,

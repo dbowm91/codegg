@@ -33,11 +33,15 @@ refuses instead of launching a server somewhere unrelated. A configured
 `command` is a name: resolve it on PATH before the spawn, and refuse an
 unresolvable one with the command and the fix named.
 
-Language-to-server resolution is derived from the server definitions' declared
-languages; add support in that registry rather than maintaining a parallel map.
-For files with extensions, the daemon uses server extension claims and preserves
-ambiguity when several warm servers claim one. For extension-less recognized
-names such as `Dockerfile`, it uses the shared language detector and mapping.
+Configured services build one immutable `LanguageCatalog` via
+`src/lsp/mod.rs::configured_service_at_root`; use it for detection, roots, and
+server bindings. The owned `LspLaunchSpec` carries file-type/language-ID rules
+to the client for `didOpen` and restarts. See `architecture/lsp.md`.
+
+For editor reads with extensions, the daemon still uses warm server extension
+claims and preserves ambiguity when several warm servers claim one. For
+extension-less recognized names such as `Dockerfile`, it uses the shared
+language catalog.
 
 Before changing behavior, read `architecture/lsp.md`,
 `architecture/tui.md`, and `architecture/client.md`. Check the active LSP
@@ -83,8 +87,10 @@ The native TUI editor uses F2 diagnostics, F3 hover, F4 definition, F5
 references, F6 document symbols and F7 workspace symbols — existing
 `LspDiagnosticsGet`/`LspReadGet` operations, bound to the active editor
 identity and generation. Helix leaves: `space k` hover, `space s` document
-symbols, `space S` workspace symbols, `space d` diagnostics, `space h`/`gr`
-references, `gd` definition, `gi` implementation, `space r` rename preview
+symbols, `space S` workspace symbols, `space d` active-file diagnostics,
+`space D` the bounded workspace diagnostics view backed by the existing project
+pull/stream, `space h`/`gr` references, `gd` definition, `gy` type definition,
+`gi` implementation, `space r` rename preview
 (the new name comes from the `:` line), `=` format preview, `space a` code
 actions. A leaf that cannot run says so in the status row. A complete preview
 opens the **change review** on its chord (`[a]pply` writes, `Esc` rejects); a
@@ -112,6 +118,16 @@ handle on the session or read it back on id alone.
 Semantic tokens are only a presentation overlay for the exact controller
 revision that was queried; malformed UTF-16 ranges, overlap, unsupported types,
 or revision changes fall back to plain text.
+
+Diagnostics stay current for a **bound local workspace with no chat session**
+as well as for a live session; a session-less update carries an empty
+`session_id` and routes by `project_id` (`workspace_diagnostics_target` in
+`src/core/daemon_lsp.rs`). Semantic-token refresh is ambient and waits while
+a panel is open or a read is in flight (`request_editor_semantic_tokens`,
+`read_opens_panel`, `apply_semantic_read` in `crates/codegg-tui/src/`).
+Diagnostic newlines render as spaces (`single_line_diagnostic_message`),
+hover markdown as plain rows (`hover_lines`), and narrow panels use a compact
+title (`EditorWidget::lsp_panel_title`).
 
 For location DTOs, preserve display `path` separately from optional
 `workspace_relative_path`. Only the daemon derives this locator after
@@ -160,4 +176,4 @@ separately planned edit contract authorizes mutation.
 
 ## Source verification
 
-Verified 2026-12-11 against `aec9e7132` plus this change: `LspPreviewReadDto`, `lsp_read_root`, `lsp_preview_scope`, `register_preview_candidate` and `lsp_preview_read`, `PreviewScope` with `LspPreviewStore::{register, get}`, `resolve_authorization_project`, the `LspPreviewRead` and `LspPreviewApply` descriptors, the `("review", "")` command row, and the `lsp_test_support` family; re-verify before relying on a line number.
+Verified 2026-12-22 against `LanguageCatalog` and `resolve_launch_spec` in `crates/egglsp/src`, `configured_service_at_root` in `src/lsp/mod.rs`, `type_definition_for_warm_client` in `crates/egglsp/src/operations/navigation.rs`, `DiagnosticsTarget`, `workspace_diagnostics_target`, `diagnostics_targets` and `publish_changed_diagnostics` in `src/core/daemon_lsp.rs`, `projection_events_from_core` in `crates/codegg-core/src/projection_replay/publication.rs`, `service_editor_semantic_refresh`, `request_editor_semantic_tokens` and `read_opens_panel` in `crates/codegg-tui/src/commands/editor.rs`, `apply_semantic_read`, `single_line_diagnostic_message` and `hover_lines` in `crates/codegg-tui/src/editor_lsp.rs`, and `EditorWidget::lsp_panel_title` in `crates/codegg-tui/src/components/editor.rs`.

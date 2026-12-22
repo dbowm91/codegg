@@ -39,6 +39,7 @@ The managed installer supports Linux and macOS, but currently has no release bun
 | [TUI](docs/tui.md) | Projects, sessions, commands, panels, and keybindings |
 | [Tools](docs/tools.md) | Tool families and safety behavior |
 | [Browser](docs/browser.md) | Browser tools, egress behavior, screenshots, and install status |
+| [Debugging](docs/debug.md) | Debug adapters, launch configurations, sessions, and the Debug panel |
 | [Agents and skills](docs/agents-skills.md) | Custom agents and instruction packages |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | Common startup, provider, permission, and integration issues |
 | [Daemon](docs/daemon.md) | Local daemon and transports |

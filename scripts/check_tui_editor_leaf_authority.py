@@ -133,10 +133,6 @@ PREFIX_ARM_RE = re.compile(r"EditorPrefix::([A-Za-z_]\w*)")
 UNAVAILABLE_SPACE_LEAVES: dict[str, str] = {
     "F": "switch to file picker: this build has one project root, and `space f` opens it",
     "b": "buffer list: one document is attached at a time, so there is no list to choose from",
-    "D": (
-        "project diagnostics: no server capability backs a separate request; "
-        "`space d` opens the panel"
-    ),
     "'": "last picker: this build's pickers are not fuzzy, so there is no query to recall",
 }
 

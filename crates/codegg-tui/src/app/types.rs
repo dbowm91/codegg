@@ -25,6 +25,7 @@ pub enum Dialog {
     Repos,
     Ssh,
     Git,
+    Debug,
     Theme,
     Question,
     Permission,
@@ -125,6 +126,7 @@ impl Dialog {
                 | Self::Repos
                 | Self::Ssh
                 | Self::Git
+                | Self::Debug
                 | Self::Agents
                 | Self::Theme
                 | Self::Question
@@ -1041,6 +1043,35 @@ pub enum TuiMsg {
     GitPanelModelPicker,
     /// `/git`: close the panel (`q`).
     GitPanelClose,
+    /// `/debug`: request a fresh bounded panel snapshot now.
+    DebugPanelRefresh,
+    /// `/debug`: launch a configuration from the picker.
+    DebugPanelLaunch {
+        kind: codegg::protocol::debug::DebugLaunchKindDto,
+        label: Option<String>,
+    },
+    /// `/debug`: select the session to inspect.
+    DebugPanelSelectSession(String),
+    /// `/debug`: select a thread from the active session.
+    DebugPanelSelectThread(i64),
+    /// `/debug`: select a stack frame.
+    DebugPanelSelectFrame(i64),
+    /// `/debug`: send an execution control action.
+    DebugPanelControl(codegg::protocol::debug::DebugControlActionDto),
+    /// `/debug`: stop the active session.
+    DebugPanelStop,
+    /// `/debug`: add a watch expression and evaluate it.
+    DebugPanelAddWatch(String),
+    /// `/debug`: remove the watch at the given index.
+    DebugPanelRemoveWatch(usize),
+    /// `/debug`: submit one console command.
+    DebugPanelConsoleInput(String),
+    /// `/debug`: open `.codegg/debug.json` in the editor.
+    DebugPanelEditConfig,
+    /// `/debug`: show the debugger documentation pointer.
+    DebugPanelDocs,
+    /// `/debug`: close the panel (`q`).
+    DebugPanelClose,
     Snippet(crate::commands::snippet::SnippetIntent),
     Skill {
         name: String,

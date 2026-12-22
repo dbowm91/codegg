@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20144
-banked_on = "2026-12-21"
-banked_at = "7ef325341c786a801552a4d64f60d61ef2e58465"
-reason = "GP004 regression: commit-message Insert edits must not arm LSP completion"
+ceiling = 20243
+banked_on = "2026-12-22"
+banked_at = "65cc901b9d818a29c616d1ac3aae8cb33dced99c"
+reason = "Workorder 8 LSPC003 regression tests: ambient semantic refresh, workspace diagnostics readiness, and panel rendering"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

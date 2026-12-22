@@ -88,7 +88,10 @@ fn draw(fixture: &mut Fixture, snapshot: &DocumentSnapshot, width: u16, height: 
         .draw(|frame| {
             EditorWidget {
                 changed_lines: &[],
+                breakpoints: &[],
+                execution_line: None,
                 path: "src/lib.rs",
+                profile: "",
                 status: "synced",
                 status_caveat: false,
                 notice: None,

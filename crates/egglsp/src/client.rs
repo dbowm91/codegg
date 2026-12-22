@@ -503,6 +503,7 @@ impl Default for LspClientOptions {
 pub struct LspClient {
     pub server_id: String,
     pub root: PathBuf,
+    language_id_rules: Vec<crate::launch::LspLanguageIdRule>,
     pub writer: LspWriter,
     pub request_id: AtomicU64,
     pub capabilities: Arc<Mutex<Option<ServerCapabilities>>>,
@@ -715,8 +716,12 @@ impl LspClient {
         launcher: std::sync::Arc<dyn LspProcessLauncher>,
     ) -> Result<Self, LspError> {
         let id = launch.id.clone();
+        let language_id_rules = launch.language_id_rules.clone();
         let process = launcher.launch(&launch, root).await?;
-        Self::finish_from_process(id, process, root, configuration, options).await
+        let mut client =
+            Self::finish_from_process(id, process, root, configuration, options).await?;
+        client.language_id_rules = language_id_rules;
+        Ok(client)
     }
 
     async fn finish_from_process(
@@ -832,6 +837,7 @@ impl LspClient {
         Ok(Self {
             server_id,
             root: root.to_path_buf(),
+            language_id_rules: Vec::new(),
             writer,
             request_id: AtomicU64::new(0),
             capabilities: Arc::new(Mutex::new(None)),
@@ -962,6 +968,7 @@ impl LspClient {
         Ok(Self {
             server_id: server_id.clone(),
             root: root.to_path_buf(),
+            language_id_rules: Vec::new(),
             writer,
             request_id: AtomicU64::new(0),
             capabilities: Arc::new(Mutex::new(None)),
@@ -2203,10 +2210,35 @@ impl LspClient {
     }
 
     fn detect_language_id(&self, uri: &Url) -> String {
-        let path = uri.path();
-        if let Some(ext) = path.rsplit('.').next() {
-            if let Some(lang) = super::language::extension_to_language_id(ext) {
-                return lang.to_string();
+        let path = uri.path().replace('\\', "/");
+        Self::detect_language_id_for_path(&path, &self.language_id_rules)
+    }
+
+    fn detect_language_id_for_path(
+        path: &str,
+        language_id_rules: &[crate::launch::LspLanguageIdRule],
+    ) -> String {
+        for rule in language_id_rules {
+            if rule.file_type.kind == crate::catalog::CatalogFileTypeKind::Glob
+                && rule.file_type.matches_path(path)
+            {
+                return rule.language_id.clone();
+            }
+        }
+        let filename = path.rsplit('/').next().unwrap_or(path);
+        if let Some((_, extension)) = filename.rsplit_once('.') {
+            if let Some(rule) = language_id_rules.iter().find(|rule| {
+                rule.file_type.kind == crate::catalog::CatalogFileTypeKind::Extension
+                    && rule.file_type.value.eq_ignore_ascii_case(extension)
+            }) {
+                return rule.language_id.clone();
+            }
+        }
+        if language_id_rules.is_empty() {
+            if let Some(language_id) =
+                crate::catalog::LanguageCatalog::built_in().language_id_for_path(path)
+            {
+                return language_id.to_string();
             }
         }
         "plaintext".to_string()
@@ -2530,6 +2562,22 @@ mod tests {
     use super::*;
     use crate::LspDiagnosticFreshness;
     use std::time::Duration;
+
+    #[test]
+    fn configured_file_type_rules_select_the_wire_language_id() {
+        let rules = [crate::launch::LspLanguageIdRule {
+            file_type: crate::catalog::CatalogFileType::extension("cstm"),
+            language_id: "custom-wire-id".into(),
+        }];
+        assert_eq!(
+            LspClient::detect_language_id_for_path("/workspace/file.CSTM", &rules),
+            "custom-wire-id"
+        );
+        assert_eq!(
+            LspClient::detect_language_id_for_path("/workspace/file.unknown", &rules),
+            "plaintext"
+        );
+    }
 
     /// Pass 9 — `take_child_for_runtime` and
     /// `take_stderr_for_runtime` are idempotent and

@@ -82,8 +82,10 @@ pub enum EditorPendingEffect {
     /// token under the cursor, exactly as F7 does — a read with no query is
     /// not a request the daemon can answer.
     Read(LspReadOperation),
-    /// Refresh and open the diagnostics panel.
+    /// Refresh and open the active-file diagnostics panel.
     OpenDiagnostics,
+    /// Refresh and open the bounded project-wide diagnostics panel.
+    OpenWorkspaceDiagnostics,
     /// Step to the next or previous diagnostic and move the cursor there.
     ///
     /// Not an `LspReadOperation`: nothing is asked of a language server. The
@@ -104,6 +106,12 @@ pub enum EditorPendingEffect {
     OpenFilePicker,
     /// Open the editor's `:` command palette.
     OpenCommandPalette,
+    /// Toggle a daemon-stored breakpoint on the cursor line.
+    ///
+    /// The key names the line; the App layer owns the cached daemon
+    /// breakpoint projection and the request fence, so the buffer cannot
+    /// invent or drop a breakpoint on its own.
+    ToggleBreakpoint,
     /// Open the **jumplist picker** — the editor's own history of visited
     /// positions, newest first.
     ///

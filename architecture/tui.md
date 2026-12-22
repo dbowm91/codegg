@@ -4784,6 +4784,87 @@ mutation. The panel is also in `SidePanelId::ALL`: `/panels` lists and selects
 `SidePanelId::Git`, and `commands/panels.rs::open_panel_box` opens `Dialog::Git`
 with `PanelFill::Filled` so selection docks the same box without a modal overlay.
 
+### Debug panel and `/debug` (DBG002, ADR-0108)
+
+`Dialog::Debug` hosts the Debug box (`components/dialogs/debug.rs::DebugDialog`)
+and contributes `SidePanelId::Debug` through the `dialog_map!` arm
+`Debug: Dialog::Debug => Dialog::Debug => Some(SidePanelId::Debug)`.
+`SidePanelId::Debug` is a hosted full panel in `SidePanelId::ALL` (label
+`Debug`, title `DEBUG`, config key `debug`, manager hint
+`sessions · breakpoints`). `/panels` lists and selects it, and
+`commands/panels.rs::open_panel_box` opens `Dialog::Debug` with
+`PanelFill::Filled` so selection docks the same box without a modal overlay.
+`App::refresh_debug_surfaces` (`app/render.rs`) adopts the cached
+`DebugPanelState` into the modal and hosted dialog on every frame; the render
+path performs no I/O.
+
+**Authority and fencing.** Every debuggee fact, breakpoint and session
+transition is daemon-owned. `app/state/debug_panel.rs::DebugPanelState` is keyed
+on `(project_id, workspace_id)` via `sync_scope`; `commands/debug_panel.rs::issue_operation`
+builds `DebugRequestDto { project_id, workspace_id, operation }` and chooses
+`CoreRequest::DebugControl` when `operation.is_control()` holds and
+`CoreRequest::DebugRead` otherwise. Responses arrive as
+`CoreResponse::Debug` → `TuiCommand::DebugLoaded` and are applied only when
+request id and scope generation are current (`begin_request`, `apply_loaded`,
+`request_failed`). The TUI never spawns an adapter and never synthesizes
+debuggee state. A failed request preserves the last snapshot and sets a bounded
+notice naming the error code (`format_debug_error`); a daemon-terminated session
+clears the active session and returns the panel to the launcher with the reason.
+`DEBUG_PANEL_REFRESH_INTERVAL` drives `tick_interval`/`service_refresh` while
+`surface_open` (modal, mounted dialog or visible hosted panel) and nothing is
+pending; focusing the panel calls `on_panel_focused`.
+
+**`/debug` wiring.** `BuiltinSlashAction::Debug` dispatches through
+`App::dispatch_frontend_action(FrontendAction::OpenDebugPanel, argument)`;
+`OpenDebugPanel` is a `NonMutating` `FrontendEffect` mapping all 18
+`("debug", form)` pairs (`""`, `launch`, `attach`, `sessions`, `continue`,
+`pause`, `next`, `step-in`, `step-out`, `stop`, `breakpoints`, `threads`,
+`stack`, `variables`, `watch`, `console`, `adapters`, `configs`).
+`commands/debug_panel.rs::dispatch_debug` splits the form through
+`command_route::split_form("debug", argument)`; every form opens the dialog
+first, an invalid form or argument leaves it open with a usage/refusal notice,
+and no form mutates state without a daemon request. `launch`/`attach` resolve
+the optional label from the daemon's `ConfigurationList` before requesting
+`SessionLaunch`/`SessionAttach`; `breakpoints [file] [line]` requests
+`BreakpointsGet` or, when the daemon cache is loaded, `SetBreakpoints`;
+`watch <expr>` and `console [command]` issue `Evaluate` or `ConsoleInput`.
+
+**Dialog keys and states.** `DebugDialog::adopt` copies only the bounded
+daemon-owned projections (breakpoints, sessions, configurations, active session,
+threads, frames, scopes, variables, console, watches, selected ids, notice) and
+preserves a launcher picker while no session is active. The launcher lists
+stored breakpoints, sessions and four actions: New Session opens the
+configuration picker (`ConfigurationList`), Edit debug.json opens
+`.codegg/debug.json` through the project-document path, Debugger Docs sets a
+notice naming `docs/debug.md`, and Debugger Extensions toggles the adapter list
+(`AdapterList`). The picker moves with `j`/`k`, launches with `Enter`
+(`DebugPanelLaunch`), backs out with `Esc`/`q`, and refreshes with `r`. With an
+active session, `c`/`p`/`n`/`i`/`o`/`s` request the matching
+`DebugControlActionDto` or stop; `w` and `:` open bounded watch and console
+prompts; `d` removes the highlighted watch; `Tab`/`BackTab` cycle
+Threads/Call Stack/Variables/Watches/Console; `j`/`k` move; `Enter` selects a
+thread or frame; `r` refreshes; `q` closes. `dialog_esc_disposition` is
+`PreserveInsert` while a picker or prompt is open and `CloseInNormal`
+otherwise; `handles_tab` is true; `keymap_hint_line` publishes the active verbs.
+The console renders a bounded tail (eight rows plus an earlier-line count) and
+scrolls one row per `k`/`j`; empty sections name what is missing.
+
+**Editor gutter and F9.** Normal-mode `F9` in `commands/editor.rs::handle_editor_key`
+sets and immediately drains `EditorPendingEffect::ToggleBreakpoint`, calling
+`commands/debug_panel.rs::toggle_editor_breakpoint`; Insert-mode `F9` keeps
+`request_editor_semantic_tokens`. The toggle refuses non-`DocumentScope::Workspace`
+documents, missing paths and missing lines with an editor notice; otherwise it
+toggles the cursor line against the cached daemon breakpoint set, first issuing
+`BreakpointsGet` with a pending set-breakpoint when the cache is stale, then
+`SetBreakpoints` with the resulting line set. `app/render.rs::render_editor_view`
+derives `EditorWidget::breakpoints` from `DebugPanelState::breakpoint_lines` and
+`EditorWidget::execution_line` only when the active daemon session is `Stopped`
+and its `source_path` equals the open document's path. Gutter precedence is
+execution `▶` (`theme.warning`) > breakpoint `●` (`theme.error`) > diagnostic
+marker; the execution row takes `theme.selection` unless it is the current line,
+the current line keeps `alternate_bg`, and changed line numbers keep
+`theme.changed`.
+
 ### Swappable side panel (`crates/codegg-tui/src/panels/`)
 
 The panel column is a **panel host**, not a widget chosen by an `if` in the render
@@ -7781,8 +7862,8 @@ pins the contract that *is* owned here — parity with `gg` — so a future chan
 to `apply_motion` cannot quietly make the new leaves behave differently from
 the old one.
 
-**Goto leaves that are deliberately unbound.** `gd`/`gy`/`gr`/`gi` are the
-language-server jumps and belong with the LSP read surface. `gf`/`ga`/`gm`/`gn`/
+**Goto leaves provided by the LSP read surface.** `gd`/`gy`/`gr`/`gi` route
+to warm-only language-server reads. `gf`/`ga`/`gm`/`gn`/
 `gp` and `g|` need alternate buffers or a count entry point. `gt`/`gc`/`gb` —
 top, middle and bottom **of the screen** — are excluded for a reason worth
 stating: motions resolve against `NOMINAL_VISIBLE_LINES`, a fixed guess at the
@@ -10578,6 +10659,25 @@ controller snapshot revision and valid non-overlapping UTF-16 ranges;
 unknown token types and malformed/stale results render as plain text. The
 TUI retains no document text outside the controller snapshot.
 
+**Semantic refresh is ambient.** The debounced semantic-token refresh
+(`commands/editor.rs::service_editor_semantic_refresh` →
+`request_editor_semantic_tokens`) never opens or closes an LSP panel: it
+waits while `EditorLspState::panel` is `Some` or `read_loading` is set, and
+a semantic response (`EditorLspState::apply_semantic_read`) updates semantic
+state only, never `panel`, `selected_index` or `preview_candidate`. A
+semantic failure never opens a panel either. Explicit reads still open the
+read-result panel and report a failure there; `read_opens_panel` keeps that
+branch explicit.
+
+**Diagnostics and hover render as plain rows.** `bounded_diagnostic_views`
+flattens newlines in a server message to single spaces, so a multi-line
+diagnostic stays one row without running its sentences together. Hover text
+is rendered through `editor_lsp::hover_lines`, which drops markdown fence and
+blank lines and draws one row per content line. `render_lsp_panel` picks a
+compact title when the full hint does not fit the popup
+(`EditorWidget::lsp_panel_title`), so the close key stays visible at narrow
+widths.
+
 ### Editor LSP keymap and its degradation contract (M013)
 
 M013 bound Helix's LSP gestures into the M005 leaf tables
@@ -10599,16 +10699,17 @@ pending slot now live in `crates/codegg-tui/src/editor_effect.rs`.)
 | `space Y` | copy **only** the primary selection |
 | `space p` / `space P` / `space R` | paste after / paste before / replace with the clipboard |
 | `space S` | workspace symbols, queried with the token at the cursor |
-| `space d` | refresh and open the diagnostics panel |
+| `space d` | refresh and open the active-file diagnostics panel |
+| `space D` | open the bounded workspace diagnostics view from the project diagnostics pull/stream |
 | `space h`, `gr` | references |
 | `gd` | definition |
 | `gi` | implementation |
-| `]d` / `[d` | next / previous diagnostic, cursor moves |
-| `gy` | **unavailable**: no language server implements type definition here |
+| `]d` / `[d` | next / previous active-file diagnostic, cursor moves |
+| `gy` | type definition, through the warm-only read surface |
 | `space F` | **unavailable**: one project root, and `space f` opens it |
 | `space b` | **unavailable**: one document is attached at a time |
 | `space j` | **unavailable**: no visited-position history |
-| `space D` | **unavailable**: no server capability backs a separate project-diagnostics request |
+
 | `space c` / `space C` | toggle the line comment / wrap the range in the block pair, using the edited buffer's own grammar tokens; refused, with the extension named, when the syntax declares no token |
 | `space '` | **unavailable**: the pickers are not fuzzy, so there is no query to recall |
 | `space a` | the **code-action read** — the actions the server would offer at the cursor, each with the diff of its own edit; the panel is the picker |
@@ -10748,11 +10849,10 @@ the screen tidier would lose work, so the editor keeps them and says the file
 changed on disk.
 
 **Degradation is a status row, not a toast.** `EditorPendingEffect::Unavailable`
-carries the reason a key is unbound, so a Helix user pressing `gy` learns the
-capability is missing rather than assuming the keypress was dropped. A
-`NotReady` read prints "Language server not ready"; an `Ambiguous` one names the
-several servers running; an `Unsupported` one names the missing server
-capability. None of them falls through to "No results", which would read as a
+carries the reason an unavailable leaf cannot act. `gy` is a warm-only read: a
+`NotReady` result prints "Language server not ready", an `Ambiguous` result
+names the candidate servers, and an `Unsupported` result names the missing
+server capability. None falls through to "No results", which would read as a
 clean workspace.
 
 **Capital leaves resolve on both terminal conventions.** `PrefixLeaf::glyph`'s
@@ -10761,9 +10861,11 @@ doc always claimed the dispatch reconciled `Char('S')`+`NONE` with
 F` would have been live on one terminal and dead on another. `leaf_lookup_char`
 now upper-cases under `SHIFT`, which makes the doc true.
 
-F2–F9 are untouched: the function-key `match` in `handle_editor_key` returns
-before `editor_buffer_key` runs, and a leaf is a *second* key after a prefix, so
-the two cannot collide.
+F2–F9 stay in the function-key `match` in `handle_editor_key`, before
+`editor_buffer_key` runs, and a leaf is a *second* key after a prefix, so the two
+cannot collide. `F9` is mode-split: Insert mode refreshes semantic tokens, while
+Normal mode emits `EditorPendingEffect::ToggleBreakpoint` for the daemon-owned
+breakpoint toggle (see "Debug panel and `/debug`").
 
 ### Completion popup and transactional acceptance (M004)
 
@@ -10791,7 +10893,7 @@ The completion popup consumes the M003 `LspCompletionGet` surface and
 nothing else. The trigger is `F8` (claimed inside `handle_editor_key` in
 **both** modes, so it never falls through to the global bindings) and
 `:complete` from Normal mode; terminals that cannot send `F8` always have
-the command spelling. `F8` is spoken for here — the syntax-highlight
+the command spelling. `F8` is spoken for here — the Insert-mode syntax-highlight
 retry is `F9`, because a highlight refresh that silently took `F8` would
 make completion unreachable from a terminal that can send function keys. While open, the popup owns exactly `Up`/`Down`
 (`j`/`k` only in Normal mode, where they are navigation rather than text),
@@ -11397,3 +11499,36 @@ every scope except `DocumentScope::Workspace`, and
 `commands::editor::tests::commit_message_edits_never_arm_insert_completion`
 pins that Insert edits in the virtual `COMMIT_EDITMSG` document arm no
 debounce and issue no LSP completion request.
+
+Checked 2026-12-21 for the LSP editor keymap against `GOTO_LEAVES` and
+`SPACE_LEAVES` in `crates/codegg-tui/src/editor.rs`,
+`EditorPendingEffect::OpenWorkspaceDiagnostics` and `refresh_editor_diagnostics`
+in `crates/codegg-tui/src/commands/editor.rs`, and `bounded_diagnostic_views`
+with `render_lsp_panel` in the TUI state and renderer.
+
+Checked 2026-12-21 for DBG002 (ADR-0108) the hosted Debug panel, `/debug`
+forms, dialog keys, failure/termination semantics and editor gutter/F9 contract
+against `crates/codegg-core/src/command_catalog.rs` (`/debug`),
+`crates/codegg-core/src/frontend_action.rs::FrontendAction::OpenDebugPanel`,
+`crates/codegg-tui/src/command.rs::BuiltinSlashAction::Debug`,
+`crates/codegg-tui/src/commands/debug_panel.rs::{dispatch_debug,issue_operation,apply_loaded,tick_interval,service_refresh,on_panel_focused,toggle_editor_breakpoint}`,
+`crates/codegg-tui/src/app/state/debug_panel.rs::DebugPanelState`,
+`crates/codegg-tui/src/components/dialogs/debug.rs::{DebugDialog,adopt,handle_key,dialog_esc_disposition,keymap_hint_line}`,
+`crates/codegg-tui/src/panels/mod.rs::SidePanelId::Debug`,
+`crates/codegg-tui/src/dialog_map.rs`,
+`crates/codegg-tui/src/app/render.rs::{App::refresh_debug_surfaces,App::render_editor_view}`,
+`crates/codegg-tui/src/components/editor.rs::EditorWidget`,
+`crates/codegg-tui/src/commands/editor.rs::{EditorPendingEffect::ToggleBreakpoint,handle_editor_key}`,
+and the tests in `crates/codegg-tui/tests/tui_render/tui_debug_panel.inc` and
+`crates/codegg-tui/src/commands/editor_tests.rs`.
+
+Checked 2026-12-22 the ambient semantic refresh, plain-row diagnostics and
+hover, and compact panel titles against
+`crates/codegg-tui/src/commands/editor.rs::{service_editor_semantic_refresh,request_editor_semantic_tokens,read_opens_panel,apply_editor_lsp_read}`,
+`crates/codegg-tui/src/editor_lsp.rs::{apply_semantic_read,single_line_diagnostic_message,hover_lines,bounded_diagnostic_views}`,
+`crates/codegg-tui/src/components/editor.rs::{EditorWidget::lsp_panel_title,EditorWidget::render_lsp_panel}`,
+and the tests `a_semantic_refresh_never_closes_an_open_lsp_panel`,
+`closing_the_workspace_diagnostics_panel_keeps_the_editor_route`,
+`multi_line_diagnostic_messages_flatten_to_one_spaced_line`,
+`hover_markdown_fences_become_plain_rows` and
+`a_narrow_lsp_panel_uses_the_compact_title_so_escape_stays_visible`.

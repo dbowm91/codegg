@@ -7,10 +7,12 @@
 use codegg_protocol::core::DocumentLspSync;
 use codegg_protocol::lsp::{
     LspCodeActionDto, LspCodeActionUnavailable, LspDiagnosticDto, LspDiagnosticsResultDto,
-    LspPreviewCandidateDto, LspReadPayloadDto, LspReadResultDto, LspSemanticTokenDto,
+    LspFileDiagnosticsDto, LspPreviewCandidateDto, LspReadPayloadDto, LspReadResultDto,
+    LspSemanticTokenDto,
 };
 
 pub const MAX_EDITOR_DIAGNOSTICS: usize = 128;
+pub const MAX_EDITOR_WORKSPACE_DIAGNOSTICS: usize = 128;
 pub const MAX_EDITOR_DIAGNOSTIC_MESSAGE_CHARS: usize = 512;
 /// Bound for read-panel item lists (hover/locations/symbols panels).
 /// This is deliberately distinct from the semantic-token cap below: panel
@@ -22,6 +24,7 @@ pub const MAX_EDITOR_READ_ITEMS: usize = 100;
 /// response (up to 1000 tokens) is never discarded by a smaller local cap.
 pub const MAX_EDITOR_SEMANTIC_TOKENS: usize = codegg_protocol::lsp::MAX_LSP_SEMANTIC_TOKENS;
 pub const MAX_EDITOR_HOVER_CHARS: usize = 4_000;
+pub const MAX_EDITOR_HOVER_ROW_CHARS: usize = 240;
 pub const MAX_EDITOR_QUERY_ERROR_CHARS: usize = 512;
 
 /// The complete authority binding for one editor presentation generation.
@@ -76,7 +79,14 @@ pub fn editor_server_status_word(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorLspPanel {
     Diagnostics,
+    WorkspaceDiagnostics,
     ReadResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceEditorDiagnostic {
+    pub path: String,
+    pub diagnostic: LspDiagnosticDto,
 }
 
 /// Which way an unimpaired diagnostic leaf walks the list.
@@ -88,13 +98,56 @@ pub enum EditorDiagnosticStep {
     Backward,
 }
 
+fn single_line_diagnostic_message(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn bounded_diagnostic_views(
+    scope: &EditorLspScope,
+    files: &[LspFileDiagnosticsDto],
+    project_truncated: bool,
+) -> (Vec<LspDiagnosticDto>, Vec<WorkspaceEditorDiagnostic>, bool) {
+    let mut active_file = Vec::new();
+    let mut workspace = Vec::new();
+    let mut truncated = project_truncated;
+    for file in files {
+        for source in &file.diagnostics {
+            let mut diagnostic = source.clone();
+            diagnostic.message = truncate_chars(
+                &single_line_diagnostic_message(&diagnostic.message),
+                MAX_EDITOR_DIAGNOSTIC_MESSAGE_CHARS,
+            );
+            if file.path == scope.path {
+                if active_file.len() < MAX_EDITOR_DIAGNOSTICS {
+                    active_file.push(diagnostic.clone());
+                } else {
+                    truncated = true;
+                }
+            }
+            if workspace.len() < MAX_EDITOR_WORKSPACE_DIAGNOSTICS {
+                workspace.push(WorkspaceEditorDiagnostic {
+                    path: file.path.clone(),
+                    diagnostic,
+                });
+            } else {
+                truncated = true;
+            }
+        }
+    }
+    (active_file, workspace, truncated)
+}
+
 /// Bounded LSP state attached to one editor generation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EditorLspState {
     pub scope: Option<EditorLspScope>,
     /// Publication state retained from the daemon's document snapshot read.
     pub lsp_sync: Option<DocumentLspSync>,
+    /// Diagnostics for the active document, used by inline markers and `space d`.
     pub diagnostics: Vec<LspDiagnosticDto>,
+    /// Bounded project-wide rows used by `space D`.
+    pub workspace_diagnostics: Vec<WorkspaceEditorDiagnostic>,
+    pub workspace_diagnostics_truncated: bool,
     pub diagnostics_status: DiagnosticsViewStatus,
     pub diagnostics_stale: bool,
     pub diagnostics_loading: bool,
@@ -145,16 +198,16 @@ impl EditorLspState {
             self.reset_for_scope(scope.clone());
         }
         if self.diagnostics_loading {
-            self.diagnostics_stale = !self.diagnostics.is_empty();
+            self.diagnostics_stale = self.has_diagnostics();
             return None;
         }
         self.diagnostics_request_id = self.diagnostics_request_id.wrapping_add(1);
         self.diagnostics_loading = true;
-        self.diagnostics_stale = !self.diagnostics.is_empty();
-        self.diagnostics_status = if self.diagnostics.is_empty() {
-            DiagnosticsViewStatus::Loading
-        } else {
+        self.diagnostics_stale = self.has_diagnostics();
+        self.diagnostics_status = if self.has_diagnostics() {
             self.diagnostics_status
+        } else {
+            DiagnosticsViewStatus::Loading
         };
         Some(self.diagnostics_request_id)
     }
@@ -178,27 +231,11 @@ impl EditorLspState {
                 if result.project_id == scope.project_id
                     && result.status == codegg_protocol::lsp::LspDiagnosticsStatus::Ready =>
             {
-                let mut diagnostics = Vec::new();
-                for file in result
-                    .files
-                    .into_iter()
-                    .filter(|file| file.path == scope.path)
-                {
-                    for mut diagnostic in file.diagnostics {
-                        if diagnostics.len() == MAX_EDITOR_DIAGNOSTICS {
-                            break;
-                        }
-                        diagnostic.message = truncate_chars(
-                            &diagnostic.message,
-                            MAX_EDITOR_DIAGNOSTIC_MESSAGE_CHARS,
-                        );
-                        diagnostics.push(diagnostic);
-                    }
-                    if diagnostics.len() == MAX_EDITOR_DIAGNOSTICS {
-                        break;
-                    }
-                }
+                let (diagnostics, workspace_diagnostics, truncated) =
+                    bounded_diagnostic_views(scope, &result.files, result.truncated);
                 self.diagnostics = diagnostics;
+                self.workspace_diagnostics = workspace_diagnostics;
+                self.workspace_diagnostics_truncated = truncated;
                 self.diagnostics_status = DiagnosticsViewStatus::Ready;
                 self.diagnostics_stale = false;
             }
@@ -207,11 +244,11 @@ impl EditorLspState {
                     && result.status == codegg_protocol::lsp::LspDiagnosticsStatus::NotReady =>
             {
                 self.diagnostics_status = DiagnosticsViewStatus::NotReady;
-                self.diagnostics_stale = !self.diagnostics.is_empty();
+                self.diagnostics_stale = self.has_diagnostics();
             }
             _ => {
                 self.diagnostics_status = DiagnosticsViewStatus::Unavailable;
-                self.diagnostics_stale = !self.diagnostics.is_empty();
+                self.diagnostics_stale = self.has_diagnostics();
             }
         }
         true
@@ -231,38 +268,28 @@ impl EditorLspState {
         }
         if result.status == codegg_protocol::lsp::LspDiagnosticsStatus::NotReady {
             self.diagnostics_status = DiagnosticsViewStatus::NotReady;
-            self.diagnostics_stale = !self.diagnostics.is_empty();
+            self.diagnostics_stale = self.has_diagnostics();
             return true;
         }
         if result.status != codegg_protocol::lsp::LspDiagnosticsStatus::Ready {
             return false;
         }
         if stale {
-            self.diagnostics_stale = !self.diagnostics.is_empty();
+            self.diagnostics_stale = self.has_diagnostics();
             return true;
         }
-        let mut diagnostics = Vec::new();
-        for file in result
-            .files
-            .into_iter()
-            .filter(|file| file.path == scope.path)
-        {
-            for mut diagnostic in file.diagnostics {
-                if diagnostics.len() == MAX_EDITOR_DIAGNOSTICS {
-                    break;
-                }
-                diagnostic.message =
-                    truncate_chars(&diagnostic.message, MAX_EDITOR_DIAGNOSTIC_MESSAGE_CHARS);
-                diagnostics.push(diagnostic);
-            }
-            if diagnostics.len() == MAX_EDITOR_DIAGNOSTICS {
-                break;
-            }
-        }
+        let (diagnostics, workspace_diagnostics, truncated) =
+            bounded_diagnostic_views(scope, &result.files, result.truncated);
         self.diagnostics = diagnostics;
+        self.workspace_diagnostics = workspace_diagnostics;
+        self.workspace_diagnostics_truncated = truncated;
         self.diagnostics_status = DiagnosticsViewStatus::Ready;
         self.diagnostics_stale = false;
         true
+    }
+
+    fn has_diagnostics(&self) -> bool {
+        !self.diagnostics.is_empty() || !self.workspace_diagnostics.is_empty()
     }
 
     pub fn begin_read(&mut self, scope: &EditorLspScope) -> Option<u64> {
@@ -302,7 +329,26 @@ impl EditorLspState {
         self.preview_candidate = result.as_ref().and_then(candidate_of);
         self.read_result = result;
         self.selected_index = 0;
-        self.panel = Some(EditorLspPanel::ReadResult);
+        true
+    }
+
+    pub fn apply_semantic_read(
+        &mut self,
+        request_id: u64,
+        scope: &EditorLspScope,
+        result: Option<LspReadResultDto>,
+        error: Option<String>,
+    ) -> bool {
+        if self.scope.as_ref() != Some(scope)
+            || self.read_request_id != request_id
+            || !self.read_loading
+        {
+            return false;
+        }
+        self.read_loading = false;
+        self.read_error =
+            error.map(|message| truncate_chars(&message, MAX_EDITOR_QUERY_ERROR_CHARS));
+        self.read_result = result;
         true
     }
 
@@ -369,6 +415,15 @@ pub fn truncate_chars(value: &str, max_chars: usize) -> String {
     } else {
         prefix
     }
+}
+
+pub fn hover_lines(value: &str) -> Vec<String> {
+    value
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with("```"))
+        .map(|line| truncate_chars(line, MAX_EDITOR_HOVER_ROW_CHARS))
+        .collect()
 }
 
 /// The reviewable candidate a read result carried, if any.
@@ -648,23 +703,103 @@ mod tests {
     }
 
     #[test]
+    fn hover_markdown_fences_become_plain_rows() {
+        let rows = hover_lines(
+            "```rust\nlspdemo\n```\n\n```rust\npub fn make() -> Widget\n```\n\nReturns a widget.\n",
+        );
+        assert_eq!(
+            rows,
+            vec!["lspdemo", "pub fn make() -> Widget", "Returns a widget."]
+        );
+    }
+
+    #[test]
+    fn multi_line_diagnostic_messages_flatten_to_one_spaced_line() {
+        let scope = scope();
+        let mut result = ready(&scope, 1);
+        result.files[0].diagnostics[0].message =
+            "mismatched types\nexpected `u32`, found `&str`".into();
+        let mut state = EditorLspState::default();
+        let request = state.begin_diagnostics(&scope).unwrap();
+
+        assert!(state.apply_diagnostics(request, &scope, Some(result), None));
+        assert_eq!(
+            state.diagnostics[0].message,
+            "mismatched types expected `u32`, found `&str`"
+        );
+    }
+
+    #[test]
     fn diagnostics_preserve_baseline_on_not_ready_and_failure() {
         let scope = scope();
         let mut state = EditorLspState::default();
         let request = state.begin_diagnostics(&scope).unwrap();
         assert!(state.apply_diagnostics(request, &scope, Some(ready(&scope, 1)), None));
         assert_eq!(state.diagnostics.len(), 1);
+        let workspace_baseline = state.workspace_diagnostics.clone();
+        assert_eq!(workspace_baseline.len(), 1);
 
         let request = state.begin_diagnostics(&scope).unwrap();
         assert!(state.diagnostics_stale);
         assert!(state.apply_diagnostics(request, &scope, Some(not_ready(&scope)), None));
         assert_eq!(state.diagnostics.len(), 1);
+        assert_eq!(state.workspace_diagnostics, workspace_baseline);
         assert_eq!(state.diagnostics_status, DiagnosticsViewStatus::NotReady);
 
         let request = state.begin_diagnostics(&scope).unwrap();
         assert!(state.apply_diagnostics(request, &scope, None, Some("offline".into())));
         assert_eq!(state.diagnostics.len(), 1);
+        assert_eq!(state.workspace_diagnostics, workspace_baseline);
         assert_eq!(state.diagnostics_status, DiagnosticsViewStatus::Unavailable);
+    }
+
+    #[test]
+    fn workspace_diagnostics_are_bounded_separately_from_the_active_file_view() {
+        use codegg_protocol::lsp::{LspDiagnosticDto, LspFileDiagnosticsDto, LspRangeDto};
+
+        let scope = scope();
+        let mut result = ready(&scope, 1);
+        result.files.push(LspFileDiagnosticsDto {
+            path: "src/other.rs".into(),
+            sequence: 2,
+            digest: "other".into(),
+            diagnostics: (0..=MAX_EDITOR_WORKSPACE_DIAGNOSTICS)
+                .map(|line| LspDiagnosticDto {
+                    range: LspRangeDto {
+                        path: "src/other.rs".into(),
+                        workspace_relative_path: Some("src/other.rs".into()),
+                        start_line: line as u32,
+                        start_column: 0,
+                        end_line: line as u32,
+                        end_column: 1,
+                    },
+                    severity: 1,
+                    tag: 0,
+                    code: None,
+                    message: format!("issue {line}"),
+                    source: None,
+                })
+                .collect(),
+            post_restart: false,
+            truncated: false,
+        });
+        let mut state = EditorLspState::default();
+        let request = state.begin_diagnostics(&scope).unwrap();
+
+        assert!(state.apply_diagnostics(request, &scope, Some(result), None));
+        assert_eq!(
+            state.diagnostics.len(),
+            1,
+            "space d keeps its file-only projection"
+        );
+        assert_eq!(
+            state.workspace_diagnostics.len(),
+            MAX_EDITOR_WORKSPACE_DIAGNOSTICS,
+            "the project view is independently bounded"
+        );
+        assert_eq!(state.workspace_diagnostics[0].path, scope.path);
+        assert_eq!(state.workspace_diagnostics[1].path, "src/other.rs");
+        assert!(state.workspace_diagnostics_truncated);
     }
 
     #[test]

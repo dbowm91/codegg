@@ -1,0 +1,15 @@
+# User-level language catalog example. Project files may add language metadata
+# at .codegg/languages.toml, but project server process settings are refused.
+# Keep custom server commands and launch options in this user-level file.
+
+[[language]]
+name = "example-language"
+language-id = "example-wire-id"
+file-types = ["example"]
+roots = ["EXAMPLE_ROOT"]
+language-servers = ["example-language-server"]
+
+[language-server.example-language-server]
+command = "example-language-server"
+args = ["--stdio"]
+environment = { EXAMPLE_LOG = "warn" }

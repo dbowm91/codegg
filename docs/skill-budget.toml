@@ -8,7 +8,7 @@
 # and no ceiling may be exceeded, so spending the bytes a reduction frees
 # requires an edit here, in the same diff as the skill that took them.
 
-total_bytes = 375339
+total_bytes = 384443
 
 # Per-skill sizes, recorded for the audit trail. The guard enforces the
 # corpus total; a per-skill row is evidence, not a second ceiling.
@@ -20,11 +20,12 @@ bus-projection = 6213
 config = 6582
 context = 13126
 core = 14885
+debug = 5698
 documentation = 5788
 git = 10579
 human-shell = 11575
 jobs = 9595
-lsp-ide = 10159
+lsp-ide = 11432
 mcp-plugin = 5723
 permission = 10522
 planning = 25287
@@ -38,6 +39,6 @@ testing-ci = 6113
 toast = 2544
 tool-execution = 12876
 tool-program-harness = 7483
-tui = 80363
+tui = 82496
 upgrade = 4687
 util = 6236
