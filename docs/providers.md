@@ -316,6 +316,27 @@ from where the secret came from.
 The key value is never printed, logged, written into normal config, exported
 with sessions, or included in diagnostics.
 
+## Restricting which providers load
+
+Two top-level lists control registration by provider id — the ids in the
+tables above (`anthropic`, `xai`, `xai_oauth`, `chatgpt_oauth`, `openscale`,
+`custom`, …):
+
+```jsonc
+{
+  "enabled_providers": ["anthropic", "xai"],
+  "disabled_providers": ["xai"]
+}
+```
+
+`disabled_providers` skips every provider id it lists. `enabled_providers`,
+when present, is an allowlist: every built-in, OAuth entry and durable
+connection whose provider id is not listed is skipped. An id in both lists
+stays disabled, so deny wins. An absent `enabled_providers` places no
+allowlist restriction and leaves `disabled_providers` as the only filter.
+The lists match provider ids, not display names; for example use `xai_oauth`,
+not `x.ai (OAuth)`.
+
 ## Supported authentication modes
 
 The `auth` schema accepts four variants beyond `api_key`. Two of them parse
@@ -641,3 +662,9 @@ against `DEFAULT_PROVIDER_SETUP_TIMEOUT_MS`,
 `src/agent/provider_turn.rs`. Defaults are 1,800 s for setup, first event and
 idle; a content-free activity signal restarts the active bound without visible
 output.
+
+Verified 2026-12-22 the provider id lists against `effective_disabled_providers`
+and the registration helpers in
+`crates/codegg-providers/src/provider_core.rs`, and
+`Config::{disabled_providers, enabled_providers}` in
+`crates/codegg-config/src/schema.rs`.

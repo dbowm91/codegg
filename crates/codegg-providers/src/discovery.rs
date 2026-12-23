@@ -90,8 +90,11 @@ impl ModelDiscoveryService {
                 id: r.0,
                 provider: r.1,
                 name: r.2,
-                context_window: r.3.unwrap_or(128_000) as usize,
-                max_output_tokens: r.4.map(|v| v as usize),
+                context_window: r
+                    .3
+                    .and_then(|value| usize::try_from(value).ok())
+                    .unwrap_or(128_000),
+                max_output_tokens: r.4.and_then(|value| usize::try_from(value).ok()),
                 supports_tools: r.5,
                 supports_vision: r.6,
                 variants: vec![],
@@ -317,6 +320,33 @@ mod tests {
             "discovery must not seed a shipped model catalog"
         );
         assert!(service.get_model_ids().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn negative_cached_model_limits_do_not_wrap() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE cached_models (id TEXT, provider TEXT, name TEXT, context_window INTEGER, max_output_tokens INTEGER, supports_tools BOOLEAN, supports_vision BOOLEAN, fetched_at INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO cached_models VALUES ('m', 'p', 'model', -1, -2, 0, 0, 1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let models = ModelDiscoveryService::default()
+            .load_from_db(&pool)
+            .await
+            .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].context_window, 128_000);
+        assert_eq!(models[0].max_output_tokens, None);
     }
 
     #[tokio::test]

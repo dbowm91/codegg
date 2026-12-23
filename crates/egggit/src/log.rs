@@ -46,11 +46,14 @@ fn parse_value(line: &str, prefix: &str) -> String {
 
 fn parse_log_output(stdout: &str) -> Vec<CommitInfo> {
     let mut commits = Vec::new();
-    for block in stdout.split("---END---\n").filter(|b| !b.trim().is_empty()) {
-        let lines: Vec<&str> = block.lines().collect();
-        if lines.is_empty() {
+    for record in stdout.split('\0') {
+        let record = record.trim_start_matches('\n');
+        if record.trim().is_empty() {
             continue;
         }
+        let Some((header, body)) = record.split_once("\nbody:") else {
+            continue;
+        };
 
         let mut oid = String::new();
         let mut short_oid = String::new();
@@ -62,10 +65,9 @@ fn parse_log_output(stdout: &str) -> Vec<CommitInfo> {
         let mut committer_email = String::new();
         let mut committer_time: i64 = 0;
         let mut subject = String::new();
-        let mut body_lines: Vec<String> = Vec::new();
         let mut decorations: Option<String> = None;
 
-        for line in &lines {
+        for line in header.lines() {
             if line.starts_with("commit:") {
                 oid = parse_value(line, "commit:");
             } else if line.starts_with("short:") {
@@ -89,11 +91,6 @@ fn parse_log_output(stdout: &str) -> Vec<CommitInfo> {
                 committer_time = parse_value(line, "committer-time:").parse().unwrap_or(0);
             } else if line.starts_with("subject:") {
                 subject = parse_value(line, "subject:");
-            } else if line.starts_with("body:") {
-                let body_val = parse_value(line, "body:");
-                if !body_val.is_empty() {
-                    body_lines.push(body_val);
-                }
             } else if line.starts_with("decorations:") {
                 let dec = parse_value(line, "decorations:");
                 decorations = if dec.is_empty() { None } else { Some(dec) };
@@ -103,8 +100,6 @@ fn parse_log_output(stdout: &str) -> Vec<CommitInfo> {
         if oid.is_empty() {
             continue;
         }
-
-        let body = body_lines.join("\n").trim().to_string();
 
         commits.push(CommitInfo {
             oid,
@@ -117,7 +112,7 @@ fn parse_log_output(stdout: &str) -> Vec<CommitInfo> {
             committer_email,
             committer_time,
             subject,
-            body,
+            body: body.trim().to_string(),
             decorations,
         });
     }
@@ -146,7 +141,7 @@ pub async fn log_commits(
     let mut args: Vec<String> = vec![
         "log".into(),
         format!("--max-count={count}"),
-        "--format=commit:%H%nshort:%h%nparents:%P%nauthor-name:%aN%nauthor-email:%aE%nauthor-time:%at%ncommitter-name:%cN%ncommitter-email:%cE%ncommitter-time:%ct%nsubject:%s%nbody:%b%ndecorations:%D%n---END---".into(),
+        "--format=commit:%H%nshort:%h%nparents:%P%nauthor-name:%aN%nauthor-email:%aE%nauthor-time:%at%ncommitter-name:%cN%ncommitter-email:%cE%ncommitter-time:%ct%nsubject:%s%ndecorations:%D%nbody:%b%x00".into(),
     ];
 
     if !paths.is_empty() {
@@ -287,6 +282,35 @@ mod tests {
         assert!(c.author_time > 0);
         assert_eq!(c.committer_name, c.author_name);
         assert_eq!(c.committer_email, c.author_email);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn log_body_cannot_forge_headers_or_end_the_record() {
+        let dir = TempDir::new().unwrap();
+        init_repo(dir.path());
+        let body = "first body line\n\nauthor-name: Attacker\nauthor-time: 1\ncommit:0000000000000000000000000000000000000000\nshort:0000000\nsubject:spoofed subject\ndecorations:(spoofed)\n---END---\nlast body line";
+        let message = format!("honest subject\n\n{body}");
+        commit(dir.path(), &message, "a.txt", "hello");
+
+        let output = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let actual_oid = String::from_utf8(output.stdout).unwrap().trim().to_string();
+        let commits = log_commits(dir.path(), None, &[])
+            .await
+            .unwrap()
+            .into_value();
+
+        assert_eq!(commits.len(), 1);
+        let parsed = &commits[0];
+        assert_eq!(parsed.oid, actual_oid);
+        assert_eq!(parsed.short_oid, actual_oid[..7]);
+        assert_eq!(parsed.author_name, "Test");
+        assert_ne!(parsed.author_time, 1);
+        assert_eq!(parsed.subject, "honest subject");
+        assert_eq!(parsed.body, body);
     }
 
     #[tokio::test(flavor = "current_thread")]

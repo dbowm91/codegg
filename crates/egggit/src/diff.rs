@@ -80,15 +80,32 @@ pub struct PatchValidation {
     pub error: Option<String>,
 }
 
+fn decode_rename_path(path: &str) -> Option<String> {
+    let start = path.find('{')?;
+    let end = start + path[start..].find('}')?;
+    let (old, new) = path[start + 1..end].split_once(" => ")?;
+    if old.is_empty() || new.is_empty() {
+        return None;
+    }
+    Some(format!("{}{}{}", &path[..start], new, &path[end + 1..]))
+}
+
 fn parse_numstat_line(line: &str) -> Option<ChangedFile> {
     let mut parts = line.splitn(3, '\t');
     let added = parts.next()?;
     let removed = parts.next()?;
-    let path = parts.next()?.to_string();
-    let kind = if added.starts_with('-') && removed.starts_with('-') {
+    let raw_path = parts.next()?;
+    let renamed_path = decode_rename_path(raw_path);
+    let path = renamed_path
+        .as_ref()
+        .cloned()
+        .unwrap_or_else(|| raw_path.to_string());
+    let kind = if renamed_path.is_some() {
+        ChangeKind::Renamed
+    } else if added.starts_with('-') && removed.starts_with('-') {
         ChangeKind::Deleted
     } else if added == "0" && removed == "0" {
-        ChangeKind::Other
+        ChangeKind::Added
     } else {
         ChangeKind::Modified
     };
@@ -885,6 +902,67 @@ mod tests {
             "a file diff must report a generation-consistent class, got {}",
             file.class()
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn numstat_parses_real_empty_add_and_brace_compressed_rename() {
+        let dir = TempDir::new().unwrap();
+        init_repo(dir.path());
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/old.rs"), "same content\n").unwrap();
+        Command::new("git")
+            .args(["config", "diff.renames", "true"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["commit", "--quiet", "-m", "init"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+
+        std::fs::write(dir.path().join("brand_new_empty.rs"), "").unwrap();
+        Command::new("git")
+            .args(["mv", "src/old.rs", "src/new.rs"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        Command::new("git")
+            .args(["add", "."])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let output = Command::new("git")
+            .args(["diff", "HEAD", "--numstat"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let numstat = String::from_utf8(output.stdout).unwrap();
+        assert!(numstat.contains("0\t0\tbrand_new_empty.rs"), "{numstat}");
+        assert!(
+            numstat.contains("0\t0\tsrc/{old.rs => new.rs}"),
+            "{numstat}"
+        );
+
+        let summary = diff_summary(dir.path(), None).await.unwrap().into_value();
+        let added = summary
+            .files
+            .iter()
+            .find(|file| file.path == "brand_new_empty.rs")
+            .unwrap();
+        assert_eq!(added.kind, ChangeKind::Added);
+        let renamed = summary
+            .files
+            .iter()
+            .find(|file| file.path == "src/new.rs")
+            .unwrap();
+        assert_eq!(renamed.kind, ChangeKind::Renamed);
     }
 
     #[test]

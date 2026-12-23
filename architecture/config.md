@@ -537,7 +537,11 @@ pub enum AuthConfig {
 
 ### ProviderConnectionsConfig (`schema.rs:591`)
 
-Daemon-owned provider-connection refresh policy. Defaults:
+Daemon-owned provider-connection refresh policy. `background_refresh`,
+`global_refresh_cap`, `refresh_connect_timeout_ms`, `refresh_read_timeout_ms`,
+`refresh_overall_timeout_ms` and `refresh_backoff_base_ms` are read by
+`src/core/eggpool.rs`. `max_concurrent_refreshes` and `health_stale_after_ms`
+are accepted but inert: no production code path reads them. Defaults:
 `background_refresh=false`, `max_concurrent_refreshes=1`,
 `global_refresh_cap=4`, `health_stale_after_ms=300000`.
 
@@ -691,7 +695,9 @@ guidance.
 - `model` / `small_model` / `medium_model` — model selection
   (format: `provider/model`)
 - `provider.<id>` — per-provider config (api_key, base_url, auth, etc.)
-- `disabled_providers` / `enabled_providers` — provider allow/deny list
+- `disabled_providers` / `enabled_providers` — provider deny/allow list.
+  Deny wins when an id is in both; absent `enabled_providers` allows every
+  provider. See [provider.md](provider.md).
 - `server` — HTTP server settings (port, hostname, token, CORS)
 - `agent` — agent definitions (model, prompt, permissions, etc.)
 - `mcp` — MCP server entries
@@ -707,7 +713,17 @@ guidance.
 - `search` — web search/fetch backend config
 - `lsp` / `lsp_semantic_cache` — LSP integration
 - `watcher` — file watching config
-- `plugin` — plugin specifications
+
+Accepted but inert keys are parsed, validated, and preserved for backward
+compatibility, but no production code path reads them:
+
+- `log_level` — tracing uses `-v` flags and `RUST_LOG`.
+- `share` — session sharing is not automated.
+- `formatter` — `src/tool/formatter.rs` has no production caller.
+- `plugin` — install plugins through `/plugin-install` and directory manifests.
+- `enterprise` — no reader outside `crates/codegg-config`.
+- `provider_refresh.max_concurrent_refreshes` and
+  `provider_refresh.health_stale_after_ms` — see `ProviderConnectionsConfig`.
 - `experimental` — experimental feature flags
 - `mode` — named mode configurations
 - `hooks` — event hooks (shell commands)
@@ -848,7 +864,8 @@ the child has no wall-clock timeout.
 Validation produces **warnings**, not errors — the app starts with a
 partially invalid config.
 
-Validated fields:
+Validated fields (validation does not imply the field is read; `log_level` and
+`share` are accepted but inert):
 - `log_level`: `debug|info|warn|error|trace`
 - `share`: `manual|auto|disabled`
 - `model`/`small_model`/`medium_model`: must be `provider/model` format
@@ -1061,3 +1078,5 @@ Checked 2026-12-19 `ReposConfig` in `crates/codegg-config/src/schema.rs`
 and the whole-value `repos` catalog row for the three optional new-session keys.
 
 Checked 2026-12-22 the fresh-profile global fallback against `global_config_path` and `LAYER_CONFIG_FILE_NAMES` in `crates/codegg-config/src/paths.rs`, and the JSONC preference write plus existing-YAML refusal in `crates/codegg-config/src/config_write.rs`.
+
+Checked 2026-12-22 the accepted-but-inert keys and the `enabled_providers` allowlist against `crates/codegg-config/src/schema.rs`, the registration helpers in `crates/codegg-providers/src/provider_core.rs`, and the refresh reads in `src/core/eggpool.rs`.

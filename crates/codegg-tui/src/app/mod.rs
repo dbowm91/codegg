@@ -6915,6 +6915,7 @@ impl App {
                     dashboard.generation = dashboard.generation.wrapping_add(1);
                     dashboard.loading = false;
                     dashboard.request.cancel();
+                    dashboard.expand_request.cancel();
                 }
                 self.dialog_state.workspace_dashboard = None;
                 self.workspace_focus = crate::app::state::WorkspaceFocus::Composer;

@@ -216,7 +216,8 @@ impl HostState {
             let Some(owner) = route.projection.as_ref() else {
                 return Err("no session projection attached for the current route".into());
             };
-            if owner.connection_generation != self.current_generation()
+            if route.session_id.as_deref() != Some(owner.session_id.as_str())
+                || owner.connection_generation != self.current_generation()
                 || owner.route_generation != route.route_generation
             {
                 return Err("session projection is stale; reattach".into());
@@ -241,6 +242,9 @@ impl HostState {
             let Some(owner) = route.projection.as_ref() else {
                 return Err("no session projection attached for the current route".into());
             };
+            if route.session_id.as_deref() != Some(owner.session_id.as_str()) {
+                return Err("session projection is stale; reattach".into());
+            }
             (
                 owner.session_id.clone(),
                 owner.connection_generation,
@@ -312,6 +316,7 @@ impl HostState {
         self.current_generation() == connection_generation
             && route.connection_generation == connection_generation
             && route.route_generation == route_generation
+            && route.session_id.as_deref() == Some(session_id)
             && route.projection.as_ref().is_some_and(|owner| {
                 owner.session_id == session_id
                     && owner.connection_generation == connection_generation
@@ -1005,6 +1010,78 @@ mod tests {
         state.stop_projection_owner().await;
         assert!(state.test_projection_owner_session().await.is_none());
         assert_eq!(state.test_retained_cursor_seq().await, Some(0));
+        server.await.expect("server");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn opening_another_session_fences_the_previous_projection_owner() {
+        let (endpoint, listener) = short_endpoint();
+        let server = tokio::spawn(async move {
+            let mut daemon = FakeDaemon::accept(&listener).await;
+            let (id, _) = daemon.next_request().await;
+            daemon
+                .respond(id, detail_response("proj-a", "ws-1", None))
+                .await;
+            let (id, payload) = daemon.next_request().await;
+            assert!(matches!(payload, CoreRequest::SessionAttach { .. }));
+            daemon
+                .respond(
+                    id,
+                    CoreResponse::Session {
+                        session: session_dto("session-1", "proj-a", "ws-1"),
+                    },
+                )
+                .await;
+            let (id, payload) = daemon.next_request().await;
+            assert!(matches!(payload, CoreRequest::ProjectionCapabilities));
+            daemon.respond(id, caps_response()).await;
+            let (id, payload) = daemon.next_request().await;
+            assert!(matches!(payload, CoreRequest::ProjectionSubscribe { .. }));
+            daemon
+                .respond(id, subscribed_response("sub-switch", "session-1"))
+                .await;
+            let (id, payload) = daemon.next_request().await;
+            assert!(matches!(payload, CoreRequest::SessionAttach { .. }));
+            daemon
+                .respond(
+                    id,
+                    CoreResponse::Session {
+                        session: session_dto("session-2", "proj-a", "ws-1"),
+                    },
+                )
+                .await;
+            let released = daemon.expect_unsubscribe().await;
+            assert_eq!(released, "sub-switch");
+        });
+
+        let state = connected_host(&endpoint).await;
+        let token = open_session_one(&state).await;
+        state
+            .projection_start("session-1".into(), token.route_generation)
+            .await
+            .expect("attach session one");
+        let switched = state
+            .route_session_open("session-2".into(), token.route_generation)
+            .await
+            .expect("open session two");
+        assert_eq!(switched.session.session_id, "session-2");
+        assert_eq!(
+            switched.route_token.route_generation,
+            token.route_generation
+        );
+        assert!(state.projection_current().await.is_err());
+        assert!(
+            !state
+                .projection_watcher_current(
+                    "session-1",
+                    token.connection_generation,
+                    token.route_generation,
+                )
+                .await
+        );
+
+        state.stop_projection_owner().await;
         server.await.expect("server");
     }
 

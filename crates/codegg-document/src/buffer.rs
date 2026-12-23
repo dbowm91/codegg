@@ -37,7 +37,11 @@ impl DocumentSnapshot {
         self.text.byte_len()
     }
     pub fn len_lines(&self) -> usize {
-        self.text.line_len().saturating_add(1)
+        let ends_with_newline =
+            self.len_bytes() == 0 || self.byte_at(self.len_bytes() - 1) == Some(b'\n');
+        self.text
+            .line_len()
+            .saturating_add(usize::from(ends_with_newline))
     }
     pub fn is_empty(&self) -> bool {
         self.len_bytes() == 0
@@ -277,5 +281,62 @@ impl DocumentBuffer {
             snapshot,
             inverse: TextTransaction { edits: inverse },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_count_ranges_and_positions_match_newline_edges() {
+        let cases = [
+            ("", vec![0..0]),
+            ("abc", vec![0..3]),
+            ("abc\n", vec![0..4, 4..4]),
+            ("a\nbc", vec![0..2, 2..4]),
+            ("a\nbc\n", vec![0..2, 2..5, 5..5]),
+        ];
+
+        for (text, expected_ranges) in cases {
+            let snapshot = DocumentBuffer::new(text).snapshot();
+            assert_eq!(snapshot.len_lines(), expected_ranges.len(), "{text:?}");
+            for (line, expected_range) in expected_ranges.iter().enumerate() {
+                let range = snapshot.line_range(line).unwrap();
+                assert_eq!(&range, expected_range, "{text:?} line {line}");
+                assert_eq!(
+                    snapshot
+                        .position_to_byte(crate::BytePosition {
+                            line,
+                            byte_column: 0,
+                        })
+                        .unwrap(),
+                    range.start,
+                    "{text:?} line {line} start"
+                );
+                let line_text = snapshot.read_bytes(range.start, range.end).unwrap();
+                let content_end = line_text
+                    .trim_end_matches('\n')
+                    .trim_end_matches('\r')
+                    .len();
+                assert_eq!(
+                    snapshot
+                        .position_to_byte(crate::BytePosition {
+                            line,
+                            byte_column: content_end,
+                        })
+                        .unwrap(),
+                    range.start + content_end,
+                    "{text:?} line {line} end"
+                );
+            }
+            assert!(snapshot.line_range(expected_ranges.len()).is_err());
+            assert!(snapshot
+                .position_to_byte(crate::BytePosition {
+                    line: expected_ranges.len(),
+                    byte_column: 0,
+                })
+                .is_err());
+        }
     }
 }

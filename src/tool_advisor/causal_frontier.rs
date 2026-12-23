@@ -5402,6 +5402,10 @@ mod tests {
         task_properties.remove("scratch_alias");
         task_properties.remove("scratch_id");
         task_properties.remove("shared_scratch");
+        assert!(
+            task_properties.remove("wall_clock_timeout_secs").is_some(),
+            "expected post-M003 task input field wall_clock_timeout_secs"
+        );
         // Strip shared-checkout fields absent from the frozen schema.
         assert!(
             task_properties.remove("placement").is_some(),
@@ -5723,7 +5727,7 @@ mod tests {
                     serde_json::json!("Unified diff patch content"),
                 ),
             Some(serde_json::json!(
-                "File contents for mode=create or mode=overwrite; unified diff with @@ -<start>[,<count>] +<start>[,<count>] @@ hunk headers for mode=update (e.g. \"@@ -1,3 +1,3 @@\"); bare hunks only, no \"*** Begin Patch ***\" wrapper; empty string for mode=delete; \"rename from <old>\" plus \"rename to <new>\" (or \"--- a/<old>\" plus \"+++ b/<new>\") for mode=move"
+                "File contents for mode=create or mode=overwrite; unified diff with line-numbered @@ -<start>[,<count>] +<start>[,<count>] @@ hunk headers for mode=update (e.g. \"@@ -1,3 +1,3 @@\"); no \"*** Begin Patch ***\" wrapper; empty string for mode=delete; \"rename from <old>\" plus \"rename to <new>\" (or \"--- a/<old>\" plus \"+++ b/<new>\") for mode=move"
             )),
             "unexpected post-M003 apply_patch.content description"
         );

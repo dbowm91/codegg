@@ -288,26 +288,13 @@ impl ProviderCapabilities {
 
 /// The explicit reasoning control a provider request carries.
 ///
-/// A request distinguishes three states, and the wire treats them
-/// differently. Collapsing "no preference" and "explicitly off" into one
-/// shape is what made the previous bridge lossy: both produced the same
-/// canonical intent, so a user who turned reasoning off and a user who never
-/// asked were indistinguishable to every provider surface.
-///
-/// - `Unspecified` — no explicit instruction. The request's own selection
-///   (`ChatRequest::reasoning_effort` / `ChatRequest::thinking_budget`)
-///   applies; with no selection either, the provider's own default applies
-///   and the encoded body carries no reasoning field at all.
-/// - `Disabled` — reasoning was explicitly turned off for this request. This
-///   is a wire-visible instruction, not the absence of one.
-/// - `Enabled` — reasoning is on with no depth label: the binary
-///   thinking-on dimension a provider exposes instead of an effort ladder.
-///
-/// The concrete selection is deliberately *not* modelled here. The effort
-/// label stays a `String` in `ChatRequest::reasoning_effort` and the token
-/// budget stays a `usize` in `ChatRequest::thinking_budget`, so a
-/// provider-scoped label such as `xhigh` reaches the wire verbatim instead
-/// of being validated against a closed CodeGG enum.
+/// The wire distinguishes three states: `Unspecified` applies the request's
+/// own selection (`ChatRequest::reasoning_effort` /
+/// `ChatRequest::thinking_budget`) or the provider default, `Disabled` is a
+/// wire-visible off instruction, and `Enabled` is thinking on with no depth
+/// label. The concrete selection is not modelled here: effort stays a
+/// `String` and budget a `usize` so provider-scoped labels such as `xhigh`
+/// reach the wire verbatim.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReasoningControl {
     /// No explicit instruction: the request's own selection, or the
@@ -1474,6 +1461,38 @@ fn register_builtin_with_config_failures(
     register_builtins_with_store(registry, config, store, &[])
 }
 
+/// Providers excluded by `disabled_providers` or by an `enabled_providers`
+/// allowlist. Deny wins when an id appears in both lists. An absent
+/// allowlist leaves only the explicit deny list.
+fn effective_disabled_providers(
+    config: &codegg_config::schema::Config,
+    pins: &[TurnCredentialPin],
+) -> Option<Vec<String>> {
+    let Some(enabled) = config.enabled_providers.as_ref() else {
+        return config.disabled_providers.clone();
+    };
+    let mut disabled = config.disabled_providers.clone().unwrap_or_default();
+    let mut exclude = |id: &str| {
+        if !enabled.iter().any(|entry| entry == id) && !disabled.iter().any(|entry| entry == id) {
+            disabled.push(id.to_string());
+        }
+    };
+    for definition in crate::setup_catalog::provider_setup_catalog() {
+        exclude(definition.id);
+    }
+    for id in builtin_registration_order() {
+        exclude(id);
+    }
+    for pin in pins {
+        exclude(&pin.provider_id);
+        if let Some(route) = pin.connection.as_ref() {
+            exclude(&route.provider_id);
+        }
+    }
+    drop(exclude);
+    Some(disabled)
+}
+
 /// One registration pass, returning every `(provider, error)` it hit so a
 /// caller that owns user-facing error reporting can decide what to say.
 ///
@@ -1487,7 +1506,8 @@ pub(crate) fn register_builtins_with_store(
     pins: &[TurnCredentialPin],
 ) -> Vec<(String, crate::auth_types::AuthError)> {
     let providers = config.provider.as_ref();
-    let disabled = config.disabled_providers.as_ref();
+    let disabled = effective_disabled_providers(config, pins);
+    let disabled = disabled.as_ref();
 
     // Build a single, shared credential store. A failure to construct the
     // store does not abort registration: env-var and inline API-key paths
@@ -1707,7 +1727,7 @@ pub(crate) fn register_builtins_with_store(
 
     register_durable_connection_pins(registry, disabled, &scope);
 
-    if registry.list().is_empty() {
+    if registry.list().is_empty() && config.enabled_providers.is_none() {
         register_builtin(registry);
     }
     scope.failures.into_inner()
@@ -1993,7 +2013,11 @@ pub fn register_builtin_with_config_for_turn(
     let explicitly_disabled = config
         .disabled_providers
         .as_ref()
-        .is_some_and(|disabled| disabled.iter().any(|entry| entry == provider_id));
+        .is_some_and(|disabled| disabled.iter().any(|entry| entry == provider_id))
+        || config
+            .enabled_providers
+            .as_ref()
+            .is_some_and(|enabled| !enabled.iter().any(|entry| entry == provider_id));
     if pin.is_some() && !explicitly_disabled && registry.get(registration_key).is_none() {
         // A bound credential that cannot build a provider (wrong credential
         // kind for this transport, empty secret) must not degrade into "no
@@ -2998,6 +3022,75 @@ mod tests {
         } else {
             std::env::remove_var("XAI_API_KEY");
         }
+    }
+
+    #[test]
+    fn enabled_providers_allowlist_registers_only_listed_ids() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let mut providers = HashMap::new();
+        for id in ["xai", "anthropic"] {
+            providers.insert(
+                id.to_string(),
+                ProviderConfig {
+                    auth: Some(AuthConfig::ApiKey {
+                        env: None,
+                        value: Some(format!("{id}-key")),
+                        encrypted_value: None,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        let config = Config {
+            provider: Some(providers),
+            enabled_providers: Some(vec!["xai".to_string()]),
+            ..Default::default()
+        };
+        let mut registry = ProviderRegistry::new();
+        register_builtin_with_config(&mut registry, &config);
+        assert!(
+            registry.get("xai").is_some(),
+            "a listed provider must register"
+        );
+        assert!(
+            registry.get("anthropic").is_none(),
+            "an unlisted provider must stay out"
+        );
+    }
+
+    #[test]
+    fn denied_provider_stays_disabled_inside_an_allowlist() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let mut providers = HashMap::new();
+        for id in ["xai", "anthropic"] {
+            providers.insert(
+                id.to_string(),
+                ProviderConfig {
+                    auth: Some(AuthConfig::ApiKey {
+                        env: None,
+                        value: Some(format!("{id}-key")),
+                        encrypted_value: None,
+                    }),
+                    ..Default::default()
+                },
+            );
+        }
+        let config = Config {
+            provider: Some(providers),
+            enabled_providers: Some(vec!["xai".to_string(), "anthropic".to_string()]),
+            disabled_providers: Some(vec!["xai".to_string()]),
+            ..Default::default()
+        };
+        let mut registry = ProviderRegistry::new();
+        register_builtin_with_config(&mut registry, &config);
+        assert!(
+            registry.get("anthropic").is_some(),
+            "the other listed provider must register"
+        );
+        assert!(
+            registry.get("xai").is_none(),
+            "deny must win over the allowlist"
+        );
     }
 
     #[test]
@@ -4113,6 +4206,93 @@ mod tests {
             registry.get("openscale").is_none(),
             "a disabled provider must not be registered from a durable connection"
         );
+    }
+
+    #[test]
+    fn register_connections_skips_durable_route_outside_enabled_allowlist() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var("CODEGG_MASTER_KEY", "durable-allowlist-master");
+        let saved = m010_clear_env(&["OPENSCALE_API_KEY"]);
+        let (_dir, store) = turn_store(&[("openscale", TURN_BOUND_ACCOUNT, "live-openscale-key")]);
+        let config = codegg_config::schema::Config {
+            enabled_providers: Some(vec!["anthropic".to_string()]),
+            ..Default::default()
+        };
+        let locators = [(
+            "openscale".to_string(),
+            TurnCredentialLocator {
+                provider_ref: "openscale".to_string(),
+                account_ref: TURN_BOUND_ACCOUNT.to_string(),
+                connection: Some(TurnConnectionRoute {
+                    provider_id: "openscale".to_string(),
+                    display_name: "openscale-live".to_string(),
+                    base_url: Some("https://api.openscale.so/v1".to_string()),
+                }),
+            },
+        )];
+        let mut registry = ProviderRegistry::new();
+        let failures = register_builtin_with_config_connections(
+            &mut registry,
+            &config,
+            &locators,
+            Some(Arc::clone(&store)),
+        );
+        m010_restore_env(saved);
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        assert!(failures.is_empty(), "registration errors: {failures:?}");
+        assert!(
+            registry.get("openscale").is_none(),
+            "a durable connection outside the allowlist must not register"
+        );
+    }
+
+    #[test]
+    fn turn_treats_allowlist_exclusion_as_disabled() {
+        let _guard = crate::auth_types::test_support::lock_env();
+        let prev_master = std::env::var("CODEGG_MASTER_KEY").ok();
+        std::env::set_var("CODEGG_MASTER_KEY", "turn-allowlist-master");
+        let saved = m010_clear_env(&["OPENSCALE_API_KEY"]);
+        let (_dir, store) = turn_store(&[("openscale", TURN_BOUND_ACCOUNT, "live-openscale-key")]);
+        let config = codegg_config::schema::Config {
+            enabled_providers: Some(vec!["anthropic".to_string()]),
+            ..Default::default()
+        };
+        let locator = TurnCredentialLocator {
+            provider_ref: "openscale".to_string(),
+            account_ref: TURN_BOUND_ACCOUNT.to_string(),
+            connection: Some(TurnConnectionRoute {
+                provider_id: "openscale".to_string(),
+                display_name: "openscale-live".to_string(),
+                base_url: Some("https://api.openscale.so/v1".to_string()),
+            }),
+        };
+        let mut registry = ProviderRegistry::new();
+        let outcome = register_builtin_with_config_for_turn(
+            &mut registry,
+            &config,
+            "openscale",
+            "openscale",
+            Some(&locator),
+            Some(&store),
+        );
+        m010_restore_env(saved);
+        if let Some(value) = prev_master {
+            std::env::set_var("CODEGG_MASTER_KEY", value);
+        } else {
+            std::env::remove_var("CODEGG_MASTER_KEY");
+        }
+
+        assert!(
+            outcome.is_ok(),
+            "allowlist exclusion must not look like a build failure: {outcome:?}"
+        );
+        assert!(registry.get("openscale").is_none());
     }
 
     #[test]

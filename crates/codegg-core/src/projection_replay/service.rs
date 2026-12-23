@@ -19,7 +19,9 @@ use crate::projection_replay::retention::RetentionPolicy;
 use crate::projection_replay::safe_publication::{self, SafePublicationClass};
 use crate::projection_replay::seam::ProjectionDisclosureContext;
 use crate::projection_replay::store::ProjectionReplayStore;
-use crate::projection_replay::subscription::{SubscriptionConfig, SubscriptionRegistry};
+use crate::projection_replay::subscription::{
+    SubscriptionConfig, SubscriptionError, SubscriptionRegistry,
+};
 
 pub const MAX_REPLAY_EVENTS: usize = 512;
 pub const MAX_REPLAY_BYTES: u64 = 1024 * 1024;
@@ -352,7 +354,8 @@ impl ProjectionReplayService {
             .await
             .map_err(|e| StorageError::Database(e.to_string()))?;
 
-        // Live delivery uses the ACTUAL persisted stream IDs, not synthetic ones
+        // Live delivery uses the ACTUAL persisted stream IDs, not synthetic ones.
+        let mut delivery_failure = None;
         for (stream_kind, sid, envelope) in &persisted {
             let stream_id_str = match stream_kind {
                 ProjectionStreamKind::Session => session_stream_id.as_deref(),
@@ -360,8 +363,15 @@ impl ProjectionReplayService {
             };
             if let Some(persisted_sid) = stream_id_str {
                 debug_assert_eq!(persisted_sid, sid.as_str());
-                let _ = self.subscriptions.deliver_to_stream(sid, envelope.clone());
+                if let Err(error) = self.subscriptions.deliver_to_stream(sid, envelope.clone()) {
+                    if delivery_failure.is_none() {
+                        delivery_failure = Some(delivery_failure_outcome(error));
+                    }
+                }
             }
+        }
+        if let Some(failure) = delivery_failure {
+            return Ok(failure);
         }
 
         Ok(PublishOutcome::Published {
@@ -806,5 +816,29 @@ impl ProjectionReplayService {
             }
             _ => {}
         }
+    }
+}
+
+fn delivery_failure_outcome(error: SubscriptionError) -> PublishOutcome {
+    PublishOutcome::Failed {
+        error: format!("live projection delivery failed after durable commit: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{delivery_failure_outcome, PublishOutcome};
+    use crate::projection_replay::subscription::SubscriptionError;
+
+    #[test]
+    fn live_delivery_failure_is_observable_in_publish_outcome() {
+        let outcome = delivery_failure_outcome(SubscriptionError::NotFound);
+        let PublishOutcome::Failed { error } = outcome else {
+            panic!("delivery errors must produce a failed publish outcome");
+        };
+        assert_eq!(
+            error,
+            "live projection delivery failed after durable commit: subscription not found"
+        );
     }
 }

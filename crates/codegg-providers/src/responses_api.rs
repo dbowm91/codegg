@@ -1201,6 +1201,23 @@ impl Default for ResponsesTransportConfig {
     }
 }
 
+fn take_sse_event(buffer: &mut Vec<u8>) -> Option<String> {
+    let idx = buffer.windows(2).position(|window| window == b"\n\n")?;
+    let event_block = String::from_utf8_lossy(&buffer[..idx]).into_owned();
+    drop(buffer.drain(..idx + 2));
+    Some(event_block)
+}
+
+fn parse_sse_data(event_block: &str) -> Option<String> {
+    let mut data = None;
+    for line in event_block.lines() {
+        if let Some(value) = line.strip_prefix("data:") {
+            data = Some(value.strip_prefix(' ').unwrap_or(value).to_string());
+        }
+    }
+    data
+}
+
 /// HTTP transport for the Responses API.
 ///
 /// Handles request serialization, SSE streaming, and response parsing
@@ -1384,7 +1401,7 @@ impl ResponsesTransport {
             .bytes_stream()
             .map_err(crate::error::ProviderError::from)?;
         let stream = futures_util::stream::unfold(
-            (byte_stream, String::new()),
+            (byte_stream, Vec::<u8>::new()),
             move |(mut byte_stream, mut buffer)| {
                 let cancelled = cancelled.clone();
                 async move {
@@ -1402,17 +1419,8 @@ impl ResponsesTransport {
                         }
 
                         // Try to parse an event from the buffer
-                        if let Some(idx) = buffer.find("\n\n") {
-                            let event_block = buffer[..idx].to_string();
-                            buffer = buffer[idx + 2..].to_string();
-
-                            // Parse SSE data
-                            let mut data = String::new();
-                            for line in event_block.lines() {
-                                if let Some(d) = line.strip_prefix("data: ") {
-                                    data = d.to_string();
-                                }
-                            }
+                        if let Some(event_block) = take_sse_event(&mut buffer) {
+                            let data = parse_sse_data(&event_block).unwrap_or_default();
 
                             if data == "[DONE]" {
                                 return None;
@@ -1492,10 +1500,7 @@ impl ResponsesTransport {
 
                         // Read more bytes with idle timeout
                         match tokio::time::timeout(idle_timeout, byte_stream.next()).await {
-                            Ok(Some(Ok(chunk))) => {
-                                let chunk_str = String::from_utf8_lossy(&chunk).to_string();
-                                buffer.push_str(&chunk_str);
-                            }
+                            Ok(Some(Ok(chunk))) => buffer.extend_from_slice(&chunk),
                             Ok(Some(Err(_))) => return None,
                             Ok(None) => return None,
                             Err(_) => {
@@ -1562,6 +1567,38 @@ pub fn fixture_response_completed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responses_sse_buffer_preserves_utf8_across_chunks() {
+        let mut buffer = Vec::new();
+        buffer.extend_from_slice(
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"caf\xc3",
+        );
+        assert!(take_sse_event(&mut buffer).is_none());
+
+        buffer.extend_from_slice(b"\xa9\"}\n\n");
+        let event_block = take_sse_event(&mut buffer).expect("complete event");
+        let data = parse_sse_data(&event_block).expect("data field");
+        let value: serde_json::Value = serde_json::from_str(&data).expect("valid event JSON");
+        assert_eq!(value["delta"], "café");
+    }
+
+    #[test]
+    fn responses_sse_data_accepts_optional_single_space() {
+        let json = "{\"type\":\"response.completed\"}";
+        assert_eq!(
+            parse_sse_data(&format!("data:{json}")),
+            Some(json.to_string())
+        );
+        assert_eq!(
+            parse_sse_data(&format!("data: {json}")),
+            Some(json.to_string())
+        );
+        assert_eq!(
+            parse_sse_data(&format!("data:  {json}")),
+            Some(format!(" {json}"))
+        );
+    }
 
     #[test]
     fn provider_capabilities_hosted_support() {

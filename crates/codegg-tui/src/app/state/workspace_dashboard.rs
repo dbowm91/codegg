@@ -111,8 +111,9 @@ pub struct WorkspaceDashboardState {
     pub expanded_tasks: Vec<WorkOrderDto>,
     pub expanded_loading: bool,
     pub expanded_error: Option<String>,
-    /// Async request state for dashboard load/expand operations.
+    /// Async request state for the dashboard page refresh.
     pub request: AsyncUiRequestState,
+    pub expand_request: AsyncUiRequestState,
     /// The whole view's own mode, filter, tree caches, inline
     /// detail and launch sheet. A projection of daemon answers only.
     pub view: crate::app::state::workspace_view::WorkspaceViewState,
@@ -140,6 +141,7 @@ impl WorkspaceDashboardState {
             expanded_loading: false,
             expanded_error: None,
             request: AsyncUiRequestState::new(),
+            expand_request: AsyncUiRequestState::new(),
             view: crate::app::state::workspace_view::WorkspaceViewState::default(),
         }
     }
@@ -254,7 +256,16 @@ impl WorkspaceDashboardState {
         self.generation = self.generation.wrapping_add(1);
         self.loading = true;
         self.error = None;
+        self.expand_request.cancel();
+        self.clear_expansion();
         self.generation
+    }
+
+    fn clear_expansion(&mut self) {
+        self.expanded_project_id = None;
+        self.expanded_tasks.clear();
+        self.expanded_loading = false;
+        self.expanded_error = None;
     }
 
     /// Apply one bounded dashboard page. Returns `false` (dropped) when
@@ -288,10 +299,8 @@ impl WorkspaceDashboardState {
         }
         // Expansion references a prior generation: drop it rather than
         // show tasks for a possibly revoked project.
-        self.expanded_project_id = None;
-        self.expanded_tasks.clear();
-        self.expanded_loading = false;
-        self.expanded_error = None;
+        self.expand_request.cancel();
+        self.clear_expansion();
         true
     }
 
@@ -330,10 +339,8 @@ impl WorkspaceDashboardState {
             self.view.detail_error = None;
         }
         if self.expanded_project_id.as_deref() == Some(project_id) {
-            self.expanded_project_id = None;
-            self.expanded_tasks.clear();
-            self.expanded_loading = false;
-            self.expanded_error = None;
+            self.expand_request.cancel();
+            self.clear_expansion();
         }
         let count = self.filtered_indices().len();
         if self.selected_row >= count {

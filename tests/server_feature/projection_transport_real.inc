@@ -3618,6 +3618,27 @@ async fn real_tui_foreign_projection_operations_fail_closed_impl() {
     }
 
     send_json(
+        &mut client_a,
+        &TuiMessage::ProjectionArtifactListRequest {
+            request_id: "owned-tui-list".to_string(),
+            project_id: "project-tui-foreign".to_string(),
+        },
+    )
+    .await;
+    loop {
+        if let TuiMessage::ProjectionArtifactListResult {
+            request_id, error, ..
+        } = recv_json(&mut client_a)
+            .await
+            .expect("owned artifact list result")
+        {
+            assert_eq!(request_id, "owned-tui-list");
+            assert!(error.is_none(), "owned artifact list denied: {error:?}");
+            break;
+        }
+    }
+
+    send_json(
         &mut client_b,
         &TuiMessage::ProjectionArtifactListRequest {
             request_id: "foreign-tui-list".to_string(),

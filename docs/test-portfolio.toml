@@ -12,10 +12,10 @@
 # a passing run.
 
 schema_version = 1
-ceiling = 20264
-banked_on = "2026-12-22"
-banked_at = "f0e063c8ac782d8a1c29889cabb64f5942651f51"
-reason = "Workorder 9 Goal 2 R001-R007 corrective regression tests"
+ceiling = 20291
+banked_on = "2026-12-23"
+banked_at = "fef668d4411cdc2327d54d0ebde38404d755e1a6"
+reason = "Workorder 9 Goal 4: regression tests for 27 corrected bugs across H001-H005 and the TUI workspace dashboard refresh race"
 
 # The measurement itself is not recorded here: it lives in
 # architecture/overview.md (the Test functions row) and is reproduced by

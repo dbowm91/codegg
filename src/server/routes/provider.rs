@@ -31,7 +31,7 @@ pub async fn list_providers(
 ) -> Result<Json<ProviderListResponse>, AxumAppError> {
     authz::require_local_owner(&state.pool, &principal, "provider_list").await?;
     let mut registry = ProviderRegistry::new();
-    crate::provider::register_builtin(&mut registry);
+    crate::provider::register_builtin_with_config(&mut registry, &state.config);
 
     let providers = registry
         .list()

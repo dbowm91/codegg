@@ -1093,9 +1093,20 @@ impl JobScheduler {
             unavailable_reason: capture_reason,
             materialization: None,
         };
-        self.store
+        if let Err(error) = self
+            .store
             .set_attempt_source_subject_started(&attempt.attempt_id, &start_provenance)
-            .await?;
+            .await
+        {
+            return Err(self
+                .interrupt_failed_admission(
+                    &job.job_id,
+                    &attempt.attempt_id,
+                    "persist source subject",
+                    error,
+                )
+                .await);
+        }
         ctx.source_subject_started = Some(start_provenance.clone());
 
         let execution_timeout = job
@@ -1103,12 +1114,32 @@ impl JobScheduler {
             .map(|deadline| (deadline - Utc::now()).to_std().unwrap_or(Duration::ZERO))
             .or(job.timeout);
 
-        self.store
+        if let Err(error) = self
+            .store
             .set_attempt_executor(&attempt.attempt_id, exec.kind().as_str())
-            .await?;
+            .await
+        {
+            return Err(self
+                .interrupt_failed_admission(
+                    &job.job_id,
+                    &attempt.attempt_id,
+                    "persist executor identity",
+                    error,
+                )
+                .await);
+        }
 
         // Persist the Running attempt and register it before exposing the executor.
-        self.store.mark_attempt_running(&attempt.attempt_id).await?;
+        if let Err(error) = self.store.mark_attempt_running(&attempt.attempt_id).await {
+            return Err(self
+                .interrupt_failed_admission(
+                    &job.job_id,
+                    &attempt.attempt_id,
+                    "mark attempt running",
+                    error,
+                )
+                .await);
+        }
 
         // Register before spawn to close the admitted-before-spawn cancellation window.
         let cancel_token = cancellation;
@@ -1129,10 +1160,21 @@ impl JobScheduler {
         // before the running-map insertion. Re-read durable state now that
         // request_cancel can see the running attempt, and propagate any
         // already-recorded request before the executor task is spawned.
-        if let Some(current) = self.store.get_job(&job.job_id).await? {
-            if current.cancel_requested_at.is_some() {
-                cancel_token.cancel();
+        let current = match self.store.get_job(&job.job_id).await {
+            Ok(current) => current,
+            Err(error) => {
+                return Err(self
+                    .interrupt_failed_admission(
+                        &job.job_id,
+                        &attempt.attempt_id,
+                        "re-read cancellation state",
+                        error,
+                    )
+                    .await);
             }
+        };
+        if current.is_some_and(|current| current.cancel_requested_at.is_some()) {
+            cancel_token.cancel();
         }
         // Update per-workspace running counter.
         {
@@ -1148,9 +1190,7 @@ impl JobScheduler {
         })
         .await;
 
-        // The coarse, scheduler-owned status the group projection
-        // publishes. Emitted after admission — the point at which the
-        // job holds its permit and is about to execute.
+        // Coarse running status, emitted after admission when the job holds its permit.
         self.emit_event(SchedulerEvent::JobStatus {
             job_id: job.job_id.to_string(),
             attempt_id: attempt.attempt_id.clone(),
@@ -1372,11 +1412,8 @@ impl JobScheduler {
                                     .await;
                             }
                         }
-                        // The coarse group-visible status. It
-                        // carries only the job identity, the typed kind
-                        // and the phase — never the command line, the
-                        // environment, the logs, the cache contents or
-                        // an artifact path.
+                        // Group-visible status: job identity, kind and phase only —
+                        // never the command line, environment, logs, cache or artifact paths.
                         crate::bus::global::GlobalEventBus::publish(
                             crate::bus::events::AppEvent::JobStatusObserved {
                                 session_id: terminal_job.session_id.clone().unwrap_or_default(),
@@ -1713,6 +1750,37 @@ impl JobScheduler {
             .collect();
         for cancellation in cancellations {
             cancellation.cancel();
+        }
+    }
+
+    /// Return a durable attempt to a terminal state when setup fails after
+    /// `begin_attempt` but before the executor task owns it. The caller still
+    /// receives the triggering store error; cleanup failures are surfaced too.
+    async fn interrupt_failed_admission(
+        &self,
+        job_id: &JobId,
+        attempt_id: &AttemptId,
+        stage: &str,
+        cause: JobStoreError,
+    ) -> JobSchedulerError {
+        // The cancellation re-read is the only failure point after registration,
+        // and counters are not incremented until after it succeeds.
+        self.running.lock().await.remove(attempt_id);
+        let completion = AttemptCompletion {
+            attempt_id: attempt_id.clone(),
+            state: AttemptState::Interrupted,
+            error: Some(JobErrorRecord {
+                class: FailureClass::Unknown,
+                message: format!("scheduler admission failed while trying to {stage}"),
+                transient: true,
+            }),
+            run_id: None,
+        };
+        match self.store.finish_attempt(completion).await {
+            Ok(_) => JobSchedulerError::Store(cause),
+            Err(cleanup_error) => JobSchedulerError::Internal(format!(
+                "scheduler admission failed while trying to {stage} for job {job_id}: {cause}; cleanup of attempt {attempt_id} also failed: {cleanup_error}"
+            )),
         }
     }
 
@@ -2102,6 +2170,331 @@ fn _silence_executor_metrics() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum AdmissionFailurePoint {
+        SourceSubject,
+        Executor,
+        MarkRunning,
+        CancellationReread,
+    }
+
+    struct FailingAdmissionStore {
+        inner: codegg_core::jobs::InMemoryJobStore,
+        failure: AdmissionFailurePoint,
+        fail_once: std::sync::atomic::AtomicBool,
+        get_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FailingAdmissionStore {
+        fn new(failure: AdmissionFailurePoint) -> Self {
+            Self {
+                inner: codegg_core::jobs::InMemoryJobStore::new(),
+                failure,
+                fail_once: std::sync::atomic::AtomicBool::new(true),
+                get_calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn injected_error() -> JobStoreError {
+            JobStoreError::Conflict("injected scheduler store failure".into())
+        }
+
+        fn should_fail(&self, point: AdmissionFailurePoint) -> bool {
+            self.failure == point
+                && self
+                    .fail_once
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl codegg_core::jobs::JobStore for FailingAdmissionStore {
+        async fn create_job(
+            &self,
+            spec: codegg_core::jobs::NewJob,
+        ) -> Result<JobRecord, JobStoreError> {
+            self.inner.create_job(spec).await
+        }
+
+        async fn get_job(&self, id: &JobId) -> Result<Option<JobRecord>, JobStoreError> {
+            let call = self
+                .get_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.failure == AdmissionFailurePoint::CancellationReread
+                && call == 1
+                && self.should_fail(AdmissionFailurePoint::CancellationReread)
+            {
+                return Err(Self::injected_error());
+            }
+            self.inner.get_job(id).await
+        }
+
+        async fn list_jobs(
+            &self,
+            query: codegg_core::jobs::JobStoreQuery,
+        ) -> Result<Vec<codegg_core::jobs::JobSummary>, JobStoreError> {
+            self.inner.list_jobs(query).await
+        }
+
+        async fn list_attempts(
+            &self,
+            job_id: &JobId,
+        ) -> Result<Vec<codegg_core::jobs::JobAttempt>, JobStoreError> {
+            self.inner.list_attempts(job_id).await
+        }
+
+        async fn enqueue(&self, id: &JobId) -> Result<JobRecord, JobStoreError> {
+            self.inner.enqueue(id).await
+        }
+
+        async fn begin_attempt(
+            &self,
+            id: &JobId,
+            generation: &codegg_core::jobs::DaemonGeneration,
+        ) -> Result<codegg_core::jobs::JobAttempt, JobStoreError> {
+            self.inner.begin_attempt(id, generation).await
+        }
+
+        async fn mark_attempt_running(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+        ) -> Result<(), JobStoreError> {
+            if self.should_fail(AdmissionFailurePoint::MarkRunning) {
+                return Err(Self::injected_error());
+            }
+            self.inner.mark_attempt_running(attempt_id).await
+        }
+
+        async fn set_attempt_source_subject_started(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+            provenance: &codegg_core::jobs::ExecutionSubjectProvenance,
+        ) -> Result<(), JobStoreError> {
+            if self.should_fail(AdmissionFailurePoint::SourceSubject) {
+                return Err(Self::injected_error());
+            }
+            self.inner
+                .set_attempt_source_subject_started(attempt_id, provenance)
+                .await
+        }
+
+        async fn set_attempt_executor(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+            executor: &str,
+        ) -> Result<(), JobStoreError> {
+            if self.should_fail(AdmissionFailurePoint::Executor) {
+                return Err(Self::injected_error());
+            }
+            self.inner.set_attempt_executor(attempt_id, executor).await
+        }
+
+        async fn record_heartbeat(
+            &self,
+            attempt_id: &codegg_core::jobs::AttemptId,
+            at: chrono::DateTime<chrono::Utc>,
+        ) -> Result<(), JobStoreError> {
+            self.inner.record_heartbeat(attempt_id, at).await
+        }
+
+        async fn finish_attempt(
+            &self,
+            completion: codegg_core::jobs::AttemptCompletion,
+        ) -> Result<JobRecord, JobStoreError> {
+            self.inner.finish_attempt(completion).await
+        }
+
+        async fn request_cancel(
+            &self,
+            id: &JobId,
+            reason: codegg_core::jobs::CancelReason,
+        ) -> Result<codegg_core::jobs::CancelResult, JobStoreError> {
+            self.inner.request_cancel(id, reason).await
+        }
+
+        async fn retry_job(
+            &self,
+            id: &JobId,
+            generation: &codegg_core::jobs::DaemonGeneration,
+            prior_attempt_id: &codegg_core::jobs::AttemptId,
+        ) -> Result<codegg_core::jobs::JobAttempt, JobStoreError> {
+            self.inner.retry_job(id, generation, prior_attempt_id).await
+        }
+
+        async fn block_job(&self, id: &JobId) -> Result<JobRecord, JobStoreError> {
+            self.inner.block_job(id).await
+        }
+
+        async fn recover_generation(
+            &self,
+            stale: &codegg_core::jobs::DaemonGeneration,
+            policy: &codegg_core::jobs::RecoveryPolicy,
+        ) -> Result<codegg_core::jobs::RecoveryReport, JobStoreError> {
+            self.inner.recover_generation(stale, policy).await
+        }
+    }
+
+    struct AdmissionTestExecutor {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::scheduler::executor::JobExecutor for AdmissionTestExecutor {
+        fn kind(&self) -> crate::scheduler::executor::ExecutorKind {
+            crate::scheduler::executor::ExecutorKind::ManagedArgv
+        }
+
+        fn supports(&self, kind: codegg_core::jobs::JobKind) -> bool {
+            kind == codegg_core::jobs::JobKind::Shell
+        }
+
+        async fn execute(
+            &self,
+            _ctx: crate::scheduler::executor::JobExecutionContext,
+        ) -> crate::scheduler::executor::ExecutorCompletion {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::scheduler::executor::ExecutorCompletion {
+                status: crate::scheduler::executor::ExecutorStatus::Completed,
+                summary: "test executor ran".into(),
+                run_id: None,
+                metrics: Default::default(),
+            }
+        }
+    }
+
+    async fn admission_failure_fixture(
+        failure: AdmissionFailurePoint,
+    ) -> (
+        Arc<JobScheduler>,
+        Arc<FailingAdmissionStore>,
+        JobRecord,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tempfile::TempDir,
+    ) {
+        let root = tempfile::tempdir().expect("workspace root");
+        let workspace_registry = codegg_core::workspace::WorkspaceRegistry::load(Arc::new(
+            codegg_core::workspace::InMemoryWorkspaceStore::new(),
+        ))
+        .await
+        .expect("workspace registry");
+        let workspace = workspace_registry
+            .get_or_register(root.path())
+            .await
+            .expect("register workspace");
+        let services = codegg_core::workspace_services::WorkspaceServiceRegistry::new(
+            workspace_registry,
+            Arc::new(codegg_core::workspace_services::ProductionWorkspaceServicesFactory),
+            codegg_core::workspace_services::WorkspaceServicePolicy::default(),
+        );
+        let store = Arc::new(FailingAdmissionStore::new(failure));
+        let store_trait: Arc<dyn codegg_core::jobs::JobStore> = store.clone();
+        let generation = codegg_core::jobs::DaemonGeneration::new_unchecked("admission-test");
+        let scheduler = JobScheduler::new(
+            store_trait,
+            services,
+            ResolvedSchedulerConfig::default(),
+            generation,
+        );
+        let executor_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        scheduler
+            .register_executor(Arc::new(AdmissionTestExecutor {
+                calls: Arc::clone(&executor_calls),
+            }))
+            .await
+            .expect("register test executor");
+        let spec = codegg_core::jobs::NewJob {
+            workspace_id: workspace.id.clone(),
+            session_id: None,
+            turn_id: None,
+            kind: codegg_core::jobs::JobKind::Shell,
+            source: codegg_core::jobs::JobSource::Interactive,
+            priority: codegg_core::jobs::JobPriority::Normal,
+            payload: codegg_core::jobs::JobPayload::Shell {
+                command: "true".into(),
+                argv: None,
+                cwd: None,
+                sandbox_profile: None,
+                network_intent: Default::default(),
+            },
+            resource_request: codegg_core::jobs::ResourceRequest::for_kind(
+                codegg_core::jobs::JobKind::Shell,
+            ),
+            timeout: None,
+            retry_policy: Default::default(),
+            idempotency: codegg_core::jobs::IdempotencyClass::SafeRepeat,
+            not_before: None,
+            deadline: None,
+            schedule_id: None,
+            depends_on: Vec::new(),
+            parent_job_id: None,
+            parent_attempt_id: None,
+            parent_call_id: None,
+            parent_program_id: None,
+            parent_instruction_sequence: None,
+            relation_kind: None,
+            target: codegg_core::jobs::ExecutionTarget::Local,
+        };
+        let created = store.create_job(spec).await.expect("create test job");
+        let job = if created.state == JobState::Queued {
+            created
+        } else {
+            store
+                .enqueue(&created.job_id)
+                .await
+                .expect("queue test job")
+        };
+        scheduler
+            .queue
+            .lock()
+            .await
+            .insert(QueueEntry::from_job(&job))
+            .expect("insert test queue entry");
+        (scheduler, store, job, executor_calls, root)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn post_begin_attempt_store_failures_interrupt_without_stranding_running_jobs() {
+        for failure in [
+            AdmissionFailurePoint::SourceSubject,
+            AdmissionFailurePoint::Executor,
+            AdmissionFailurePoint::MarkRunning,
+            AdmissionFailurePoint::CancellationReread,
+        ] {
+            let (scheduler, store, job, executor_calls, _root) =
+                admission_failure_fixture(failure).await;
+            let admitted = scheduler.clone().admit_and_dispatch_batch().await;
+            assert!(
+                !store.fail_once.load(std::sync::atomic::Ordering::SeqCst),
+                "failure injection did not fire for {failure:?}"
+            );
+            assert_eq!(
+                admitted, 0,
+                "unexpected successful admission for {failure:?}"
+            );
+
+            let persisted = store
+                .get_job(&job.job_id)
+                .await
+                .expect("read job after injected failure")
+                .expect("job remains durable");
+            assert_eq!(persisted.state, JobState::Interrupted);
+            let attempts = store
+                .list_attempts(&job.job_id)
+                .await
+                .expect("read attempt");
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].state, AttemptState::Interrupted);
+            assert!(scheduler.running.lock().await.is_empty());
+            assert_eq!(scheduler.running_total.load(Ordering::SeqCst), 0);
+            assert!(!scheduler
+                .running_per_workspace
+                .lock()
+                .await
+                .contains_key(&job.workspace_id));
+            assert_eq!(executor_calls.load(Ordering::SeqCst), 0);
+        }
+    }
 
     fn completion() -> ExecutorCompletion {
         ExecutorCompletion {

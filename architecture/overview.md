@@ -730,7 +730,7 @@ globs `scripts/check[-_]*` and prints **134**.
 | Git operation variants | 54 | `crates/codegg-git/src/operation.rs` |
 | Git risk classes | 11 | `crates/codegg-git/src/risk.rs` |
 | Workspace member crates | 18 (+ root) | root `Cargo.toml` |
-| Test functions | 20264 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,860 · `crates/` 10,319, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
+| Test functions | 20291 | `scripts/measure_test_portfolio.py` — a consumer of `scripts/rust_test_scan.py`; the tree split is `tests/` 4,085 · `src/` 5,861 · `crates/` 10,345, reported per tree and per Cargo target. The allowed maximum and its bank live in `docs/test-portfolio.toml`, enforced by `scripts/check_test_portfolio.py` in both directions |
 | Integration test files | 309 | `tests/*.rs` + `tests/*/*.inc` — the root integration test *modules*, with the `tests/common/` helper tree excluded. TUI families now live under `crates/codegg-tui/tests/` and are not in this root count |
 | Guard scripts (all) | 143 | `scripts/check[-_]*` — every guard the repository ships, including the three hyphen-named shell guards (`check-core-boundary.sh`, `check-client-boundary.sh`, `check-desktop-boundary.sh`) that the `check_*` glob alone misses; `scripts/verify.sh::run_guards` names the same 143 |
 | CI guard scripts | 123 | `.github/workflows/ci.yml` — a strict subset of the above; quick runs guards CI does not |
@@ -2217,3 +2217,12 @@ writers (`docs/comment-budget.toml`, `docs/legibility-baseline.toml`,
 recorded in `plans/closure/workorder-9-code-quality/003-status.md`, and
 `scripts/verify.sh quick` passes (151 guards, 0 failed). The comment policy
 lives in `architecture/code_comments.md`.
+
+**2026-12-23 (workorder 9 Goal 4).** The bug-hunt milestones H001–H005 added
+regression tests for 31 legacy `bugs.md` findings and NEW-1–NEW-4, plus the
+repaired desktop shared-LSP test; re-measured with
+`python3 scripts/measure_overview_counts.py` and
+`python3 scripts/measure_test_portfolio.py`, *Test functions* is **20,291**
+(`tests/` 4,085 · `src/` 5,861 · `crates/` 10,345) and every other row
+matched. `docs/test-portfolio.toml` was re-banked to 20,291 with the recorded
+Goal 4 reason. `scripts/verify.sh quick` passes (151 guards, 0 failed).

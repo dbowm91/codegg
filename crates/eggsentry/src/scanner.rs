@@ -452,7 +452,7 @@ pub async fn inspect_file(
     .await
     .map_err(|e| EggsecError::Join(format!("task join error: {}", e)))??;
 
-    Ok(inspect_lines(Some(path), &text))
+    Ok(inspect_text(Some(path), &text))
 }
 
 #[cfg(test)]
@@ -894,6 +894,21 @@ fn main() {
             .collect();
         assert_eq!(unsafe_findings.len(), 1);
         assert_eq!(unsafe_findings[0].file, Some(file_path));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn inspect_file_finds_a_secret_split_across_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("split-secret.txt");
+        std::fs::write(&file_path, "key = \"AKIAIOSFOD\nNN7EXAMPLE\"").unwrap();
+
+        let findings = inspect_file(&file_path, 1_000_000).await.unwrap();
+        let secret_findings: Vec<_> = findings
+            .iter()
+            .filter(|finding| finding.category == SecurityCategory::SecretExposure)
+            .collect();
+        assert_eq!(secret_findings.len(), 1);
+        assert_eq!(secret_findings[0].line_range, Some((1, 2)));
     }
 
     #[tokio::test(flavor = "current_thread")]

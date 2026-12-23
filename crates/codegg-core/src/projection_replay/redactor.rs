@@ -442,9 +442,23 @@ impl ProjectionFieldRedactor {
             Value::Object(map) => {
                 let mut out = serde_json::Map::new();
                 for (key, child) in map {
-                    let child_field = classify_object_key(key);
-                    let redacted = self.redact_json_inner(child, child_field, summary);
-                    out.insert(key.clone(), redacted);
+                    if is_secret_key(&key.to_ascii_lowercase()) {
+                        let redacted = if child.is_string() {
+                            self.redact_json_inner(child, FieldName::Authorization, summary)
+                        } else {
+                            child.clone()
+                        };
+                        if &redacted == child {
+                            summary.record_redaction(FieldName::Authorization, "secret-key");
+                            out.insert(key.clone(), Value::String("[REDACTED]".to_string()));
+                        } else {
+                            out.insert(key.clone(), redacted);
+                        }
+                    } else {
+                        let child_field = classify_object_key(key);
+                        let redacted = self.redact_json_inner(child, child_field, summary);
+                        out.insert(key.clone(), redacted);
+                    }
                 }
                 Value::Object(out)
             }
@@ -726,6 +740,23 @@ mod tests {
         assert!(s.contains("DATABASE_PASSWORD=[REDACTED]"));
         assert!(s.contains("the cat sat on the mat"));
         assert!(!summary.is_clean());
+    }
+
+    #[test]
+    fn secret_keyed_values_are_masked_regardless_of_content() {
+        let cases = [
+            ("api_key", "x".to_string()),
+            ("password", "hunter2!".to_string()),
+            ("client_secret", "a/b+c=d_e-fg!".to_string()),
+            ("password", format!("{}!", "x".repeat(40))),
+        ];
+        for (key, secret) in cases {
+            let mut object = serde_json::Map::new();
+            object.insert(key.to_string(), Value::String(secret));
+            let (redacted, summary) = r().redact_json(&Value::Object(object), FieldName::Text);
+            assert_eq!(redacted[key], Value::String("[REDACTED]".to_string()));
+            assert!(!summary.is_clean(), "{key} must be reported as redacted");
+        }
     }
 
     #[test]

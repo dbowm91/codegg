@@ -134,8 +134,11 @@ to `register_builtin()` for env-var-only registration. This means:
 independently checks config then env var. Only when config-based
 registration produces zero results does the pure env-var path run.
 
-The `disabled_providers` config list is checked per-provider in each helper;
-matching providers are skipped.
+`disabled_providers` is checked per-provider in each helper and matching
+providers are skipped. `enabled_providers`, when present, is an allowlist over
+provider ids: every catalog, built-in, OAuth and durable-connection provider id
+not listed is skipped, and an id in both lists stays disabled (deny wins). An
+absent allowlist leaves only `disabled_providers` in force.
 
 **Legacy `provider/model` ambiguity** (`session/legacy_resolution.rs`).
 Ambiguity is decided **only among connections the caller could actually
@@ -2467,8 +2470,11 @@ Top-level provider lists:
 
 - `disabled_providers` — a provider id listed here is **not** registered
   at all. This is the opt-out; defining *another* provider in config is
-  not.
-- `enabled_providers` — the inverse allowlist.
+  not. Used alone it removes only the listed ids.
+- `enabled_providers` — allowlist over provider ids (built-ins, OAuth entries
+  and durable connection kinds). When present, every id not listed is
+  skipped; an id in both lists is disabled, so deny wins. Absent means every
+  provider id is allowed.
 
 `[model_profile.<model>]` (config-level, not provider-level) carries
 `default_reasoning_effort`, `default_thinking_budget`, and the
@@ -3007,3 +3013,8 @@ Verified 2026-12-16 for model favorites against
 `crates/codegg-protocol/src/core.rs::{ModelFavoriteDto,
 CoreRequest::ModelFavoritesGet, CoreRequest::ModelFavoritesSet,
 CoreResponse::ModelFavorites}`, and `src/core/daemon_ops.rs`.
+
+Checked 2026-12-22 the allowlist contract against `effective_disabled_providers`
+and `register_builtin_with_config_for_turn` in
+`crates/codegg-providers/src/provider_core.rs`, and the `Config` provider lists
+in `crates/codegg-config/src/schema.rs`.

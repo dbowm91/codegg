@@ -367,9 +367,10 @@ credentials. Explicit deterministic denies, hard-denies, authorization, and
 sandbox enforcement remain active. Turn failures are returned as JSON-RPC
 errors, not ACP `cancelled` results.
 
-Plugins are configured through the `plugin` config key and managed from the
-TUI; there is no `codegg plugins` CLI subcommand. WASM plugin execution
-requires the `plugins` Cargo feature. See `docs/PLUGINS.md`.
+Plugins are installed from local directories and managed from the TUI with
+`/plugin-install` and the other `/plugin` commands; the `plugin` config key is
+accepted but inert, and there is no `codegg plugins` CLI subcommand. WASM
+plugin execution requires the `plugins` Cargo feature. See `docs/PLUGINS.md`.
 
 ## Research
 
@@ -451,3 +452,5 @@ and the model-string lanes recorded under
 Checked 2026-11-23 against `crates/codegg-cli/src/main.rs`, `src/mcp/cli.rs`, `src/acp.rs`, and `crates/codegg-core/src/storage/mod.rs`. Confirmed the CLI flags and commands shown here and the project-local legacy store used by CLI session commands.
 
 Corrected: the verbose flag is spelled `-v` or `--verbose`. The daemon-backed TUI uses its project catalog rather than this legacy CLI store.
+
+Checked 2026-12-22 the plugin config-key statement against `Config::plugin` in `crates/codegg-config/src/schema.rs` and the `/plugin-install` handler in `src/tui/commands/plugin_management.rs`.

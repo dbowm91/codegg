@@ -110,14 +110,9 @@ pub enum OrchestrationTier {
 
 /// The status of one reasoning-capability dimension.
 ///
-/// The vocabulary is the kernel's own (`Supported | Unsupported | Unknown |
-/// Mixed | Conflicting`), mirrored here because the kernel's type is not
-/// serializable and this record has to round-trip through adapter assets
-/// and operator configuration.
-///
-/// `Unknown` is the status of an **undeclared** dimension. It is not
-/// `Unsupported`: "nobody has published a contract for this" is not the
-/// same claim as "the model refuses this".
+/// Mirrors the kernel's `Supported | Unsupported | Unknown | Mixed |
+/// Conflicting` vocabulary because its type is not serializable. `Unknown`
+/// marks an undeclared dimension and is not `Unsupported`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningCapabilityStatus {
@@ -408,6 +403,8 @@ pub struct Config {
     #[serde(rename = "$schema")]
     pub schema: Option<String>,
     pub version: Option<String>,
+    /// Accepted and validated, but inert: tracing uses `-v` flags and
+    /// `RUST_LOG`, never this field.
     pub log_level: Option<String>,
     pub model: Option<String>,
     pub small_model: Option<String>,
@@ -416,6 +413,7 @@ pub struct Config {
     pub model_routers: Option<HashMap<String, ModelRouterConfig>>,
     pub default_agent: Option<String>,
     pub username: Option<String>,
+    /// Accepted and validated, but inert: no production code path reads it.
     pub share: Option<String>,
     /// Accepted and preserved for backward compatibility, but inert: no
     /// production code path reads it and nothing schedules an upgrade
@@ -430,7 +428,11 @@ pub struct Config {
     #[serde(rename = "provider_refresh", alias = "provider_connections")]
     pub provider_connections: Option<ProviderConnectionsConfig>,
     pub connections: Option<HashMap<String, ConnectionDeclaration>>,
+    /// Provider ids excluded from registration. Deny wins when an id is
+    /// also listed in `enabled_providers`.
     pub disabled_providers: Option<Vec<String>>,
+    /// Provider-id allowlist. When present, only listed ids register from
+    /// built-ins, OAuth entries and durable connections.
     pub enabled_providers: Option<Vec<String>>,
     pub agent: Option<HashMap<String, AgentConfig>>,
     pub mcp: Option<HashMap<String, McpEntry>>,
@@ -450,6 +452,8 @@ pub struct Config {
     pub instructions: Option<Vec<String>>,
     pub layout: Option<String>,
     pub tools: Option<HashMap<String, bool>>,
+    /// Accepted for backward compatibility, but inert: no production code
+    /// path reads it or runs a configured formatter.
     pub formatter: Option<FormatterConfig>,
     pub lsp: Option<LspConfig>,
     pub browser: Option<BrowserConfig>,
@@ -458,7 +462,11 @@ pub struct Config {
     pub watcher: Option<WatcherConfig>,
     pub snapshot: Option<bool>,
     pub snapshot_config: Option<SnapshotConfig>,
+    /// Accepted for backward compatibility, but inert: plugin discovery is
+    /// directory/manifest based and entries here are not loaded.
     pub plugin: Option<Vec<PluginSpec>>,
+    /// Accepted for backward compatibility, but inert: no production code
+    /// path reads it.
     pub enterprise: Option<EnterpriseConfig>,
     pub experimental: Option<ExperimentalConfig>,
     pub mode: Option<HashMap<String, ModeConfig>>,
@@ -466,12 +474,9 @@ pub struct Config {
     pub vim_mode: Option<bool>,
     /// Saved side-panel hotkeys: digit -> panel type.
     ///
-    /// Written by the panel manager (`Ctrl+Alt+W` / `Shift+S`) when a digit
-    /// is assigned, and read back at startup so `Ctrl+1` means the same
-    /// panel in the next session. Values are the panel's config key
-    /// (`sessions`, `chat`, `terminal`, `help`); unknown values are dropped
-    /// on load rather than failing the boot, because a typo in a preference
-    /// is not worth refusing to start over.
+    /// Written by the panel manager (`Ctrl+Alt+W` / `Shift+S`) and read at
+    /// startup so `Ctrl+1` keeps its panel. Values are panel config keys
+    /// (`sessions`, `chat`, `terminal`, `help`); unknown values are dropped.
     pub panel_hotkeys: Option<HashMap<String, String>>,
     /// Which edge the side panel is docked to: `right`, `left` or `bottom`.
     ///
@@ -620,11 +625,13 @@ impl OrchestrationConfig {
 #[serde(default)]
 pub struct ProviderConnectionsConfig {
     pub background_refresh: bool,
+    /// Accepted but inert: refresh concurrency is bounded by `global_refresh_cap`.
     pub max_concurrent_refreshes: usize,
     pub global_refresh_cap: usize,
     pub refresh_connect_timeout_ms: u64,
     pub refresh_read_timeout_ms: u64,
     pub refresh_overall_timeout_ms: u64,
+    /// Accepted but inert: no production code path reads it.
     pub health_stale_after_ms: u64,
     pub refresh_backoff_base_ms: u64,
 }
@@ -927,17 +934,10 @@ impl ConnectionScope {
 
 /// Named Eggwork node profiles for fixed-target remote execution.
 ///
-/// The daemon resolves a job's `ExecutionTarget::EggworkNode { node_id }`
-/// against this table at execution time. Jobs persist only the node id;
-/// endpoints and key material stay daemon/config-owned and are never written
-/// into job rows, diagnostics, or audit metadata.
-///
-/// Client-driven targeting is a separate, administrator-owned decision:
-/// `allowed_target_nodes` names the nodes a client may target, and the
-/// `required_*_policy` fields are the daemon-wide posture ceiling a
-/// targetable node must declare. Both default to "nothing is
-/// targetable", so a daemon that never opts in refuses every remote
-/// target at the host boundary.
+/// Jobs persist only the node id; endpoints and key material stay
+/// daemon/config-owned. `allowed_target_nodes` and the `required_*_policy`
+/// ceilings default to nothing targetable, so remote targets are refused
+/// until explicitly configured.
 /// Maximum bytes the remote node accepts for a memory limit (1 PiB).
 ///
 /// Mirrors the bound the node itself validates; a value above it is a
@@ -971,13 +971,10 @@ pub enum RemoteLimitEnforcement {
 
 /// One remote resource dimension: a value plus how strongly it must hold.
 ///
-/// The unit is carried by the *field* that holds this value, never by the
-/// value itself:
-///
-/// - `memory_bytes` — bytes of resident memory (`MemoryMax`).
-/// - `cpu_quota_milli_percent` — milli-percent of one CPU's quota
-///   (`CPUQuota`); this is **not** a CPU-time budget.
-/// - `pids` — process/thread count (`TasksMax`).
+/// The field carrying this value owns the unit: `memory_bytes` is resident
+/// bytes (`MemoryMax`), `cpu_quota_milli_percent` is milli-percent of one
+/// CPU's quota (`CPUQuota`, not CPU time), and `pids` is a task count
+/// (`TasksMax`).
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct RemoteResourceLimit {
@@ -1612,13 +1609,10 @@ impl ContextPolicyConfig {
 
 /// Web search/fetch backend configuration.
 ///
-/// Output caps apply to both the full telemetry envelope and the compact
-/// `detail:"summary"` / `compact:true` projection (canonical_name/path/
-/// description only, mirroring `tool_search` detail). `include_local`
-/// selects eggsearch local retrieval against the daemon-authorized root;
-/// when no authorized root is bound the wrapper falls back to the
-/// invocation workspace_root with a typed reason, otherwise use
-/// list/glob on a local checkout.
+/// Output caps apply to the full envelope and the compact projection.
+/// `include_local` selects eggsearch local retrieval against the
+/// daemon-authorized root, falling back to the invocation workspace root
+/// with a typed reason when no root is bound.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct SearchConfig {
@@ -2299,12 +2293,8 @@ pub struct PermissionConfig {
     pub doomloop_threshold: Option<usize>,
     pub sandbox_mode: Option<String>,
     /// Seconds to wait for a human decision on an approval request before
-    /// denying it. Omit (the default) to wait indefinitely.
-    ///
-    /// Absent means the request stays pending — with its dialog up and the
-    /// turn parked — until the user answers. Set this only if unattended
-    /// runs must fail closed on their own; the turn is denied with
-    /// `timeout_deny`, which is deliberately distinct from a user deny.
+    /// denying it with `timeout_deny`. Omit to wait indefinitely; set it only
+    /// so unattended runs fail closed.
     pub approval_timeout_secs: Option<u64>,
 }
 
@@ -2648,6 +2638,7 @@ pub struct SessionTemplate {
     pub tags: Option<Vec<String>>,
 }
 
+/// Accepted configuration shape for the inert `formatter` key.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum FormatterConfig {
@@ -2777,6 +2768,7 @@ fn default_debounce_duration_ms() -> Option<u64> {
     Some(500)
 }
 
+/// Accepted configuration shape for the inert `enterprise` key.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct EnterpriseConfig {
@@ -2899,13 +2891,9 @@ impl DaemonConfig {
 
 /// The daemon-owned scratch retention policy.
 ///
-/// The daemon owns one disposable scratch tree per session. Scratch contents
-/// are disposable by contract, so the tree is reclaimed once its session has
-/// been idle for longer than the retention window. The defaults are derived
-/// from that disposal contract: they are **specified**, not measured.
-///
-/// Every field is optional so a config layer that sets one key does not
-/// reset the others: an absent field inherits the layer beneath it.
+/// One disposable scratch tree exists per session; an idle tree is reclaimed
+/// after the retention window. Every field is optional so a layer that sets
+/// one key preserves the others.
 #[derive(Deserialize, Serialize, Debug, Clone, Default, PartialEq, Eq)]
 #[serde(default)]
 pub struct ScratchConfig {
@@ -3786,6 +3774,7 @@ impl Default for ToolAdvisorRemoteConfig {
     }
 }
 
+/// Accepted configuration shape for the inert `plugin` key.
 #[derive(Deserialize, Serialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum PluginSpec {

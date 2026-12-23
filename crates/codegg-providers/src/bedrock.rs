@@ -539,8 +539,8 @@ fn parse_bedrock_sse(chunk: &str) -> Option<Result<ChatEvent, ProviderError>> {
     for line in chunk.lines() {
         if let Some(ev) = line.strip_prefix("event: ") {
             event_type = Some(ev.to_string());
-        } else if let Some(d) = line.strip_prefix("data: ") {
-            data = Some(d.to_string());
+        } else if let Some(d) = line.strip_prefix("data:") {
+            data = Some(d.strip_prefix(' ').unwrap_or(d).to_string());
         }
     }
 
@@ -659,5 +659,20 @@ fn parse_bedrock_sse(chunk: &str) -> Option<Result<ChatEvent, ProviderError>> {
             }
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bedrock_sse_data_accepts_no_space_after_colon() {
+        let event =
+            parse_bedrock_sse("event: contentBlockDelta\ndata:{\"delta\":{\"text\":\"hello\"}}");
+        assert!(matches!(
+            event,
+            Some(Ok(ChatEvent::TextDelta(text))) if text.as_ref() == "hello"
+        ));
     }
 }

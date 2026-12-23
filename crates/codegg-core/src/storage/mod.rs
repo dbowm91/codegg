@@ -299,7 +299,6 @@ async fn connect_and_configure(
         r#"
         PRAGMA journal_mode=WAL;
         PRAGMA wal_autocheckpoint = 1000;
-        PRAGMA busy_timeout=5000;
         PRAGMA synchronous = NORMAL;
         PRAGMA mmap_size = 268435456;
         PRAGMA cache_size = -2000;
@@ -372,6 +371,28 @@ mod tests {
             expected
         );
         let _: (i64,) = sqlx::query_as("SELECT 1").fetch_one(&pool).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn connect_and_configure_applies_busy_timeout_to_every_pool_connection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let database = format!(
+            "sqlite://{}",
+            tmp.path().join("busy-timeout.sqlite").display()
+        );
+        let pool = connect_and_configure(&database, 3).await.unwrap();
+        let mut connections = Vec::new();
+        for _ in 0..3 {
+            connections.push(pool.acquire().await.unwrap());
+        }
+
+        for connection in &mut connections {
+            let (timeout_ms,): (i64,) = sqlx::query_as("PRAGMA busy_timeout")
+                .fetch_one(&mut **connection)
+                .await
+                .unwrap();
+            assert_eq!(timeout_ms, 30_000);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

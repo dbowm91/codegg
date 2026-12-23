@@ -1109,3 +1109,45 @@ line-orientation, a cleanup call with the wrong key, a documented config key nob
 reads — pass silently. Closing the four classes in "Systemic observations" would catch
 the large majority of what is documented here.
 
+
+---
+
+# Workorder 9 Goal 4 — current bug status (2026-12-22)
+
+Baseline audited: `bbd7fb55b`; current tree before the corrective: `fef668d44`.
+
+## Status summary
+
+- Legacy findings: 32 open, 9 fixed, 0 inaccurate.
+- Fixed legacy findings: 6, 7, 9, 13, 17, 24, 25, 37, 40.
+- Open legacy findings: 1, 2, 3, 4, 5, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20, 21, 22, 23, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 41.
+- New findings: NEW-1 desktop `route_session_create` projection leak; NEW-2 fourth scheduler stranding path.
+
+## NEW-1 — Desktop `route_session_create` does not reset the projection owner
+
+`apps/desktop/src-tauri/src/route.rs:500-548` (`route_session_open` at `:481`) assigns `route.session_id = Some(session.id.clone())` without bumping `route.route_generation` and without calling `self.stop_projection_owner().await`, unlike `route_project_detail` and `route_workspace_select`. `projection_current` (`projection.rs:219-222`) fences only on `(connection_generation, route_generation)` and never compares `owner.session_id` to `route.session_id`. Opening or creating session B in the same workspace leaves owner A attached with the same route generation, so `desktop_projection_current()` returns session A's transcript to a renderer labelled session B, and `projection_watcher_current` (`projection.rs:315-319`) keeps streaming A's views. Fix on a session switch: bump the route generation and stop the projection owner, or fence on the owner session id; add a regression test proving the previous session's projection cannot be returned after the switch.
+
+## NEW-2 — Fourth scheduler stranding path: `get_job?` after `begin_attempt`
+
+`src/scheduler/scheduler.rs:1402` at `bbd7fb55b` (line 1132 at `fef668d44`): after `begin_attempt` moves the job to `Running` and `mark_attempt_running` marks the attempt, the post-insert cancellation re-read `self.store.get_job(&job.job_id).await?` returns early on error. The job remains `Running` with a `Running` attempt and nothing in `self.running`; `reconcile` only re-queues `Queued` jobs and there is no reaper. Fix: treat the re-read as non-fatal or run the same terminal cleanup as the other stranding paths so a store error cannot strand the job.
+
+The corrective roadmap is `plans/subsystems/workorder-9-bug-hunt-roadmap.md` with milestones H001–H005.
+
+# Workorder 9 Goal 4 — bug resolution status (2026-12-23)
+
+Corrective milestones H001–H005 are closed under `plans/closure/workorder-9-bug-hunt/`.
+
+- Legacy findings fixed (31): 1, 2, 3, 4, 5, 8, 10, 11, 12, 14, 15, 16, 18, 19, 20, 21, 22, 23, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39.
+- Legacy finding not reproduced: 41. `cargo nextest run -p codegg --lib test_research_subagent_registry_includes_websearch_and_research --profile ci` and isolated worker runs show no leak; the default `ToolRegistry` holds no background resource. No production change.
+- New findings fixed: NEW-1, NEW-2, NEW-3 (desktop host protocol drift, desktop lockfile sync and shared-LSP test repair) and NEW-4 (stale M003 receipt expectation).
+
+| Milestone | Findings | Closure record |
+|---|---|---|
+| H001 parser and document correctness | 1, 2, 3, 19, 32, 18, 20 | `plans/closure/workorder-9-bug-hunt/001-status.md` |
+| H002 provider and context robustness | 4, 21, 22, 23, 33, 34 | `plans/closure/workorder-9-bug-hunt/002-status.md` |
+| H003 core storage, jobs, projection and client | 5, 15, 16, 31, 35, 38 | `plans/closure/workorder-9-bug-hunt/003-status.md` |
+| H004 runtime, scheduler, server and desktop | 8, 12, 14, 36, 39, 41; NEW-1–NEW-4 | `plans/closure/workorder-9-bug-hunt/004-status.md` |
+| H005 configuration truthfulness | 10, 11, 26, 27, 28, 29, 30 | `plans/closure/workorder-9-bug-hunt/005-status.md` |
+
+A second independent bug-hunt pass over the corrected tree found no confirmed functional regressions and no new high or medium defects. Its low-severity residuals are recorded in the closure records: the scheduler `begin_attempt` store-error return is theoretical because both stores make admission atomic, `deliver_to_stream` has no error path yet, and `git diff --numstat` does not detect copies. The doc-staleness observations it raised (`architecture/storage.md` and the duplicate `plugin` bullet in `architecture/config.md`) are corrected in the final tree.
+

@@ -1669,7 +1669,7 @@ async fn handle_rpc_direct(
         }
         "providers.list" => {
             let mut registry = crate::provider::ProviderRegistry::new();
-            crate::provider::register_builtin(&mut registry);
+            crate::provider::register_builtin_with_config(&mut registry, &state.config);
             let providers: Vec<_> = registry
                 .list()
                 .into_iter()
@@ -3578,7 +3578,13 @@ async fn handle_projection_artifact_list(
         return Ok(());
     }
     let projection = state.lock().await.projection.clone();
-    if !projection.lock().await.owns_project(&project_id) {
+    let (owns_project, artifact_read_started) = {
+        let mut projection_state = projection.lock().await;
+        let owns_project = projection_state.owns_project(&project_id);
+        let artifact_read_started = owns_project && projection_state.try_begin_artifact_read();
+        (owns_project, artifact_read_started)
+    };
+    if !owns_project {
         critical_send(
             bus_tx,
             &TuiMessage::ProjectionArtifactListResult {
@@ -3591,7 +3597,7 @@ async fn handle_projection_artifact_list(
         .await?;
         return Ok(());
     }
-    if !projection.lock().await.try_begin_artifact_read() {
+    if !artifact_read_started {
         critical_send(
             bus_tx,
             &TuiMessage::ProjectionArtifactListResult {

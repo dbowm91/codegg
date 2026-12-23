@@ -47,10 +47,11 @@ name: Desktop compile and lint gate
 # The desktop's
 # `tests::production_tui_and_desktop_adapters_share_one_live_lsp_service`
 # (`apps/desktop/src-tauri/src/lib.rs:1712`, "opening a Rust document must
-# warm the configured fixture server") is red on this repository — inherited,
-# and red on `main` as well — and it is now executed by nothing. That is
-# recorded in `architecture/desktop.md` §"The hosted lane is reduced while the
-# desktop is paused", not hidden here.
+# warm the configured fixture server") was red on this repository — inherited,
+# and red on `main` as well. It was repaired locally on 2026-12-23 and the
+# desktop host suite passes locally, but this reduced lane still executes no
+# host tests. That is recorded in `architecture/desktop.md` §"The hosted lane
+# is reduced while the desktop is paused", not hidden here.
 #
 # `apps/desktop/scripts/verify-desktop.sh` still owns every phase, so
 # restoring the lane means calling `renderer`, `host` and `e2e` again, not

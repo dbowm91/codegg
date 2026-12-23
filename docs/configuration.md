@@ -176,8 +176,8 @@ the file from loading. Validate changes before relying on them.
 | `autoupdate` | `true` / `false`, or a string. **Not** an object. This setting is inert; run `codegg upgrade` explicitly. |
 | `provider.<id>.timeout` | An integer number of **milliseconds** (one inactivity bound applied to setup, first event and idle), a boolean (`true` disables inactivity bounds; `false` uses defaults), or an object with optional positive `setup_ms`, `first_event_ms`, `idle_ms`, and `retry_attempts` (1-8). Defaults: 1800000 / 1800000 / 1800000 ms and 3 attempts. A duration string such as `"60s"` is rejected; no shape is a total deadline. |
 | `lsp` | `false`, or a map keyed by **server id**. |
-| `formatter` | `false`, or a map keyed by **file extension**. |
-| `plugin` | An array of path strings or `[path, options]` entries. |
+| `formatter` | `false`, or a map keyed by **file extension**. Accepted but inert: no configured formatter runs. |
+| `plugin` | An array of path strings or `[path, options]` entries. Accepted but inert: install plugins with `/plugin-install`. |
 | `permission.<tool>` | An action string (`"allow"` / `"ask"` / `"deny"`), or an object whose values are all strings. |
 
 ### 3. Some maps are keyed directly, with no wrapper object
@@ -189,6 +189,21 @@ A nested wrapper can silently register the wrong thing instead of failing:
 - `lsp` is keyed directly by server id, such as `rust-analyzer` or `pyright`,
   not by language name.
 - `formatter` is keyed directly by file extension. Do not add a `rules` wrapper.
+
+## Accepted but inert settings
+
+Several settings parse and validate, but no production code path reads them:
+
+- `log_level` — tracing is controlled by `-v` flags and `RUST_LOG`.
+- `share` — session sharing is not automated.
+- `formatter` — no configured formatter runs.
+- `plugin` — entries are not loaded; install plugins from local directories
+  with `/plugin-install` (see `docs/PLUGINS.md`).
+- `provider_refresh.max_concurrent_refreshes` and
+  `provider_refresh.health_stale_after_ms` — accepted, not read; refresh uses
+  `global_refresh_cap` and the timeout fields.
+- `enterprise` — accepted, not read.
+- `autoupdate` — run `codegg upgrade` explicitly.
 
 ## A minimal working config
 
@@ -423,3 +438,5 @@ Verified 2026-12-19 the `repos` block against `ReposConfig` and its
 `crates/codegg-tui/src/app/state/repos.rs::ReposConfigDefaults`.
 
 Verified 2026-12-22 for the fresh-profile global filename: `global_config_path` in `crates/codegg-config/src/paths.rs` returns the first `LAYER_CONFIG_FILE_NAMES` candidate `codegg.jsonc` when no candidate exists; `crates/codegg-config/src/config_write.rs` persists `vim_mode` and `panel_layout` in that JSONC target and refuses them without modifying an existing YAML target.
+
+Verified 2026-12-22 the accepted-but-inert settings against `crates/codegg-config/src/schema.rs`, the refresh reads in `src/core/eggpool.rs`, the provider allowlist in `crates/codegg-providers/src/provider_core.rs`, and plugin management in `src/plugin/`.

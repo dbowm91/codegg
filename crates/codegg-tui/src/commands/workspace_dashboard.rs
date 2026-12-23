@@ -710,6 +710,7 @@ pub(crate) fn leave_workspace_view(app: &mut App) {
         dashboard.loading = false;
         dashboard.view.team_loading = false;
         dashboard.request.cancel();
+        dashboard.expand_request.cancel();
     }
     app.dialog_state.workspace_dashboard = None;
     app.workspace_focus = WorkspaceFocus::Composer;
@@ -946,6 +947,7 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
         });
     if collapsing {
         if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
+            dashboard.expand_request.cancel();
             dashboard.expanded_project_id = None;
             dashboard.expanded_tasks.clear();
             dashboard.expanded_loading = false;
@@ -960,7 +962,7 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
                 (
                     dashboard.generation,
                     dashboard.reconnect_epoch,
-                    dashboard.request.begin(),
+                    dashboard.expand_request.begin(),
                 )
             }
             None => return,
@@ -1025,7 +1027,7 @@ pub(crate) fn toggle_dashboard_expand(app: &mut App) {
     if task_id.is_none() {
         if let Some(dashboard) = app.dialog_state.workspace_dashboard.as_mut() {
             let _ = dashboard
-                .request
+                .expand_request
                 .fail(request_id, "TUI command channel unavailable".to_string());
             dashboard.expanded_loading = false;
             dashboard.expanded_error = Some("TUI command channel unavailable".to_string());
@@ -1048,7 +1050,7 @@ pub(crate) fn apply_dashboard_expanded(
         return;
     };
     if let Some(error) = error {
-        if dashboard.request.fail(request_id, error.clone())
+        if dashboard.expand_request.fail(request_id, error.clone())
             && dashboard.generation == generation
             && dashboard.reconnect_epoch == reconnect_epoch
             && dashboard.expanded_project_id.as_deref() == Some(project_id.as_str())
@@ -1058,7 +1060,7 @@ pub(crate) fn apply_dashboard_expanded(
         }
         return;
     }
-    if !dashboard.request.finish(request_id) {
+    if !dashboard.expand_request.finish(request_id) {
         return;
     }
     if dashboard.generation != generation
@@ -3968,6 +3970,120 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::task::yield_now().await;
         assert_eq!(client.detail_requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn refresh_completion_survives_expand_started_in_flight() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        start_dashboard_refresh(&mut app);
+        let (refresh_id, generation, reconnect_epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.request.request_id(),
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        toggle_dashboard_expand(&mut app);
+        let expand_id = app
+            .dialog_state
+            .workspace_dashboard
+            .as_ref()
+            .unwrap()
+            .expand_request
+            .request_id();
+        assert!(
+            app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .expanded_loading
+        );
+
+        apply_dashboard_loaded(
+            &mut app,
+            refresh_id,
+            generation,
+            reconnect_epoch,
+            vec![FakeDashboardClient::dashboard_row("project-1", "Alpha")],
+            false,
+            None,
+            None,
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(!dashboard.loading, "refresh completion must clear loading");
+        assert_eq!(dashboard.rows.len(), 1);
+        assert!(dashboard.expanded_project_id.is_none());
+        assert!(!dashboard.expanded_loading);
+
+        apply_dashboard_expanded(
+            &mut app,
+            expand_id,
+            generation,
+            reconnect_epoch,
+            "project-1".to_string(),
+            vec![FakeDashboardClient::task("wo-1")],
+            None,
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(dashboard.expanded_project_id.is_none());
+        assert!(dashboard.expanded_tasks.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn refresh_start_cancels_in_flight_expansion() {
+        let (mut app, _client) = test_app();
+        open_test_dashboard(&mut app);
+        toggle_dashboard_expand(&mut app);
+        let (expand_id, old_generation, reconnect_epoch) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            (
+                dashboard.expand_request.request_id(),
+                dashboard.generation,
+                dashboard.reconnect_epoch,
+            )
+        };
+        start_dashboard_refresh(&mut app);
+        let (refresh_id, generation) = {
+            let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+            assert!(dashboard.expanded_project_id.is_none());
+            assert!(!dashboard.expanded_loading);
+            (dashboard.request.request_id(), dashboard.generation)
+        };
+        assert_ne!(old_generation, generation);
+
+        apply_dashboard_expanded(
+            &mut app,
+            expand_id,
+            old_generation,
+            reconnect_epoch,
+            "project-1".to_string(),
+            vec![FakeDashboardClient::task("wo-1")],
+            None,
+        );
+        let dashboard = app.dialog_state.workspace_dashboard.as_ref().unwrap();
+        assert!(dashboard.expanded_project_id.is_none());
+        assert!(dashboard.expanded_tasks.is_empty());
+        assert!(!dashboard.expanded_loading);
+
+        apply_dashboard_loaded(
+            &mut app,
+            refresh_id,
+            generation,
+            reconnect_epoch,
+            vec![FakeDashboardClient::dashboard_row("project-1", "Alpha")],
+            false,
+            None,
+            None,
+        );
+        assert!(
+            !app.dialog_state
+                .workspace_dashboard
+                .as_ref()
+                .unwrap()
+                .loading
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

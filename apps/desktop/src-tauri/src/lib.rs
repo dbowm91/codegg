@@ -1635,6 +1635,7 @@ while True:
                 title: Some("M002 shared frontends".into()),
                 project_id: Some(project_id.clone()),
                 workspace_id: Some(workspace_id.clone()),
+                origin: codegg_protocol::core::SessionOrigin::Explicit,
             }))
             .await
             .expect("create fixture session")
@@ -1708,6 +1709,10 @@ while True:
             .await
             .expect("production desktop document attachment");
         daemon.publish_diagnostics_once().await;
+        let warm_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !start_count.exists() && Instant::now() < warm_deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         assert!(
             start_count.exists(),
             "opening a Rust document must warm the configured fixture server"
@@ -1771,9 +1776,16 @@ while True:
         assert_eq!(desktop_navigation.status, "ready");
         let desktop_completion = desktop_completion.expect("production desktop completion");
         assert_eq!(desktop_completion.status, "ready");
-        let warm = document::desktop_document_diagnostics_with_state(&desktop_state, 1)
-            .await
-            .expect("production desktop warm diagnostics pull");
+        let warm_deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let warm = loop {
+            let view = document::desktop_document_diagnostics_with_state(&desktop_state, 1)
+                .await
+                .expect("production desktop warm diagnostics pull");
+            if view.status == "ready" || Instant::now() >= warm_deadline {
+                break view;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        };
         assert_eq!(warm.status, "ready");
         assert!(!warm.diagnostics.is_empty());
         assert_eq!(service.client_keys().await.len(), 1);

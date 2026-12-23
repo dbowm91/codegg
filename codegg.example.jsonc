@@ -11,6 +11,8 @@
   // Unknown keys are ignored rather than rejected, so a typo is silent.
   "$schema": "https://opencode.ai/schema/config.json",
   "version": "1",
+  // Accepted and validated, but INERT: tracing uses `-v` flags and
+  // `RUST_LOG`, not this field.
   "log_level": "info",
 
   // Command risk classifiers are advisory by default. Omit
@@ -49,7 +51,8 @@
   "small_model": "anthropic/claude-haiku-4-20250514",
 
   "username": "your-username",
-  // Session sharing: one of "manual", "auto", "disabled".
+  // Session sharing values: "manual", "auto" or "disabled".
+  // Accepted and validated, but INERT: no production code path reads it.
   "share": "disabled",
 
   // Accepted for backward compatibility but INERT: no production code path
@@ -406,7 +409,8 @@
   },
 
   // Formatters are keyed DIRECTLY by file extension - there is no `rules`
-  // wrapper.
+  // wrapper. Accepted but INERT: the shape parses and validates, but no
+  // production code path reads this block or runs a configured formatter.
   "formatter": {
     "rs": {
       "command": ["rustfmt", "$FILE"],
@@ -441,7 +445,9 @@
   },
 
   // WASM plugin manifests, as paths. Each entry is a string (or a
-  // [path, options] pair), NOT an object.
+  // [path, options] pair), NOT an object. Accepted but INERT: entries here
+  // are not loaded; install plugins from local directories with
+  // `/plugin-install` (docs/PLUGINS.md).
   "plugin": [
     "./plugins/custom.wasm"
   ],

@@ -345,10 +345,13 @@ What stops running, with the loss stated:
 The host's
 `tests::production_tui_and_desktop_adapters_share_one_live_lsp_service`
 (`apps/desktop/src-tauri/src/lib.rs:1712`, "opening a Rust document must warm
-the configured fixture server") is **red**, inherited (`main`'s run
-`46478456148` fails the same job and step), and is now **executed by
-nothing** until the lane is restored. That is the cost of the pause, recorded
-here rather than absorbed into a green claim.
+the configured fixture server") was **red**, inherited (`main`'s run
+`46478456148` fails the same job and step), and the hosted lane executes it
+by nothing while the desktop is paused. It is repaired locally on 2026-12-23
+with bounded startup and diagnostics waits and an explicit
+`SessionOrigin::Explicit`, and the desktop lockfile matches the current
+workspace graph. That is the cost of the pause, recorded here rather than
+absorbed into a green claim; the reduced hosted lane still runs no host tests.
 
 `apps/desktop/scripts/verify-desktop.sh` still owns every phase, so restoring
 the lane is calling `renderer`, `host` and `e2e` again, not rewriting tests.
@@ -755,3 +758,12 @@ registration `:1124-1125`), `apps/desktop/src/bridge.ts:82` and `:90`,
 `scripts/check_command_catalog_ownership.py`: the host exposes exactly the
 two named commands, the renderer holds no command name under the guard's
 three quoting styles, and the palette refuses an unserved form itself.
+
+Re-verified 2026-12-23 against `apps/desktop/src-tauri/src/lib.rs`
+(`tests::production_tui_and_desktop_adapters_share_one_live_lsp_service`),
+`src-tauri/src/{route,projection,document}.rs` and
+`apps/desktop/src-tauri/Cargo.lock`: `cargo metadata --locked` resolves,
+the desktop host suite passes locally (`cargo test --manifest-path
+apps/desktop/src-tauri/Cargo.toml --lib`: 121 passed, 1 ignored), the
+shared-LSP test passes five consecutive runs, and the reduced hosted lane
+still executes no host tests.

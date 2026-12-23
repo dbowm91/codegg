@@ -522,6 +522,7 @@ impl HostState {
                     title,
                     project_id: Some(project_id.clone()),
                     workspace_id: Some(workspace_id.clone()),
+                    origin: codegg_protocol::core::SessionOrigin::Explicit,
                 },
             })
             .await
@@ -1450,6 +1451,7 @@ mod tests {
                 title,
                 project_id,
                 workspace_id,
+                origin: _,
             } = payload
             else {
                 panic!("expected SessionCreate, got {payload:?}");

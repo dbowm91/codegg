@@ -7683,7 +7683,7 @@ mod tests {
 
     #[test]
     fn a_block_toggle_does_not_inspect_the_interior_for_the_end_token() {
-        /// Block comment wrapping is a text edit, not a parse, and stays its own inverse.
+        // Block comment wrapping is a text edit, not a parse, and stays its own inverse.
         let style = CommentStyle::Block {
             start: "/*",
             end: "*/",
@@ -7749,13 +7749,13 @@ mod tests {
             vec![
                 spanning(&snapshot, 0, 5),
                 spanning(&snapshot, 3, 8),
-                /// Touching ranges merge as well as overlapping ones.
+                // Touching ranges merge as well as overlapping ones.
                 spanning(&snapshot, 8, 10),
             ],
         );
         let ranges = selection_ranges(&presentation, &snapshot);
         assert_eq!(ranges, vec![0..10]);
-        /// The merged set must be a valid transaction; overlapping edits are rejected.
+        // The merged set must be a valid transaction; overlapping edits are rejected.
         let edit = delete_ranges(&snapshot, ranges)
             .edit()
             .expect("one transaction");
@@ -7776,7 +7776,7 @@ mod tests {
              which is what would let a rejection land half of them"
         );
         assert_eq!(edit.cursor_after, 0, "the cursor lands on the first range");
-        /// The inverse is exact because edits ascend and never overlap.
+        // The inverse is exact because edits ascend and never overlap.
         assert_eq!(edit.inverse.edits.len(), 4);
     }
 
@@ -7806,7 +7806,7 @@ mod tests {
 
     #[test]
     fn more_selections_than_one_transaction_may_carry_is_refused_not_truncated() {
-        /// Cap tests use disjoint, non-touching ranges over a document wide enough to keep them alive.
+        // Cap tests use disjoint, non-touching ranges over a document wide enough to keep them alive.
         let width = (MAX_DOCUMENT_EDITS + 2) * 2;
         let snapshot = snapshot_of(&"x".repeat(width));
         let over = (0..MAX_DOCUMENT_EDITS + 1)
@@ -7900,7 +7900,7 @@ mod tests {
             &mut presentation,
             vec![spanning(&snapshot, 0, 1), spanning(&snapshot, 6, 7)],
         );
-        /// `selection_range` answers for the distinguished (primary) member.
+        // `selection_range` answers for the distinguished (primary) member.
         assert_eq!(selection_range(&presentation, &snapshot), Some(0..2));
         presentation.primary_index = 1;
         assert_eq!(selection_range(&presentation, &snapshot), Some(6..8));
@@ -7952,11 +7952,11 @@ mod tests {
         apply_motion(&mut presentation, &snapshot, EditorCommand::MoveDown, 10);
         assert_eq!(presentation.cursor_byte, 20);
         apply_motion(&mut presentation, &snapshot, EditorCommand::MoveUp, 10);
-        /// A vertical run keeps the desired column, not the short line's clamped column.
+        // A vertical run keeps the desired column, not the short line's clamped column.
         assert_eq!(presentation.cursor_byte, 10);
         assert_eq!(presentation.desired_column, Some(10));
 
-        /// Only vertical steps preserve the desired column; other motions clear it.
+        // Only vertical steps preserve the desired column; other motions clear it.
         apply_motion(&mut presentation, &snapshot, EditorCommand::BufferEnd, 10);
         assert_eq!(presentation.desired_column, None);
         apply_motion(&mut presentation, &snapshot, EditorCommand::MoveUp, 10);
@@ -8243,7 +8243,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let snapshot = snapshot_of(&text);
-        /// A count past the document clamps to the same address `:999` resolves to.
+        // A count past the document clamps to the same address `:999` resolves to.
         let last_address = line_start(&snapshot, last_line_of(&snapshot)).expect("a last line");
         assert_eq!(
             last_address,
@@ -8579,7 +8579,7 @@ mod tests {
             "a new entry is applied, so the cursor is at the tip"
         );
 
-        /// Moving the history cursor does not remove entries; it only changes the applied position.
+        // Moving the history cursor does not remove entries; it only changes the applied position.
         assert!(move_history_cursor_back(&mut presentation));
         assert_eq!(presentation.history.len(), 1);
         assert_eq!(presentation.history_cursor, 0);
@@ -8919,7 +8919,7 @@ mod tests {
             &insert_text(&snapshot, 0, "abc").unwrap(),
         );
         presentation.pending_prefix = EditorPrefix::Goto;
-        /// Reconciliation clears `last_find` when its target is absent from the current text.
+        // Reconciliation clears `last_find` when its target is absent from the current text.
         presentation.last_find = Some(FindMotion {
             kind: FindKind::Next,
             target: 'h',
@@ -9111,7 +9111,7 @@ mod tests {
             "an absent target is also only known to be absent within the window"
         );
 
-        /// Backward find scans are bounded to the same window.
+        // Backward find scans are bounded to the same window.
         assert_eq!(
             find_char(&snapshot, text.len(), 'q', false),
             FindOutcome::Bounded,
@@ -9240,7 +9240,7 @@ mod tests {
             (EditorPrefix::Idle, vec![], false, "", None),
             (
                 EditorPrefix::Goto,
-                /// `gt`/`gc`/`gb` address the measured screen viewport, not a fixed guess.
+                // `gt`/`gc`/`gb` address the measured screen viewport, not a fixed guess.
                 vec![
                     'g', 't', 'c', 'b', 's', 'e', 'h', 'l', 'j', 'k', 'd', 'i', 'r', 'y',
                 ],
@@ -9248,7 +9248,7 @@ mod tests {
                 "g",
                 None,
             ),
-            /// View mode swallows an unmatched key.
+            // View mode swallows an unmatched key.
             (
                 EditorPrefix::View,
                 vec!['c', 't', 'b', 'j', 'k'],
@@ -9308,7 +9308,7 @@ mod tests {
                 "T",
                 Some(FindKind::TillPrevious),
             ),
-            /// The `m` grammar retries unmatched keys instead of swallowing them.
+            // The `m` grammar retries unmatched keys instead of swallowing them.
             (
                 EditorPrefix::Match,
                 vec!['m', 's', 'r', 'd', 'a', 'i'],
@@ -9316,7 +9316,7 @@ mod tests {
                 "m",
                 None,
             ),
-            /// The register name level swallows unmatched keys; the verb level retries them.
+            // The register name level swallows unmatched keys; the verb level retries them.
             (EditorPrefix::Register, vec![], true, "\"", None),
             (EditorPrefix::RegisterNamed('a'), vec![], false, "\"a", None),
         ];
@@ -9644,7 +9644,7 @@ mod tests {
             parse_editor_command("wq"),
             Some((EditorCommandName::WriteQuit, None))
         );
-        /// `:x` is a Vim spelling of `:wq`, not a second command identity.
+        // `:x` is a Vim spelling of `:wq`, not a second command identity.
         assert_eq!(
             parse_editor_command("x"),
             Some((EditorCommandName::WriteQuit, None))
@@ -9661,7 +9661,7 @@ mod tests {
 
     #[test]
     fn a_stray_argument_refuses_the_whole_command() {
-        /// `:wq` with arguments is refused, not partially executed.
+        // `:wq` with arguments is refused, not partially executed.
         assert_eq!(parse_editor_command("wq now"), None);
         assert_eq!(parse_editor_command("q extra"), None);
         assert_eq!(parse_editor_command(""), None);
@@ -9928,7 +9928,7 @@ mod tests {
 
     #[test]
     fn copy_onto_the_next_line_reports_when_there_is_no_next_line() {
-        /// `C` bounds by the last reachable line, not `len_lines()`'s trailing empty line.
+        // `C` bounds by the last reachable line, not `len_lines()`'s trailing empty line.
         let snapshot = snapshot_of("a\nb\nc");
         let last_start = snapshot.len_bytes() - 1;
         let mut presentation = presentation_at(last_start);
@@ -10082,7 +10082,7 @@ mod tests {
             &mut presentation,
             vec![member_on(&snapshot, 0, 0, 1), member_on(&snapshot, 1, 0, 1)],
         );
-        /// A rotation that changes no text must not enter undo history.
+        // A rotation that changes no text must not enter undo history.
         assert_eq!(
             apply_helix_verb(
                 &snapshot,
@@ -10160,7 +10160,7 @@ mod tests {
 
     #[test]
     fn align_measures_display_columns_not_bytes() {
-        /// Padding uses display columns, not byte width.
+        // Padding uses display columns, not byte width.
         let snapshot = snapshot_of("漢字\nab\n");
         let mut presentation = presentation_at(0);
         hold(
@@ -10275,7 +10275,7 @@ mod tests {
 
     #[test]
     fn split_lands_on_character_boundaries_inside_a_multi_byte_member() {
-        /// Split heads stay on UTF-8 character boundaries.
+        // Split heads stay on UTF-8 character boundaries.
         let snapshot = snapshot_of("a漢字b\n");
         let mut presentation = presentation_at(0);
         hold(&mut presentation, vec![member_on(&snapshot, 0, 0, 7)]);
@@ -10387,7 +10387,7 @@ mod tests {
 
     #[test]
     fn a_regex_verb_sees_only_its_members_not_the_whole_buffer() {
-        /// Regex verbs match each member's own text, not the surrounding buffer.
+        // Regex verbs match each member's own text, not the surrounding buffer.
         let snapshot = snapshot_of("aaa\nbbb\n");
         let mut presentation = presentation_at(0);
         hold(&mut presentation, vec![member_on(&snapshot, 0, 0, 2)]);
@@ -10403,7 +10403,7 @@ mod tests {
 
     #[test]
     fn the_regex_window_is_bounded_per_member() {
-        /// Oversized members are scanned only up to the per-member budget.
+        // Oversized members are scanned only up to the per-member budget.
         let width = MAX_RENDER_LINE_BYTES + 128;
         let mut text = "ab".repeat(width / 2);
         text.push('\n');
@@ -10548,7 +10548,7 @@ mod tests {
 
     #[test]
     fn paste_after_lands_past_the_character_under_the_cursor() {
-        /// `p` pastes after the character under the cursor, matching `r` and `~`'s unit.
+        // `p` pastes after the character under the cursor, matching `r` and `~`'s unit.
         let presentation = presentation_at(0);
         let edit = paste_after(&snapshot_of("abc"), &presentation, "X");
         assert_eq!(apply_to("abc", edit), "aXbc");
@@ -10556,7 +10556,7 @@ mod tests {
 
     #[test]
     fn a_single_multi_byte_character_is_still_a_character_to_act_on() {
-        /// On a one-character document, "after" means the end of the buffer.
+        // On a one-character document, "after" means the end of the buffer.
         let text = "\u{65e5}";
         let snapshot = snapshot_of(text);
         let presentation = presentation_at(0);
@@ -10611,7 +10611,7 @@ mod tests {
 
     #[test]
     fn replace_char_replaces_a_whole_character_not_one_byte_of_it() {
-        /// A UTF-8 character replacement must consume and replace all of its bytes.
+        // A UTF-8 character replacement must consume and replace all of its bytes.
         let text = "a日b";
         let presentation = presentation_at(1);
         let edit = replace_char(&snapshot_of(text), &presentation, '本').expect("edit");
@@ -10674,7 +10674,7 @@ mod tests {
 
     #[test]
     fn the_case_setters_expand_where_the_mapped_form_is_longer() {
-        /// `ß` uppercases to `SS`; post-edit cursor clamping makes the expansion safe.
+        // `ß` uppercases to `SS`; post-edit cursor clamping makes the expansion safe.
         let text = "aßb";
         let edit = switch_to_upper(&snapshot_of(text), &presentation_at(1)).expect("edit");
         assert_eq!(apply_to(text, Some(edit.clone())), "aSSb");
@@ -10697,7 +10697,7 @@ mod tests {
 
     #[test]
     fn switch_case_leaves_a_character_that_has_no_single_other_case() {
-        /// A multi-character lowercase mapping has no single-character flip partner.
+        // A multi-character lowercase mapping has no single-character flip partner.
         let text = "İ";
         assert!(
             switch_case(&snapshot_of(text), &presentation_at(0)).is_none(),
@@ -10750,7 +10750,7 @@ mod tests {
 
     #[test]
     fn the_case_setters_use_the_whole_expansion_where_flip_cannot() {
-        /// `~` uses only the first character of an expansion so it remains a toggle.
+        // `~` uses only the first character of an expansion so it remains a toggle.
         let text = "aßb";
         let upper = switch_to_upper(&snapshot_of(text), &presentation_at(1)).expect("edit");
         assert_eq!(apply_to(text, Some(upper)), "aSSb");
@@ -10763,7 +10763,7 @@ mod tests {
 
     #[test]
     fn every_capture_prefix_takes_a_character_rather_than_a_leaf() {
-        /// Capture prefixes (`r`) own no leaf rows; their next key is data.
+        // Capture prefixes (`r`) own no leaf rows; their next key is data.
         for prefix in [
             EditorPrefix::FindNext,
             EditorPrefix::FindPrevious,
